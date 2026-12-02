@@ -114,8 +114,11 @@ describe("bridged-call routes", () => {
     expect(sent).toEqual([]);
   });
 
-  it("report the bridge not ready, and refuse to verify or call, without the keys", async () => {
+  it("direct verify, start, and hang-up to workspace credentials when the keys are missing", async () => {
     keys(false);
+    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "ask" } } };
+    const missingKeys =
+      "bridged calls need provider credentials; add the call provider's keys to this workspace's .env (see docs/calls.md)";
     expect(await routes.callsMeRoute(req("/api/calls/me")).json()).toEqual({
       bridgeReady: false,
       record: "ask",
@@ -125,13 +128,25 @@ describe("bridged-call routes", () => {
       req("/x", { method: "POST", body: { phone: MEMBER } }),
     );
     expect(verify.status).toBe(409);
-    expect((await verify.json()).error).toMatch(/provider credentials/);
+    expect((await verify.json()).error).toBe(missingKeys);
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
     const start = await routes.startCallRoute(
       req("/x", { method: "POST", body: { prospectId: id } }),
     );
     expect(start.status).toBe(409);
-    expect((await start.json()).error).toMatch(/provider credentials/);
+    expect((await start.json()).error).toBe(missingKeys);
+    const callId = ledger.insertCall({
+      prospectId: id,
+      startedAt: new Date().toISOString(),
+      provider: "bridge",
+      callRef: "CA1",
+      status: "connected",
+    });
+    const hangUp = await routes.hangUpCallRoute(req("/x", { method: "POST" }), {
+      id: String(callId),
+    });
+    expect(hangUp.status).toBe(409);
+    expect((await hangUp.json()).error).toBe(missingKeys);
     expect(sent).toEqual([]);
   });
 

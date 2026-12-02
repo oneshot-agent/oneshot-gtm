@@ -63,7 +63,8 @@ const VOICEMAIL = "it went to your voicemail, so nobody was dialled";
 const ENDED_BEFORE_DIAL = "the call ended before they were dialled";
 const START_UNCERTAIN =
   "The call provider did not confirm the call in time, so your phone may still ring; check it before calling again";
-const KEYS_MISSING = "bridged calls need provider credentials; configure them in Setup";
+const KEYS_MISSING =
+  "bridged calls need provider credentials; add the call provider's keys to this workspace's .env (see docs/calls.md)";
 
 /** A request the bridge refuses; the route answers with its status and message. */
 export class CallBridgeRequestError extends Error {
