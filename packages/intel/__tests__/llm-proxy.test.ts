@@ -275,6 +275,21 @@ describe("fallback", () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
+  it("retryTimeouts false: a timed-out primary fails without trying the fallback", async () => {
+    const fn = vi.fn().mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    global.fetch = fn as unknown as typeof fetch;
+    await expect(
+      complete({ messages: msgs, maxAttempts: 3, timeoutMs: 1000, retryTimeouts: false }),
+    ).rejects.toThrow(/timed out/);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(state.events.some((e) => e.event === "llm.fallback")).toBe(false);
+  });
+
   it("without a fallback, an unavailable primary fails as before", async () => {
     state.cfg["llmFallback"] = null;
     stubFetch({ [`${PROXY}/v1/messages`]: ["refused"] });

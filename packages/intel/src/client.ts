@@ -47,6 +47,12 @@ export interface LlmCompleteInput {
   model?: string;
   /** Use only the configured provider, never `llmFallback`: a check of the primary itself. */
   noFallback?: boolean;
+  /**
+   * False when a person is waiting on the answer: a timeout ends the call (no
+   * retry, no `llmFallback`), so a stuck request fails after one `timeoutMs`,
+   * not three. Network errors and 429/5xx still retry. Default true.
+   */
+  retryTimeouts?: boolean;
 }
 
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -315,7 +321,7 @@ export async function complete(input: LlmCompleteInput): Promise<LlmCompleteOutp
     if (breakerUntil.get(name) === seen) breakerUntil.delete(name);
     return out;
   } catch (err) {
-    if (!isAvailabilityFailure(err)) throw err;
+    if (!isAvailabilityFailure(err) || endsOnTimeout(input, err)) throw err;
     const primarySpentUsd = err instanceof LlmError ? (err.spentUsd ?? 0) : 0;
     const status = err instanceof LlmError ? (err.status ?? null) : null;
     const retryAfterMs = err instanceof LlmError ? (err.retryAfterMs ?? 0) : 0;
@@ -343,6 +349,11 @@ export async function complete(input: LlmCompleteInput): Promise<LlmCompleteOutp
       throw fallbackErr;
     }
   }
+}
+
+/** A caller with someone waiting opted out of repeating a timed-out request. */
+function endsOnTimeout(input: LlmCompleteInput, err: unknown): boolean {
+  return input.retryTimeouts === false && err instanceof LlmTimeoutError;
 }
 
 /** The retry loop for one provider and model. */
@@ -397,7 +408,12 @@ async function completeOnRoute(
         attempt,
         max_attempts: maxAttempts,
       };
-      if (attempt < maxAttempts && isRetryableLlmError(err) && !overRetryBudget) {
+      if (
+        attempt < maxAttempts &&
+        isRetryableLlmError(err) &&
+        !overRetryBudget &&
+        !endsOnTimeout(expanded, err)
+      ) {
         const delayMs = backoffDelayMs(attempt, retryAfterMs);
         logEvent("llm.retry", { ...ctx, delay_ms: delayMs }, "warn");
         await sleep(delayMs);

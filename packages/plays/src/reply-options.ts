@@ -38,6 +38,7 @@ export async function generateReplyOptions(input: DraftInput) {
       temperature: 0.75,
       maxTokens: 2000,
       timeoutMs: 90_000,
+      retryTimeouts: false,
     });
     let parsed = parseDraftResponse(first.content);
     if (!VARIANTS.every((v) => parsed.drafts[v]))
@@ -54,6 +55,7 @@ export async function generateReplyOptions(input: DraftInput) {
           temperature: 0.5,
           maxTokens: 2000,
           timeoutMs: 90_000,
+          retryTimeouts: false,
         });
         const candidate = parseDraftResponse(retry.content);
         const candidateFlags = lintLinkedInDrafts(candidate.drafts, candidate.moves, input);
@@ -100,6 +102,7 @@ export async function improveReplyOption(
       temperature: 0.3,
       maxTokens: 2000,
       timeoutMs: 90_000,
+      retryTimeouts: false,
     });
     const parsed = tryParseJsonObject<{ text?: unknown }>(response.content, {});
     if (typeof parsed.text !== "string" || !parsed.text.trim() || parsed.text.length > 20000)

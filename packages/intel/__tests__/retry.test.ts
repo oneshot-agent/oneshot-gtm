@@ -321,6 +321,56 @@ describe("complete() retry integration", () => {
     expect(attemptCount).toBe(2);
   });
 
+  it("ends on the first timeout when retryTimeouts is false", async () => {
+    const { complete } = await import("../src/client.ts");
+
+    // Someone is waiting on the reply composer: a stuck request fails after
+    // one timeout instead of three.
+    let attemptCount = 0;
+    global.fetch = vi.fn().mockImplementation((_url: string, options: any) => {
+      attemptCount++;
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    }) as any;
+
+    const rejection = complete({
+      messages: [{ role: "user", content: "test" }],
+      timeoutMs: 1000,
+      maxAttempts: 3,
+      retryTimeouts: false,
+    }).catch((err) => err);
+
+    await vi.runAllTimersAsync();
+
+    expect(((await rejection) as Error).message).toMatch(/timed out after 1000ms/);
+    expect(attemptCount).toBe(1);
+  });
+
+  it("still retries a network error when retryTimeouts is false", async () => {
+    const { complete } = await import("../src/client.ts");
+
+    let attemptCount = 0;
+    global.fetch = vi.fn().mockImplementation(() => {
+      attemptCount++;
+      if (attemptCount === 1) return Promise.reject(new TypeError("network error"));
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ choices: [{ message: { content: "recovered" } }] }),
+      });
+    }) as any;
+
+    const promise = complete({
+      messages: [{ role: "user", content: "test" }],
+      maxAttempts: 3,
+      retryTimeouts: false,
+    });
+    await vi.runAllTimersAsync();
+
+    expect((await promise).content).toBe("recovered");
+    expect(attemptCount).toBe(2);
+  });
+
   it("does NOT retry a 200 whose message carries no text content", async () => {
     const { complete } = await import("../src/client.ts");
 
