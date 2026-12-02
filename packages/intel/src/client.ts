@@ -321,7 +321,9 @@ export async function complete(input: LlmCompleteInput): Promise<LlmCompleteOutp
     if (breakerUntil.get(name) === seen) breakerUntil.delete(name);
     return out;
   } catch (err) {
-    if (!isAvailabilityFailure(err)) throw err;
+    // An opted-out timeout leaves the breaker alone: one timeout is weaker evidence than
+    // the full retry run that opens it, and callers on the default policy still open it.
+    if (!isAvailabilityFailure(err) || endsOnTimeout(input, err)) throw err;
     const primarySpentUsd = err instanceof LlmError ? (err.spentUsd ?? 0) : 0;
     const status = err instanceof LlmError ? (err.status ?? null) : null;
     const retryAfterMs = err instanceof LlmError ? (err.retryAfterMs ?? 0) : 0;
@@ -329,8 +331,6 @@ export async function complete(input: LlmCompleteInput): Promise<LlmCompleteOutp
     // Keep a longer cooldown another call already set (a Retry-After).
     const until = Math.max(breakerUntil.get(name) ?? 0, opened);
     breakerUntil.set(name, until);
-    // The breaker still opens for later callers; this caller just stops waiting.
-    if (endsOnTimeout(input, err)) throw err;
     const to = fallback();
     logEvent(
       "llm.fallback",

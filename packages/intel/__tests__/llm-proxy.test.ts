@@ -289,9 +289,9 @@ describe("fallback", () => {
     expect(fn).toHaveBeenCalledTimes(1);
     expect(state.events.some((e) => e.event === "llm.fallback")).toBe(false);
 
-    // The timeout still opened the breaker: the next caller skips the stalled primary.
-    stubFetch({ [OR]: [chat("from fallback")] });
-    expect((await complete({ messages: msgs, maxAttempts: 1 })).content).toBe("from fallback");
+    // One opted-out timeout leaves the breaker shut: the next caller tries the primary.
+    stubFetch({ [`${PROXY}/v1/messages`]: [messages("primary back")] });
+    expect((await complete({ messages: msgs, maxAttempts: 1 })).content).toBe("primary back");
   });
 
   it("without a fallback, an unavailable primary fails as before", async () => {
