@@ -74,7 +74,8 @@ function notice(overrides: Record<string, unknown> = {}): Record<string, unknown
     agency: "GENERAL SERVICES ADMINISTRATION",
     naics_code: "541511",
     posted_date: "2026-08-01",
-    response_deadline: "2026-12-01",
+    // Far ahead: a real date here expires the fixture and the finder drops every notice.
+    response_deadline: "2099-12-01",
     active: true,
     set_aside: null,
     place_of_performance: null,
