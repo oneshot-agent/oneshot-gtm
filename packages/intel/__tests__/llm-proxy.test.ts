@@ -288,6 +288,10 @@ describe("fallback", () => {
     ).rejects.toThrow(/timed out/);
     expect(fn).toHaveBeenCalledTimes(1);
     expect(state.events.some((e) => e.event === "llm.fallback")).toBe(false);
+
+    // The timeout still opened the breaker: the next caller skips the stalled primary.
+    stubFetch({ [OR]: [chat("from fallback")] });
+    expect((await complete({ messages: msgs, maxAttempts: 1 })).content).toBe("from fallback");
   });
 
   it("without a fallback, an unavailable primary fails as before", async () => {
