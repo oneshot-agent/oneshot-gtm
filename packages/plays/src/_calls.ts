@@ -33,7 +33,7 @@ import {
   productBriefText,
   readPersonHalf,
   sliceText,
-  twilioKeysFromEnv,
+  callBridgeFromEnv,
   type CallCandidate,
   type OneShotConfig,
   type ProspectRecord,
@@ -568,7 +568,7 @@ function applyCallOutcome(
   if (existingId != null && existing?.prospectId !== prospectId)
     throw new CallLogError("call not found", 404);
   // Promises come from a recording's transcript: a tel: call has none to confirm.
-  if (req.commitments?.length && existing?.provider !== "twilio")
+  if (req.commitments?.length && (!existing || existing.provider === "tel"))
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
@@ -718,7 +718,7 @@ export function listCalls(
   const calls = callsOf(cfg);
   const base = {
     enabled: calls.enabled,
-    dialMode: calls.bridge && twilioKeysFromEnv() ? ("bridge" as const) : ("tel" as const),
+    dialMode: calls.bridge && callBridgeFromEnv() ? ("bridge" as const) : ("tel" as const),
     window: calls.window,
   };
   if (!calls.enabled) return { ...base, due: [], list: [] };

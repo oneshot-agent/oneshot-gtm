@@ -69,17 +69,18 @@ interface CallRow {
   reply_intent: string | null;
   note: string | null;
   phone: string | null;
-  provider: string;
-  provider_call_sid: string | null;
+  provider: CallRecordView["provider"];
+  bridged: number;
+  call_ref: string | null;
   client_key: string | null;
-  recording_sid: string | null;
+  recording_ref: string | null;
   transcript_status: string;
   transcript_json: string | null;
   summary_json: string | null;
   created_at: string;
   member: string | null;
   status: string | null;
-  transcript_sid: string | null;
+  transcript_ref: string | null;
   status_reason: string | null;
   member_phone: string | null;
   bridged_at: string | null;
@@ -127,8 +128,8 @@ function toView(row: CallRow): CallRecordView {
     outcome: (row.outcome as CallOutcome | null) ?? null,
     note: row.note,
     member: row.member ?? null,
-    provider: row.provider === "twilio" ? "twilio" : "tel",
-    ...(row.provider === "twilio" ? { status: bridgeStatusOf(row.status) } : {}),
+    provider: row.provider,
+    ...(row.bridged === 1 ? { status: bridgeStatusOf(row.status) } : {}),
     ...(row.status_reason ? { statusReason: row.status_reason } : {}),
     ...(Array.isArray(commitments)
       ? { commitments: commitments.filter((c): c is string => typeof c === "string") }
@@ -168,8 +169,8 @@ export function insertCall(
     outcome?: CallOutcome | null;
     note?: string | null;
     phone?: string | null;
-    provider?: "tel" | "twilio";
-    providerCallSid?: string | null;
+    provider?: "tel" | "bridge";
+    callRef?: string | null;
     /** The member who placed or logged it (email); null for the unlisted local owner. */
     member?: string | null;
     /** A bridged call's state when written. */
@@ -187,9 +188,9 @@ export function insertCall(
   const result = db
     .prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
-                          note, phone, provider, provider_call_sid, member, status, transcript_status,
-                          member_phone, status_reason, commitments_json, client_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          note, phone, provider, call_ref, member, status, transcript_status,
+                          member_phone, status_reason, commitments_json, client_key, bridged)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.prospectId,
@@ -201,7 +202,7 @@ export function insertCall(
       input.note ?? null,
       input.phone ?? null,
       input.provider ?? "tel",
-      input.providerCallSid ?? null,
+      input.callRef ?? null,
       input.member ?? null,
       input.status ?? null,
       input.transcriptStatus ?? "none",
@@ -209,6 +210,7 @@ export function insertCall(
       input.statusReason ?? null,
       input.commitments ? JSON.stringify(input.commitments) : null,
       input.clientKey ?? null,
+      input.provider === "bridge" ? 1 : 0,
     );
   return Number(result.lastInsertRowid);
 }
@@ -310,9 +312,9 @@ export function setCallOutcome(
 /** What the bridge needs of a bridged call besides its view: the provider's ids. */
 export interface BridgedCall {
   view: CallRecordView;
-  callSid: string;
-  recordingSid: string | null;
-  transcriptSid: string | null;
+  callId: string;
+  recordingId: string | null;
+  transcriptId: string | null;
   /** The number dialled, E.164. */
   phone: string | null;
   memberPhone: string | null;
@@ -322,12 +324,12 @@ export interface BridgedCall {
 }
 
 function toBridged(row: CallRow): BridgedCall | null {
-  if (row.provider !== "twilio" || !row.provider_call_sid) return null;
+  if (row.bridged !== 1 || !row.call_ref) return null;
   return {
     view: toView(row),
-    callSid: row.provider_call_sid,
-    recordingSid: row.recording_sid,
-    transcriptSid: row.transcript_sid,
+    callId: row.call_ref,
+    recordingId: row.recording_ref,
+    transcriptId: row.transcript_ref,
     phone: row.phone,
     memberPhone: row.member_phone,
     bridgedAt: row.bridged_at,
@@ -353,8 +355,8 @@ export function updateBridgedCall(
     status?: BridgeCallStatus;
     statusReason?: string | null;
     durationSec?: number | null;
-    recordingSid?: string | null;
-    transcriptSid?: string | null;
+    recordingId?: string | null;
+    transcriptId?: string | null;
     transcriptStatus?: CallRecordView["transcriptStatus"];
     transcript?: CallRecordView["transcript"];
     suggestion?: CallRecordView["suggestion"];
@@ -388,14 +390,14 @@ export function updateBridgedCall(
     ).run(new Date().toISOString(), id);
   write(
     [
-      ["recording_sid", patch.recordingSid],
+      ["recording_ref", patch.recordingId],
       ["recording_from", patch.recordingFrom],
       ["recording_requested_at", patch.recordingRequestedAt],
       [
         "recording_paused",
         patch.recordingPaused === undefined ? undefined : patch.recordingPaused ? 1 : 0,
       ],
-      ["transcript_sid", patch.transcriptSid],
+      ["transcript_ref", patch.transcriptId],
       ["transcript_status", patch.transcriptStatus],
       [
         "transcript_json",
@@ -446,7 +448,7 @@ export function listLiveCalls(
   const live = db
     .query(
       `${select}
-        WHERE c.provider = 'twilio' AND COALESCE(c.status, '') NOT IN ('ended', 'failed')
+        WHERE c.bridged = 1 AND COALESCE(c.status, '') NOT IN ('ended', 'failed')
           AND c.started_at >= ?
         ORDER BY c.started_at DESC, c.id DESC`,
     )
@@ -454,7 +456,7 @@ export function listLiveCalls(
   const ended = db
     .query(
       `${select}
-        WHERE c.provider = 'twilio' AND c.status = 'ended' AND c.outcome IS NULL
+        WHERE c.bridged = 1 AND c.status = 'ended' AND c.outcome IS NULL
           AND c.started_at >= ?
           AND (CASE WHEN ? = '' THEN c.member IS NULL ELSE LOWER(TRIM(c.member)) = ? END)
         ORDER BY c.started_at DESC, c.id DESC
@@ -506,7 +508,7 @@ export function markRecordingDiscard(db: Database, id: number): void {
   db.prepare(
     `UPDATE calls SET discard_recording = 1, transcript_status = 'none', transcript_json = NULL,
             summary_json = NULL, commitments_json = NULL
-      WHERE id = ? AND provider = 'twilio' AND discard_recording = 0`,
+      WHERE id = ? AND bridged = 1 AND discard_recording = 0`,
   ).run(id);
 }
 
@@ -517,8 +519,8 @@ export function claimRecording(db: Database, id: number, atIso: string): boolean
       .prepare(
         `UPDATE calls SET transcript_status = 'pending', recording_from = 'consent',
                 recording_requested_at = ?
-          WHERE id = ? AND provider = 'twilio' AND transcript_status = 'none'
-            AND recording_sid IS NULL AND discard_recording = 0`,
+          WHERE id = ? AND bridged = 1 AND transcript_status = 'none'
+            AND recording_ref IS NULL AND discard_recording = 0`,
       )
       .run(atIso, id).changes === 1
   );
@@ -543,7 +545,7 @@ export function deferDiscard(db: Database, id: number, nextIso: string): void {
 /** The provider's recording and transcripts are deleted. */
 export function finishRecordingDiscard(db: Database, id: number): void {
   db.prepare(
-    `UPDATE calls SET discard_recording = 2, recording_sid = NULL, transcript_sid = NULL
+    `UPDATE calls SET discard_recording = 2, recording_ref = NULL, transcript_ref = NULL
       WHERE id = ? AND discard_recording = 1`,
   ).run(id);
 }
@@ -575,7 +577,7 @@ export function listBridgedCallsToAdvance(
   const recent = db
     .query(
       `SELECT * FROM calls
-        WHERE provider = 'twilio' AND provider_call_sid IS NOT NULL AND started_at >= ?
+        WHERE bridged = 1 AND call_ref IS NOT NULL AND started_at >= ?
           AND (${work})
         ORDER BY started_at ASC, id ASC LIMIT ?`,
     )
@@ -584,7 +586,7 @@ export function listBridgedCallsToAdvance(
   const oldDiscards = db
     .query(
       `SELECT * FROM calls
-        WHERE provider = 'twilio' AND provider_call_sid IS NOT NULL AND started_at < ?
+        WHERE bridged = 1 AND call_ref IS NOT NULL AND started_at < ?
           AND ${discardDue}
         ORDER BY COALESCE(discard_next_at, started_at) ASC, id ASC LIMIT ?`,
     )
@@ -601,7 +603,7 @@ export function failStaleTranscripts(db: Database, beforeIso: string): number {
   return db
     .prepare(
       `UPDATE calls SET transcript_status = 'failed'
-        WHERE provider = 'twilio' AND transcript_status = 'pending'
+        WHERE bridged = 1 AND transcript_status = 'pending'
           AND COALESCE(recording_requested_at, started_at) < ?`,
     )
     .run(beforeIso).changes;

@@ -1038,8 +1038,8 @@ describe("review fixes", () => {
         prospectId: id,
         playName: PLAY,
         startedAt: new Date().toISOString(),
-        provider: "twilio",
-        providerCallSid: "CA1",
+        provider: "bridge",
+        callRef: "CA1",
         status: "ended",
       });
     // Opened on step 0, logged once the cadence was on its call step: the call only.

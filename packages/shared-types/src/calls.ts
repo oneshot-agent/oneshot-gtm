@@ -108,7 +108,8 @@ export interface CallRecordView {
   durationSec: number | null;
   outcome: CallOutcome | null;
   note: string | null;
-  provider: "tel" | "twilio";
+  /** New calls use tel or bridge; legacy rows retain their carrier value. */
+  provider: "tel" | "bridge" | "twilio";
   /** Phase 2: the bridged call's live state. */
   status?: "ringing_founder" | "ringing_prospect" | "connected" | "ended" | "failed";
   /** Why a bridged call failed or ended early, in plain words ("it went to your voicemail"). */

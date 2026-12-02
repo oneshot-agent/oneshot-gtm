@@ -126,7 +126,7 @@ const call = (over: Partial<CallRecordView> = {}): CallRecordView => ({
   durationSec: null,
   outcome: null,
   note: null,
-  provider: "twilio",
+  provider: "bridge",
   status: "connected",
   transcriptStatus: "none",
   transcript: null,
@@ -232,6 +232,7 @@ describe("bridged call logic", () => {
     const older = call({ id: 5, startedAt: "2026-11-18T15:00:00Z" });
     const newest = call({ id: 6, startedAt: "2026-11-18T16:00:00Z" });
     expect(resumableCall([older, newest], signedIn, now)?.id).toBe(6);
+    expect(resumableCall([call({ provider: "twilio" })], signedIn, now)?.id).toBe(7);
     expect(resumableCall([call({ outcome: "no_answer" })], signedIn, now)).toBeNull();
     expect(resumableCall([call({ provider: "tel" })], signedIn, now)).toBeNull();
     expect(resumableCall([call({ status: "failed" })], signedIn, now)).toBeNull();
@@ -734,7 +735,9 @@ describe("the dial panel in bridge mode", () => {
 
   it("says a deletion still finishing was requested, not done", () => {
     expect(discardToast({ discard: "done" })).toBe("recording and transcript deleted");
-    expect(discardToast({ discard: "pending" })).toMatch(/requested/);
+    expect(discardToast({ discard: "pending" })).toBe(
+      "deletion requested; the provider's copy is removed in the background",
+    );
   });
 
   it("picks up an unlogged bridged call even once new calls are tel: links", () => {

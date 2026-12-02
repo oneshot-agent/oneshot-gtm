@@ -677,7 +677,7 @@ export function CallHistory({
           return (
             <li key={c.id}>
               <span className="font-mono text-[11px] text-ink-muted">{timeAgo(c.startedAt)}</span>{" "}
-              {c.outcome == null && c.provider === "twilio"
+              {c.outcome == null && c.provider !== "tel"
                 ? "Not logged yet"
                 : outcomeTitle(c.outcome)}
               {c.durationSec != null && (
