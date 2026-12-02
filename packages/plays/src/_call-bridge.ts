@@ -15,22 +15,18 @@ import {
 } from "@oneshot-gtm/shared-types";
 import {
   CallBridgeError,
-  answeredByMachine,
   callBridgeFromEnv,
   callsOf,
   defaultPhoneCountry,
   doNotContactMatch,
   doNotContactOf,
-  forgetTranscriptionService,
   getLedger,
   getSharedDb,
-  isMissingServiceError,
   loadConfig,
   logEvent,
   memberPhoneKey,
   normalizePhone,
   phoneLocalTime,
-  resolveTranscriptionService,
   type BridgeCallState,
   type BridgedCall,
   type CallBridge,
@@ -66,9 +62,9 @@ const SUGGEST_TIMEOUT_MS = 60_000;
 const VOICEMAIL = "it went to your voicemail, so nobody was dialled";
 const ENDED_BEFORE_DIAL = "the call ended before they were dialled";
 const START_UNCERTAIN =
-  "Twilio did not confirm the call in time, so your phone may still ring; check it before calling again";
+  "The call provider did not confirm the call in time, so your phone may still ring; check it before calling again";
 const KEYS_MISSING =
-  "bridged calls need the Twilio keys (TWILIO_ACCOUNT_SID, TWILIO_API_KEY_SID, TWILIO_API_KEY_SECRET) in this workspace's .env";
+  "bridged calls need provider credentials; add the call provider's keys to this workspace's .env (see docs/calls.md)";
 
 /** A request the bridge refuses; the route answers with its status and message. */
 export class CallBridgeRequestError extends Error {
@@ -464,15 +460,15 @@ async function placeBridgedCall(
     playName: input.playName?.trim() || null,
     startedAt: now.toISOString(),
     phone: number,
-    provider: "twilio" as const,
+    provider: "bridge" as const,
     member: input.member,
     memberPhone,
     // "ask" records nothing until the member presses Record.
     transcriptStatus: calls.bridge.record === "always" ? ("pending" as const) : ("none" as const),
   };
-  let callSid: string;
+  let callId: string;
   try {
-    ({ callSid } = await bridge.start({
+    ({ callId } = await bridge.start({
       memberPhone,
       sayName: sayNameOf(prospect.name ?? null, prospect.company ?? null),
     }));
@@ -491,15 +487,15 @@ async function placeBridgedCall(
   }
   let id: number;
   try {
-    id = ledger.insertCall({ ...row, providerCallSid: callSid, status: "ringing_founder" });
+    id = ledger.insertCall({ ...row, callRef: callId, status: "ringing_founder" });
   } catch (err) {
-    // A call nothing tracks would bridge nobody; end it, or leave its SID where it can be found.
+    // A call nothing tracks would bridge nobody; end it, or leave its reference where it can be found.
     await bridge
-      .hangUp(callSid)
+      .hangUp(callId)
       .catch((hangErr: unknown) =>
         logEvent(
           "call.untracked",
-          { call_sid: callSid, message_120: ((hangErr as Error).message ?? "").slice(0, 120) },
+          { call_ref: callId, message_120: ((hangErr as Error).message ?? "").slice(0, 120) },
           "error",
         ),
       );
@@ -524,7 +520,7 @@ export function assertCallActor(
   action: "hangup" | "record" | "discard",
 ): void {
   const call = getLedger().getCall(callId);
-  if (!call || call.provider !== "twilio")
+  if (!call || call.provider === "tel")
     throw new CallBridgeRequestError("bridged call not found", 404);
   const placedBy = call.member == null ? null : memberPhoneKey(call.member);
   const own = placedBy === (actor.email == null ? null : memberPhoneKey(actor.email));
@@ -613,7 +609,7 @@ export async function hangUpBridgedCall(
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
   try {
-    await bridge.hangUp(call.callSid);
+    await bridge.hangUp(call.callId);
   } catch (err) {
     throw providerError(err);
   }
@@ -653,11 +649,11 @@ export async function refreshBridgedCall(
   const now = opts.now ?? new Date();
   if (!TERMINAL.has(call.view.status ?? "")) {
     try {
-      const state = await bridge.status(call.callSid);
+      const state = await bridge.status(call.callId);
       // The prospect declined recording and the hang-up did not get through: again.
       if (call.discardPending && !TERMINAL.has(state.status))
         await bridge
-          .hangUp(call.callSid)
+          .hangUp(call.callId)
           .catch((err: unknown) =>
             logEvent(
               "call.discard_hangup_failed",
@@ -673,14 +669,14 @@ export async function refreshBridgedCall(
           ...(state.durationSec != null ? { durationSec: state.durationSec } : {}),
           // The prospect never answered: nothing was recorded.
           ...(TERMINAL.has(state.status) &&
-          !state.answered &&
+          !state.prospectAnswered &&
           call.view.transcriptStatus === "pending"
             ? { transcriptStatus: "none" as const }
             : {}),
         });
     } catch (err) {
       // A call the provider no longer has will never move again.
-      if (err instanceof CallBridgeError && err.status === 404)
+      if (err instanceof CallBridgeError && err.code === "gone")
         ledger.updateBridgedCall(callId, { status: "failed" });
       logEvent(
         "call.status_failed",
@@ -725,14 +721,14 @@ async function holdStep(
     });
     return;
   }
-  if (state.answeredBy == null) {
+  if (state.answerPending) {
     ledger.updateUnclaimedCall(id, { status: "ringing_founder" });
     return;
   }
   // Another poll owns the call now, and may have moved it on already.
   if (!ledger.claimBridge(id, now.toISOString())) return;
   const fail = async (reason: string) => {
-    await bridge.hangUp(call.callSid).catch(() => {});
+    await bridge.hangUp(call.callId).catch(() => {});
     ledger.updateBridgedCall(id, {
       status: "failed",
       statusReason: reason,
@@ -741,7 +737,7 @@ async function holdStep(
       recordingRequestedAt: null,
     });
   };
-  if (answeredByMachine(state.answeredBy)) return fail(VOICEMAIL);
+  if (state.answered === "machine") return fail(VOICEMAIL);
   if (!call.memberPhone || !call.phone) return fail("the call is missing a number");
   const refusal = dialRefusal(call.view.prospectId, call.phone, now);
   if (refusal) return fail(refusal);
@@ -758,7 +754,7 @@ async function holdStep(
       : { transcriptStatus: "none" },
   );
   try {
-    await bridge.connect(call.callSid, {
+    await bridge.connect(call.callId, {
       memberPhone: call.memberPhone,
       prospectPhone: call.phone,
       record,
@@ -805,8 +801,8 @@ function startAdvance(callId: number, bridge: CallBridge, now: Date): Promise<vo
 async function advanceTranscript(callId: number, bridge: CallBridge, now: Date): Promise<void> {
   const ledger = getLedger();
   let call: BridgedCall = ledger.getBridgedCall(callId)!;
-  if (call.view.transcriptStatus === "pending" && !call.recordingSid) {
-    const rec = await bridge.recording(call.callSid);
+  if (call.view.transcriptStatus === "pending" && !call.recordingId) {
+    const rec = await bridge.recording(call.callId);
     const endedAt =
       Date.parse(call.view.startedAt) + (call.view.durationSec ?? 0) * 1000 + RECORDING_WAIT_MS;
     if (!rec) {
@@ -819,20 +815,20 @@ async function advanceTranscript(callId: number, bridge: CallBridge, now: Date):
     }
     if (rec.status !== "completed") return;
     if (rec.durationSec != null && rec.durationSec < MIN_RECORDING_SEC) {
-      ledger.updateBridgedCall(callId, { recordingSid: rec.sid, transcriptStatus: "none" });
+      ledger.updateBridgedCall(callId, { recordingId: rec.recordingId, transcriptStatus: "none" });
       return;
     }
-    ledger.updateBridgedCall(callId, { recordingSid: rec.sid });
+    ledger.updateBridgedCall(callId, { recordingId: rec.recordingId });
     call = ledger.getBridgedCall(callId)!;
   }
-  if (call.view.transcriptStatus === "pending" && call.recordingSid && !call.transcriptSid) {
-    const transcriptSid = await requestTranscript(callId, call.recordingSid, bridge);
-    if (!transcriptSid) return;
-    ledger.updateBridgedCall(callId, { transcriptSid });
+  if (call.view.transcriptStatus === "pending" && call.recordingId && !call.transcriptId) {
+    const transcriptId = await requestTranscript(callId, call.recordingId, bridge);
+    if (!transcriptId) return;
+    ledger.updateBridgedCall(callId, { transcriptId });
     call = ledger.getBridgedCall(callId)!;
   }
-  if (call.view.transcriptStatus === "pending" && call.transcriptSid) {
-    const t = await bridge.transcript(call.transcriptSid);
+  if (call.view.transcriptStatus === "pending" && call.transcriptId) {
+    const t = await bridge.transcriber.get(call.transcriptId);
     if (t.status === "failed") ledger.updateBridgedCall(callId, { transcriptStatus: "failed" });
     if (t.status !== "ready") return;
     ledger.updateBridgedCall(callId, { transcript: t.lines ?? [], transcriptStatus: "ready" });
@@ -855,32 +851,16 @@ async function advanceTranscript(callId: number, bridge: CallBridge, now: Date):
   }
 }
 
-/**
- * Ask the provider for a transcript, unless the prospect declined recording
- * while the service was looked up (null). A kept service the provider no
- * longer has is forgotten and replaced once.
- */
 async function requestTranscript(
   callId: number,
-  recordingSid: string,
+  recordingId: string,
   bridge: CallBridge,
 ): Promise<string | null> {
-  const configured = callsOf(loadConfig()).bridge?.transcriptionServiceSid ?? null;
-  const declined = () => {
+  const result = await bridge.transcriber.start(recordingId, () => {
     const now = getLedger().getBridgedCall(callId);
-    return !now || now.discardPending || now.view.transcriptStatus !== "pending";
-  };
-  let serviceSid = await resolveTranscriptionService(bridge, configured);
-  if (declined()) return null;
-  try {
-    return (await bridge.transcribe({ recordingSid, serviceSid })).transcriptSid;
-  } catch (err) {
-    if (configured || !isMissingServiceError(err)) throw err;
-    forgetTranscriptionService(serviceSid);
-    serviceSid = await resolveTranscriptionService(bridge, null);
-    if (declined()) return null;
-    return (await bridge.transcribe({ recordingSid, serviceSid })).transcriptSid;
-  }
+    return !!now && !now.discardPending && now.view.transcriptStatus === "pending";
+  });
+  return result?.transcriptId ?? null;
 }
 
 /**
@@ -907,7 +887,7 @@ export async function startBridgedRecording(
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
   let state: BridgeCallState;
   try {
-    state = await bridge.status(call.callSid);
+    state = await bridge.status(call.callId);
   } catch (err) {
     throw providerError(err);
   }
@@ -918,12 +898,12 @@ export async function startBridgedRecording(
     throw new CallBridgeRequestError("recording is off for this workspace", 409);
   if (!ledger.claimRecording(callId, new Date().toISOString())) return ledger.getCall(callId)!;
   try {
-    await bridge.startRecording(call.callSid);
+    await bridge.startRecording(call.callId);
   } catch (err) {
     // Unknown outcome: the transcript step finds a recording, or gives up on none.
     if (err instanceof CallBridgeError && err.uncertain)
       throw new CallBridgeRequestError(
-        "Twilio did not confirm the recording started; it may be recording",
+        "The call provider did not confirm the recording started; it may be recording",
         502,
       );
     ledger.releaseRecording(callId);
@@ -981,12 +961,12 @@ async function applyRecordingPaused(
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
   try {
-    await bridge.setRecordingPaused(call.callSid, paused);
+    await bridge.setRecordingPaused(call.callId, paused);
   } catch (err) {
     if (err instanceof CallBridgeError && err.uncertain) {
       recordingUnsure.add(callId);
       throw new CallBridgeRequestError(
-        `Twilio did not confirm the recording ${paused ? "stopped" : "started again"}; press it again`,
+        `The call provider did not confirm the recording ${paused ? "stopped" : "started again"}; press it again`,
         502,
       );
     }
@@ -1016,7 +996,7 @@ export async function discardBridgedRecording(
   const bridge = bridgeFor(opts);
   if (!bridge) return ledger.getCall(callId)!;
   // A failed hang-up is retried by every later read while the call is live.
-  if (!TERMINAL.has(call.view.status ?? "")) await bridge.hangUp(call.callSid).catch(() => {});
+  if (!TERMINAL.has(call.view.status ?? "")) await bridge.hangUp(call.callId).catch(() => {});
   await inFlight.get(callId);
   await refreshBridgedCall(callId, { bridge, ...(opts.now ? { now: opts.now } : {}), wait: true });
   return ledger.getCall(callId)!;
@@ -1035,9 +1015,9 @@ async function advanceDiscard(callId: number, bridge: CallBridge, now: Date): Pr
 async function discardStep(callId: number, bridge: CallBridge, now: Date): Promise<void> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId)!;
-  const rec = call.recordingSid
-    ? { sid: call.recordingSid, status: "completed" }
-    : await bridge.recording(call.callSid);
+  const rec = call.recordingId
+    ? { recordingId: call.recordingId, status: "completed" }
+    : await bridge.recording(call.callId);
   if (!rec) {
     const ended = Date.parse(call.view.startedAt) + (call.view.durationSec ?? 0) * 1000;
     if (now.getTime() <= ended + RECORDING_WAIT_MS) return;
@@ -1049,16 +1029,16 @@ async function discardStep(callId: number, bridge: CallBridge, now: Date): Promi
     ledger.finishRecordingDiscard(callId);
     return;
   }
-  const transcripts = new Set(await bridge.transcriptsFor(rec.sid));
-  if (call.transcriptSid) transcripts.add(call.transcriptSid);
-  for (const sid of transcripts) await bridge.deleteTranscript(sid);
+  const transcripts = new Set(await bridge.transcriber.list(rec.recordingId));
+  if (call.transcriptId) transcripts.add(call.transcriptId);
+  for (const transcriptId of transcripts) await bridge.transcriber.delete(transcriptId);
   // Only a completed recording can be deleted: a processing one waits for the next read.
   if (rec.status === "absent" || rec.status === "deleted") {
     ledger.finishRecordingDiscard(callId);
     return;
   }
   if (rec.status !== "completed") return;
-  await bridge.deleteRecording(rec.sid);
+  await bridge.deleteRecording(rec.recordingId);
   ledger.finishRecordingDiscard(callId);
   logEvent("call.recording_discarded", { call_id: callId });
 }

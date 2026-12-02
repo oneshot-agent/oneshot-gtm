@@ -7,12 +7,10 @@ import { Ledger } from "../src/ledger.ts";
 import { LEDGER_MIGRATIONS, LEDGER_SCHEMA_VERSION } from "../src/ledger-schema.ts";
 import { getSharedDb, memberPhoneKey } from "../src/shared-db.ts";
 import {
-  ALREADY_VERIFIED_CODE,
   CallBridgeError,
   TRANSCRIPTION_SERVICE_NAME,
   TwilioBridge,
   HOLD_SECONDS,
-  answeredByMachine,
   callBridgeFromEnv,
   dialTwiml,
   forgetTranscriptionService,
@@ -141,20 +139,33 @@ describe("status mapping", () => {
         child("in-progress", { start_time: "Wed, 18 Nov 2026 15:00:00 +0000" }),
         now,
       ),
-    ).toEqual({ status: "connected", durationSec: 30, answered: true, answeredBy: null });
+    ).toEqual({
+      status: "connected",
+      durationSec: 30,
+      prospectAnswered: true,
+      answered: "unknown",
+      answerPending: true,
+    });
     expect(
       mapBridgeStatus(parent("completed", "95"), child("completed", { duration: "80" }), now),
-    ).toEqual({ status: "ended", durationSec: 80, answered: true, answeredBy: null });
+    ).toEqual({
+      status: "ended",
+      durationSec: 80,
+      prospectAnswered: true,
+      answered: "unknown",
+      answerPending: true,
+    });
     expect(mapBridgeStatus(parent("completed", "20"), child("no-answer"), now)).toEqual({
       status: "ended",
       durationSec: null,
-      answered: false,
-      answeredBy: null,
+      prospectAnswered: false,
+      answered: "unknown",
+      answerPending: true,
     });
     expect(
       mapBridgeStatus({ ...parent("in-progress"), answered_by: "machine_start" }, null, now)
-        .answeredBy,
-    ).toBe("machine_start");
+        .answered,
+    ).toBe("machine");
     expect(mapBridgeStatus(parent("canceled"), null, now).status).toBe("ended");
     expect(mapBridgeStatus(parent("no-answer"), null, now).status).toBe("failed");
     expect(mapBridgeStatus(parent("busy"), null, now).status).toBe("failed");
@@ -163,8 +174,14 @@ describe("status mapping", () => {
 
   it("counts a voicemail or a fax as a machine, a person or an undecided detection as not", () => {
     for (const m of ["machine_start", "machine_end_beep", "machine", "fax"])
-      expect(answeredByMachine(m)).toBe(true);
-    for (const h of ["human", "unknown", null]) expect(answeredByMachine(h)).toBe(false);
+      expect(mapBridgeStatus({ ...parent("in-progress"), answered_by: m }, null).answered).toBe(
+        "machine",
+      );
+    for (const h of ["human", "unknown", null])
+      expect(mapBridgeStatus({ ...parent("in-progress"), answered_by: h }, null)).toMatchObject({
+        answered: h ?? "unknown",
+        answerPending: h == null,
+      });
   });
 });
 
@@ -179,7 +196,7 @@ describe("TwilioBridge", () => {
     });
     const bridge = new TwilioBridge(KEYS, { fetch });
     expect(await bridge.start({ memberPhone: "+15550001111", sayName: "Dana & co" })).toEqual({
-      callSid: "CA1",
+      callId: "CA1",
     });
     expect(sent[0]!.form).toEqual({
       To: "+15550001111",
@@ -240,8 +257,9 @@ describe("TwilioBridge", () => {
     expect(await new TwilioBridge(KEYS, { fetch }).status("CA1")).toEqual({
       status: "ended",
       durationSec: 61,
-      answered: true,
-      answeredBy: null,
+      prospectAnswered: true,
+      answered: "unknown",
+      answerPending: true,
     });
     expect(sent.map((s) => s.url)).toEqual([
       `${ACCOUNT}/Calls/CA1.json`,
@@ -333,19 +351,19 @@ describe("TwilioBridge", () => {
     expect(sent.map((s) => s.method)).toEqual(["DELETE", "DELETE"]);
   });
 
-  it("throws the provider's message and code", async () => {
+  it("maps the provider's refusal to a neutral message and code", async () => {
     const { fetch } = fakeFetch({
       [`POST ${ACCOUNT}/OutgoingCallerIds.json`]: () => ({
         status: 400,
-        body: { code: ALREADY_VERIFIED_CODE, message: "Phone number is already verified." },
+        body: { code: 21450, message: "Phone number is already verified." },
       }),
     });
     const err = await new TwilioBridge(KEYS, { fetch }).verifyCallerId("+1555").catch((e) => e);
     expect(err).toBeInstanceOf(CallBridgeError);
     expect(err).toMatchObject({
       status: 400,
-      code: ALREADY_VERIFIED_CODE,
-      message: "Twilio: Phone number is already verified.",
+      code: "already_verified",
+      message: "Call provider: Phone number is already verified.",
     });
     const down = new TwilioBridge(KEYS, {
       fetch: (async () => {
@@ -353,6 +371,25 @@ describe("TwilioBridge", () => {
       }) as unknown as typeof fetch,
     });
     await expect(down.status("CA1")).rejects.toMatchObject({ status: 0 });
+  });
+
+  it("maps missing calls to gone for HTTP and provider error codes", async () => {
+    for (const [status, code] of [
+      [404, 99999],
+      [400, 20404],
+    ]) {
+      const { fetch } = fakeFetch({
+        [`GET ${ACCOUNT}/Calls/CAgone.json`]: () => ({
+          status,
+          body: { code, message: "Twilio call not found" },
+        }),
+      });
+      await expect(new TwilioBridge(KEYS, { fetch }).status("CAgone")).rejects.toMatchObject({
+        code: "gone",
+        message: "Call provider: call provider call not found",
+        uncertain: false,
+      });
+    }
   });
 
   it("finds the recording by the parent call", async () => {
@@ -364,7 +401,7 @@ describe("TwilioBridge", () => {
     });
     const bridge = new TwilioBridge(KEYS, { fetch });
     expect(await bridge.recording("CA1")).toEqual({
-      sid: "RE1",
+      recordingId: "RE1",
       status: "completed",
       durationSec: 61,
     });
@@ -408,10 +445,10 @@ describe("TwilioBridge", () => {
     });
     expect(
       await new TwilioBridge(KEYS, { fetch }).transcribe({
-        recordingSid: "RE1",
+        recordingId: "RE1",
         serviceSid: "GA1",
       }),
-    ).toEqual({ transcriptSid: "GT1" });
+    ).toEqual({ transcriptId: "GT1" });
     const create = sent.find((s) => s.method === "POST")!;
     expect(create.form["ServiceSid"]).toBe("GA1");
     expect(JSON.parse(create.form["Channel"]!)).toEqual({
@@ -431,10 +468,10 @@ describe("TwilioBridge", () => {
     });
     expect(
       await new TwilioBridge(KEYS, { fetch: existing.fetch }).transcribe({
-        recordingSid: "RE1",
+        recordingId: "RE1",
         serviceSid: "GA1",
       }),
-    ).toEqual({ transcriptSid: "GT7" });
+    ).toEqual({ transcriptId: "GT7" });
     expect(existing.sent.filter((s) => s.method === "POST")).toEqual([]);
 
     // The create failed (or timed out) after Twilio made it: the list finds it.
@@ -447,10 +484,10 @@ describe("TwilioBridge", () => {
     });
     expect(
       await new TwilioBridge(KEYS, { fetch: raced.fetch }).transcribe({
-        recordingSid: "RE1",
+        recordingId: "RE1",
         serviceSid: "GA1",
       }),
-    ).toEqual({ transcriptSid: "GT8" });
+    ).toEqual({ transcriptId: "GT8" });
 
     const refused = fakeFetch({
       [`GET ${INTEL}/Transcripts?SourceSid=RE1`]: () => ({ body: { transcripts: [] } }),
@@ -458,10 +495,10 @@ describe("TwilioBridge", () => {
     });
     await expect(
       new TwilioBridge(KEYS, { fetch: refused.fetch }).transcribe({
-        recordingSid: "RE1",
+        recordingId: "RE1",
         serviceSid: "GA1",
       }),
-    ).rejects.toMatchObject({ message: "Twilio: too short" });
+    ).rejects.toMatchObject({ message: "Call provider: too short" });
   });
 
   it("polls the transcript, then reads its sentences across pages with speaker labels", async () => {
@@ -580,6 +617,18 @@ describe("member phones and the install's service", () => {
   });
 });
 
+function undoNeutralMigration(db: Database): void {
+  db.exec(`
+    DROP INDEX idx_calls_live;
+    ALTER TABLE calls RENAME COLUMN call_ref TO provider_call_sid;
+    ALTER TABLE calls RENAME COLUMN recording_ref TO recording_sid;
+    ALTER TABLE calls RENAME COLUMN transcript_ref TO transcript_sid;
+    ALTER TABLE calls DROP COLUMN bridged;
+    CREATE INDEX idx_calls_live ON calls(started_at)
+      WHERE provider = 'twilio' AND COALESCE(status, '') NOT IN ('ended', 'failed');
+  `);
+}
+
 describe("migration v28", () => {
   let dbPath: string;
   beforeEach(() => {
@@ -591,11 +640,12 @@ describe("migration v28", () => {
 
   it("adds member, status and transcript_sid to a v27 ledger's calls and keeps its rows", () => {
     expect(LEDGER_MIGRATIONS.find((m) => m.name === "calls-bridge")?.version).toBe(28);
-    expect(LEDGER_SCHEMA_VERSION).toBe(35);
+    expect(LEDGER_SCHEMA_VERSION).toBe(36);
     const first = new Ledger(dbPath);
     const id = first.upsertProspect({ name: "Dana", email: "d@a.test" });
     first.close();
     const raw = new Database(dbPath);
+    undoNeutralMigration(raw);
     // A v27 file has none of the later columns, nor the index over them.
     raw.exec("DROP INDEX IF EXISTS idx_calls_live");
     for (const col of [
@@ -628,7 +678,7 @@ describe("migration v28", () => {
         expect.arrayContaining([
           "member",
           "status",
-          "transcript_sid",
+          "transcript_ref",
           "status_reason",
           "member_phone",
           "bridged_at",
@@ -643,8 +693,8 @@ describe("migration v28", () => {
       const bridged = ledger.insertCall({
         prospectId: id,
         startedAt: "2026-11-18T10:00:00Z",
-        provider: "twilio",
-        providerCallSid: "CA1",
+        provider: "bridge",
+        callRef: "CA1",
         member: "mia@example.com",
         status: "ringing_founder",
         transcriptStatus: "pending",
@@ -657,10 +707,10 @@ describe("migration v28", () => {
       // Exactly one claim wins the hold.
       expect(ledger.claimBridge(bridged, "2026-11-18T10:00:05Z")).toBe(true);
       expect(ledger.claimBridge(bridged, "2026-11-18T10:00:06Z")).toBe(false);
-      ledger.updateBridgedCall(bridged, { status: "ended", durationSec: 42, transcriptSid: "GT1" });
+      ledger.updateBridgedCall(bridged, { status: "ended", durationSec: 42, transcriptId: "GT1" });
       expect(ledger.getBridgedCall(bridged)).toMatchObject({
-        callSid: "CA1",
-        transcriptSid: "GT1",
+        callId: "CA1",
+        transcriptId: "GT1",
         view: expect.objectContaining({ status: "ended", durationSec: 42 }),
       });
     } finally {
@@ -675,6 +725,7 @@ describe("migration v29", () => {
     try {
       new Ledger(dbPath).close();
       const raw = new Database(dbPath);
+      undoNeutralMigration(raw);
       for (const col of ["recording_from", "recording_requested_at", "discard_next_at"])
         raw.exec(`ALTER TABLE calls DROP COLUMN ${col}`);
       raw.exec("PRAGMA user_version = 28");
@@ -705,8 +756,8 @@ describe("bridged call rows", () => {
     ledger.insertCall({
       prospectId,
       startedAt: "2026-11-18T10:00:00Z",
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
       transcriptStatus: "pending",
     });
@@ -726,7 +777,7 @@ describe("bridged call rows", () => {
   it("keeps a declined recording out: transcript writes are dropped until it is deleted", () => {
     const id = bridged(ledger.upsertProspect({ name: "Dana", email: "d@a.test" }));
     ledger.updateBridgedCall(id, {
-      recordingSid: "RE1",
+      recordingId: "RE1",
       transcript: [{ speaker: "prospect", text: "Hi", startSec: 0 }],
       transcriptStatus: "ready",
     });
@@ -742,10 +793,10 @@ describe("bridged call rows", () => {
       transcriptStatus: "none",
       transcript: null,
     });
-    expect(ledger.getBridgedCall(id)).toMatchObject({ discardPending: true, recordingSid: "RE1" });
+    expect(ledger.getBridgedCall(id)).toMatchObject({ discardPending: true, recordingId: "RE1" });
     expect(toAdvance()).toEqual([id]);
     ledger.finishRecordingDiscard(id);
-    expect(ledger.getBridgedCall(id)).toMatchObject({ discardPending: false, recordingSid: null });
+    expect(ledger.getBridgedCall(id)).toMatchObject({ discardPending: false, recordingId: null });
     expect(toAdvance()).toEqual([]);
   });
 
@@ -811,8 +862,10 @@ describe("recording consent and uncertain writes", () => {
   });
 
   it("knows a missing service and forgets only the kept one it names", () => {
-    expect(isMissingServiceError(new CallBridgeError("Twilio: not found", 404))).toBe(true);
-    expect(isMissingServiceError(new CallBridgeError("x", 400, 20404))).toBe(true);
+    expect(
+      isMissingServiceError(new CallBridgeError("Call provider: not found", 404, "gone")),
+    ).toBe(true);
+    expect(isMissingServiceError(new CallBridgeError("x", 400, "gone"))).toBe(true);
     expect(
       isMissingServiceError(new CallBridgeError("Twilio: Service GA1 does not exist", 400)),
     ).toBe(true);
@@ -850,8 +903,8 @@ describe("bridged call recording rows", () => {
     ledger.insertCall({
       prospectId,
       startedAt,
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
       transcriptStatus,
     });
@@ -927,8 +980,8 @@ describe("recording rows over time", () => {
     ledger.insertCall({
       prospectId,
       startedAt,
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
       transcriptStatus: "none",
     });
@@ -978,8 +1031,8 @@ describe("recording rows over time", () => {
     const recent = ledger.insertCall({
       prospectId: p,
       startedAt: "2026-11-18T10:00:00Z",
-      provider: "twilio",
-      providerCallSid: "CA2",
+      provider: "bridge",
+      callRef: "CA2",
       status: "ended",
       transcriptStatus: "pending",
     });
@@ -1000,8 +1053,8 @@ describe("writes that must not undo a newer state", () => {
     ledger.insertCall({
       prospectId,
       startedAt: "2026-11-18T10:00:00Z",
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ringing_founder",
       transcriptStatus: "pending",
     });
@@ -1068,6 +1121,86 @@ describe("member phone rows", () => {
     } finally {
       db.removeMember("lee@example.com");
       db.removeMember("mia@example.com");
+    }
+  });
+});
+
+describe("migration v36", () => {
+  it("preserves legacy call views and references, and advances them using the bridged flag", () => {
+    const path = join(tmpdir(), `oneshot-gtm-test-v36-${Date.now()}-${Math.random()}.sqlite`);
+    let ledger = new Ledger(path);
+    try {
+      const prospectId = ledger.upsertProspect({ name: "Dana", email: "migration@example.test" });
+      const startedAt = "2026-11-18T10:00:00Z";
+      const tel = ledger.insertCall({ prospectId, startedAt, outcome: "no_answer" });
+      const id = ledger.insertCall({
+        prospectId,
+        startedAt,
+        provider: "bridge",
+        callRef: "CAold",
+        member: "member@example.test",
+        status: "connected",
+        transcriptStatus: "pending",
+      });
+      ledger.updateBridgedCall(id, {
+        recordingId: "REold",
+        transcriptId: "GTold",
+        durationSec: 42,
+      });
+      const expected = { ...ledger.getCall(id)!, provider: "twilio" };
+      const telView = ledger.getCall(tel);
+      ledger.close();
+      const raw = new Database(path);
+      undoNeutralMigration(raw);
+      raw.exec(
+        "UPDATE calls SET provider = 'twilio' WHERE provider = 'bridge'; PRAGMA user_version = 35",
+      );
+      const old = raw.query("SELECT * FROM calls WHERE id = ?").get(id) as Record<string, unknown>;
+      raw.close();
+
+      ledger = new Ledger(path);
+      expect(ledger.getCall(id)).toEqual(expected);
+      expect(ledger.getCall(tel)).toEqual(telView);
+      expect(ledger.getBridgedCall(id)).toMatchObject({
+        callId: "CAold",
+        recordingId: "REold",
+        transcriptId: "GTold",
+      });
+      expect(
+        ledger.listBridgedCallsToAdvance("2026-11-18T00:00:00Z", 20).map((c) => c.view.id),
+      ).toEqual([id]);
+      expect(
+        ledger
+          .listLiveCalls({ sinceIso: startedAt, liveSinceIso: startedAt, endedMember: "" })
+          .map((c) => c.view.id),
+      ).toEqual([id]);
+      const check = new Database(path);
+      const migration = LEDGER_MIGRATIONS.find((m) => m.name === "calls-neutral-references")!;
+      migration.up(check);
+      migration.up(check);
+      const { provider_call_sid, recording_sid, transcript_sid, ...unchanged } = old;
+      expect(check.query("SELECT * FROM calls WHERE id = ?").get(id)).toEqual({
+        ...unchanged,
+        call_ref: provider_call_sid,
+        recording_ref: recording_sid,
+        transcript_ref: transcript_sid,
+        bridged: 1,
+      });
+      expect(check.query("SELECT bridged FROM calls WHERE id = ?").get(tel)).toEqual({
+        bridged: 0,
+      });
+      expect(
+        check.query("SELECT sql FROM sqlite_master WHERE name = 'idx_calls_live'").get(),
+      ).toEqual({
+        sql: expect.stringContaining("WHERE bridged = 1"),
+      });
+      check.close();
+      ledger.close();
+      ledger = new Ledger(path);
+      expect(ledger.getCall(id)).toEqual(expected);
+    } finally {
+      ledger.close();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
     }
   });
 });

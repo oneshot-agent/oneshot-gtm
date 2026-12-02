@@ -6,6 +6,7 @@
  */
 import type { CallRecordView } from "@oneshot-gtm/shared-types";
 import type { BridgeCallStatus } from "./ledger-calls.ts";
+import { callsOf, loadConfig } from "./config.ts";
 import { getSharedDb } from "./shared-db.ts";
 
 const API = "https://api.twilio.com/2010-04-01";
@@ -41,14 +42,15 @@ export function twilioKeysFromEnv(env: NodeJS.ProcessEnv = process.env): TwilioK
   return { accountSid, apiKeySid, apiKeySecret, ...(ringFrom ? { ringFrom } : {}) };
 }
 
-/** A provider call that failed, with the provider's own message. */
+export type CallBridgeErrorCode = "already_verified" | "gone" | "unavailable" | "provider_error";
+
+/** A provider call that failed. */
 export class CallBridgeError extends Error {
   constructor(
     message: string,
     /** The HTTP status the provider answered with; 0 when it could not be reached. */
     readonly status: number,
-    /** The provider's error code, when it gave one (Twilio's 5-digit codes). */
-    readonly code: number | null = null,
+    readonly code: CallBridgeErrorCode = "provider_error",
     /** A write that timed out: the provider may or may not have done it. */
     readonly uncertain = false,
   ) {
@@ -57,26 +59,26 @@ export class CallBridgeError extends Error {
   }
 }
 
-/** Twilio's "this number is already a verified caller ID" refusal. */
-export const ALREADY_VERIFIED_CODE = 21450;
-
 export interface BridgeCallState {
   status: BridgeCallStatus;
   /** Seconds the member and the prospect talked (live while connected); null before that. */
   durationSec: number | null;
   /** True once the prospect's leg answered. */
-  answered: boolean;
-  /** Who picked up the member's leg (`human`, `machine_start`, `fax`, `unknown`); null while detecting. */
-  answeredBy: string | null;
+  prospectAnswered: boolean;
+  answered: "human" | "machine" | "unknown";
+  /** An undecided result can dial; an unfinished detection must wait. */
+  answerPending: boolean;
 }
 
 /** Answering-machine detection says the member's own phone did not pick up: a voicemail or a fax. */
-export function answeredByMachine(answeredBy: string | null): boolean {
-  return answeredBy != null && (answeredBy.startsWith("machine") || answeredBy === "fax");
+function mapAnswered(answered: string | null | undefined): BridgeCallState["answered"] {
+  if (!answered) return "unknown";
+  if (answered.startsWith("machine") || answered === "fax") return "machine";
+  return answered === "human" ? "human" : "unknown";
 }
 
 export interface BridgeRecording {
-  sid: string;
+  recordingId: string;
   /** The provider's state: processing, completed, absent, … */
   status: string;
   durationSec: number | null;
@@ -92,42 +94,38 @@ export interface BridgeTranscript {
 
 /** What the routes and the sweep need from a call provider. */
 export interface CallBridge {
-  /** The provider account the keys act on. */
-  readonly accountSid: string;
+  readonly transcriber: CallTranscriber;
   verifyCallerId(phone: string): Promise<{ validationCode: string }>;
   isVerified(phone: string): Promise<boolean>;
   /** Remove `phone` as a caller ID, so using it again needs a fresh code. */
   removeCallerId(phone: string): Promise<void>;
-  /** Ring the member, detect who answers and hold (`holdTwiml`); nobody else is dialled yet. */
-  start(input: { memberPhone: string; sayName: string | null }): Promise<{ callSid: string }>;
-  /** Dial the prospect on a held call (`dialTwiml`). */
+  /** Ring the member, detect who answers and hold; nobody else is dialled yet. */
+  start(input: { memberPhone: string; sayName: string | null }): Promise<{ callId: string }>;
+  /** Dial the prospect on a held call. */
   connect(
-    callSid: string,
+    callId: string,
     input: { memberPhone: string; prospectPhone: string; record: boolean },
   ): Promise<void>;
   /** Start recording a connected call: the member on channel 1, the prospect on 2. */
-  startRecording(callSid: string): Promise<void>;
+  startRecording(callId: string): Promise<void>;
   /**
    * Stop (pause) or resume the call's recording, whichever way it started.
    * A stopped stretch is left out of the recording, so the transcript has
    * only what was said while it recorded.
    */
-  setRecordingPaused(callSid: string, paused: boolean): Promise<void>;
-  status(callSid: string): Promise<BridgeCallState>;
-  hangUp(callSid: string): Promise<void>;
-  recording(callSid: string): Promise<BridgeRecording | null>;
-  deleteRecording(recordingSid: string): Promise<void>;
-  /** The install's transcription service SID, created when the account has none. */
-  ensureService(): Promise<string>;
-  /** Start transcribing a recording, or find the transcript an earlier request made. */
-  transcribe(input: {
-    recordingSid: string;
-    serviceSid: string;
-  }): Promise<{ transcriptSid: string }>;
-  transcript(transcriptSid: string): Promise<BridgeTranscript>;
-  /** Every transcript made from a recording. */
-  transcriptsFor(recordingSid: string): Promise<string[]>;
-  deleteTranscript(transcriptSid: string): Promise<void>;
+  setRecordingPaused(callId: string, paused: boolean): Promise<void>;
+  status(callId: string): Promise<BridgeCallState>;
+  hangUp(callId: string): Promise<void>;
+  recording(callId: string): Promise<BridgeRecording | null>;
+  deleteRecording(recordingId: string): Promise<void>;
+}
+
+export interface CallTranscriber {
+  /** Check permission again after preparation, so a concurrent discard prevents creation. */
+  start(recordingId: string, canStart: () => boolean): Promise<{ transcriptId: string } | null>;
+  get(transcriptId: string): Promise<BridgeTranscript>;
+  list(recordingId: string): Promise<string[]>;
+  delete(transcriptId: string): Promise<void>;
 }
 
 /** XML text and attribute escaping, for every value put into TwiML. */
@@ -190,9 +188,10 @@ export function mapBridgeStatus(
   child: TwilioCall | null,
   now: Date = new Date(),
 ): BridgeCallState {
-  const answered =
+  const prospectAnswered =
     child != null && (child.status === "in-progress" || child.status === "completed");
-  const answeredBy = parent.answered_by || null;
+  const answered = mapAnswered(parent.answered_by);
+  const answerPending = !parent.answered_by;
   const childDuration = (): number | null => {
     if (!child) return null;
     if (child.status === "in-progress") {
@@ -204,17 +203,53 @@ export function mapBridgeStatus(
     return seconds(child.duration);
   };
   if (RINGING.has(parent.status))
-    return { status: "ringing_founder", durationSec: null, answered, answeredBy };
+    return {
+      status: "ringing_founder",
+      durationSec: null,
+      prospectAnswered,
+      answered,
+      answerPending,
+    };
   if (parent.status === "in-progress") {
     if (!child || RINGING.has(child.status))
-      return { status: "ringing_prospect", durationSec: null, answered, answeredBy };
+      return {
+        status: "ringing_prospect",
+        durationSec: null,
+        prospectAnswered,
+        answered,
+        answerPending,
+      };
     if (child.status === "in-progress")
-      return { status: "connected", durationSec: childDuration(), answered, answeredBy };
-    return { status: "ended", durationSec: childDuration(), answered, answeredBy };
+      return {
+        status: "connected",
+        durationSec: childDuration(),
+        prospectAnswered,
+        answered,
+        answerPending,
+      };
+    return {
+      status: "ended",
+      durationSec: childDuration(),
+      prospectAnswered,
+      answered,
+      answerPending,
+    };
   }
   if (parent.status === "completed" || parent.status === "canceled")
-    return { status: "ended", durationSec: childDuration(), answered, answeredBy };
-  return { status: "failed", durationSec: childDuration(), answered, answeredBy };
+    return {
+      status: "ended",
+      durationSec: childDuration(),
+      prospectAnswered,
+      answered,
+      answerPending,
+    };
+  return {
+    status: "failed",
+    durationSec: childDuration(),
+    prospectAnswered,
+    answered,
+    answerPending,
+  };
 }
 
 /**
@@ -266,15 +301,42 @@ export class TwilioBridge implements CallBridge {
   private readonly fetchImpl: () => typeof fetch;
   private readonly timeoutMs: number;
   readonly accountSid: string;
+  readonly transcriber: CallTranscriber;
 
   constructor(
     private readonly keys: TwilioKeys,
-    opts: { fetch?: typeof fetch; timeoutMs?: number } = {},
+    opts: {
+      fetch?: typeof fetch;
+      timeoutMs?: number;
+      transcriptionServiceSid?: string | null;
+    } = {},
   ) {
     // Read at call time, so a test's stubbed global fetch is the one used.
     this.fetchImpl = () => opts.fetch ?? globalThis.fetch;
     this.timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
     this.accountSid = keys.accountSid;
+    this.transcriber = {
+      start: async (recordingId, canStart) => {
+        const configured =
+          opts.transcriptionServiceSid !== undefined
+            ? opts.transcriptionServiceSid
+            : (callsOf(loadConfig()).bridge?.transcriptionServiceSid ?? null);
+        let serviceSid = await resolveTranscriptionService(this, configured);
+        if (!canStart()) return null;
+        try {
+          return await this.transcribe({ recordingId, serviceSid });
+        } catch (err) {
+          if (configured || !isMissingServiceError(err)) throw err;
+          forgetTranscriptionService(serviceSid);
+          serviceSid = await resolveTranscriptionService(this, null);
+          if (!canStart()) return null;
+          return this.transcribe({ recordingId, serviceSid });
+        }
+      },
+      get: (id) => this.transcript(id),
+      list: (id) => this.transcriptsFor(id),
+      delete: (id) => this.deleteTranscript(id),
+    };
   }
 
   private account(path: string): string {
@@ -308,14 +370,15 @@ export class TwilioBridge implements CallBridge {
       const refusedBefore = res ? !res.ok : neverConnected(err);
       if (method !== "GET" && !refusedBefore)
         throw new CallBridgeError(
-          "Twilio did not answer in time, so it may or may not have done it",
+          "The call provider did not answer in time, so it may or may not have done it",
           0,
-          null,
+          "unavailable",
           true,
         );
       throw new CallBridgeError(
-        `Twilio could not be reached: ${(err as Error).message ?? "network error"}`,
+        `The call provider could not be reached: ${((err as Error).message ?? "network error").replace(/twilio/gi, "call provider")}`,
         0,
+        "unavailable",
       );
     }
     if (res.status === 404 && opts.allow404) return null;
@@ -329,9 +392,13 @@ export class TwilioBridge implements CallBridge {
       const b = (body ?? {}) as { message?: unknown; code?: unknown };
       const message = typeof b.message === "string" && b.message ? b.message : `HTTP ${res.status}`;
       throw new CallBridgeError(
-        `Twilio: ${message}`,
+        `Call provider: ${message.replace(/twilio/gi, "call provider")}`,
         res.status,
-        typeof b.code === "number" ? b.code : null,
+        b.code === 21450
+          ? "already_verified"
+          : res.status === 404 || b.code === 20404
+            ? "gone"
+            : "provider_error",
       );
     }
     return body as T;
@@ -345,7 +412,7 @@ export class TwilioBridge implements CallBridge {
     );
     const code = body?.validation_code;
     if (typeof code !== "string" && typeof code !== "number")
-      throw new CallBridgeError("Twilio did not return a validation code", 502);
+      throw new CallBridgeError("The call provider did not return a validation code", 502);
     return { validationCode: String(code) };
   }
 
@@ -373,10 +440,7 @@ export class TwilioBridge implements CallBridge {
   }
 
   /** `MachineDetection=Enable` is synchronous: the hold starts only once the provider knows who answered. */
-  async start(input: {
-    memberPhone: string;
-    sayName: string | null;
-  }): Promise<{ callSid: string }> {
+  async start(input: { memberPhone: string; sayName: string | null }): Promise<{ callId: string }> {
     const body = await this.request<{ sid?: unknown }>("POST", this.account("Calls.json"), {
       To: input.memberPhone,
       From: this.keys.ringFrom ?? input.memberPhone,
@@ -385,15 +449,20 @@ export class TwilioBridge implements CallBridge {
     });
     // Accepted without a SID: the phone may ring all the same.
     if (typeof body?.sid !== "string")
-      throw new CallBridgeError("Twilio did not return a call", 502, null, true);
-    return { callSid: body.sid };
+      throw new CallBridgeError(
+        "The call provider did not return a call",
+        502,
+        "provider_error",
+        true,
+      );
+    return { callId: body.sid };
   }
 
   async connect(
-    callSid: string,
+    callId: string,
     input: { memberPhone: string; prospectPhone: string; record: boolean },
   ): Promise<void> {
-    await this.request("POST", this.account(`Calls/${encodeURIComponent(callSid)}.json`), {
+    await this.request("POST", this.account(`Calls/${encodeURIComponent(callId)}.json`), {
       Twiml: dialTwiml(input),
     });
   }
@@ -403,36 +472,36 @@ export class TwilioBridge implements CallBridge {
    * puts the parent call (the member) on the first and the child (the
    * prospect) on the second.
    */
-  async startRecording(callSid: string): Promise<void> {
+  async startRecording(callId: string): Promise<void> {
     await this.request(
       "POST",
-      this.account(`Calls/${encodeURIComponent(callSid)}/Recordings.json`),
+      this.account(`Calls/${encodeURIComponent(callId)}/Recordings.json`),
       { RecordingChannels: "dual" },
     );
   }
 
-  async setRecordingPaused(callSid: string, paused: boolean): Promise<void> {
+  async setRecordingPaused(callId: string, paused: boolean): Promise<void> {
     await this.request(
       "POST",
-      this.account(`Calls/${encodeURIComponent(callSid)}/Recordings/Twilio.CURRENT.json`),
+      this.account(`Calls/${encodeURIComponent(callId)}/Recordings/Twilio.CURRENT.json`),
       paused ? { Status: "paused", PauseBehavior: "skip" } : { Status: "in-progress" },
     );
   }
 
-  private async call(callSid: string): Promise<TwilioCall> {
+  private async call(callId: string): Promise<TwilioCall> {
     const call = await this.request<TwilioCall>(
       "GET",
-      this.account(`Calls/${encodeURIComponent(callSid)}.json`),
+      this.account(`Calls/${encodeURIComponent(callId)}.json`),
     );
-    if (!call) throw new CallBridgeError("Twilio did not return the call", 502);
+    if (!call) throw new CallBridgeError("The call provider did not return the call", 502);
     return call;
   }
 
-  async status(callSid: string): Promise<BridgeCallState> {
-    const parent = await this.call(callSid);
+  async status(callId: string): Promise<BridgeCallState> {
+    const parent = await this.call(callId);
     const children = await this.request<{ calls?: TwilioCall[] }>(
       "GET",
-      this.account(`Calls.json?ParentCallSid=${encodeURIComponent(callSid)}`),
+      this.account(`Calls.json?ParentCallSid=${encodeURIComponent(callId)}`),
     );
     // One <Dial><Number> makes one child; the newest wins if there are more.
     const child = children?.calls?.[0] ?? null;
@@ -444,41 +513,41 @@ export class TwilioBridge implements CallBridge {
    * already over is left alone. A call answered between the read and the
    * cancel refuses it: read again and end it as it is now.
    */
-  async hangUp(callSid: string): Promise<void> {
+  async hangUp(callId: string): Promise<void> {
     const end = (status: string) =>
       RINGING.has(status) ? "canceled" : status === "in-progress" ? "completed" : null;
-    const first = end((await this.call(callSid)).status);
+    const first = end((await this.call(callId)).status);
     if (!first) return;
     const post = (Status: string) =>
-      this.request("POST", this.account(`Calls/${encodeURIComponent(callSid)}.json`), { Status });
+      this.request("POST", this.account(`Calls/${encodeURIComponent(callId)}.json`), { Status });
     try {
       await post(first);
     } catch (err) {
       if (err instanceof CallBridgeError && err.uncertain) throw err;
-      const now = end((await this.call(callSid)).status);
+      const now = end((await this.call(callId)).status);
       if (!now) return;
       if (now === first) throw err;
       await post(now);
     }
   }
 
-  async recording(callSid: string): Promise<BridgeRecording | null> {
+  async recording(callId: string): Promise<BridgeRecording | null> {
     const body = await this.request<{
       recordings?: Array<{ sid?: unknown; status?: unknown; duration?: unknown }>;
-    }>("GET", this.account(`Recordings.json?CallSid=${encodeURIComponent(callSid)}`));
+    }>("GET", this.account(`Recordings.json?CallSid=${encodeURIComponent(callId)}`));
     const r = body?.recordings?.find((x) => typeof x.sid === "string");
     if (!r) return null;
     return {
-      sid: r.sid as string,
+      recordingId: r.sid as string,
       status: typeof r.status === "string" ? r.status : "processing",
       durationSec: seconds(r.duration),
     };
   }
 
-  async deleteRecording(recordingSid: string): Promise<void> {
+  async deleteRecording(recordingId: string): Promise<void> {
     await this.request(
       "DELETE",
-      this.account(`Recordings/${encodeURIComponent(recordingSid)}.json`),
+      this.account(`Recordings/${encodeURIComponent(recordingId)}.json`),
       undefined,
       { allow404: true },
     );
@@ -507,13 +576,13 @@ export class TwilioBridge implements CallBridge {
       if (typeof again?.sid === "string") return again.sid;
       throw err;
     }
-    throw new CallBridgeError("Twilio did not return a transcription service", 502);
+    throw new CallBridgeError("The call provider did not return a transcription service", 502);
   }
 
-  async transcriptsFor(recordingSid: string): Promise<string[]> {
+  async transcriptsFor(recordingId: string): Promise<string[]> {
     const body = await this.request<{ transcripts?: Array<{ sid?: unknown }> }>(
       "GET",
-      `${INTELLIGENCE}/Transcripts?SourceSid=${encodeURIComponent(recordingSid)}`,
+      `${INTELLIGENCE}/Transcripts?SourceSid=${encodeURIComponent(recordingId)}`,
     );
     return (body?.transcripts ?? [])
       .map((t) => t.sid)
@@ -522,13 +591,13 @@ export class TwilioBridge implements CallBridge {
 
   /** Looked up first and again after a failed create: one transcript per recording, even after a timeout. */
   async transcribe(input: {
-    recordingSid: string;
+    recordingId: string;
     serviceSid: string;
-  }): Promise<{ transcriptSid: string }> {
-    const existing = (await this.transcriptsFor(input.recordingSid))[0];
-    if (existing) return { transcriptSid: existing };
+  }): Promise<{ transcriptId: string }> {
+    const existing = (await this.transcriptsFor(input.recordingId))[0];
+    if (existing) return { transcriptId: existing };
     const channel = {
-      media_properties: { source_sid: input.recordingSid },
+      media_properties: { source_sid: input.recordingId },
       participants: [
         { channel_participant: 1, role: "Agent" },
         { channel_participant: 2, role: "Customer" },
@@ -541,28 +610,28 @@ export class TwilioBridge implements CallBridge {
         Channel: JSON.stringify(channel),
       });
     } catch (err) {
-      const made = (await this.transcriptsFor(input.recordingSid))[0];
-      if (made) return { transcriptSid: made };
+      const made = (await this.transcriptsFor(input.recordingId))[0];
+      if (made) return { transcriptId: made };
       throw err;
     }
     if (typeof body?.sid !== "string")
-      throw new CallBridgeError("Twilio did not return a transcript", 502);
-    return { transcriptSid: body.sid };
+      throw new CallBridgeError("The call provider did not return a transcript", 502);
+    return { transcriptId: body.sid };
   }
 
-  async deleteTranscript(transcriptSid: string): Promise<void> {
+  async deleteTranscript(transcriptId: string): Promise<void> {
     await this.request(
       "DELETE",
-      `${INTELLIGENCE}/Transcripts/${encodeURIComponent(transcriptSid)}`,
+      `${INTELLIGENCE}/Transcripts/${encodeURIComponent(transcriptId)}`,
       undefined,
       { allow404: true },
     );
   }
 
-  async transcript(transcriptSid: string): Promise<BridgeTranscript> {
+  async transcript(transcriptId: string): Promise<BridgeTranscript> {
     const t = await this.request<{ status?: unknown }>(
       "GET",
-      `${INTELLIGENCE}/Transcripts/${encodeURIComponent(transcriptSid)}`,
+      `${INTELLIGENCE}/Transcripts/${encodeURIComponent(transcriptId)}`,
     );
     const status = typeof t?.status === "string" ? t.status : "";
     if (status === "failed" || status === "canceled" || status === "error")
@@ -570,7 +639,7 @@ export class TwilioBridge implements CallBridge {
     if (status !== "completed") return { status: "pending" };
     const sentences: Array<Record<string, unknown>> = [];
     let url: string | null =
-      `${INTELLIGENCE}/Transcripts/${encodeURIComponent(transcriptSid)}/Sentences?PageSize=1000`;
+      `${INTELLIGENCE}/Transcripts/${encodeURIComponent(transcriptId)}/Sentences?PageSize=1000`;
     for (let page = 0; url && page < MAX_SENTENCE_PAGES; page++) {
       const body: {
         sentences?: Array<Record<string, unknown>>;
@@ -599,7 +668,7 @@ export function callBridgeFromEnv(
  * account get that account's service, which then replaces it.
  */
 export async function resolveTranscriptionService(
-  bridge: CallBridge,
+  bridge: Pick<TwilioBridge, "accountSid" | "ensureService">,
   configured: string | null,
 ): Promise<string> {
   if (configured) return configured;
@@ -626,7 +695,7 @@ export function forgetTranscriptionService(sid: string): void {
 /** A transcript create refused because its service no longer exists. */
 export function isMissingServiceError(err: unknown): boolean {
   if (!(err instanceof CallBridgeError)) return false;
-  if (err.status === 404 || err.code === 20404) return true;
+  if (err.code === "gone") return true;
   // Plain substring checks: a pattern with `.*` here is slow on provider-supplied text.
   const text = err.message.toLowerCase();
   const at = text.indexOf("service");

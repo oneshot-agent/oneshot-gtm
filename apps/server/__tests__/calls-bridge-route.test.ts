@@ -114,8 +114,11 @@ describe("bridged-call routes", () => {
     expect(sent).toEqual([]);
   });
 
-  it("report the bridge not ready, and refuse to verify or call, without the keys", async () => {
+  it("direct verify, start, and hang-up to workspace credentials when the keys are missing", async () => {
     keys(false);
+    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "ask" } } };
+    const missingKeys =
+      "bridged calls need provider credentials; add the call provider's keys to this workspace's .env (see docs/calls.md)";
     expect(await routes.callsMeRoute(req("/api/calls/me")).json()).toEqual({
       bridgeReady: false,
       record: "ask",
@@ -125,13 +128,25 @@ describe("bridged-call routes", () => {
       req("/x", { method: "POST", body: { phone: MEMBER } }),
     );
     expect(verify.status).toBe(409);
-    expect((await verify.json()).error).toMatch(/Twilio keys/);
+    expect((await verify.json()).error).toBe(missingKeys);
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
     const start = await routes.startCallRoute(
       req("/x", { method: "POST", body: { prospectId: id } }),
     );
     expect(start.status).toBe(409);
-    expect((await start.json()).error).toMatch(/Twilio keys/);
+    expect((await start.json()).error).toBe(missingKeys);
+    const callId = ledger.insertCall({
+      prospectId: id,
+      startedAt: new Date().toISOString(),
+      provider: "bridge",
+      callRef: "CA1",
+      status: "connected",
+    });
+    const hangUp = await routes.hangUpCallRoute(req("/x", { method: "POST" }), {
+      id: String(callId),
+    });
+    expect(hangUp.status).toBe(409);
+    expect((await hangUp.json()).error).toBe(missingKeys);
     expect(sent).toEqual([]);
   });
 
@@ -184,7 +199,7 @@ describe("bridged-call routes", () => {
       prospectId: id,
       playName: "renewals",
       member: null,
-      provider: "twilio",
+      provider: "bridge",
       status: "ringing_founder",
       transcriptStatus: "none",
     });
@@ -270,7 +285,7 @@ describe("bridged-call routes", () => {
     );
     expect(res.status).toBe(502);
     expect((await res.json()).error).toBe(
-      "Twilio: The source phone number provided is not yet verified.",
+      "Call provider: The source phone number provided is not yet verified.",
     );
     expect(ledger.listCallsForProspect(id)).toEqual([]);
     expect((await routes.getCallRoute(req("/x"), { id: "me" })).status).toBe(400);
@@ -287,13 +302,13 @@ describe("bridged-call routes", () => {
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
       transcriptStatus: "pending",
     });
     ledger.claimBridge(callId, new Date().toISOString());
-    ledger.updateBridgedCall(callId, { recordingSid: "RE1" });
+    ledger.updateBridgedCall(callId, { recordingId: "RE1" });
     const log = (body: Record<string, unknown>) =>
       routes.logCallRoute(req("/x", { method: "POST", body: { outcome: "interested", ...body } }), {
         id: String(id),
@@ -339,12 +354,12 @@ describe("bridged-call routes", () => {
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
       transcriptStatus: "pending",
     });
-    ledger.updateBridgedCall(callId, { recordingSid: "RE1" });
+    ledger.updateBridgedCall(callId, { recordingId: "RE1" });
     const res = await routes.discardRecordingRoute(req("/x", { method: "POST" }), {
       id: String(callId),
     });
@@ -358,8 +373,8 @@ describe("bridged-call routes", () => {
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "connected",
       member: "sam@example.com",
     });
@@ -396,8 +411,8 @@ describe("bridged-call routes", () => {
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "connected",
       member: "sam@example.com",
     });

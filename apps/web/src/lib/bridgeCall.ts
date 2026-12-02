@@ -159,7 +159,7 @@ export function resumableCall(
 ): CallRecordView | null {
   const open = (calls ?? []).filter(
     (c) =>
-      c.provider === "twilio" &&
+      c.provider !== "tel" &&
       isOwnCall(c.member ?? null, me) &&
       c.outcome == null &&
       c.status !== "failed" &&
@@ -203,14 +203,14 @@ export function callLookupPending(input: {
 
 /** A bridged call with a recording not yet declined: its own state, whatever the workspace records now. */
 export function recordingDeletable(c: CallRecordView): boolean {
-  return c.provider === "twilio" && c.transcriptStatus !== "none" && c.discard == null;
+  return c.provider !== "tel" && c.transcriptStatus !== "none" && c.discard == null;
 }
 
-/** What Delete tells the member: deleted, or asked for while Twilio finishes it. */
+/** What Delete tells the member: deleted, or asked for while the provider finishes it. */
 export function discardToast(c: Pick<CallRecordView, "discard">): string {
   return c.discard === "done"
     ? "recording and transcript deleted"
-    : "deletion requested; Twilio's copy is removed in the background";
+    : "deletion requested; the provider's copy is removed in the background";
 }
 
 /** The draft Save sends: a transcript-written note privacy mode hides is left out, as nobody checked it. */

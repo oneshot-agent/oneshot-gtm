@@ -39,31 +39,32 @@ const HOUR = 60 * MIN;
 
 function fakeBridge(state: BridgeCallState): CallBridge & { status: ReturnType<typeof vi.fn> } {
   return {
-    accountSid: "AC1",
     verifyCallerId: vi.fn(async () => ({ validationCode: "1" })),
     isVerified: vi.fn(async () => true),
-    start: vi.fn(async () => ({ callSid: "CAnew" })),
+    start: vi.fn(async () => ({ callId: "CAnew" })),
     connect: vi.fn(async () => {}),
     startRecording: vi.fn(async () => {}),
     setRecordingPaused: vi.fn(async () => {}),
     removeCallerId: vi.fn(async () => {}),
     deleteRecording: vi.fn(async () => {}),
-    transcriptsFor: vi.fn(async () => []),
-    deleteTranscript: vi.fn(async () => {}),
     status: vi.fn(async () => state),
     hangUp: vi.fn(async () => {}),
     recording: vi.fn(async () => null),
-    ensureService: vi.fn(async () => "GA1"),
-    transcribe: vi.fn(async () => ({ transcriptSid: "GT1" })),
-    transcript: vi.fn(async () => ({ status: "pending" as const })),
+    transcriber: {
+      start: vi.fn(async () => ({ transcriptId: "GT1" })),
+      get: vi.fn(async () => ({ status: "pending" as const })),
+      list: vi.fn(async () => []),
+      delete: vi.fn(async () => {}),
+    },
   };
 }
 
 const connected: BridgeCallState = {
   status: "connected",
   durationSec: null,
-  answered: true,
-  answeredBy: "human",
+  prospectAnswered: true,
+  answered: "human",
+  answerPending: false,
 };
 
 function prospect(name: string, email: string, phone = PROSPECT): number {
@@ -81,8 +82,8 @@ function call(input: {
     prospectId: input.prospectId,
     startedAt: input.startedAt,
     phone: PROSPECT,
-    provider: "twilio",
-    providerCallSid: `CA${Math.random().toString(36).slice(2, 8)}`,
+    provider: "bridge",
+    callRef: `CA${Math.random().toString(36).slice(2, 8)}`,
     member: input.member,
     memberPhone: input.member ? TEAMMATE_PHONE : MEMBER,
     status: input.status,
@@ -171,8 +172,8 @@ describe("liveCalls", () => {
     expect(out.calls.every((c) => !("transcript" in c))).toBe(true);
     // My live call and my ended one were read from the provider; the teammate's was not.
     const read = bridge.status.mock.calls.map((c) => c[0]);
-    expect(read).toContain(ledger.getBridgedCall(mine)?.callSid);
-    expect(read).not.toContain(ledger.getBridgedCall(theirs)?.callSid);
+    expect(read).toContain(ledger.getBridgedCall(mine)?.callId);
+    expect(read).not.toContain(ledger.getBridgedCall(theirs)?.callId);
     expect(out.calls[0]?.connectedAt).toEqual(expect.any(String));
   });
 });
@@ -232,8 +233,9 @@ describe("one call at a time", () => {
     const over: BridgeCallState = {
       status: "ended",
       durationSec: 30,
-      answered: true,
-      answeredBy: "human",
+      prospectAnswered: true,
+      answered: "human",
+      answerPending: false,
     };
     expect(await start(dana, fakeBridge(over))).toEqual(expect.any(Number));
   });
@@ -244,8 +246,8 @@ describe("one call at a time", () => {
     const bridge = fakeBridge(connected);
     bridge.start = vi.fn(
       () =>
-        new Promise<{ callSid: string }>((resolve) => {
-          release = () => resolve({ callSid: "CAslow" });
+        new Promise<{ callId: string }>((resolve) => {
+          release = () => resolve({ callId: "CAslow" });
         }),
     );
     const first = start(dana, bridge);
@@ -275,7 +277,7 @@ describe("Stop recording", () => {
     const bridge = fakeBridge(connected);
     expect((await setBridgedRecordingPaused(id, true, { bridge })).recordingPaused).toBe(true);
     expect(bridge.setRecordingPaused).toHaveBeenLastCalledWith(
-      ledger.getBridgedCall(id)?.callSid,
+      ledger.getBridgedCall(id)?.callId,
       true,
     );
     expect(bridge.hangUp).not.toHaveBeenCalled();
@@ -287,7 +289,7 @@ describe("Stop recording", () => {
     expect(resumed.recordingPaused).toBeUndefined();
     expect(resumed.transcriptStatus).toBe("pending");
     expect(bridge.setRecordingPaused).toHaveBeenLastCalledWith(
-      ledger.getBridgedCall(id)?.callSid,
+      ledger.getBridgedCall(id)?.callId,
       false,
     );
     expect(bridge.startRecording).not.toHaveBeenCalled();

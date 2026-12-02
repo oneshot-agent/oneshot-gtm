@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../core/src/ledger.ts";
 import {
   CallBridgeError,
+  TwilioBridge,
+  callsOf,
+  mapBridgeStatus,
   getSharedDb,
   type BridgeCallState,
   type BridgeRecording,
@@ -76,7 +79,13 @@ const PROSPECT = "+15126531187"; // Austin: America/Chicago
 /** Wednesday 10:00 in Chicago. */
 const IN_WINDOW = new Date("2026-11-18T16:00:00Z");
 
-interface Fake extends CallBridge {
+interface Fake
+  extends
+    CallBridge,
+    Pick<
+      TwilioBridge,
+      "ensureService" | "transcribe" | "transcript" | "transcriptsFor" | "deleteTranscript"
+    > {
   state: BridgeCallState;
   rec: BridgeRecording | null;
   tx: BridgeTranscript;
@@ -86,10 +95,16 @@ interface Fake extends CallBridge {
 function st(
   status: BridgeCallState["status"],
   durationSec: number | null,
-  answered: boolean,
-  answeredBy: string | null = "human",
+  prospectAnswered: boolean,
+  answered: BridgeCallState["answered"] | null = "human",
 ): BridgeCallState {
-  return { status, durationSec, answered, answeredBy };
+  return {
+    status,
+    durationSec,
+    prospectAnswered,
+    answered: answered ?? "unknown",
+    answerPending: answered == null,
+  };
 }
 
 /**
@@ -113,16 +128,20 @@ function bridged(id: number): number {
   return id;
 }
 
-function fakeBridge(over: Partial<CallBridge> = {}): Fake {
+function fakeBridge(over: Partial<Fake> = {}): Fake {
+  const implementation = new TwilioBridge(
+    { accountSid: "AC1", apiKeySid: "SK1", apiKeySecret: "test" },
+    { transcriptionServiceSid: callsOf(cfg).bridge?.transcriptionServiceSid },
+  );
   const fake: Fake = {
-    accountSid: "AC1",
+    transcriber: implementation.transcriber,
     state: st("ringing_founder", null, false, null),
     rec: null,
     tx: { status: "pending" },
     verified: new Set(),
     verifyCallerId: vi.fn(async () => ({ validationCode: "654321" })),
     isVerified: vi.fn(async (phone: string) => fake.verified.has(phone)),
-    start: vi.fn(async () => ({ callSid: "CA1" })),
+    start: vi.fn(async () => ({ callId: "CA1" })),
     connect: vi.fn(async () => {}),
     startRecording: vi.fn(async () => {}),
     setRecordingPaused: vi.fn(async () => {}),
@@ -136,10 +155,15 @@ function fakeBridge(over: Partial<CallBridge> = {}): Fake {
     hangUp: vi.fn(async () => {}),
     recording: vi.fn(async () => fake.rec),
     ensureService: vi.fn(async () => "GAnew"),
-    transcribe: vi.fn(async () => ({ transcriptSid: "GT1" })),
+    transcribe: vi.fn(async () => ({ transcriptId: "GT1" })),
     transcript: vi.fn(async () => fake.tx),
     ...over,
   };
+  implementation.ensureService = (...args) => fake.ensureService(...args);
+  implementation.transcribe = (...args) => fake.transcribe(...args);
+  implementation.transcript = (...args) => fake.transcript(...args);
+  implementation.transcriptsFor = (...args) => fake.transcriptsFor(...args);
+  implementation.deleteTranscript = (...args) => fake.deleteTranscript(...args);
   return fake;
 }
 
@@ -197,7 +221,7 @@ describe("startBridgedCall", () => {
     cfg = { calls: { enabled: true, bridge: null } };
     expect(await start()).toEqual([409, "bridged calls are off for this workspace"]);
     cfg = { calls: { enabled: true } };
-    expect((await start({ bridge: null }))?.[1]).toMatch(/Twilio keys/);
+    expect((await start({ bridge: null }))?.[1]).toMatch(/provider credentials/);
     expect((await start())?.[1]).toMatch(/verify your phone/);
     getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verifying" });
     expect((await start())?.[1]).toMatch(/verify your phone/);
@@ -221,7 +245,7 @@ describe("startBridgedCall", () => {
     expect(await start()).toEqual([409, "contact with this person is not allowed"]);
 
     expect(bridge.start).not.toHaveBeenCalled();
-    expect(ledger.listCallsForProspect(id).filter((c) => c.provider === "twilio")).toEqual([]);
+    expect(ledger.listCallsForProspect(id).filter((c) => c.provider === "bridge")).toEqual([]);
   });
 
   it("rings the member, dials the prospect and writes the call with its member", async () => {
@@ -240,13 +264,13 @@ describe("startBridgedCall", () => {
       prospectId: id,
       playName: "renewals",
       member: "mia@example.com",
-      provider: "twilio",
+      provider: "bridge",
       status: "ringing_founder",
       transcriptStatus: "pending",
       outcome: null,
     });
     expect(ledger.getBridgedCall(call.id)).toMatchObject({
-      callSid: "CA1",
+      callId: "CA1",
       phone: PROSPECT,
       memberPhone: MEMBER,
       bridgedAt: null,
@@ -267,7 +291,7 @@ describe("startBridgedCall", () => {
     endLiveCalls();
     const refusing = fakeBridge({
       start: async () => {
-        throw new CallBridgeError("Twilio: The number is unverified", 400, 21210);
+        throw new CallBridgeError("Twilio: The number is unverified", 400, "provider_error");
       },
     });
     await expect(
@@ -361,7 +385,10 @@ describe("the hold before the prospect is dialled", () => {
     for (const machine of ["machine_start", "fax"]) {
       const bridge = fakeBridge();
       const id = await held(bridge);
-      bridge.state = st("ringing_prospect", null, false, machine);
+      bridge.state = mapBridgeStatus(
+        { sid: "CA1", status: "in-progress", answered_by: machine },
+        null,
+      );
       expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
         status: "failed",
         statusReason: "it went to your voicemail, so nobody was dialled",
@@ -412,7 +439,7 @@ describe("the hold before the prospect is dialled", () => {
 
     const unsure = fakeBridge({
       connect: async () => {
-        throw new CallBridgeError("timed out", 0, null, true);
+        throw new CallBridgeError("timed out", 0, "provider_error", true);
       },
     });
     const other = await startBridgedCall({
@@ -435,7 +462,7 @@ describe("a start whose outcome is unclear", () => {
     const id = prospect();
     const bridge = fakeBridge({
       start: vi.fn(async () => {
-        throw new CallBridgeError("timed out", 0, null, true);
+        throw new CallBridgeError("timed out", 0, "provider_error", true);
       }),
     });
     await expect(
@@ -444,14 +471,14 @@ describe("a start whose outcome is unclear", () => {
     expect(bridge.start).toHaveBeenCalledTimes(1);
     expect(ledger.listCallsForProspect(id)).toEqual([
       expect.objectContaining({
-        provider: "twilio",
+        provider: "bridge",
         status: "failed",
         statusReason: expect.stringMatching(/check it before calling again/),
       }),
     ]);
   });
 
-  it("hangs up a call it could not write down, and logs its SID when that fails too", async () => {
+  it("hangs up a call it could not write down, and logs its reference when that fails too", async () => {
     verifyOwner();
     const id = prospect();
     const bridge = fakeBridge();
@@ -471,7 +498,7 @@ describe("a start whose outcome is unclear", () => {
     await expect(
       startBridgedCall({ prospectId: id, member: null, now: IN_WINDOW, bridge }),
     ).rejects.toThrow("database is locked");
-    expect(events.find(([n]) => n === "call.untracked")?.[1]).toMatchObject({ call_sid: "CA1" });
+    expect(events.find(([n]) => n === "call.untracked")?.[1]).toMatchObject({ call_ref: "CA1" });
   });
 });
 
@@ -482,7 +509,7 @@ describe("a prospect who declined recording", () => {
       (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
     );
     bridge.state = st("ended", 61, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 61 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 61 };
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(JSON.stringify({ outcome: "interested", note: "n", commitments: [] }));
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
@@ -509,8 +536,8 @@ describe("a prospect who declined recording", () => {
     expect(bridge.deleteRecording).toHaveBeenCalledWith("RE1");
     expect(ledger.getBridgedCall(id)).toMatchObject({
       discardPending: false,
-      recordingSid: null,
-      transcriptSid: null,
+      recordingId: null,
+      transcriptId: null,
     });
     // Nothing is transcribed again.
     expect(await sweepBridgedCalls({ bridge, now: IN_WINDOW })).toEqual({ checked: 0, gaveUp: 0 });
@@ -527,12 +554,12 @@ describe("a prospect who declined recording", () => {
     vi.mocked(bridge.hangUp).mockImplementationOnce(async () => {
       bridge.state = st("ended", 8, true);
     });
-    bridge.rec = { sid: "RE1", status: "processing", durationSec: null };
+    bridge.rec = { recordingId: "RE1", status: "processing", durationSec: null };
     await discardBridgedRecording(id, { bridge, now: IN_WINDOW });
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
     expect(bridge.deleteRecording).not.toHaveBeenCalled();
     expect(ledger.getBridgedCall(id)?.discardPending).toBe(true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 8 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 8 };
     expect((await sweepBridgedCalls({ bridge, now: IN_WINDOW })).checked).toBe(1);
     expect(bridge.deleteRecording).toHaveBeenCalledWith("RE1");
     expect(bridge.transcribe).not.toHaveBeenCalled();
@@ -559,7 +586,7 @@ describe("a prospect who declined recording", () => {
     });
     await sweepBridgedCalls({ bridge, now: IN_WINDOW });
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 9 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 9 };
     await sweepBridgedCalls({ bridge, now: IN_WINDOW });
     expect(bridge.deleteRecording).toHaveBeenCalledWith("RE1");
     expect(bridge.transcribe).not.toHaveBeenCalled();
@@ -580,7 +607,7 @@ describe("a prospect who declined recording", () => {
       (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
     );
     bridge.state = st("ended", 30, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 30 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
     expect(bridge.ensureService).toHaveBeenCalled();
     expect(bridge.transcribe).not.toHaveBeenCalled();
@@ -591,12 +618,12 @@ describe("a prospect who declined recording", () => {
     const id = ledger.insertCall({
       prospectId: prospect(),
       startedAt: new Date(IN_WINDOW.getTime() - 5 * 24 * 3600_000).toISOString(),
-      provider: "twilio",
-      providerCallSid: "CAold",
+      provider: "bridge",
+      callRef: "CAold",
       status: "ended",
       transcriptStatus: "pending",
     });
-    ledger.updateBridgedCall(id, { recordingSid: "REold" });
+    ledger.updateBridgedCall(id, { recordingId: "REold" });
     ledger.markRecordingDiscard(id);
     expect((await sweepBridgedCalls({ bridge, now: IN_WINDOW })).checked).toBe(1);
     expect(bridge.deleteRecording).toHaveBeenCalledWith("REold");
@@ -646,7 +673,7 @@ describe("recording only once the prospect agreed (ask)", () => {
     expect(bridge.startRecording).toHaveBeenCalledWith("CA1");
 
     bridge.state = st("ended", 40, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 30 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(JSON.stringify({ outcome: "interested", note: "n", commitments: [] }));
     expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
@@ -660,7 +687,7 @@ describe("recording only once the prospect agreed (ask)", () => {
     const bridge = fakeBridge();
     const id = await connected(bridge);
     bridge.state = st("ended", 40, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 30 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
     expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
       transcriptStatus: "none",
     });
@@ -672,12 +699,12 @@ describe("recording only once the prospect agreed (ask)", () => {
     const id = await connected(bridge);
     bridge.state = st("connected", 5, true);
     vi.mocked(bridge.startRecording).mockRejectedValueOnce(
-      new CallBridgeError("Twilio: Call is not in-progress", 400, 21220),
+      new CallBridgeError("Twilio: Call is not in-progress", 400, "provider_error"),
     );
     await expect(startBridgedRecording(id, { bridge })).rejects.toMatchObject({ status: 502 });
     expect(ledger.getCall(id)?.transcriptStatus).toBe("none");
     vi.mocked(bridge.startRecording).mockRejectedValueOnce(
-      new CallBridgeError("timed out", 0, null, true),
+      new CallBridgeError("timed out", 0, "provider_error", true),
     );
     await expect(startBridgedRecording(id, { bridge })).rejects.toMatchObject({
       status: 502,
@@ -718,7 +745,7 @@ describe("following a bridged call", () => {
     expect(bridge.recording).not.toHaveBeenCalled();
 
     bridge.state = st("ended", 61, true);
-    bridge.rec = { sid: "RE1", status: "processing", durationSec: null };
+    bridge.rec = { recordingId: "RE1", status: "processing", durationSec: null };
     expect(await refreshBridgedCall(id, { bridge, now: later, wait: true })).toMatchObject({
       status: "ended",
       durationSec: 61,
@@ -726,12 +753,12 @@ describe("following a bridged call", () => {
     });
     expect(bridge.transcribe).not.toHaveBeenCalled();
 
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 61 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 61 };
     await refreshBridgedCall(id, { bridge, now: later, wait: true });
     // The configured service: none is created.
-    expect(bridge.transcribe).toHaveBeenCalledWith({ recordingSid: "RE1", serviceSid: "GAcfg" });
+    expect(bridge.transcribe).toHaveBeenCalledWith({ recordingId: "RE1", serviceSid: "GAcfg" });
     expect(bridge.ensureService).not.toHaveBeenCalled();
-    expect(ledger.getBridgedCall(id)).toMatchObject({ recordingSid: "RE1", transcriptSid: "GT1" });
+    expect(ledger.getBridgedCall(id)).toMatchObject({ recordingId: "RE1", transcriptId: "GT1" });
 
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(
@@ -763,7 +790,7 @@ describe("following a bridged call", () => {
 
     // The member confirms it: the bridged call keeps its own number and member.
     const logged = recordCall(done.prospectId, { outcome: "interested", callId: id }, later, "x@y");
-    expect(logged).toMatchObject({ id, outcome: "interested", member: null, provider: "twilio" });
+    expect(logged).toMatchObject({ id, outcome: "interested", member: null, provider: "bridge" });
   });
 
   it("replaces a kept transcription service Twilio no longer has", async () => {
@@ -774,20 +801,20 @@ describe("following a bridged call", () => {
     );
     const bridge = fakeBridge({
       transcribe: vi.fn(async ({ serviceSid }: { serviceSid: string }) => {
-        if (serviceSid === "GAgone") throw new CallBridgeError("Twilio: not found", 404, 20404);
-        return { transcriptSid: "GT1" };
+        if (serviceSid === "GAgone") throw new CallBridgeError("Twilio: not found", 404, "gone");
+        return { transcriptId: "GT1" };
       }),
     });
     const id = await placed(bridge);
     bridge.state = st("ended", 30, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 30 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
     expect(bridge.ensureService).toHaveBeenCalledTimes(1);
     expect(bridge.transcribe).toHaveBeenLastCalledWith({
-      recordingSid: "RE1",
+      recordingId: "RE1",
       serviceSid: "GAnew",
     });
-    expect(ledger.getBridgedCall(id)?.transcriptSid).toBe("GT1");
+    expect(ledger.getBridgedCall(id)?.transcriptId).toBe("GT1");
     expect(getSharedDb().installSetting("calls.transcriptionServiceSid")).toContain("GAnew");
   });
 
@@ -795,7 +822,7 @@ describe("following a bridged call", () => {
     const bridge = fakeBridge();
     const id = await placed(bridge);
     bridge.state = st("ended", 30, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 30 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
     bridge.tx = { status: "ready", lines: LINES };
     responses.push("not json");
     const first = await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
@@ -821,7 +848,7 @@ describe("following a bridged call", () => {
       (await startBridgedCall({ prospectId: other, member: null, now: IN_WINDOW, bridge })).id,
     );
     bridge.state = st("ended", 40, true);
-    bridge.rec = { sid: "RE2", status: "completed", durationSec: 40 };
+    bridge.rec = { recordingId: "RE2", status: "completed", durationSec: 40 };
     bridge.tx = { status: "failed" };
     expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
       transcriptStatus: "failed",
@@ -845,7 +872,7 @@ describe("following a bridged call", () => {
     const short = bridged(
       (await startBridgedCall({ prospectId: other, member: null, now: IN_WINDOW, bridge })).id,
     );
-    bridge.rec = { sid: "RE3", status: "completed", durationSec: 1 };
+    bridge.rec = { recordingId: "RE3", status: "completed", durationSec: 1 };
     await refreshBridgedCall(short, { bridge, now: IN_WINDOW, wait: true });
     expect(ledger.getCall(short)?.transcriptStatus).toBe("none");
     expect(bridge.transcribe).not.toHaveBeenCalled();
@@ -856,7 +883,9 @@ describe("following a bridged call", () => {
     const id = await placed(bridge);
     await hangUpBridgedCall(id, { bridge });
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
-    vi.mocked(bridge.status).mockRejectedValueOnce(new CallBridgeError("Twilio: not found", 404));
+    vi.mocked(bridge.status).mockRejectedValueOnce(
+      new CallBridgeError("Call provider: not found", 404, "gone"),
+    );
     expect((await refreshBridgedCall(id, { bridge, wait: true })).status).toBe("failed");
     await expect(hangUpBridgedCall(12345, { bridge })).rejects.toMatchObject({ status: 404 });
     // A tel: call is returned as stored.
@@ -875,13 +904,13 @@ describe("sweepBridgedCalls", () => {
     const stale = ledger.insertCall({
       prospectId: prospect({ email: "old@acme.test", name: "Old" }),
       startedAt: new Date(IN_WINDOW.getTime() - 7 * 3600_000).toISOString(),
-      provider: "twilio",
-      providerCallSid: "CAold",
+      provider: "bridge",
+      callRef: "CAold",
       status: "ended",
       transcriptStatus: "pending",
     });
     bridge.state = st("ended", 61, true);
-    bridge.rec = { sid: "RE1", status: "completed", durationSec: 61 };
+    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 61 };
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(
       JSON.stringify({ outcome: "meeting_booked", note: "Tue 10am.", commitments: [] }),
@@ -1054,7 +1083,7 @@ describe("member phones", () => {
   it("stores a provider refusal as failed, times out an unfinished code, and refuses bad input", async () => {
     const refusing = fakeBridge({
       verifyCallerId: async () => {
-        throw new CallBridgeError("Twilio: The phone number is invalid", 400, 21212);
+        throw new CallBridgeError("Twilio: The phone number is invalid", 400, "provider_error");
       },
     });
     await expect(verifyMemberPhone(null, MEMBER, { bridge: refusing })).rejects.toMatchObject({
@@ -1078,7 +1107,7 @@ describe("member phones", () => {
     });
     await expect(verifyMemberPhone(null, MEMBER, { bridge: null })).rejects.toMatchObject({
       status: 409,
-      message: expect.stringMatching(/Twilio keys/),
+      message: expect.stringMatching(/provider credentials/),
     });
     await removeMemberPhone(null, { bridge });
     await expect(checkMemberPhone(null, { bridge })).rejects.toMatchObject({ status: 409 });
@@ -1097,8 +1126,8 @@ describe("the next email knows about the call", () => {
     const bridged = ledger.insertCall({
       prospectId: id,
       startedAt: "2026-11-17T10:00:00Z",
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
     });
     ledger.updateBridgedCall(bridged, {
@@ -1142,8 +1171,8 @@ describe("calls a teammate made, in the next email", () => {
         ledger.insertCall({
           prospectId: id,
           startedAt: at,
-          provider: "twilio",
-          providerCallSid: `CA${at}`,
+          provider: "bridge",
+          callRef: `CA${at}`,
           status: "ended",
           member,
         });
@@ -1260,8 +1289,8 @@ describe("who may act on a bridged call", () => {
     const id = ledger.insertCall({
       prospectId: prospect(),
       startedAt: IN_WINDOW.toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       member: "jo@example.com",
       status: "connected",
     });
@@ -1282,8 +1311,8 @@ describe("who may act on a bridged call", () => {
     const local = ledger.insertCall({
       prospectId: prospect({ email: "b@acme.test", phone: "+15126531188", name: "Bo" }),
       startedAt: IN_WINDOW.toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA2",
+      provider: "bridge",
+      callRef: "CA2",
       status: "connected",
     });
     expect(() => assertCallActor(local, owner, "hangup")).not.toThrow();
@@ -1298,13 +1327,13 @@ describe("who may act on a bridged call", () => {
 
 describe("declined recordings that are slow or failing to delete", () => {
   function declinedCall(
-    over: { startedAt?: string; recordedFrom?: boolean; recordingSid?: string } = {},
+    over: { startedAt?: string; recordedFrom?: boolean; recordingId?: string } = {},
   ): number {
     const id = ledger.insertCall({
       prospectId: prospect({ email: `p${Math.random()}@acme.test`, name: "P" }),
       startedAt: over.startedAt ?? IN_WINDOW.toISOString(),
-      provider: "twilio",
-      providerCallSid: "CA1",
+      provider: "bridge",
+      callRef: "CA1",
       status: "ended",
       transcriptStatus: "pending",
     });
@@ -1313,7 +1342,7 @@ describe("declined recordings that are slow or failing to delete", () => {
         recordingFrom: "answer",
         recordingRequestedAt: IN_WINDOW.toISOString(),
       });
-    if (over.recordingSid) ledger.updateBridgedCall(id, { recordingSid: over.recordingSid });
+    if (over.recordingId) ledger.updateBridgedCall(id, { recordingId: over.recordingId });
     ledger.markRecordingDiscard(id);
     return id;
   }
@@ -1326,7 +1355,7 @@ describe("declined recordings that are slow or failing to delete", () => {
     await sweepBridgedCalls({ bridge, now: later });
     expect(ledger.getBridgedCall(never)?.discardPending).toBe(false);
     expect(ledger.getBridgedCall(asked)?.discardPending).toBe(true);
-    bridge.rec = { sid: "RElate", status: "completed", durationSec: 30 };
+    bridge.rec = { recordingId: "RElate", status: "completed", durationSec: 30 };
     await sweepBridgedCalls({ bridge, now: new Date(later.getTime() + 2 * 3600_000) });
     expect(bridge.deleteRecording).toHaveBeenCalledWith("RElate");
     expect(ledger.getBridgedCall(asked)?.discardPending).toBe(false);
@@ -1341,9 +1370,9 @@ describe("declined recordings that are slow or failing to delete", () => {
     const old = (n: number) =>
       new Date(IN_WINDOW.getTime() - (5 * 24 + n) * 3600_000).toISOString();
     const failing = [1, 2, 3, 4, 5].map((n) =>
-      declinedCall({ startedAt: old(10 - n), recordingSid: `REfail${n}` }),
+      declinedCall({ startedAt: old(10 - n), recordingId: `REfail${n}` }),
     );
-    const sixth = declinedCall({ startedAt: old(0), recordingSid: "REok" });
+    const sixth = declinedCall({ startedAt: old(0), recordingId: "REok" });
     const bridge = fakeBridge({
       deleteRecording: vi.fn(async (sid: string) => {
         if (sid !== "REok") throw new CallBridgeError("Twilio: down", 503);

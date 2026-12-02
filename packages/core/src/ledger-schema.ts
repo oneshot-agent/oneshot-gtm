@@ -745,6 +745,24 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "calls", "recording_paused", "INTEGER NOT NULL DEFAULT 0");
     },
   },
+  {
+    version: 36,
+    name: "calls-neutral-references",
+    up: (db) => {
+      const columns = db.query("PRAGMA table_info(calls)").all() as Array<{ name: string }>;
+      if (columns.some((c) => c.name === "call_ref")) return;
+      db.exec(`
+        ALTER TABLE calls RENAME COLUMN provider_call_sid TO call_ref;
+        ALTER TABLE calls RENAME COLUMN recording_sid TO recording_ref;
+        ALTER TABLE calls RENAME COLUMN transcript_sid TO transcript_ref;
+        ALTER TABLE calls ADD COLUMN bridged INTEGER NOT NULL DEFAULT 0;
+        UPDATE calls SET bridged = 1 WHERE provider = 'twilio';
+        DROP INDEX idx_calls_live;
+        CREATE INDEX idx_calls_live ON calls(started_at)
+          WHERE bridged = 1 AND COALESCE(status, '') NOT IN ('ended', 'failed');
+      `);
+    },
+  },
 ];
 
 /**
