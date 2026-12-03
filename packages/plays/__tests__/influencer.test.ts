@@ -222,6 +222,19 @@ describe("a row without an email", () => {
     const { drafted } = await runInfluencer({ dryRun: true, targets: [noEmail] });
     expect(drafted[0]!.flags).toEqual(["banned-opener:I-noticed", "ai-vocab"]);
   });
+
+  it("holds a DM on every writing check an email gets, not only its stock phrases", async () => {
+    calls.replies.push(
+      "Your reminder thread rang true. I would carry one goal—post only if you like it. Open to that?",
+    );
+    const { drafted } = await runInfluencer({ dryRun: true, targets: [noEmail] });
+    expect(drafted[0]!.flags).toEqual(["em-dash"]);
+    expect(
+      influencerDmFlags("Loved it 🙌 “great” thread on speed, cost, and trust! So good! Open?", {}),
+    ).toEqual(["curly-quotes", "emoji", "rule-of-three", "excess-exclamations"]);
+    // A clean DM is held by none of them.
+    expect(influencerDmFlags(DM, {})).toEqual([]);
+  });
 });
 
 describe("lints", () => {

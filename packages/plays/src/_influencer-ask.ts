@@ -10,7 +10,7 @@ import {
   sliceText,
   xHandleFrom,
 } from "@oneshot-gtm/core";
-import { hardBanFlags, slopFlags } from "./_lib.ts";
+import { hardBanFlags, lintEmail } from "./_lib.ts";
 import { lintSharedCohort } from "./_linkedin-evidence.ts";
 import { recentPosts } from "./_recent-posts.ts";
 
@@ -197,9 +197,17 @@ export function influencerDraftFlags(
   return [...lintSharedCohort(text, cfg.founderCohort), ...influencerMoneyFlags(text)];
 }
 
-/** Every hold on a draft with no email lint of its own (the X DM): links, prices, the phrases a model's writing gives itself away by, then `influencerDraftFlags`. */
+/**
+ * Every hold on the X DM, which no email pipeline lints: links and prices,
+ * the email writing checks on its text (punctuation, emoji, stock phrases,
+ * slogans; a DM has no subject or word budget), then `influencerDraftFlags`.
+ */
 export function influencerDmFlags(text: string, cfg: Pick<AppConfig, "founderCohort">): string[] {
-  return [...hardBanFlags(text), ...slopFlags(text), ...influencerDraftFlags(text, cfg)];
+  return [
+    ...hardBanFlags(text),
+    ...lintEmail("dm", text, Number.POSITIVE_INFINITY, undefined, { threadedSubject: true }),
+    ...influencerDraftFlags(text, cfg),
+  ];
 }
 
 /** Their recent posts: the row's own (a finder that read them), then the cached feed's. */
