@@ -11,7 +11,12 @@ vi.mock("@oneshot-gtm/core", async () => {
   return {
     ...actual,
     getLedger: () => ledger,
-    loadConfig: () => ({ directMailMotions: { motion: { position: 2, delayDays: 3 } } }),
+    loadConfig: () => ({
+      directMailMotions: {
+        motion: { position: 2, delayDays: 3 },
+        influencer: { position: 2, delayDays: 3 },
+      },
+    }),
     enrichCompany: (...args: unknown[]) => enrich(...args),
     webRead: (...args: unknown[]) => read(...args),
     tryReserveDailySpend: () => (allowed ? { granted: true, release } : { granted: false }),
@@ -23,6 +28,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
 });
 const { researchBusinessAddress, collectQueueBusinessAddress } =
   await import("../src/_mail-research.ts");
+await import("../src/influencer.ts"); // registers its fixed sequence
 const address = {
   address_line1: "10 Main St",
   address_city: "Boston",
@@ -150,6 +156,20 @@ describe("automatic business address collection", () => {
       businessAddress: corrected,
       businessAddressSource: "manual",
     });
+  });
+  it("buys no address for a play whose sequence takes no letter, even with one configured", async () => {
+    const queue = (playName: string) =>
+      ledger.enqueueTarget({
+        playName,
+        dedupeKey: `${playName}:jane`,
+        source: "manual",
+        payload: { name: "Jane", email: "jane@acme.test" },
+      })!;
+    expect(await collectQueueBusinessAddress(queue("influencer"))).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+    expect(enrich).not.toHaveBeenCalled();
+    await collectQueueBusinessAddress(queue("motion"));
+    expect(read).toHaveBeenCalled();
   });
   it("preserves supplied address provenance when collecting an existing address", async () => {
     const id = ledger.enqueueTarget({

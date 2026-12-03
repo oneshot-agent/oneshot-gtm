@@ -532,6 +532,8 @@ export interface PlayDescriptor {
   mailRecommendation?: string;
   mailAutomaticSupported?: boolean;
   mailEligible?: boolean;
+  /** The play's follow-ups are fixed in code: no letter, and the days are not the founder's to edit. */
+  timingFixed?: boolean;
   baseSteps?: { day: number; label: string; channel: StepChannel; isBreakup: boolean }[];
   name: string;
   channels: StepChannel[];

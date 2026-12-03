@@ -324,6 +324,12 @@ export interface Sequence {
    * `threadsIntoIntro`): for a play whose one follow-up repeats one ask.
    */
   threadsLastEmail?: boolean;
+  /**
+   * The registered steps are the whole sequence, on their registered days:
+   * no letter, call or LinkedIn step joins it and `cadenceOverrides` does not
+   * retime it, for a new cadence or one in flight.
+   */
+  fixed?: boolean;
 }
 
 const playSequences = new Map<string, Sequence>();
@@ -531,6 +537,11 @@ export function defaultSequence(playName: string): Sequence | undefined {
   return playSequences.get(playName);
 }
 
+/** Whether the play's sequence takes no added step and no retiming (`Sequence.fixed`). */
+export function isFixedSequence(playName: string): boolean {
+  return playSequences.get(playName)?.fixed === true;
+}
+
 /**
  * The registered sequence with the founder's per-play timing overrides. Code
  * defines the structure; a matching-length `cadenceOverrides[playName]`
@@ -646,9 +657,11 @@ export function effectiveSequence(
     }
     return enrolledRow;
   };
+  const base = playSequences.get(playName);
+  // Before any setting, trigger or saved plan is read: none of them reaches it.
+  if (base?.fixed) return base;
   const cadenceChannel = channel ?? enrolledCadence()?.channel;
   if (cadenceChannel === "linkedin") return linkedInSequence(playName);
-  const base = playSequences.get(playName);
   if (!base) return undefined;
   const cfg = loaded?.cfg ?? loadConfig();
   const override = cfg.cadenceOverrides?.[playName];
@@ -4572,6 +4585,10 @@ export function continueCadencesOntoLinkedIn(
     const seq = effectiveSequence(c.play_name, c.prospect_id);
     if (!seq) {
       skip("no-sequence");
+      continue;
+    }
+    if (isFixedSequence(c.play_name)) {
+      skip("fixed-sequence");
       continue;
     }
     const plan = sequencePlan(seq);

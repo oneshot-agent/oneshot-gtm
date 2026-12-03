@@ -13,8 +13,8 @@ const PAID = "What are your rates for a sponsored post, and do you have a slot o
 let asks: unknown = { goal: GOAL, paid: PAID };
 let mode: unknown;
 let founderCohort: string | null = null;
-/** Queue rows by id: the split hashes a row's dedupe key. */
-let queueRows: Record<number, { dedupe_key: string }> = {};
+/** Queue rows by id: the split hashes a row's dedupe key, and its channel decides the draft. */
+let queueRows: Record<number, { dedupe_key: string; channel?: string }> = {};
 const calls = {
   inputs: [] as string[],
   replies: [] as string[],
@@ -186,6 +186,27 @@ describe("a row without an email", () => {
     expect(calls.events).toEqual([]);
   });
 
+  it("a queue row is drafted for the channel it is on, whatever the target handed in carries", async () => {
+    queueRows = {
+      7: { dedupe_key: "email:sam@a.example", channel: "email" },
+      8: { dedupe_key: "x:dana_lee", channel: "x" },
+    };
+    calls.replies.push(DM);
+    const { drafted } = await runInfluencer({
+      dryRun: true,
+      targets: [noEmail, withEmail],
+      queueIds: [7, 8],
+    });
+    // An email row never holds a DM: without an address there is nothing to draft.
+    expect(drafted[0]).toMatchObject({
+      body: "",
+      flags: ["error: missing required field(s): email"],
+      sent: false,
+    });
+    expect(drafted[1]).toMatchObject({ subject: "X DM → @dana_lee", channel: "x", body: DM });
+    expect(calls.inputs).toHaveLength(1);
+  });
+
   it("holds a DM over the limit or naming an amount", async () => {
     calls.replies.push(`${"long ".repeat(60)}i can pay $200 for a slot`);
     const { drafted } = await runInfluencer({ dryRun: true, targets: [noEmail] });
@@ -194,6 +215,12 @@ describe("a row without an email", () => {
       "hard-ban:price",
       "influencer:currency-amount",
     ]);
+  });
+
+  it("holds a DM that reads as machine-written, as the email lint holds an email", async () => {
+    calls.replies.push("I noticed your thread on no-shows. open to trying a robust fix?");
+    const { drafted } = await runInfluencer({ dryRun: true, targets: [noEmail] });
+    expect(drafted[0]!.flags).toEqual(["banned-opener:I-noticed", "ai-vocab"]);
   });
 });
 

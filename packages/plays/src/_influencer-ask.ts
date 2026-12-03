@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import {
+  channelOf,
   getLedger,
   type InfluencerAskKind,
   type InfluencerAskMode,
   type loadConfig,
   productBriefText,
+  rowChannelFor,
   sliceText,
   xHandleFrom,
 } from "@oneshot-gtm/core";
-import { hardBanFlags } from "./_lib.ts";
+import { hardBanFlags, slopFlags } from "./_lib.ts";
 import { lintSharedCohort } from "./_linkedin-evidence.ts";
 import { recentPosts } from "./_recent-posts.ts";
 
@@ -117,7 +119,20 @@ export function influencerSplitKey(
 
 /** The channel a row of this play goes out on: email when it has one, else an X DM. */
 export function influencerChannel(target: Record<string, unknown>): "email" | "x" {
-  return trimmed(target["email"]) ? "email" : "x";
+  return rowChannelFor(INFLUENCER_PLAY, target) === "email" ? "email" : "x";
+}
+
+/**
+ * The channel a draft is written for: its queue row's own, so a row on email
+ * never holds a DM, else (a target drawn from no row) what the target carries.
+ */
+export function influencerDraftChannel(
+  queueId: number | null | undefined,
+  target: Record<string, unknown>,
+): "email" | "x" {
+  const row = queueId != null && queueId > 0 ? getLedger().getQueueRow(queueId) : null;
+  if (row) return channelOf(row.channel) === "x" ? "x" : "email";
+  return influencerChannel(target);
 }
 
 /** Held: the draft names a currency amount. The asks agree no terms. */
@@ -144,9 +159,9 @@ export function influencerDraftFlags(
   return [...lintSharedCohort(text, cfg.founderCohort), ...influencerMoneyFlags(text)];
 }
 
-/** Every hold on a draft with no email lint of its own (the X DM): links, prices, then `influencerDraftFlags`. */
+/** Every hold on a draft with no email lint of its own (the X DM): links, prices, the phrases a model's writing gives itself away by, then `influencerDraftFlags`. */
 export function influencerDmFlags(text: string, cfg: Pick<AppConfig, "founderCohort">): string[] {
-  return [...hardBanFlags(text), ...influencerDraftFlags(text, cfg)];
+  return [...hardBanFlags(text), ...slopFlags(text), ...influencerDraftFlags(text, cfg)];
 }
 
 /** Their recent posts: the row's own (a finder that read them), then the cached feed's. */

@@ -8,6 +8,7 @@ import {
   channelOf,
   firstTouchSender,
   isOutreachChannel,
+  rowChannelFor,
   xHandleFrom,
 } from "../src/channels.ts";
 import { Ledger } from "../src/ledger.ts";
@@ -79,6 +80,78 @@ describe("queue channel column", () => {
       })!;
       expect(ledger.getQueueRow(email)!.channel).toBe("email");
       expect(ledger.getQueueRow(x)!.channel).toBe("x");
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("an influencer row is on email when it carries one, else on X, whatever the enqueuer passes", () => {
+    const ledger = new Ledger(dbPath);
+    try {
+      const add = (dedupeKey: string, payload: unknown, channel?: "email" | "x") =>
+        ledger.enqueueTarget({
+          playName: "influencer",
+          payload,
+          dedupeKey,
+          source: "t",
+          ...(channel ? { channel } : {}),
+        })!;
+      const ids = [
+        add("x:dana", { name: "Dana", handle: "dana" }),
+        add("email:sam@a.example", { name: "Sam", email: "sam@a.example", handle: "sam" }, "x"),
+        add("x:kim", { name: "Kim", email: "  ", handle: "kim" }, "email"),
+      ];
+      expect(ids.map((id) => ledger.getQueueRow(id)!.channel)).toEqual(["x", "email", "x"]);
+      // Every other play keeps the channel it was queued on.
+      expect(rowChannelFor("show-hn", { handle: "a" })).toBeNull();
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("an unsent influencer row follows an address added or removed, and its old draft is dropped", () => {
+    const ledger = new Ledger(dbPath);
+    try {
+      const draft = {
+        subject: "s",
+        body: "b",
+        flags: [],
+        sent: false,
+        receiptIds: [],
+        dryRun: true,
+      };
+      const id = ledger.enqueueTarget({
+        playName: "influencer",
+        payload: { name: "Dana", handle: "dana" },
+        dedupeKey: "x:dana",
+        source: "t",
+      })!;
+      ledger.setQueueDraft({ id, draft });
+      ledger.updateQueuePayload({
+        id,
+        payload: { name: "Dana", handle: "dana", email: "dana@a.example" },
+      });
+      expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", last_draft_json: null });
+      ledger.updateQueuePayload({ id, payload: { name: "Dana", handle: "dana" } });
+      expect(ledger.getQueueRow(id)!.channel).toBe("x");
+
+      // A row already sent keeps the channel it went out on.
+      ledger.setQueueStatus({ id, status: "sent" });
+      ledger.updateQueuePayload({ id, payload: { name: "Dana", email: "dana@a.example" } });
+      expect(ledger.getQueueRow(id)!.channel).toBe("x");
+
+      const other = ledger.enqueueTarget({
+        playName: "x-amplify-dm",
+        payload: { handle: "a" },
+        dedupeKey: "b",
+        source: "t",
+        channel: "x",
+      })!;
+      ledger.setQueueDraft({ id: other, draft });
+      ledger.updateQueuePayload({ id: other, payload: { handle: "a", email: "a@b.example" } });
+      const kept = ledger.getQueueRow(other)!;
+      expect(kept.channel).toBe("x");
+      expect(kept.last_draft_json).not.toBeNull();
     } finally {
       ledger.close();
     }

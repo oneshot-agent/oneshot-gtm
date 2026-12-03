@@ -9,7 +9,7 @@ import {
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
-import { OUTREACH_CHANNELS, type OutreachChannel } from "./channels.ts";
+import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import type {
@@ -485,7 +485,7 @@ export class QueueStore {
      * producers that can't score (manual rows, legacy callers, auto-drops).
      */
     priority?: ProspectPriority | null;
-    /** Outreach channel of the first touch; defaults to email (channels.ts). */
+    /** Outreach channel of the first touch; defaults to email, and is ignored where the payload decides it (`rowChannelFor`). */
     channel?: OutreachChannel;
   }): number | null {
     try {
@@ -532,7 +532,7 @@ export class QueueStore {
           status === "rejected" ? "auto_reject" : null,
           status === "rejected" ? reviewedAt : null,
           status === "rejected" ? "machine" : null,
-          input.channel ?? "email",
+          rowChannelFor(input.playName, input.payload) ?? input.channel ?? "email",
         );
       return Number(result.lastInsertRowid);
     } catch (err) {
@@ -1722,12 +1722,21 @@ export class QueueStore {
   /**
    * Overwrite a queue row's `payload_json`. Manual add-prospect flow: the row
    * is enqueued as a placeholder, then rewritten with the researched dossier
-   * so regenerate re-drafts without paying for research again.
+   * so regenerate re-drafts without paying for research again. A row whose
+   * payload decides its channel (`rowChannelFor`) moves with it, as far as
+   * `setQueueChannel` allows: not once sent, nor while a send or drain holds it.
    */
   updateQueuePayload(input: { id: number; payload: unknown }): void {
-    this.db
-      .prepare(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
-      .run(JSON.stringify(input.payload), input.id);
+    this.db.transaction(() => {
+      this.db
+        .prepare(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
+        .run(JSON.stringify(input.payload), input.id);
+      const row = this.db
+        .query(`SELECT play_name, channel FROM target_queue WHERE id = ?`)
+        .get(input.id) as { play_name: string; channel: string } | null;
+      const channel = row ? rowChannelFor(row.play_name, input.payload) : null;
+      if (channel && channel !== row!.channel) this.setQueueChannel(input.id, channel);
+    })();
   }
 
   /**

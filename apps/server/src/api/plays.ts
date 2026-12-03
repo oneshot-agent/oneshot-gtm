@@ -162,6 +162,9 @@ export function listPlays(req: Request): Response {
     // at index 0) doesn't get flagged as having a breakup step here.
     const hasBreakup = seq ? isBreakupStepAt(seq, seq.steps.length - 1) : false;
     const days = cumulativeDays(seq);
+    const base = defaultSequence(p.name);
+    const fixed = base?.fixed === true;
+    const mailPolicy = motionMailPolicy(loadConfig(), p.name);
     const stepsArr = seq?.steps ?? [];
     const steps = stepsArr.map((s, i) => ({
       day: days[i] ?? 0,
@@ -182,14 +185,14 @@ export function listPlays(req: Request): Response {
       hasBreakup,
       cliInvocation: p.cli,
       steps,
-      defaultDays: cumulativeDays(defaultSequence(p.name)),
-      directMail: motionMailPolicy(loadConfig(), p.name).settings,
-      mailRecommendation: motionMailPolicy(loadConfig(), p.name).reason,
-      mailAutomaticSupported: motionMailPolicy(loadConfig(), p.name).recommended,
-      mailEligible: !!defaultSequence(p.name),
+      defaultDays: cumulativeDays(base),
+      directMail: fixed ? null : mailPolicy.settings,
+      mailRecommendation: mailPolicy.reason,
+      mailAutomaticSupported: mailPolicy.recommended,
+      mailEligible: !!base && !fixed,
+      timingFixed: fixed,
       baseSteps: (() => {
-        const base = defaultSequence(p.name);
-        const offsets = loadConfig().cadenceOverrides?.[p.name];
+        const offsets = fixed ? undefined : loadConfig().cadenceOverrides?.[p.name];
         let day = 0;
         return (base?.steps ?? []).map((s, i) => ({
           day: (day +=
@@ -217,7 +220,7 @@ export async function setCadenceRoute(
 ): Promise<Response> {
   const name = params["name"] ?? "";
   const def = defaultSequence(name);
-  if (!def) {
+  if (!def || def.fixed) {
     return jsonResponse({ error: `play '${name}' has no editable cadence` }, 400, req);
   }
 

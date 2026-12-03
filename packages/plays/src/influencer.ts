@@ -11,7 +11,7 @@ import {
   influencerAskFor,
   influencerAskLines,
   influencerAsksOf,
-  influencerChannel,
+  influencerDraftChannel,
   influencerDraftFlags,
   influencerFactLines,
   influencerNotReadyMessage,
@@ -104,7 +104,8 @@ function emailDef(cfg: AppConfig): EmailPlayDef<InfluencerTarget, InfluencerExtr
     draftFlags: (draft, _t, c) => influencerDraftFlags(`${draft.subject}\n${draft.body}`, c),
     ownFounderFacts: true,
     enrollCadence: true,
-    requiredFields: ["name"],
+    // An email row whose address is gone has nothing to draft.
+    requiredFields: ["name", "email"],
     toEmail: (t) => t.email ?? "",
     prepare: async (t, _dryRun, signal): Promise<Prepared<InfluencerExtra>> => {
       const prep =
@@ -167,9 +168,10 @@ export async function runInfluencer(
   const emailIdx: number[] = [];
   const xIdx: number[] = [];
   targets.forEach((t, i) =>
-    (influencerChannel(t as unknown as Record<string, unknown>) === "email" ? emailIdx : xIdx).push(
-      i,
-    ),
+    (influencerDraftChannel(queueIdOf(i), t as unknown as Record<string, unknown>) === "email"
+      ? emailIdx
+      : xIdx
+    ).push(i),
   );
   const drafted: InfluencerDraft[] = Array.from({ length: targets.length });
 
@@ -240,6 +242,7 @@ registerSequence({
   playName: PLAY_NAME,
   // One ask, repeated once in the same thread, then nothing: a second chase
   // of someone who owes the founder no answer costs the relationship.
+  fixed: true,
   threadsLastEmail: true,
   steps: [
     {

@@ -75,7 +75,8 @@ Config is source material. No field can force a sentence into an email; every pr
 "influencerAskMode": "split"
 ```
 
-- Every message of the play makes exactly that one ask and stops: the first email, which opens on the topic of one of their recent posts and quotes no more than a few words of it; one follow-up five days later, as a reply in the same thread; nothing after it. A row with no email is drafted as an X DM of up to 280 characters from the same ask. You send it by hand and record it with Mark sent.
+- Every message of the play makes exactly that one ask and stops: the first email, which opens on the topic of one of their recent posts and quotes no more than a few words of it; one follow-up five days later, as a reply in the same thread; nothing after it. That holds whatever the workspace has turned on: the sequence takes no letter (`directMailMotions`), no call step (`calls.cadenceStep`), no LinkedIn continuation (`linkedinContinuation`) and no timing edit (`cadenceOverrides`).
+- A row's channel follows what it carries, whoever queued it: email when the row has one, else X. It moves when an email is added or removed while the row is unsent (the old draft is dropped), and cannot be switched by hand. An X row is drafted as a DM of up to 280 characters from the same ask. You send it by hand and record it with Mark sent; it has no follow-up.
 - The ask a draft makes is stored on the queue row's draft (`askKey`) and on the first step of the sequence (`influencerAsk`), and the follow-up repeats the ask the first email made.
 - The play's founder facts are `founderName`, `productOneLiner`, `productBrief` and the ask. It gets no prospect offer and none of `founderCredentials`, `productPortfolio`, `partners` or `founderAdmission`.
 - A draft with a link, a price, a currency amount or the word "free", or one that claims to share their accelerator batch, is held. Write the asks without a price or the word "free".

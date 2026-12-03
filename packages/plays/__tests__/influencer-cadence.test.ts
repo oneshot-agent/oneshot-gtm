@@ -13,6 +13,8 @@ const SMTP_ID = "<intro-0001@mail.alpha.example>";
 let ledger: Ledger;
 let asks: { goal?: string; paid?: string } = { goal: GOAL, paid: PAID };
 let followUpBody = "";
+/** Workspace settings beyond the play's own, merged over the base config. */
+let workspace: Record<string, unknown> = {};
 const inputs: string[] = [];
 
 vi.mock("@oneshot-gtm/core", async () => {
@@ -26,6 +28,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       cadenceOverrides: null,
       influencerAsks: asks,
       influencerAskMode: "split",
+      ...workspace,
     }),
   };
 });
@@ -41,21 +44,33 @@ vi.mock("@oneshot-gtm/intel", async () => {
 });
 
 const {
+  continueCadencesOntoLinkedIn,
   defaultSequence,
+  effectiveSequence,
   enrollInCadence,
   hardBanHold,
   isBreakupStepAt,
+  nextStepInfo,
+  playFollowupCount,
   previewCadenceStep,
   threadsIntoIntro,
 } = await import("../src/_cadence.ts");
 await import("../src/influencer.ts"); // registers the sequence
+await import("../src/job-change.ts"); // a play that takes the workspace's added steps
 
 const PLAY = "influencer";
 let n = 0;
 
 /** A person whose first email, making `ask`, went out and started the sequence. */
-function sentIntro(ask: "goal" | "paid" | null): number {
-  const id = ledger.upsertProspect({ name: "Dana Lee", email: `dana${++n}@clinicnotes.example` });
+function sentIntro(
+  ask: "goal" | "paid" | null,
+  trigger: { linkedinContinuation?: boolean } = {},
+): number {
+  const id = ledger.upsertProspect({
+    name: "Dana Lee",
+    email: `dana${++n}@clinicnotes.example`,
+    linkedin_url: `https://www.linkedin.com/in/dana-lee-${n}`,
+  });
   const receiptId = ledger.recordReceipt({
     playName: PLAY,
     callType: "email.send",
@@ -83,13 +98,14 @@ function sentIntro(ask: "goal" | "paid" | null): number {
     receiptId,
     metadata: { subject: INTRO_SUBJECT, body: "b", ...(ask ? { influencerAsk: ask } : {}) },
   });
-  enrollInCadence({ prospectId: id, playName: PLAY });
+  enrollInCadence({ prospectId: id, playName: PLAY, ...trigger });
   return id;
 }
 
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   asks = { goal: GOAL, paid: PAID };
+  workspace = {};
   followUpBody =
     "Hi Dana,\n\nStill glad to hear what a sponsored post with you costs, and whether a slot is open.\n\nIs that something you take on?\n\nFounder";
   inputs.length = 0;
@@ -155,5 +171,63 @@ describe("the influencer sequence", () => {
     asks = { goal: GOAL };
     expect(await build(sentIntro("paid"))).toBeNull();
     expect(inputs).toEqual([]);
+  });
+});
+
+const shape = (seq: { steps: Array<{ channel: string; dayOffset: number }> } | undefined) =>
+  seq!.steps.map((s) => [s.channel, s.dayOffset]);
+
+describe("with the workspace's cadence add-ons on", () => {
+  const letter = { position: 2, delayDays: 3, mode: "always" };
+  const ADD_ONS = {
+    linkedinContinuation: true,
+    calls: { enabled: true, cadenceStep: { position: 2, delayDays: 1, holdDays: 3 } },
+    directMailMotions: { [PLAY]: letter, "job-change": letter },
+    cadenceOverrides: { [PLAY]: [9], "job-change": [2, 6] },
+  };
+  const ONE_FOLLOW_UP = [["email", 5]];
+  it("the sequence is still its one day-5 email, before and after enrollment", () => {
+    workspace = ADD_ONS;
+    expect(shape(effectiveSequence(PLAY))).toEqual(ONE_FOLLOW_UP);
+    expect(playFollowupCount(PLAY)).toBe(1);
+
+    // The trigger's own continuation setting adds nothing either.
+    const id = sentIntro("goal", { linkedinContinuation: true });
+    const cadence = ledger.getCadence(id, PLAY)!;
+    expect(ledger.getCadencePlan(id, PLAY, cadence.enrolled_at)).toEqual([
+      { id: "base:1", dayOffset: 5, channel: "email", label: "single follow-up" },
+    ]);
+    expect(Math.round((Date.parse(cadence.next_due_at!) - Date.now()) / 86_400_000)).toBe(5);
+    expect(shape(effectiveSequence(PLAY, id))).toEqual(ONE_FOLLOW_UP);
+    // A saved setting rebuilds the plans of cadences in flight.
+    expect(shape(effectiveSequence(PLAY, id, true))).toEqual(ONE_FOLLOW_UP);
+    expect(nextStepInfo(PLAY, 0, id)).toMatchObject({ channel: "email", nextStepNumber: 1 });
+    expect(nextStepInfo(PLAY, 1, id)).toBeNull();
+  });
+
+  it("a cadence enrolled before the add-ons were on is not carried onto LinkedIn", () => {
+    const id = sentIntro("goal");
+    const enrolledAt = ledger.getCadence(id, PLAY)!.enrolled_at;
+    const plan = ledger.getCadencePlan(id, PLAY, enrolledAt);
+    workspace = ADD_ONS;
+    expect(continueCadencesOntoLinkedIn({ write: true })).toEqual({
+      extended: [],
+      skipped: { "fixed-sequence": 1 },
+    });
+    expect(ledger.getCadencePlan(id, PLAY, enrolledAt)).toEqual(plan);
+    expect(shape(effectiveSequence(PLAY, id))).toEqual(ONE_FOLLOW_UP);
+  });
+
+  it("a play that takes them still gets the letter, the call, LinkedIn and its own timing", () => {
+    workspace = ADD_ONS;
+    expect(shape(effectiveSequence("job-change"))).toEqual([
+      ["call", 1],
+      ["direct_mail", 3],
+      ["email", 2],
+      ["email", 6],
+      ["linkedin", 3],
+      ["linkedin", 2],
+      ["linkedin", 6],
+    ]);
   });
 });

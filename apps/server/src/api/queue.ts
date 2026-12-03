@@ -18,6 +18,7 @@ import {
   linkedInOutreachAccount,
   isOutreachChannel,
   channelAddresses,
+  rowChannelFor,
   queueShowIsExact,
 } from "@oneshot-gtm/core";
 import {
@@ -3103,6 +3104,16 @@ export async function setQueueChannelRoute(
     return jsonResponse({ error: "Public replies require the community-reply play" }, 400, req);
   if (!channelAddresses(payload).includes(body.channel)) {
     return jsonResponse({ error: `this person has no ${body.channel} address` }, 400, req);
+  }
+  const decided = rowChannelFor(row.play_name, payload);
+  if (decided && body.channel !== decided) {
+    return jsonResponse(
+      {
+        error: `${row.play_name} rows go by email when the row has one, else as an X DM — this row stays on ${decided}`,
+      },
+      400,
+      req,
+    );
   }
   const switched = ledger.setQueueChannel(id, body.channel);
   if (switched === "sent") return jsonResponse({ error: "row already sent" }, 409, req);
