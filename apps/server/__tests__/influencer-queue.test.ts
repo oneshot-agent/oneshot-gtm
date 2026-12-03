@@ -102,6 +102,48 @@ describe("an influencer queue row", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("an email imported while the drain's lease holds the X row is refused, then moves the row once the lease is over", async () => {
+    const payload = { name: "Dana Lee", handle: "dana_lee" };
+    const id = ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: "x:dana_lee",
+      source: "manual",
+      payload,
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    await drainQueue({ playName: "influencer", dryRun: false });
+    const drafted = ledger.getQueueRow(id)!;
+    expect(drafted.drain_claimed_at).not.toBeNull();
+    expect(drafted.last_draft_json).not.toBeNull();
+
+    const reimport = () =>
+      importQueueRowRoute(
+        post("import", {
+          playName: "influencer",
+          dedupeKey: "x:dana_lee",
+          source: "manual",
+          payload: { ...payload, email: "dana@clinicnotes.example" },
+          movedFrom: { workspace: "beta", queueId: 9 },
+        }),
+      );
+    const refused = await reimport();
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toContain("being drafted");
+    // Nothing moved: the row is as the drain left it, DM draft included.
+    expect(ledger.getQueueRow(id)).toEqual(drafted);
+
+    vi.useFakeTimers({ now: Date.now() + 16 * 60_000, toFake: ["Date"] });
+    try {
+      expect((await reimport()).status).toBe(200);
+      await importRederiveSettled();
+      const moved = ledger.getQueueRow(id)!;
+      expect(moved).toMatchObject({ channel: "email", status: "pending", last_draft_json: null });
+      expect(JSON.parse(moved.payload_json)).toMatchObject({ email: "dana@clinicnotes.example" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("with an email lands on email even when queued as X, and is never marked sent by hand", async () => {
     const id = ledger.enqueueTarget({
       playName: "influencer",

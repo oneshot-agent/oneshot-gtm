@@ -157,6 +157,57 @@ describe("queue channel column", () => {
     }
   });
 
+  it("an address edit under a live drain lease is refused whole, so payload and channel never disagree", () => {
+    const ledger = new Ledger(dbPath);
+    try {
+      const onX = { name: "Dana", handle: "dana" };
+      const withEmail = { ...onX, email: "dana@a.example" };
+      const id = ledger.enqueueTarget({
+        playName: "influencer",
+        payload: onX,
+        dedupeKey: "x:dana",
+        source: "t",
+      })!;
+      ledger.setQueueStatus({ id, status: "approved" });
+      ledger.setQueueDraft({
+        id,
+        draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
+      });
+      expect(ledger.dequeueApproved({ playName: "influencer" }).map((r) => r.id)).toEqual([id]);
+
+      expect(ledger.updateQueuePayload({ id, payload: withEmail })).toBe("busy");
+      const held = ledger.getQueueRow(id)!;
+      expect(held.channel).toBe("x");
+      expect(JSON.parse(held.payload_json)).toEqual(onX);
+      expect(held.last_draft_json).not.toBeNull();
+      // A write that keeps the row on its channel still lands under the lease.
+      expect(ledger.updateQueuePayload({ id, payload: { ...onX, dossier: "d" } })).toBe("written");
+      expect(ledger.getQueueRow(id)!.channel).toBe("x");
+
+      // Past the lease, the same edit moves both together.
+      const raw = new Database(dbPath);
+      raw
+        .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id = ?`)
+        .run(new Date(Date.now() - 16 * 60_000).toISOString(), id);
+      raw.close();
+      expect(ledger.updateQueuePayload({ id, payload: withEmail })).toBe("written");
+      const moved = ledger.getQueueRow(id)!;
+      expect(moved.channel).toBe("email");
+      expect(JSON.parse(moved.payload_json)).toEqual(withEmail);
+      expect(moved.last_draft_json).toBeNull();
+
+      // Claimed again, losing the address is refused the same way.
+      expect(ledger.dequeueApproved({ playName: "influencer" }).map((r) => r.id)).toEqual([id]);
+      expect(ledger.updateQueuePayload({ id, payload: onX })).toBe("busy");
+      expect(ledger.getQueueRow(id)).toMatchObject({
+        channel: "email",
+        payload_json: JSON.stringify(withEmail),
+      });
+    } finally {
+      ledger.close();
+    }
+  });
+
   it("migration backfills existing X DM rows as channel x", () => {
     new Ledger(dbPath).close();
     const db = new Database(dbPath);

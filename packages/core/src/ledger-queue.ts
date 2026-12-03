@@ -1723,20 +1723,31 @@ export class QueueStore {
    * Overwrite a queue row's `payload_json`. Manual add-prospect flow: the row
    * is enqueued as a placeholder, then rewritten with the researched dossier
    * so regenerate re-drafts without paying for research again. A row whose
-   * payload decides its channel (`rowChannelFor`) moves with it, as far as
-   * `setQueueChannel` allows: not once sent, nor while a send or drain holds it.
+   * payload decides its channel (`rowChannelFor`) moves with it in the same
+   * transaction. While a send or a live drain lease holds such a row its
+   * channel cannot move, so the write is refused whole (`busy`, nothing
+   * stored): payload and channel never disagree on an unsent row.
    */
-  updateQueuePayload(input: { id: number; payload: unknown }): void {
-    this.db.transaction(() => {
-      this.db
-        .prepare(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
-        .run(JSON.stringify(input.payload), input.id);
-      const row = this.db
-        .query(`SELECT play_name, channel FROM target_queue WHERE id = ?`)
-        .get(input.id) as { play_name: string; channel: string } | null;
-      const channel = row ? rowChannelFor(row.play_name, input.payload) : null;
-      if (channel && channel !== row!.channel) this.setQueueChannel(input.id, channel);
-    })();
+  updateQueuePayload(input: { id: number; payload: unknown }): "written" | "busy" {
+    return this.db
+      .transaction((): "written" | "busy" => {
+        const row = this.db
+          .query(`SELECT play_name, channel FROM target_queue WHERE id = ?`)
+          .get(input.id) as { play_name: string; channel: string } | null;
+        const channel = row ? rowChannelFor(row.play_name, input.payload) : null;
+        if (
+          channel &&
+          channel !== row!.channel &&
+          this.setQueueChannel(input.id, channel) === "busy"
+        ) {
+          return "busy";
+        }
+        this.db
+          .prepare(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
+          .run(JSON.stringify(input.payload), input.id);
+        return "written";
+      })
+      .immediate();
   }
 
   /**

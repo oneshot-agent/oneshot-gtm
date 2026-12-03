@@ -1515,8 +1515,26 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   // payload/edge must not be sendable verbatim, and if the process dies
   // between these writes the row is left rejected with no draft (harmless)
   // rather than pending with a stale one that a later approval could send.
+  // A row whose channel follows its payload cannot change it under a live
+  // drain lease, and the payload is refused with it: checked before the draft
+  // is dropped, so a refused import leaves the row exactly as it was.
+  const held = (): Response =>
+    jsonResponse(
+      { error: `row #${existing.id} is being drafted right now; try again in a few minutes` },
+      409,
+      req,
+    );
+  const decided = rowChannelFor(playName, payload);
+  if (
+    decided &&
+    decided !== existing.channel &&
+    existing.drain_claimed_at &&
+    Date.now() - Date.parse(existing.drain_claimed_at) < DRAIN_LEASE_MS
+  ) {
+    return held();
+  }
   ledger.clearQueueDraft(existing.id);
-  ledger.updateQueuePayload({ id: existing.id, payload });
+  if (ledger.updateQueuePayload({ id: existing.id, payload }) === "busy") return held();
   ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
   startImportRederive(existing.id);
   const out: ImportQueueRowResult = { queueId: existing.id, reused: true };

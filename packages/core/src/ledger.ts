@@ -2930,8 +2930,8 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.updateQueuePayload */
-  updateQueuePayload(input: { id: number; payload: unknown }): void {
-    this.queue.updateQueuePayload(input);
+  updateQueuePayload(input: { id: number; payload: unknown }): "written" | "busy" {
+    return this.queue.updateQueuePayload(input);
   }
 
   /**
