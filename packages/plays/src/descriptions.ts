@@ -129,7 +129,7 @@ export const PLAY_DESCRIPTIONS: Record<string, PlayDescription> = {
     actions:
       "Opens on one of their recent posts and makes one ask from your config: an email with one follow-up in the same thread, or an X DM you send by hand when no email is known.",
     requires:
-      "Their name and an email or X handle, plus the ask in `influencerAsks`; no price is ever named.",
+      "Their name and an email or X handle, a recent post of theirs to open on (without one the draft is held), plus the ask in `influencerAsks`; no price is ever named.",
     produces:
       "An email draft, a recorded send and one follow-up; or a manual X DM draft that Mark sent records.",
   },

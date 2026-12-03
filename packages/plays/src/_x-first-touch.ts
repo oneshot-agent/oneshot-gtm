@@ -5,6 +5,7 @@ import {
   influencerAskFor,
   influencerFactLines,
   influencerDmFlags,
+  influencerPostFlags,
   influencerPostLines,
   influencerSplitKey,
 } from "./_influencer-ask.ts";
@@ -81,7 +82,7 @@ export async function draftXDm(
   if (!body) throw new Error("empty DM from the model");
   const flags: string[] = [];
   if (body.length > maxChars) flags.push(`dm-too-long: ${body.length}/${maxChars} characters`);
-  if (ask) flags.push(...influencerDmFlags(body, cfg));
+  if (ask) flags.push(...influencerDmFlags(body, cfg), ...influencerPostFlags(p));
   return {
     subject: `X DM → @${handle}`,
     body,

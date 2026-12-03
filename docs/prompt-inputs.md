@@ -80,6 +80,7 @@ Config is source material. No field can force a sentence into an email; every pr
 - The ask a draft makes is stored on the queue row's draft (`askKey`) and on the first step of the sequence (`influencerAsk`), and the follow-up repeats the ask the first email made.
 - The play's founder facts are `founderName`, `productOneLiner`, `productBrief` and the ask. It gets no prospect offer and none of `founderCredentials`, `productPortfolio`, `partners` or `founderAdmission`.
 - A draft with a link, a price, a currency amount or the word "free", or one that claims to share their accelerator batch, is held. Write the asks without a price or the word "free".
+- A first touch for someone none of whose recent posts is known is held too (`influencer:no-recent-post`): it has no post to open on. It clears on a redraft once the row carries their posts (`recentPosts`) or the finder has read their feed.
 - With the ask its mode makes unset (both, under `split`), the play is not ready: it refuses before any paid call and names the key to set. Changing an ask or the mode marks the play's stored drafts and follow-up previews stale.
 - A reply comes to you like any other reply, whatever its intent. The app never agrees terms.
 

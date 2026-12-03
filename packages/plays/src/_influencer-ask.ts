@@ -251,6 +251,14 @@ export function influencerAskLines(
   ];
 }
 
+/** Held: no recent post of theirs is known, so the first touch has none to open on. */
+export const INFLUENCER_NO_POST_FLAG = "influencer:no-recent-post";
+
+/** The hold on a first touch drafted with no post to open on; it clears once the row carries one. */
+export function influencerPostFlags(target: Record<string, unknown>): string[] {
+  return postLines(target).length === 0 ? [INFLUENCER_NO_POST_FLAG] : [];
+}
+
 /** RECENT POSTS for the opening, or nothing when none are known. */
 export function influencerPostLines(target: Record<string, unknown>): string[] {
   const lines = postLines(target);

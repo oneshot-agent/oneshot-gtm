@@ -102,7 +102,11 @@ const withEmail: InfluencerTarget = {
   dossier: "Writes a newsletter for clinic managers.",
   recentPosts: ["Our no-show rate halved once reminders went out by text, not email."],
 };
-const noEmail: InfluencerTarget = { name: "Sam Roe", handle: "sam_roe" };
+const noEmail: InfluencerTarget = {
+  name: "Sam Roe",
+  handle: "sam_roe",
+  recentPosts: ["Text reminders beat email reminders for our clinic, two to one."],
+};
 
 beforeEach(() => {
   asks = { goal: GOAL, paid: PAID };
@@ -295,6 +299,26 @@ describe("lints", () => {
       "hard-ban:discount-offer",
       "influencer:free",
     ]);
+  });
+});
+
+describe("opening on a recent post", () => {
+  it("holds a first touch written with no post of theirs to open on, on either channel", async () => {
+    const { recentPosts: _a, ...emailNoPost } = withEmail;
+    const { recentPosts: _b, ...xNoPost } = noEmail;
+    calls.replies.push(EMAIL);
+    const email = await runInfluencer({ dryRun: false, targets: [emailNoPost] });
+    calls.replies.push(DM);
+    const dm = await runInfluencer({ dryRun: false, targets: [xNoPost] });
+    expect(calls.inputs.join("\n")).not.toContain("RECENT POSTS");
+    expect(email.drafted[0]).toMatchObject({ flags: ["influencer:no-recent-post"], sent: false });
+    expect(dm.drafted[0]).toMatchObject({ flags: ["influencer:no-recent-post"], sent: false });
+    expect(calls.events).toEqual([]);
+
+    // The same row with a post is not held.
+    calls.replies.push(EMAIL);
+    const sent = await runInfluencer({ dryRun: false, targets: [withEmail] });
+    expect(sent.drafted[0]).toMatchObject({ flags: [], sent: true });
   });
 });
 

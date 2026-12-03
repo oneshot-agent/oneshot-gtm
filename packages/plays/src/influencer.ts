@@ -15,6 +15,7 @@ import {
   influencerDraftFlags,
   influencerFactLines,
   influencerNotReadyMessage,
+  influencerPostFlags,
   influencerPostLines,
   influencerReadiness,
   influencerSplitKey,
@@ -102,6 +103,7 @@ function emailDef(cfg: AppConfig): EmailPlayDef<InfluencerTarget, InfluencerExtr
     // that bans them; the ask is paraphrased, so nothing is exempt.
     hardBans: true,
     draftFlags: (draft, _t, c) => influencerDraftFlags(`${draft.subject}\n${draft.body}`, c),
+    extraFlags: (t) => influencerPostFlags(t as unknown as Record<string, unknown>),
     ownFounderFacts: true,
     enrollCadence: true,
     // An email row whose address is gone has nothing to draft.
