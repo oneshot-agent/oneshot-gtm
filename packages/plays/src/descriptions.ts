@@ -123,6 +123,16 @@ export const PLAY_DESCRIPTIONS: Record<string, PlayDescription> = {
     requires: "X handle, repost evidence and DM availability; no email is needed.",
     produces: "A manual message draft; Mark sent records your confirmed activity.",
   },
+  influencer: {
+    whenToUse:
+      "Someone with an audience among your buyers could try the product and post about it.",
+    actions:
+      "Opens on one of their recent posts and makes one ask from your config: an email with one follow-up in the same thread, or an X DM you send by hand when no email is known.",
+    requires:
+      "Their name and an email or X handle, plus the ask in `influencerAsks`; no price is ever named.",
+    produces:
+      "An email draft, a recorded send and one follow-up; or a manual X DM draft that Mark sent records.",
+  },
   "sources-sought": {
     whenToUse: "An agency is gathering capabilities before a procurement.",
     actions:

@@ -89,6 +89,7 @@ vi.mock("@oneshot-gtm/plays", () => {
     "competitor-switch": { run: vi.fn() },
     "breakup-revive": { run: vi.fn() },
     "x-amplify-dm": { run: (opts: unknown) => runXAmplifyDmMock(opts) },
+    influencer: { run: vi.fn() },
   };
   return {
     PLAYS,
@@ -859,6 +860,26 @@ describe("drainQueue X rows", () => {
     expect(out.sent).toBe(0);
     const saved = ledgerStub.setQueueDraft.mock.calls.at(-1)![0] as { draft: { body: string } };
     expect(saved.draft.body).toBe("dm");
+  });
+
+  it("stores the ask an influencer DM makes on the row's draft", async () => {
+    draftXDmMock.mockReset();
+    draftXDmMock.mockResolvedValue({
+      subject: "X DM → @sam",
+      body: "dm",
+      flags: [],
+      voiceKey: null,
+      askKey: "paid",
+    });
+    ledgerStub.dequeueApproved.mockReturnValue([
+      { ...row(41, { handle: "sam" }), play_name: "influencer", channel: "x" },
+    ]);
+    const out = await drainQueue({ playName: "influencer", dryRun: false });
+    expect(out.sent).toBe(0);
+    const saved = ledgerStub.setQueueDraft.mock.calls.at(-1)![0] as {
+      draft: { askKey?: string; sent: boolean };
+    };
+    expect(saved.draft).toMatchObject({ askKey: "paid", sent: false });
   });
 });
 

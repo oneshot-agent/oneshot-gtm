@@ -2915,6 +2915,8 @@ export class Ledger {
       /** Fingerprint of the approved learned-guidance set in the prompt (#813); absent when none applied. */
       learningKey?: string | null;
       formatKey?: string | null;
+      /** The `influencer` play only: which configured ask the draft makes. */
+      askKey?: string | null;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };

@@ -226,6 +226,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
             ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
             ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+            ...(draft.askKey ? { askKey: draft.askKey } : {}),
             ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
             ...(draft.writer ? { writer: draft.writer } : {}),
             ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),

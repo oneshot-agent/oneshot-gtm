@@ -97,6 +97,10 @@ const PLAY_CATALOG: PlayMeta[] = [
     cli: "manual X send — draft on /queue, send by hand from the X app, then Mark sent",
   },
   {
+    name: "influencer",
+    cli: "queue rows for the play (name plus an email or X handle); email rows drain from /queue, X rows are sent by hand, then Mark sent",
+  },
+  {
     name: "sources-sought",
     cli: "oneshot-gtm find watch  # fed by the gov-solicitation finder (ptype r/p), drained from /queue",
   },
@@ -137,11 +141,13 @@ export function listPlays(req: Request): Response {
         ? ["reddit", "hacker-news"]
         : p.name === "x-amplify-dm"
           ? ["x"]
-          : p.name === "concierge"
-            ? ["email", "voice"]
-            : p.name === "demo-no-show"
-              ? ["email", "sms"]
-              : ["email"];
+          : p.name === "influencer"
+            ? ["email", "x"]
+            : p.name === "concierge"
+              ? ["email", "voice"]
+              : p.name === "demo-no-show"
+                ? ["email", "sms"]
+                : ["email"];
     const channels: StepChannel[] = seq
       ? Array.from(
           new Set<StepChannel>([

@@ -28,6 +28,7 @@ const EXPECTED = [
   "civic-pilot",
   "design-partner-loi",
   "new-business",
+  "influencer",
 ];
 
 describe("play registry", () => {

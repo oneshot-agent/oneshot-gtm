@@ -393,6 +393,12 @@ export type OfferAnchor = "prefer-product" | "either";
 
 export type MessageOpening = "offer" | "problem" | "mixed";
 
+/** The two asks the `influencer` play can make; see `OneShotConfig.influencerAsks`. */
+export type InfluencerAskKind = "goal" | "paid";
+
+/** Which ask a row gets: one of the two for every row, or `split` between them. */
+export type InfluencerAskMode = InfluencerAskKind | "split";
+
 /** The pattern checks a workspace can run on every written offer; see `OneShotConfig.offerChecks`. */
 export const OFFER_CHECKS = ["awareness", "check-lead", "system-wrapper"] as const;
 
@@ -665,6 +671,20 @@ export interface OneShotConfig {
    * no member offer.
    */
   memberOffer?: string | null;
+  /**
+   * The asks the `influencer` play makes, in the founder's own words. `goal`:
+   * the founder carries one goal for the person's own company or project, and
+   * they post about it only if they like the result. `paid`: a request for
+   * their rates and an open slot, naming no price. The play makes exactly one
+   * per person. Absent or null: the play is not ready.
+   */
+  influencerAsks?: { goal?: string | null; paid?: string | null } | null;
+  /**
+   * Which ask an `influencer` row gets. `goal` (the default, and anything
+   * unrecognized) or `paid`: that ask for every row. `split`: one ask per row
+   * by a stable hash of the row's dedupe key, so reply rates compare per ask.
+   */
+  influencerAskMode?: InfluencerAskMode | null;
   /**
    * Product knowledge the drafters may cite: concrete facts, architecture,
    * pricing model, and canonical links (docs pages, repo). Free text, founder-

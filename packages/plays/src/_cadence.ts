@@ -108,6 +108,7 @@ import {
   type ReaderRole,
 } from "./_linkedin-evidence.ts";
 import { followUpEdgeBlock, followUpEdgeSelection } from "./_angles.ts";
+import { influencerMoneyFlags } from "./_influencer-ask.ts";
 import { templatedLinkedIn } from "./_linkedin-template.ts";
 import {
   offerBlock,
@@ -227,6 +228,8 @@ export type StepPayload =
       hardBans?: boolean;
       /** With `hardBans`: spans the price and discount holds skip (the member offer the originating send made). */
       hardBanAllow?: string[];
+      /** Hold a currency amount or the word "free" before it sends (the `influencer` play's asks agree no terms). */
+      noMoney?: boolean;
       /**
        * Sent as a reply in the first email's thread (`introThreadFor`); the
        * subject is then "Re: <first subject>". Carried on the stored preview
@@ -316,6 +319,11 @@ export interface Sequence {
    * unless the play says otherwise; an explicit `false` on either still wins.
    */
   linkedinContinuationDefault?: boolean;
+  /**
+   * The last email follow-up replies in the first email's thread too (see
+   * `threadsIntoIntro`): for a play whose one follow-up repeats one ask.
+   */
+  threadsLastEmail?: boolean;
 }
 
 const playSequences = new Map<string, Sequence>();
@@ -346,11 +354,14 @@ export function isBreakupStepAt(seq: Sequence, stepEntryIndex: number): boolean 
  * starts a new email with its own subject: a step labelled breakup, or the
  * last email-channel step. LinkedIn and direct-mail steps appended after it
  * do not count (`isBreakupStepAt`'s last-index check would miss it then). A
- * sequence whose only email follow-up is its last one never threads.
+ * sequence whose only email follow-up is its last one never threads, unless
+ * its play registered `threadsLastEmail`.
  */
 export function threadsIntoIntro(seq: Sequence, stepEntryIndex: number): boolean {
   const step = seq.steps[stepEntryIndex];
   if (step?.channel !== "email" || isBreakupLabel(step.label)) return false;
+  // Read from the registration: a planned sequence carries only its steps.
+  if (playSequences.get(seq.playName)?.threadsLastEmail) return true;
   let lastEmail = -1;
   seq.steps.forEach((s, i) => {
     if (s.channel === "email") lastEmail = i;
@@ -3804,13 +3815,15 @@ export function buildFollowUpEmail(opts: {
   };
 }
 
-/** A price or a link in a draft that must carry neither (`hardBans`); empty otherwise. */
+/** A price or a link in a draft that must carry neither (`hardBans`), a currency amount or "free" in one that agrees no terms (`noMoney`); empty otherwise. */
 export function hardBanHold(payload: StepPayload): string[] {
   if (payload.kind === "linkedin_message" || payload.kind === "linkedin_invite")
     return payload.flags ?? [];
-  return payload.kind === "email" && payload.hardBans
-    ? hardBanFlags(payload.body, payload.hardBanAllow)
-    : [];
+  if (payload.kind !== "email") return [];
+  return [
+    ...(payload.hardBans ? hardBanFlags(payload.body, payload.hardBanAllow) : []),
+    ...(payload.noMoney ? influencerMoneyFlags(payload.body) : []),
+  ];
 }
 
 /**

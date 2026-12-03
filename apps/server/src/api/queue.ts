@@ -359,6 +359,7 @@ export function toView(
           ...(typeof parsed.formatKey === "string" && parsed.formatKey
             ? { formatKey: parsed.formatKey }
             : {}),
+          ...(typeof parsed.askKey === "string" && parsed.askKey ? { askKey: parsed.askKey } : {}),
           ...(typeof parsed.evidenceClause === "boolean"
             ? { evidenceClause: parsed.evidenceClause }
             : {}),
@@ -2195,6 +2196,10 @@ async function regenerateDraftInner(
               // The row's trigger settings apply to the redraft as they did to
               // the drained draft (the multiplier play's own `memberOffer`).
               row.source,
+              undefined,
+              // Its own row, as the drain names it: the `influencer` play
+              // splits its asks on the row's dedupe key.
+              [row.id],
             );
   } catch (err) {
     return answer({ error: (err as Error).message }, 400);
@@ -2231,6 +2236,8 @@ async function regenerateDraftInner(
     ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
     // The first-touch format arm, so outcomes split by format.
     ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+    // The ask it makes, so reply rates split by ask.
+    ...(draft.askKey ? { askKey: draft.askKey } : {}),
     ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
     ...(draft.writer ? { writer: draft.writer } : {}),
     ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
@@ -2409,6 +2416,7 @@ function holdRefusedDraft(
         ...(parsed.voiceKey ? { voiceKey: parsed.voiceKey } : {}),
         ...(parsed.learningKey ? { learningKey: parsed.learningKey } : {}),
         ...(parsed.formatKey ? { formatKey: parsed.formatKey } : {}),
+        ...(parsed.askKey ? { askKey: parsed.askKey } : {}),
         ...(typeof parsed.evidenceClause === "boolean"
           ? { evidenceClause: parsed.evidenceClause }
           : {}),
@@ -2836,6 +2844,7 @@ export async function sendDraftRoute(
       dryRun: false,
       editedBy: typeof parsed.editedBy === "string" ? parsed.editedBy : null,
       ...(parseDraftAngle(parsed.angle) ? { angle: parseDraftAngle(parsed.angle)! } : {}),
+      ...(typeof parsed.askKey === "string" && parsed.askKey ? { askKey: parsed.askKey } : {}),
     },
     sentBy: "human",
   });

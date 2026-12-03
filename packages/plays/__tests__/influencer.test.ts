@@ -1,0 +1,297 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { InfluencerTarget } from "../src/influencer.ts";
+
+// The influencer play (#1110) asks one thing of someone whose audience is the
+// founder's buyers. The ask is workspace config, never text in code: `goal`,
+// `paid`, or one of the two per row under `split`. A row with no email is an
+// X DM draft the app never sends.
+
+const GOAL =
+  "We carry one goal for your own project, start to finish, and you post about it only if you like the result.";
+const PAID = "What are your rates for a sponsored post, and do you have a slot open next month?";
+
+let asks: unknown = { goal: GOAL, paid: PAID };
+let mode: unknown;
+let founderCohort: string | null = null;
+/** Queue rows by id: the split hashes a row's dedupe key. */
+let queueRows: Record<number, { dedupe_key: string }> = {};
+const calls = {
+  inputs: [] as string[],
+  replies: [] as string[],
+  enrich: 0,
+  events: [] as Array<{ stepIndex: number; metadata: Record<string, unknown> }>,
+};
+
+vi.mock("@oneshot-gtm/core", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+  return {
+    ...actual,
+    loadConfig: () => ({
+      llmProvider: "anthropic",
+      llmModel: "test",
+      founderName: "Founder",
+      productOneLiner: "a scheduling tool for clinics",
+      productBrief: "It books follow-up visits by text.",
+      founderCredentials: "Ran operations at a clinic group.",
+      founderCohort,
+      clientId: "test",
+      influencerAsks: asks,
+      influencerAskMode: mode,
+    }),
+    logEvent: () => {},
+    getCachedNewsfeed: () => null,
+    enrichProfile: async () => {
+      calls.enrich++;
+      return { result: { profile: {} }, receiptId: 1 };
+    },
+    sendEmail: async () => ({ receiptId: 3 }),
+    getLedger: () => ({
+      upsertProspect: () => 1,
+      recordSequenceEvent: (e: { stepIndex: number; metadata: Record<string, unknown> }) => {
+        calls.events.push(e);
+        return 1;
+      },
+      hasSentSequenceEvent: () => false,
+      findProspectByEmail: () => null,
+      getProspectById: () => null,
+      getCachedEnrichment: () => null,
+      setCachedEnrichment: () => {},
+      setProspectIcpVerdict: () => {},
+      getQueueRow: (id: number) => queueRows[id] ?? null,
+    }),
+    receiptUrlForId: (id: number) => `oneshot://receipt/${id}`,
+  };
+});
+
+vi.mock("@oneshot-gtm/intel", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+  return {
+    ...actual,
+    complete: async (input: { messages: Array<{ role: string; content: string }> }) => {
+      calls.inputs.push(input.messages.find((m) => m.role === "user")?.content ?? "");
+      return { content: calls.replies.shift() ?? EMAIL, provider: "t", model: "t" };
+    },
+  };
+});
+
+const { runInfluencer, influencerPreflight } = await import("../src/influencer.ts");
+const {
+  influencerAskKind,
+  influencerChannel,
+  influencerDmFlags,
+  influencerMoneyFlags,
+  influencerReadiness,
+} = await import("../src/_influencer-ask.ts");
+const { draftConfigKey } = await import("../src/_draft-config.ts");
+const { playMetadata, reviewedIntroMetadata } = await import("../src/_metadata.ts");
+const { PLAYS } = await import("../src/registry.ts");
+const { firstTouchSender, loadConfig } = await import("@oneshot-gtm/core");
+
+const EMAIL = JSON.stringify({
+  subject: "your scheduling thread",
+  body: "Hi Dana,\n\nYour thread on no-shows matched what we hear from clinic managers.\n\nI run a scheduling tool for clinics. I would carry one goal for your own project with it, and whether you post about it is your call.\n\nWould that be useful?\n\nFounder",
+});
+const DM =
+  "your no-show thread was right. i'd carry one goal for your project; post only if you like it. open to that?";
+
+const withEmail: InfluencerTarget = {
+  name: "Dana Lee",
+  email: "dana@clinicnotes.example",
+  handle: "dana_lee",
+  twitterUrl: "https://x.com/dana_lee",
+  dossier: "Writes a newsletter for clinic managers.",
+  recentPosts: ["Our no-show rate halved once reminders went out by text, not email."],
+};
+const noEmail: InfluencerTarget = { name: "Sam Roe", handle: "sam_roe" };
+
+beforeEach(() => {
+  asks = { goal: GOAL, paid: PAID };
+  mode = undefined;
+  founderCohort = null;
+  queueRows = {};
+  calls.inputs = [];
+  calls.replies = [];
+  calls.enrich = 0;
+  calls.events = [];
+});
+afterEach(() => vi.clearAllMocks());
+
+describe("the ask comes from config, one per row", () => {
+  it("goal (the default): the email is written from the goal ask and founder facts from config only", async () => {
+    const { drafted } = await runInfluencer({ dryRun: true, targets: [withEmail] });
+    const input = calls.inputs[0]!;
+    expect(input).toContain(
+      `ASK (the one ask this message makes, in the founder's words): ${GOAL}`,
+    );
+    expect(input).toContain("ASK KIND: goal");
+    expect(input).not.toContain(PAID);
+    expect(input).toContain("FOUNDER: Founder");
+    expect(input).toContain("PRODUCT: a scheduling tool for clinics");
+    expect(input).toContain("It books follow-up visits by text.");
+    expect(input).toContain("- Our no-show rate halved once reminders went out by text");
+    // No founder fact beyond the name, the one-liner, the brief and the ask.
+    expect(input).not.toContain("SOCIAL PROOF");
+    expect(drafted[0]).toMatchObject({ askKey: "goal", channel: "email", flags: [], sent: false });
+    expect(calls.enrich).toBe(0);
+  });
+
+  it("paid: the email is written from the paid ask", async () => {
+    mode = "paid";
+    const { drafted } = await runInfluencer({ dryRun: true, targets: [withEmail] });
+    expect(calls.inputs[0]).toContain(`in the founder's words): ${PAID}`);
+    expect(calls.inputs[0]).not.toContain(GOAL);
+    expect(drafted[0]!.askKey).toBe("paid");
+  });
+
+  it("split: a row keeps its ask by its dedupe key, and the keys divide between the two", async () => {
+    const keys = Array.from({ length: 40 }, (_, i) => `audience-influencers:handle_${i}`);
+    const kinds = keys.map((k) => influencerAskKind("split", k));
+    expect(kinds).toEqual(keys.map((k) => influencerAskKind("split", ` ${k.toUpperCase()} `)));
+    expect(new Set(kinds)).toEqual(new Set(["goal", "paid"]));
+    expect(influencerAskKind("goal", keys[0]!)).toBe("goal");
+    expect(influencerAskKind("paid", keys[0]!)).toBe("paid");
+
+    // The run reads the queue row's own key: two rows that differ only in it
+    // get the ask their key hashes to, again on a redraft.
+    mode = "split";
+    const goalKey = keys[kinds.indexOf("goal")]!;
+    const paidKey = keys[kinds.indexOf("paid")]!;
+    queueRows = { 7: { dedupe_key: goalKey }, 8: { dedupe_key: paidKey } };
+    for (let round = 0; round < 2; round++) {
+      const { drafted } = await runInfluencer({
+        dryRun: true,
+        targets: [withEmail, { ...withEmail, email: "dana@other.example" }],
+        queueIds: [7, 8],
+      });
+      expect(drafted.map((d) => d.askKey)).toEqual(["goal", "paid"]);
+    }
+  });
+});
+
+describe("a row without an email", () => {
+  it("is an X DM of 280 characters or fewer from the same ask, never sent by the app", async () => {
+    calls.replies.push(DM);
+    const { drafted } = await runInfluencer({ dryRun: false, targets: [noEmail] });
+    const dm = drafted[0]!;
+    expect(influencerChannel({ ...noEmail })).toBe("x");
+    expect(dm).toMatchObject({ subject: "X DM → @sam_roe", channel: "x", askKey: "goal" });
+    expect(firstTouchSender(dm.channel!)).toBe("manual");
+    expect(dm.sent).toBe(false);
+    expect(dm.receiptIds).toEqual([]);
+    expect(dm.body.length).toBeLessThanOrEqual(280);
+    expect(dm.flags).toEqual([]);
+    expect(calls.inputs[0]).toContain(`in the founder's words): ${GOAL}`);
+    expect(calls.inputs[0]).toContain("CHANNEL: x");
+    expect(calls.inputs[0]).toContain("MAX_CHARS: 280");
+    expect(calls.events).toEqual([]);
+  });
+
+  it("holds a DM over the limit or naming an amount", async () => {
+    calls.replies.push(`${"long ".repeat(60)}i can pay $200 for a slot`);
+    const { drafted } = await runInfluencer({ dryRun: true, targets: [noEmail] });
+    expect(drafted[0]!.flags).toEqual([
+      "dm-too-long: 325/280 characters",
+      "hard-ban:price",
+      "influencer:currency-amount",
+    ]);
+  });
+});
+
+describe("lints", () => {
+  it("flags a currency amount or the word free, and nothing else", () => {
+    expect(influencerMoneyFlags("Happy to pay €500 for a slot.")).toEqual([
+      "influencer:currency-amount",
+    ]);
+    expect(influencerMoneyFlags("Budget is 300 dollars.")).toEqual(["influencer:currency-amount"]);
+    expect(influencerMoneyFlags("We would do it free.")).toEqual(["influencer:free"]);
+    expect(influencerMoneyFlags("It took 500 hours; a freelancer helped.")).toEqual([]);
+  });
+
+  it("holds an email draft with an amount, a link or a claimed shared batch", async () => {
+    calls.replies.push(
+      JSON.stringify({
+        subject: "a slot",
+        body: "Hi Dana,\n\nI'm in YC W25 too. We would pay $400, details at https://thing.example.\n\nFounder",
+      }),
+    );
+    const { drafted } = await runInfluencer({ dryRun: false, targets: [withEmail] });
+    expect(drafted[0]!.flags).toEqual(
+      expect.arrayContaining(["hard-ban:link", "hard-ban:price", "influencer:currency-amount"]),
+    );
+    expect(drafted[0]!.flags.some((f) => f.startsWith("shared-cohort:"))).toBe(true);
+    expect(drafted[0]!.sent).toBe(false);
+    expect(influencerDmFlags("free for you: https://thing.example", {})).toEqual([
+      "hard-ban:link",
+      "hard-ban:discount-offer",
+      "influencer:free",
+    ]);
+  });
+});
+
+describe("readiness", () => {
+  it("config without influencerAsks is not ready, and says which key to set", async () => {
+    asks = undefined;
+    expect(influencerReadiness(loadConfig())).toEqual({
+      ready: false,
+      reason:
+        'set `influencerAsks.goal` in config.json — influencerAskMode is "goal" and the play makes its ask from config',
+    });
+    expect(() => influencerPreflight()).toThrow(
+      /^influencer: not ready — set `influencerAsks.goal`/,
+    );
+    expect(() => PLAYS["influencer"]!.preflight!({ targets: [withEmail] })).toThrow(/not ready/);
+    await expect(runInfluencer({ dryRun: true, targets: [withEmail, noEmail] })).rejects.toThrow(
+      /not ready/,
+    );
+    expect(calls.inputs).toEqual([]);
+    expect(calls.enrich).toBe(0);
+  });
+
+  it("needs the ask its mode makes: both under split", () => {
+    expect(influencerReadiness({ influencerAsks: { goal: GOAL } })).toEqual({ ready: true });
+    expect(
+      influencerReadiness({ influencerAsks: { goal: GOAL }, influencerAskMode: "paid" }),
+    ).toMatchObject({ ready: false, reason: expect.stringContaining("`influencerAsks.paid`") });
+    expect(
+      influencerReadiness({
+        influencerAsks: { goal: " ", paid: PAID },
+        influencerAskMode: "split",
+      }),
+    ).toMatchObject({ ready: false, reason: expect.stringContaining("`influencerAsks.goal`") });
+    expect(
+      influencerReadiness({
+        influencerAsks: { goal: GOAL, paid: PAID },
+        influencerAskMode: "split",
+      }),
+    ).toEqual({
+      ready: true,
+    });
+  });
+});
+
+describe("the ask used is recorded", () => {
+  it("on the sequence's first step when the email sends, and on the stored draft", async () => {
+    mode = "paid";
+    const { drafted } = await runInfluencer({ dryRun: false, targets: [withEmail] });
+    expect(drafted[0]).toMatchObject({ sent: true, askKey: "paid" });
+    expect(calls.events).toHaveLength(1);
+    expect(calls.events[0]).toMatchObject({ stepIndex: 0, metadata: { influencerAsk: "paid" } });
+  });
+
+  it("a reviewed send and Mark sent read it from the stored draft", () => {
+    expect(playMetadata("influencer", { name: "Dana" })).toEqual({});
+    expect(reviewedIntroMetadata("influencer", { name: "Dana" }, { askKey: "goal" })).toEqual({
+      influencerAsk: "goal",
+    });
+    expect(reviewedIntroMetadata("show-hn", {}, { askKey: "goal" })).toEqual({});
+  });
+
+  it("changing an ask or the mode makes the play's stored drafts stale, and no other play's", () => {
+    const surface = { channel: "email", stage: "first_touch" } as const;
+    const key = (play: string) => draftConfigKey(loadConfig(), { surface, playName: play }, null);
+    const [before, other] = [key("influencer"), key("show-hn")];
+    mode = "split";
+    expect(key("influencer")).not.toBe(before);
+    expect(key("show-hn")).toBe(other);
+  });
+});

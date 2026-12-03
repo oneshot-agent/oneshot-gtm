@@ -1447,6 +1447,8 @@ export interface LastDraft {
   learningKey?: string | null;
   /** First-touch format arm the draft was written in (`standard` / `brief`); absent when the trigger set none. */
   formatKey?: string | null;
+  /** The `influencer` play only: which configured ask the draft makes (`goal` / `paid`). */
+  askKey?: string | null;
   /** LinkedIn note only: whether its prompt carried an evidence clause (#792). */
   evidenceClause?: boolean;
   /**

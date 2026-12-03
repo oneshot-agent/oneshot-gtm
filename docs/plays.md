@@ -6,7 +6,7 @@ Pick the play by what happened to the buyer, not by what you sell. Each one belo
 
 Preview every draft before it goes. Email and LinkedIn send when you send; X, Reddit and Hacker News drafts are posted by you, then marked sent. The dashboard shows each play's cadence timing and its optional letter. To carry an unanswered email cadence on to LinkedIn, see [LinkedIn](./linkedin.md#continuing-an-email-cadence-on-linkedin).
 
-Email follow-ups go out as replies under the first email: same thread, subject "Re: <first subject>". The last email of a sequence (the breakup, or whichever email step comes last) starts a new email, with a subject that names the offer. When a follow-up can't go into that thread (the sender changed, or there is no id for the first email), it goes out as a new email.
+Email follow-ups go out as replies under the first email: same thread, subject "Re: <first subject>". The last email of a sequence (the breakup, or whichever email step comes last) starts a new email, with a subject that names the offer. The `influencer` play's one follow-up is the exception: it replies in the first email's thread. When a follow-up can't go into that thread (the sender changed, or there is no id for the first email), it goes out as a new email.
 
 ## show-hn
 
@@ -133,6 +133,13 @@ Email follow-ups go out as replies under the first email: same thread, subject "
 - **What it does:** Drafts a DM or public reply for you to copy and send by hand.
 - **What you need:** X handle, repost evidence and DM availability; no email is needed.
 - **What it produces:** A manual message draft; Mark sent records your confirmed activity.
+
+## influencer
+
+- **When to use it:** Someone with an audience among your buyers could try the product and post about it.
+- **What it does:** Opens on one of their recent posts and makes one ask from your config: an email with one follow-up in the same thread, or an X DM you send by hand when no email is known.
+- **What you need:** Their name and an email or X handle, plus the ask in `influencerAsks`; no price is ever named.
+- **What it produces:** An email draft, a recorded send and one follow-up; or a manual X DM draft that Mark sent records.
 
 ## sources-sought
 

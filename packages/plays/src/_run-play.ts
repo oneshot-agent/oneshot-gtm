@@ -203,6 +203,11 @@ export interface EmailPlayDef<T, X = Record<string, never>> {
    * browser validation. Invalid targets become errorDrafts.
    */
   requiredFields?: ReadonlyArray<keyof T & string>;
+  /**
+   * The play's own input block carries every founder fact its draft may
+   * state: the shared SOCIAL PROOF and ADMISSION blocks are left out.
+   */
+  ownFounderFacts?: boolean;
   /** Enroll the prospect in this play's cadence after a real send. */
   enrollCadence?: boolean;
   /** Extra fields merged onto the row when a target throws (e.g. jobPostHook). */
@@ -392,7 +397,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // Append SOCIAL PROOF block when any of the three optional fields is
         // set. Prompts treat it as conditional input: present only when set,
         // and the prompt picks ONE beat per email (never stacks).
-        const proof = socialProofBlock();
+        const proof = def.ownFounderFacts ? null : socialProofBlock();
         let inputBlock = def.buildInputBlock(draftTarget, prep, cfg, index);
         if (offerLines) inputBlock = `${inputBlock}\n\n${offerLines}`;
         if (proof) inputBlock = `${inputBlock}\n\n${proof}`;
@@ -400,7 +405,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // when the founder wrote one AND this prospect drew the ~1-in-3 slot,
         // so the prompt has real material or none (and never a frequency to
         // keep, which it can't).
-        const admission = admissionBlock(def.toEmail(target));
+        const admission = def.ownFounderFacts ? null : admissionBlock(def.toEmail(target));
         if (admission) inputBlock = `${inputBlock}\n\n${admission}`;
         // VOICE: the founder's register card, when set. Same conditional
         // shape; the block's own budget line keeps it under the humanizer.
