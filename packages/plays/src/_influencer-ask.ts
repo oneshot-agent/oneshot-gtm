@@ -140,13 +140,51 @@ export const INFLUENCER_AMOUNT_FLAG = "influencer:currency-amount";
 /** Held: the draft says "free". */
 export const INFLUENCER_FREE_FLAG = "influencer:free";
 
-const CURRENCY_AMOUNT =
-  /[$€£¥₹]\s?\d|\b\d[\d,.]*\s?k?\s?(?:usd|eur|gbp|cad|aud|dollars?|euros?|pounds?|bucks)\b|\b(?:usd|eur|gbp|cad|aud)\s?\d/i;
+/** ISO 4217 codes in circulation, and the names a rate is also quoted in. */
+const CURRENCY_CODES =
+  "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG ZWL RMB USDC USDT";
+/** Codes that are no English word count in any case; the rest ("ALL", "TOP", "TRY") only in capitals. */
+const ANY_CASE_CODES = new Set(
+  "usd eur gbp cad aud chf jpy cny rmb inr nzd sek nok dkk sgd hkd mxn brl zar krw pln aed usdc usdt".split(
+    " ",
+  ),
+);
+const CURRENCY_NAMES =
+  "dollars?|bucks?|euros?|pounds?|quid|yen|yuan|renminbi|rupees?|rupiah|francs?|pesos?|reais|rand|kron(?:a|or|e|er|ur)|z[lł]oty(?:ch)?|lir[ae]|rubles?|roubles?|shekels?|dirhams?|riyals?|baht|ringgit|cents?|pence|grand|bitcoins?";
+// Letter-aware word edges: `\b` does not see "ł" or a currency sign as part of a word.
+const EDGE_BEFORE = "(?<![\\p{L}\\d])";
+const EDGE_AFTER = "(?![\\p{L}\\d])";
+const SCALE = "k|m|mm|bn|hundred|thousand|million|billion|lakh|crore";
+const NUMBER_WORDS = `one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|${SCALE}`;
+const DIGITS = `\\d[\\d,.]*\\s?(?:${SCALE})?\\s?`;
+/** An amount, up to what it counts: digits with an optional scale ("5k", "2 lakh"), or one spelled out ("five hundred"). */
+const AMOUNT = `(?:${DIGITS}|${EDGE_BEFORE}(?:${NUMBER_WORDS})[\\s-]+)`;
+const CODES = CURRENCY_CODES.replaceAll(" ", "|");
+
+const SIGN_AMOUNT = new RegExp(
+  `\\p{Sc}\\s?\\d|${AMOUNT}\\p{Sc}|${EDGE_BEFORE}(?:rs\\.?|kr|zł|sfr\\.?)\\s?\\d|\\d\\s?(?:kr|zł)${EDGE_AFTER}`,
+  "iu",
+);
+// "won" only after digits: "one won" is a sentence, not a price.
+const NAMED_AMOUNT = new RegExp(
+  `(?:${AMOUNT}(?:${CURRENCY_NAMES})|${DIGITS}won)${EDGE_AFTER}`,
+  "iu",
+);
+const CODE_THEN_AMOUNT = new RegExp(`${EDGE_BEFORE}(${CODES})\\s?\\d`, "giu");
+const AMOUNT_THEN_CODE = new RegExp(`${AMOUNT}(${CODES})${EDGE_AFTER}`, "giu");
+
+/** Whether the text puts a number next to a currency: its sign, its ISO code or its name, in either order. */
+function namesCurrencyAmount(text: string): boolean {
+  if (SIGN_AMOUNT.test(text) || NAMED_AMOUNT.test(text)) return true;
+  return [...text.matchAll(CODE_THEN_AMOUNT), ...text.matchAll(AMOUNT_THEN_CODE)].some(
+    ([, code]) => ANY_CASE_CODES.has(code!.toLowerCase()) || code === code!.toUpperCase(),
+  );
+}
 
 /** This play's own rule: a draft holding a currency amount or "free" is flagged. */
 export function influencerMoneyFlags(text: string): string[] {
   const flags: string[] = [];
-  if (CURRENCY_AMOUNT.test(text)) flags.push(INFLUENCER_AMOUNT_FLAG);
+  if (namesCurrencyAmount(text)) flags.push(INFLUENCER_AMOUNT_FLAG);
   if (/\bfree\b/i.test(text)) flags.push(INFLUENCER_FREE_FLAG);
   return flags;
 }

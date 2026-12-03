@@ -234,6 +234,36 @@ describe("lints", () => {
     expect(influencerMoneyFlags("It took 500 hours; a freelancer helped.")).toEqual([]);
   });
 
+  it("flags an amount in any currency: its sign, its ISO code or its name, on either side of the number", () => {
+    for (const text of [
+      "Would CHF 500 work for a slot?",
+      "A slot for about 500 yen?",
+      "500€ per post",
+      "¥50,000 a slot",
+      "5k SEK for a thread",
+      "sek 5000",
+      "PLN 2000",
+      "1,200 złoty",
+      "2 lakh rupees",
+      "Rs. 5000",
+      "500 kr",
+      "five hundred dollars",
+      "a hundred bucks",
+      "20 USDC",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual(["influencer:currency-amount"]);
+    }
+    // A number beside an everyday word that is also a code, or no amount at all.
+    for (const text of [
+      "Try 5 of these on your top 10 posts, all 3 threads.",
+      "Tencent's team cut no-shows by 50% in 3 months.",
+      "One won the prize; a grand plan.",
+      "What are your rates, and do you have a slot open?",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual([]);
+    }
+  });
+
   it("holds an email draft with an amount, a link or a claimed shared batch", async () => {
     calls.replies.push(
       JSON.stringify({
