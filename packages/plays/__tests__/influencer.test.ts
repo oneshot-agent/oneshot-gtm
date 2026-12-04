@@ -306,6 +306,13 @@ describe("lints", () => {
     }
   });
 
+  it("flags an amount hyphenated to its currency", () => {
+    for (const text of ["a 500-dollar slot", "a 5k-euro budget", "one 300-USD post"]) {
+      expect(influencerMoneyFlags(text), text).toEqual(["influencer:currency-amount"]);
+    }
+    expect(influencerMoneyFlags("a 30-day trial on your top-10 posts, 24-7")).toEqual([]);
+  });
+
   it("holds a first-touch email asking a qualified amount, with a recent post to open on", async () => {
     calls.replies.push(
       JSON.stringify({

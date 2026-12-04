@@ -158,7 +158,7 @@ const EDGE_BEFORE = "(?<![\\p{L}\\d])";
 const EDGE_AFTER = "(?![\\p{L}\\d])";
 const SCALE = "k|m|mm|bn|hundred|thousand|million|billion|lakh|crore";
 const NUMBER_WORDS = `one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|${SCALE}`;
-const DIGITS = `\\d[\\d,.]*\\s?(?:${SCALE})?\\s?`;
+const DIGITS = `\\d[\\d,.]*[\\s-]?(?:${SCALE})?[\\s-]?`;
 /** An amount, up to what it counts: digits with an optional scale ("5k", "2 lakh"), or one spelled out ("five hundred"). */
 const AMOUNT = `(?:${DIGITS}|${EDGE_BEFORE}(?:${NUMBER_WORDS})[\\s-]+)`;
 const CODES = CURRENCY_CODES.replaceAll(" ", "|");
