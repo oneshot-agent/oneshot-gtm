@@ -313,6 +313,26 @@ describe("lints", () => {
     expect(influencerMoneyFlags("a 30-day trial on your top-10 posts, 24-7")).toEqual([]);
   });
 
+  it("flags an amount in a currency named by no sign or code", () => {
+    for (const text of [
+      "500 forints a post",
+      "20,000 Czech koruna",
+      "300 Kuwaiti dinars",
+      "2 million Vietnamese dong",
+      "500 Brazilian reals",
+      "50k naira",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual(["influencer:currency-amount"]);
+    }
+    for (const text of [
+      "5 real problems and 3 sterling examples",
+      "2 marks out of 10",
+      "3 Sierra Leone creators",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual([]);
+    }
+  });
+
   it("holds a first-touch email asking a qualified amount, with a recent post to open on", async () => {
     calls.replies.push(
       JSON.stringify({

@@ -151,6 +151,9 @@ const ANY_CASE_CODES = new Set(
 );
 const CURRENCY_NAMES =
   "dollars?|euros?|pounds?|yen|yuan|renminbi|rupees?|rupiah|francs?|pesos?|reais|rand|kron(?:a|or|e|er|ur)|z[lł]oty(?:ch)?|lir[ae]|rubles?|roubles?|shekels?|dirhams?|riyals?|baht|ringgit|cents?|pence|bitcoins?";
+/** The other ISO currencies' nouns, less those that read as a name, a place or a plain word ("real", "mark", "sterling"). */
+const MORE_NAMES =
+  "afghanis|ariary|ariaries|balboas|birrs?|bolivianos|bol[ií]var(?:s|es)|cedis?|colones|c[oó]rdobas|dalasis?|denar[is]?|dinars?|dobras?|dong|emalangeni|lilangeni|escudos?|florins?|forints?|gourdes?|guaran[ií](?:s|es)?|guilders?|hryvnias?|kina|korun[ay]?|korunas|kwachas?|kwanzas?|kyats?|laris?|le[iu]|lek[ëe]?|lempiras?|leones|leva|lotis?|maloti|manats?|meticals?|meticais|nairas?|nakfas?|ngultrums?|ouguiyas?|patacas?|pulas?|quetzal(?:e?s)?|reals|rials?|riels?|ringgits|rufiyaas?|rupiahs|shillings?|somonis?|soms?|takas?|tenges?|tugriks?|vatus?";
 /** Slang takes no qualifier: "one really grand idea" is no price. */
 const SLANG_NAMES = "bucks?|quid|grand";
 // Letter-aware word edges: `\b` does not see "ł" or a currency sign as part of a word.
@@ -174,7 +177,7 @@ const NOT_QUALIFIER =
 const QUALIFIER = `(?:(?!(?:${NOT_QUALIFIER})${EDGE_AFTER})(?:(?:\\p{L}\\.){2,}|\\p{L}+(?:['’]\\p{L}+)*)[\\s-]+){0,3}`;
 // "won" only after digits, bare or as Korea's: "one won" and "3 teams won" are sentences, not prices.
 const NAMED_AMOUNT = new RegExp(
-  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES})|${SLANG_NAMES})|${DIGITS}(?:(?:south\\s+)?korean\\s+)?won)${EDGE_AFTER}`,
+  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES}|${MORE_NAMES})|${SLANG_NAMES})|${DIGITS}(?:(?:south\\s+)?korean\\s+)?won)${EDGE_AFTER}`,
   "iu",
 );
 const CODE_THEN_AMOUNT = new RegExp(`${EDGE_BEFORE}(${CODES})\\s?\\d`, "giu");
