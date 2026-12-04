@@ -281,6 +281,43 @@ describe("lints", () => {
     }
   });
 
+  it("flags an amount whose currency name is qualified by a country", () => {
+    for (const text of [
+      "Would 500 Swiss francs work for a slot?",
+      "500 swiss francs a post",
+      "about 300 U.S. dollars",
+      "2,000 Hong Kong dollars",
+      "5k Australian dollars",
+      "five hundred British pounds",
+      "1000 West African CFA francs",
+      "50,000 South Korean won",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual(["influencer:currency-amount"]);
+    }
+    // A number counting something else, with the currency only named nearby.
+    for (const text of [
+      "Your 3 posts about the dollar rang true.",
+      "Your 2 threads on bitcoin were sharp.",
+      "No one has a really grand plan.",
+      "All 3 Korean teams won.",
+      "In 3 weeks, pounds of paperwork went away.",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual([]);
+    }
+  });
+
+  it("holds a first-touch email asking a qualified amount, with a recent post to open on", async () => {
+    calls.replies.push(
+      JSON.stringify({
+        subject: "a slot",
+        body: "Hi Dana,\n\nYour reminder thread rang true. Would 500 Swiss francs work for a slot?\n\nFounder",
+      }),
+    );
+    const { drafted } = await runInfluencer({ dryRun: false, targets: [withEmail] });
+    expect(drafted[0]!.flags).toEqual(["influencer:currency-amount"]);
+    expect(drafted[0]!.sent).toBe(false);
+  });
+
   it("holds an email draft with an amount, a link or a claimed shared batch", async () => {
     calls.replies.push(
       JSON.stringify({

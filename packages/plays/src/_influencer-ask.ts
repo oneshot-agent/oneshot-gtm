@@ -150,7 +150,9 @@ const ANY_CASE_CODES = new Set(
   ),
 );
 const CURRENCY_NAMES =
-  "dollars?|bucks?|euros?|pounds?|quid|yen|yuan|renminbi|rupees?|rupiah|francs?|pesos?|reais|rand|kron(?:a|or|e|er|ur)|z[lł]oty(?:ch)?|lir[ae]|rubles?|roubles?|shekels?|dirhams?|riyals?|baht|ringgit|cents?|pence|grand|bitcoins?";
+  "dollars?|euros?|pounds?|yen|yuan|renminbi|rupees?|rupiah|francs?|pesos?|reais|rand|kron(?:a|or|e|er|ur)|z[lł]oty(?:ch)?|lir[ae]|rubles?|roubles?|shekels?|dirhams?|riyals?|baht|ringgit|cents?|pence|bitcoins?";
+/** Slang takes no qualifier: "one really grand idea" is no price. */
+const SLANG_NAMES = "bucks?|quid|grand";
 // Letter-aware word edges: `\b` does not see "ł" or a currency sign as part of a word.
 const EDGE_BEFORE = "(?<![\\p{L}\\d])";
 const EDGE_AFTER = "(?![\\p{L}\\d])";
@@ -165,9 +167,14 @@ const SIGN_AMOUNT = new RegExp(
   `\\p{Sc}\\s?\\d|${AMOUNT}\\p{Sc}|${EDGE_BEFORE}(?:rs\\.?|kr|zł|sfr\\.?)\\s?\\d|\\d\\s?(?:kr|zł)${EDGE_AFTER}`,
   "iu",
 );
-// "won" only after digits: "one won" is a sentence, not a price.
+// Words never inside a currency's name: "3 posts about the dollar" names no amount.
+const NOT_QUALIFIER =
+  "a|an|the|of|on|in|about|for|to|with|at|by|from|per|into|over|or|but|than|as|is|are|was|were|be|that|this|these|those|your|my|our|their|his|her|its|who|which|not|no|you|i|we|it|they|if|so|when|while";
+/** Up to three words qualifying the name: "Swiss", "U.S.", "Hong Kong", "West African CFA". */
+const QUALIFIER = `(?:(?!(?:${NOT_QUALIFIER})${EDGE_AFTER})(?:(?:\\p{L}\\.){2,}|\\p{L}+(?:['’]\\p{L}+)*)[\\s-]+){0,3}`;
+// "won" only after digits, bare or as Korea's: "one won" and "3 teams won" are sentences, not prices.
 const NAMED_AMOUNT = new RegExp(
-  `(?:${AMOUNT}(?:${CURRENCY_NAMES})|${DIGITS}won)${EDGE_AFTER}`,
+  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES})|${SLANG_NAMES})|${DIGITS}(?:(?:south\\s+)?korean\\s+)?won)${EDGE_AFTER}`,
   "iu",
 );
 const CODE_THEN_AMOUNT = new RegExp(`${EDGE_BEFORE}(${CODES})\\s?\\d`, "giu");
