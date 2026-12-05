@@ -156,6 +156,34 @@ describe("an influencer queue row", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("a flagged X draft is persisted as pending review in the real ledger", async () => {
+    const id = ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: "x:dana_lee",
+      source: "manual",
+      payload: { name: "Dana Lee", handle: "dana_lee" },
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(await drainQueue({ playName: "influencer", dryRun: false })).toMatchObject({
+      drained: 1,
+      sent: 0,
+      errors: [],
+    });
+    const held = ledger.getQueueRow(id)!;
+    expect(held).toMatchObject({ channel: "x", status: "pending", reviewed_at: null });
+    expect(JSON.parse(held.last_draft_json!)).toMatchObject({
+      body: DM,
+      flags: ["influencer:no-recent-post"],
+      sent: false,
+    });
+    expect(await drainQueue({ playName: "influencer", dryRun: false })).toMatchObject({
+      drained: 0,
+      sent: 0,
+      errors: [],
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("an email imported while the drain's lease holds the X row is refused, then moves the row once the lease is over", async () => {
     const payload = { name: "Dana Lee", handle: "dana_lee" };
     const id = ledger.enqueueTarget({
