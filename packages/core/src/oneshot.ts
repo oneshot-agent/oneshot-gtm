@@ -1137,7 +1137,10 @@ async function dispatchViaIdentity(
         // The subject on the row decides the mode, so an exact resend goes out
         // the way the attempt it repeats did: a "Re:" subject as a reply to the
         // first email, anything else as a new email without "Re:".
-        const replyTo = replyToEmailId && /^re:/i.test(content.subject) ? replyToEmailId : null;
+        const replyTo =
+          replyToEmailId && (input.requireThread || /^re:/i.test(content.subject))
+            ? replyToEmailId
+            : null;
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);
         const result = await withPaymentOperation(key, () =>
           agent.email({

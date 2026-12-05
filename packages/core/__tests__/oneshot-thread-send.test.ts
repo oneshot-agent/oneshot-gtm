@@ -343,6 +343,28 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     });
   });
 
+  it.each([true, false])(
+    "requireThread=%s controls threading independently of the subject",
+    async (requireThread) => {
+      const to = recipient();
+      await sendEmail(
+        {
+          to,
+          subject: "Scheduling thread",
+          body: "b",
+          idempotencyKey: `k:${to}`,
+          thread,
+          requireThread,
+        },
+        { playName: "alpha" },
+      );
+      expect(emailMock.mock.calls[0]![0]).toMatchObject({ subject: "Scheduling thread" });
+      expect(emailMock.mock.calls[0]![0]["reply_to_email_id"]).toBe(
+        requireThread ? "em-intro" : undefined,
+      );
+    },
+  );
+
   it("reply_target_not_found with requireThread: refused, no new email, and free to retry", async () => {
     const to = recipient();
     const key = `k:${to}`;
