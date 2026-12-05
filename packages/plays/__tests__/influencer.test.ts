@@ -19,6 +19,7 @@ const calls = {
   inputs: [] as string[],
   replies: [] as string[],
   enrich: 0,
+  sends: 0,
   events: [] as Array<{ stepIndex: number; metadata: Record<string, unknown> }>,
 };
 
@@ -44,7 +45,10 @@ vi.mock("@oneshot-gtm/core", async () => {
       calls.enrich++;
       return { result: { profile: {} }, receiptId: 1 };
     },
-    sendEmail: async () => ({ receiptId: 3 }),
+    sendEmail: async () => {
+      calls.sends++;
+      return { receiptId: 3 };
+    },
     getLedger: () => ({
       upsertProspect: () => 1,
       recordSequenceEvent: (e: { stepIndex: number; metadata: Record<string, unknown> }) => {
@@ -116,6 +120,7 @@ beforeEach(() => {
   calls.inputs = [];
   calls.replies = [];
   calls.enrich = 0;
+  calls.sends = 0;
   calls.events = [];
 });
 afterEach(() => vi.clearAllMocks());
@@ -282,21 +287,48 @@ describe("lints", () => {
       "five hundred thousand South Korean won",
       "twenty Korean won",
       "one hundred North Korean won",
+      "zero South Korean won",
+      "eleven South Korean won",
+      "twelve South Korean won",
+      "thirteen South Korean won",
+      "fourteen South Korean won",
+      "fifteen South Korean won",
+      "sixteen South Korean won",
+      "seventeen South Korean won",
+      "eighteen South Korean won",
+      "nineteen South Korean won",
+      "five hundred thousand and nineteen South Korean won",
     ];
     for (const amount of amounts) {
-      expect(influencerMoneyFlags(amount)).toEqual(["influencer:currency-amount"]);
+      expect.soft(influencerMoneyFlags(amount), amount).toEqual(["influencer:currency-amount"]);
+      for (const target of [withEmail, noEmail]) {
+        const body = `Your reminder thread rang true. Would ${amount} work for a slot?`;
+        calls.replies.push(
+          target === withEmail
+            ? JSON.stringify({ subject: "a slot", body: `Hi Dana,\n\n${body}\n\nFounder` })
+            : body,
+        );
+        const sendsBefore = calls.sends;
+        const { drafted } = await runInfluencer({ dryRun: false, targets: [target] });
+        expect.soft(drafted[0], body).toMatchObject({
+          channel: target === withEmail ? "email" : "x",
+          flags: ["influencer:currency-amount"],
+          sent: false,
+        });
+        expect.soft(calls.sends, body).toBe(sendsBefore);
+      }
     }
     expect(influencerMoneyFlags("No one won. All three Korean teams won.")).toEqual([]);
     for (const target of [withEmail, noEmail]) {
-      const body = `Your reminder thread rang true. Would ${amounts[0]} work for a slot?`;
+      const body = "Your reminder thread rang true. No one won. All three Korean teams won.";
       calls.replies.push(
         target === withEmail
           ? JSON.stringify({ subject: "a slot", body: `Hi Dana,\n\n${body}\n\nFounder` })
           : body,
       );
       const { drafted } = await runInfluencer({ dryRun: false, targets: [target] });
-      expect(drafted[0]!.flags).toContain("influencer:currency-amount");
-      expect(drafted[0]!.sent).toBe(false);
+      expect(drafted[0]!.flags).toEqual([]);
+      expect(drafted[0]!.sent).toBe(target === withEmail);
     }
   });
 
