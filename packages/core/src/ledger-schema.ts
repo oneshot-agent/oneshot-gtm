@@ -793,6 +793,32 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 39,
+    name: "queue-legacy-writer-revision",
+    up: (db) => {
+      // Older processes share this file but do not know to invalidate review tokens.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_revision_insert AFTER INSERT ON target_queue
+        WHEN NEW.revision = 0
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_revision_update
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND
+          (NEW.channel IS NOT OLD.channel OR NEW.payload_json IS NOT OLD.payload_json
+            OR NEW.last_draft_json IS NOT OLD.last_draft_json)
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+      `);
+    },
+  },
 ];
 
 /**

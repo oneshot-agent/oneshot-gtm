@@ -83,14 +83,53 @@ describe("a queue row's revision", () => {
     ledger.setQueueNotes({ id, notes: "call first" });
     ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human" });
     ledger.setQueueStatus({ id, status: "pending" });
+    expect(revision(id)).toBe(at);
     // The reviewer's own approval rewrites the fit verdict it overrides.
     expect(ledger.approveQueueRowAsReviewed({ id, revision: at })).toBe("approved");
     expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ icpVerdict: "pass" });
-    expect(revision(id)).toBe(at);
+    expect(revision(id)).toBeGreaterThan(at);
   });
 });
 
 describe("an approval that names a revision", () => {
+  it.each(["channel", "payload_json", "last_draft_json"])(
+    "refuses an old approval after a legacy writer changes %s, including after reopening",
+    (column) => {
+      const id = enqueue();
+      const read = revision(id);
+      const page = ledger.queueRevision();
+      const raw = new Database(dbPath);
+      try {
+        raw
+          .query(`UPDATE target_queue SET ${column} = ? WHERE id = ?`)
+          .run(column === "channel" ? "x" : JSON.stringify({ body: "replacement" }), id);
+      } finally {
+        raw.close();
+      }
+      ledger.close();
+      ledger = new Ledger(dbPath);
+      expect(ledger.approveQueueRowAsReviewed({ id, revision: read })).toBe("changed");
+      expect(ledger.approveAllPending({ maxRevision: page })).toBe(0);
+      expect(revision(id)).toBeGreaterThan(read);
+      expect(ledger.approveQueueRowAsReviewed({ id, revision: revision(id) })).toBe("approved");
+    },
+  );
+
+  it("leaves rows inserted by a legacy writer after the page read pending", () => {
+    const page = ledger.queueRevision();
+    const raw = new Database(dbPath);
+    try {
+      raw
+        .query(`INSERT INTO target_queue(play_name, payload_json, dedupe_key, source)
+        VALUES ('show-hn', '{}', 'legacy', 'test')`)
+        .run();
+    } finally {
+      raw.close();
+    }
+    expect(ledger.approveAllPending({ maxRevision: page })).toBe(0);
+    expect(ledger.queueRevision()).toBeGreaterThan(page);
+  });
+
   it("lands only while the row still carries it", () => {
     const id = enqueue();
     const read = revision(id);
@@ -136,7 +175,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_update; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);

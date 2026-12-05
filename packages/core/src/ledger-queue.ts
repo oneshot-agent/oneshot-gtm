@@ -1096,8 +1096,6 @@ export class QueueStore {
       // off-ICP at send time. The machine verdict is kept under
       // `icpOverride` for audit; the reason says who overrode what. Machine
       // approvals never override.
-      // No new revision for this payload write: the verdict moves because of
-      // the approval itself, not under the reviewer.
       const overrideSql =
         decidedBy === "human"
           ? `, payload_json = CASE
