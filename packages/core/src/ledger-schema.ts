@@ -923,9 +923,9 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // change in all. That leaves no second write for the counter, so a
       // revision is numbered past the counter and every row's, and a deleted
       // row hands its number to the counter.
-      const kept = ["id", "revision", "status", "approved_revision"];
+      const kept = new Set(["id", "revision", "status", "approved_revision"]);
       const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
-        .filter((c) => !kept.includes(c.name))
+        .filter((c) => !kept.has(c.name))
         .map((c) => `"${c.name}" = NEW."${c.name}"`)
         .join(", ");
       const head = `MAX((SELECT seq FROM queue_revision WHERE id = 1),
