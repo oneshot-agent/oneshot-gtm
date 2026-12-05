@@ -144,6 +144,41 @@ describe("an influencer queue row", () => {
     }
   });
 
+  it("an import refused because a drain claimed the row after the import read it keeps the row's draft", async () => {
+    const payload = { name: "Dana Lee", handle: "dana_lee" };
+    const id = ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: "x:dana_lee",
+      source: "manual",
+      payload,
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.setQueueDraft({ id, draft });
+    // Another process's drain claims the row between the import's read and its write.
+    const read = ledger.getQueueRowByDedupe.bind(ledger);
+    vi.spyOn(ledger, "getQueueRowByDedupe").mockImplementationOnce((play, key) => {
+      const row = read(play, key);
+      expect(ledger.dequeueApproved({ playName: "influencer" })).toHaveLength(1);
+      return row;
+    });
+    const claimed = () => ledger.getQueueRow(id)!;
+
+    const refused = await importQueueRowRoute(
+      post("import", {
+        playName: "influencer",
+        dedupeKey: "x:dana_lee",
+        source: "manual",
+        payload: { ...payload, email: "dana@clinicnotes.example" },
+        movedFrom: { workspace: "beta", queueId: 9 },
+      }),
+    );
+    expect(refused.status).toBe(409);
+    expect(claimed().drain_claimed_at).not.toBeNull();
+    expect(claimed()).toMatchObject({ channel: "x", status: "approved" });
+    expect(JSON.parse(claimed().last_draft_json!)).toMatchObject({ subject: "s", body: "b" });
+    expect(JSON.parse(claimed().payload_json)).toEqual(payload);
+  });
+
   it("with an email lands on email even when queued as X, and is never marked sent by hand", async () => {
     const id = ledger.enqueueTarget({
       playName: "influencer",

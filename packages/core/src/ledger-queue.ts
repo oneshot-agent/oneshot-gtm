@@ -1727,8 +1727,14 @@ export class QueueStore {
    * transaction. While a send or a live drain lease holds such a row its
    * channel cannot move, so the write is refused whole (`busy`, nothing
    * stored): payload and channel never disagree on an unsent row.
+   * `clearDraft` drops the stored draft under the same write lock, so a
+   * refused write keeps the draft it would have replaced.
    */
-  updateQueuePayload(input: { id: number; payload: unknown }): "written" | "busy" {
+  updateQueuePayload(input: {
+    id: number;
+    payload: unknown;
+    clearDraft?: boolean;
+  }): "written" | "busy" {
     return this.db
       .transaction((): "written" | "busy" => {
         const row = this.db
@@ -1742,6 +1748,7 @@ export class QueueStore {
         ) {
           return "busy";
         }
+        if (input.clearDraft) this.clearQueueDraft(input.id);
         this.db
           .prepare(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
           .run(JSON.stringify(input.payload), input.id);

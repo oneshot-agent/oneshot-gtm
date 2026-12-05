@@ -2930,7 +2930,11 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.updateQueuePayload */
-  updateQueuePayload(input: { id: number; payload: unknown }): "written" | "busy" {
+  updateQueuePayload(input: {
+    id: number;
+    payload: unknown;
+    clearDraft?: boolean;
+  }): "written" | "busy" {
     return this.queue.updateQueuePayload(input);
   }
 
