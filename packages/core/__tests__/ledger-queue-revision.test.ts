@@ -457,6 +457,37 @@ describe("an approved row an older build rewrites", () => {
     },
   );
 
+  it("stores both legacy phone lookup writes with the success count its worker requires", () => {
+    const { id, read } = approved();
+    const before = ledger.getQueueRow(id)!;
+    withLegacy((raw) => {
+      expect(
+        raw
+          .query(legacyLookup(`json_set(payload_json, '$.phoneLookup', json(?))`))
+          .run(JSON.stringify({ status: "running", at: "now" }), id, LEASE_CUTOFF).changes,
+      ).toBe(1);
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", revision: read });
+      expect(
+        raw
+          .query(legacyLookup(`json_set(payload_json, '$.phoneLookup', json(?), '$.phone', ?)`))
+          .run(JSON.stringify({ status: "done", at: "now" }), "+15550100", id, LEASE_CUTOFF)
+          .changes,
+      ).toBe(1);
+    });
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({
+      phone: "+15550100",
+      phoneLookup: { status: "done" },
+    });
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      approved_revision: null,
+      reviewed_at: before.reviewed_at,
+      decided_by_member: before.decided_by_member,
+    });
+    expect(revision(id)).toBeGreaterThan(read);
+    expect(legacyDrained()).toEqual([]);
+  });
+
   it("lets an older build's send in flight put its refusal on the row", () => {
     const { id, read } = approved();
     const held = JSON.stringify({ ...draft, flags: ["refused"] });
