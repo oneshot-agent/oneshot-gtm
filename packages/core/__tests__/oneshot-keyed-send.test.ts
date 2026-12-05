@@ -523,6 +523,12 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     ).toEqual([stale]);
     // A live process may still be sending the fresh one.
     expect(ledger.outboundSends.get(fresh)?.status).toBe("pending");
+    // The sweep finds the interrupted one in Sent: the retry records it, and sends nothing.
+    ledger.outboundSends.mark(stale, "confirmed", { observed: 1 });
+    const replay = await sendEmail(followUp(thread, stale), ctx);
+    expect(replay.subject).toBe("Re: alpha pipeline");
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(stale)).toMatchObject({ status: "confirmed", attempts: 1 });
   });
 
   it("the mailbox now sends through the Smartlead API: refused, nothing sent", async () => {
