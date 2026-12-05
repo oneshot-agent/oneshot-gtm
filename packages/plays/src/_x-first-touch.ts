@@ -1,4 +1,4 @@
-import { CHANNEL_SPECS, loadConfig, xHandleFrom } from "@oneshot-gtm/core";
+import { CHANNEL_SPECS, type InfluencerAskKind, loadConfig, xHandleFrom } from "@oneshot-gtm/core";
 import { complete, loadPrompt } from "@oneshot-gtm/intel";
 import {
   INFLUENCER_PLAY,
@@ -38,7 +38,7 @@ export async function draftXDm(
   flags: string[];
   voiceKey: string | null;
   /** The `influencer` play only: which configured ask the DM makes. */
-  askKey?: string;
+  askKey?: InfluencerAskKind;
 }> {
   const cfg = loadConfig();
   const maxChars = CHANNEL_SPECS.x.firstTouchMaxChars ?? 280;

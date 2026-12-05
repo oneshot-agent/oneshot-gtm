@@ -220,15 +220,17 @@ export async function runInfluencer(
           { draftAngle: opts.draftAngle ?? null },
         );
         throwIfCancelled(opts.signal, `${PLAY_NAME} draft`);
+        // The DM reads config again, so the ask its prompt made is the one named.
+        const askKey = dm.askKey ?? target.influencerAsk;
         return {
-          target,
+          target: askKey ? { ...target, influencerAsk: askKey } : target,
           subject: dm.subject,
           body: dm.body,
           flags: dm.flags,
           sent: false,
           receiptIds: [],
           ...(dm.voiceKey ? { voiceKey: dm.voiceKey } : {}),
-          ...(target.influencerAsk ? { askKey: target.influencerAsk } : {}),
+          ...(askKey ? { askKey } : {}),
           channel: "x",
         };
       } catch (err) {
