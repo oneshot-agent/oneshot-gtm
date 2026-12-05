@@ -38,6 +38,7 @@ describe("migrations v10 + v11", () => {
       "idx_outbound_sends_status",
       "outbound_reply_inflight",
       "outbound_sends",
+      "outbound_unresolved_hold",
       "sqlite_autoindex_outbound_sends_1",
     ]);
   });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Database } from "bun:sqlite";
 
 // A cadence follow-up sent into the first email's thread (`SendEmailInput.thread`),
 // on the Gmail and OneShot transports. SMTP is covered in oneshot-keyed-send.
@@ -725,6 +726,32 @@ describe("oneshot: a follow-up into the first email's thread", () => {
       threadKey: null,
     });
     expect(await sendEmail(input, { playName: "alpha" })).toMatchObject({ receiptId });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(recordReceipt).not.toHaveBeenCalled();
+  });
+
+  it("keeps unresolved sends uncertain to old workers and refuses their retry or acknowledgment", async () => {
+    const to = recipient();
+    const key = interruptedLegacyReply(to);
+    const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key };
+    await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
+      name: "UncertainSendError",
+    });
+    const db = (scratch as unknown as { db: Database }).db;
+    // Older claim code treats unfamiliar statuses as accepted, but holds uncertain.
+    expect(db.query("SELECT status FROM outbound_sends WHERE key = ?").get(key)).toEqual({
+      status: "uncertain",
+    });
+    for (const status of ["failed", "not_found", "confirmed", "submitted"]) {
+      expect(() =>
+        db.query("UPDATE outbound_sends SET status = ? WHERE key = ?").run(status, key),
+      ).toThrow(/unresolved.*evidence/);
+    }
+    expect(scratch.outboundSends.get(key)?.status).toBe("unresolved");
+    expect(scratch.outboundSends.listUnconfirmed({ minAgeMs: 0, limit: 10 })).toEqual([]);
+    await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
+      name: "UncertainSendError",
+    });
     expect(emailMock).not.toHaveBeenCalled();
     expect(recordReceipt).not.toHaveBeenCalled();
   });

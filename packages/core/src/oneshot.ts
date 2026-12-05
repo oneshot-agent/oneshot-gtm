@@ -1319,6 +1319,7 @@ export function resolveLegacyOneShotSend(key: string, receiptId: number): void {
     ledger.outboundSends.mark(key, "confirmed", {
       receiptId,
       messageId: receipt.oneshot_request_id,
+      resolveUnresolved: true,
     });
   });
 }

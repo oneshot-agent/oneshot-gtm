@@ -819,6 +819,22 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 40,
+    name: "outbound-unresolved-compatibility",
+    up: (db) => {
+      addColumnIfMissing(db, "outbound_sends", "unresolved", "INTEGER NOT NULL DEFAULT 0");
+      // Old workers hold uncertain sends; they misread unfamiliar statuses as accepted.
+      db.exec(`
+        UPDATE outbound_sends SET status = 'uncertain', unresolved = 1 WHERE status = 'unresolved';
+        CREATE TRIGGER IF NOT EXISTS outbound_unresolved_hold BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND NEW.status != 'uncertain'
+        BEGIN
+          SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
+        END;
+      `);
+    },
+  },
 ];
 
 /**

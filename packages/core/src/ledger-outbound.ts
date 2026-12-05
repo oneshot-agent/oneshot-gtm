@@ -131,6 +131,7 @@ interface Row {
   body: string;
   message_id: string | null;
   status: string;
+  unresolved: number;
   sent_evidence: number;
   exact_resend: number;
   provider_key_generation: number;
@@ -176,7 +177,7 @@ function toSend(row: Row): OutboundSend {
     subject: row.subject,
     body: row.body,
     messageId: row.message_id,
-    status: row.status as OutboundStatus,
+    status: row.unresolved === 1 ? "unresolved" : (row.status as OutboundStatus),
     sentEvidence: row.sent_evidence === 1,
     exactResend: row.exact_resend === 1,
     providerKeyGeneration: row.provider_key_generation,
@@ -344,7 +345,7 @@ export class OutboundSendStore {
     return this.db
       .query<Row, [string, string]>(
         `SELECT * FROM outbound_sends
-          WHERE kind = 'reply' AND identity_id = ? AND message_id IS NOT NULL
+          WHERE kind = 'reply' AND identity_id = ? AND message_id IS NOT NULL AND unresolved = 0
             AND (status IN ('submitted', 'uncertain')
                  OR (status = 'pending' AND last_attempt_at <= ?))`,
       )
@@ -485,6 +486,8 @@ export class OutboundSendStore {
       receiptId?: number | null;
       error?: string | null;
       advanceProviderKey?: boolean;
+      /** Only after the operator's receipt has passed the legacy resolution checks. */
+      resolveUnresolved?: boolean;
       observed?: number | null;
       now?: Date;
     } = {},
@@ -494,6 +497,7 @@ export class OutboundSendStore {
       .query(
         `UPDATE outbound_sends
             SET status = ?,
+                unresolved = CASE WHEN ? = 'unresolved' THEN 1 WHEN ? = 1 THEN 0 ELSE unresolved END,
                 message_id = COALESCE(?, message_id),
                 receipt_id = COALESCE(?, receipt_id),
                 error = ?,
@@ -507,7 +511,9 @@ export class OutboundSendStore {
             (status IN ('failed', 'uncertain', 'not_found') AND submitted_at IS NULL))`,
       )
       .run(
+        status === "unresolved" ? "uncertain" : status,
         status,
+        extra.resolveUnresolved ? 1 : 0,
         extra.messageId ?? null,
         extra.receiptId ?? null,
         extra.error ?? null,
@@ -535,7 +541,7 @@ export class OutboundSendStore {
     return this.db
       .query<Row, [string, number]>(
         `SELECT * FROM outbound_sends
-          WHERE status IN ('submitted', 'uncertain') AND last_attempt_at <= ?
+          WHERE status IN ('submitted', 'uncertain') AND unresolved = 0 AND last_attempt_at <= ?
           ORDER BY last_attempt_at
           LIMIT ?`,
       )

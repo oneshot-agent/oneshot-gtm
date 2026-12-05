@@ -93,6 +93,35 @@ describe("runLedgerMigrations", () => {
     expect(withRaw((db) => columns(db, "prospects"))).not.toContain("angle_json");
   });
 
+  it("migrates literal unresolved outcomes to holds older workers understand", () => {
+    withRaw((db) => {
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version < 40),
+      );
+      db.query(`INSERT INTO outbound_sends
+        (key, identity_id, transport, recipient, subject, body, status, first_attempt_at, last_attempt_at)
+        VALUES ('legacy', 'sender', 'oneshot', 'a@b.example', 'Re: hello', 'body', 'unresolved', ?, ?)`).run(
+        new Date().toISOString(),
+        new Date().toISOString(),
+      );
+    });
+    const upgraded = new Ledger(dbPath);
+    try {
+      expect(upgraded.outboundSends.get("legacy")?.status).toBe("unresolved");
+      expect(upgraded.outboundSends.listUnconfirmed({ minAgeMs: 0, limit: 10 })).toEqual([]);
+      withRaw((db) => {
+        const migration = LEDGER_MIGRATIONS.find((m) => m.version === 40)!;
+        migration.up(db);
+        expect(
+          db.query("SELECT status, unresolved FROM outbound_sends WHERE key = 'legacy'").get(),
+        ).toEqual({ status: "uncertain", unresolved: 1 });
+      });
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("adds columns introduced after v2 to a ledger already at v2", () => {
     // A shipped step never re-runs: a column added by editing the baseline
     // would never reach an install already past it.
