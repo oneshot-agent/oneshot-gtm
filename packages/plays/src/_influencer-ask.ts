@@ -175,9 +175,9 @@ const NOT_QUALIFIER =
   "a|an|the|of|on|in|about|for|to|with|at|by|from|per|into|over|or|but|than|as|is|are|was|were|be|that|this|these|those|your|my|our|their|his|her|its|who|which|not|no|you|i|we|it|they|if|so|when|while";
 /** Up to three words qualifying the name: "Swiss", "U.S.", "Hong Kong", "West African CFA". */
 const QUALIFIER = `(?:(?!(?:${NOT_QUALIFIER})${EDGE_AFTER})(?:(?:\\p{L}\\.){2,}|\\p{L}+(?:['’]\\p{L}+)*)[\\s-]+){0,3}`;
-// "won" only after digits, bare or as Korea's: "one won" and "3 teams won" are sentences, not prices.
+// Bare "won" needs digits; a Korean qualifier disambiguates spelled-out amounts from "one won".
 const NAMED_AMOUNT = new RegExp(
-  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES}|${MORE_NAMES})|${SLANG_NAMES})|${DIGITS}(?:(?:south\\s+)?korean\\s+)?won)${EDGE_AFTER}`,
+  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES}|${MORE_NAMES})|${SLANG_NAMES})|${DIGITS}won|${AMOUNT}(?:(?:south|north)\\s+)?korean\\s+won)${EDGE_AFTER}`,
   "iu",
 );
 const CODE_THEN_AMOUNT = new RegExp(`${EDGE_BEFORE}(${CODES})\\s?\\d`, "giu");

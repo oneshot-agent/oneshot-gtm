@@ -242,6 +242,29 @@ describe("a row without an email", () => {
 });
 
 describe("lints", () => {
+  it("holds spelled-out qualified won in email and DM drafts", async () => {
+    const amounts = [
+      "five hundred thousand South Korean won",
+      "twenty Korean won",
+      "one hundred North Korean won",
+    ];
+    for (const amount of amounts) {
+      expect(influencerMoneyFlags(amount)).toEqual(["influencer:currency-amount"]);
+    }
+    expect(influencerMoneyFlags("No one won. All three Korean teams won.")).toEqual([]);
+    for (const target of [withEmail, noEmail]) {
+      const body = `Your reminder thread rang true. Would ${amounts[0]} work for a slot?`;
+      calls.replies.push(
+        target === withEmail
+          ? JSON.stringify({ subject: "a slot", body: `Hi Dana,\n\n${body}\n\nFounder` })
+          : body,
+      );
+      const { drafted } = await runInfluencer({ dryRun: false, targets: [target] });
+      expect(drafted[0]!.flags).toContain("influencer:currency-amount");
+      expect(drafted[0]!.sent).toBe(false);
+    }
+  });
+
   it("flags a currency amount or the word free, and nothing else", () => {
     expect(influencerMoneyFlags("Happy to pay €500 for a slot.")).toEqual([
       "influencer:currency-amount",
