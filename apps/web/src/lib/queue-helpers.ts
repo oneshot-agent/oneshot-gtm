@@ -346,3 +346,14 @@ export function mergeRowMeta(
   }
   return next ?? prev;
 }
+
+export function reviewedQueueSelection(
+  previous: ReadonlyMap<number, number | undefined>,
+  selected: ReadonlySet<number>,
+  visible: ReadonlyArray<{ id: number; revision?: number }>,
+): Map<number, number | undefined> {
+  const revisions = new Map(visible.map((row) => [row.id, row.revision]));
+  return new Map(
+    [...selected].map((id) => [id, previous.has(id) ? previous.get(id) : revisions.get(id)]),
+  );
+}

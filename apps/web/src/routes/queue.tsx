@@ -85,7 +85,7 @@ import {
   timeAgo,
 } from "../lib/cn.ts";
 import {
-  bulkApprovalIds,
+  reviewedQueueSelection,
   drainButtonState,
   drainSelectionState,
   filteredBulkState,
@@ -412,7 +412,19 @@ function QueuePage() {
     search.size,
   ]);
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [reviewedSelection, setReviewedSelection] = useState<Map<number, number | undefined>>(
+    new Map(),
+  );
+  const selected = new Set(reviewedSelection.keys());
+  const setSelected = (update: Set<number> | ((previous: Set<number>) => Set<number>)) => {
+    setReviewedSelection((previous) =>
+      reviewedQueueSelection(
+        previous,
+        typeof update === "function" ? update(new Set(previous.keys())) : update,
+        rows,
+      ),
+    );
+  };
   const [rejectModal, setRejectModal] = useState<RejectModalState | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   // The structured why (#813). Both answers open on the row's own prefill;
@@ -596,9 +608,6 @@ function QueuePage() {
   // "Approve pending" under a Show/Channel filter asks first, naming the count.
   const [approveFilteredOpen, setApproveFilteredOpen] = useState(false);
 
-  // Read on click, from the rows on the page then.
-  const revisionShown = (id: number): number | undefined =>
-    queueQuery.data?.pages.flatMap((p) => p.rows).find((r) => r.id === id)?.revision;
   // The oldest read among the pages on screen, so a row changed after any of
   // them was read is left out of an approve-all.
   const queueRevisionShown = (): number | undefined => {
@@ -608,17 +617,17 @@ function QueuePage() {
   };
   // Bulk selection mutations: operate over the current `selected` set.
   const bulkApprove = useMutation({
-    mutationFn: async (ids: number[]) => {
+    mutationFn: async (selection: Map<number, number | undefined>) => {
       let ok = 0;
-      for (const id of ids) {
+      for (const [id, revision] of selection) {
         try {
-          await api.approveQueue(id, revisionShown(id));
+          await api.approveQueue(id, revision);
           ok++;
         } catch {
           // continue the batch; surface the count at the end
         }
       }
-      return { ok, total: ids.length };
+      return { ok, total: selection.size };
     },
     onSuccess: ({ ok, total }) => {
       setSelected(new Set());
@@ -1125,7 +1134,7 @@ function QueuePage() {
               variant="secondary"
               size="sm"
               disabled={bulkApprove.isPending || selected.size === 0}
-              onClick={() => bulkApprove.mutate(bulkApprovalIds(selected))}
+              onClick={() => bulkApprove.mutate(new Map(reviewedSelection))}
               {...readOnly}
             >
               <Check size={12} /> approve {selected.size}

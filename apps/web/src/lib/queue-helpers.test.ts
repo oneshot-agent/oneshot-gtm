@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { QueueRow } from "../routes/queue.tsx";
 import {
   bulkApprovalIds,
+  reviewedQueueSelection,
   drainButtonState,
   drainSelectionState,
   isQueueFilterActive,
@@ -397,4 +398,19 @@ describe("queue.tsx fixed-props render fixture", () => {
     }
     expect(renderStatus("expired", true)).not.toMatch(/approve<\/button>/);
   });
+});
+
+it("retains the selected revision across filters and refetches until reselected", () => {
+  const first = reviewedQueueSelection(new Map(), new Set([1]), [{ id: 1, revision: 7 }]);
+  const hidden = reviewedQueueSelection(first, new Set([1, 2]), [{ id: 2, revision: 9 }]);
+  expect([...hidden]).toEqual([
+    [1, 7],
+    [2, 9],
+  ]);
+  const refreshed = reviewedQueueSelection(hidden, new Set([1, 2]), [{ id: 1, revision: 10 }]);
+  expect(refreshed.get(1)).toBe(7);
+  const deselected = reviewedQueueSelection(refreshed, new Set([2]), []);
+  expect(
+    reviewedQueueSelection(deselected, new Set([1, 2]), [{ id: 1, revision: 10 }]).get(1),
+  ).toBe(10);
 });
