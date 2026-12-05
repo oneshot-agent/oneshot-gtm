@@ -208,6 +208,37 @@ describe("queue channel column", () => {
     }
   });
 
+  it("a payload write that also drops the draft does both, or neither when it is refused", () => {
+    const ledger = new Ledger(dbPath);
+    try {
+      const onX = { name: "Dana", handle: "dana" };
+      const id = ledger.enqueueTarget({
+        playName: "influencer",
+        payload: onX,
+        dedupeKey: "x:dana",
+        source: "t",
+      })!;
+      ledger.setQueueStatus({ id, status: "approved" });
+      ledger.setQueueDraft({
+        id,
+        draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
+      });
+      expect(ledger.dequeueApproved({ playName: "influencer" }).map((r) => r.id)).toEqual([id]);
+
+      const moving = { ...onX, email: "dana@a.example" };
+      expect(ledger.updateQueuePayload({ id, payload: moving, clearDraft: true })).toBe("busy");
+      expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+      expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toEqual(onX);
+
+      const staying = { ...onX, dossier: "d" };
+      expect(ledger.updateQueuePayload({ id, payload: staying, clearDraft: true })).toBe("written");
+      expect(ledger.getQueueRow(id)).toMatchObject({ channel: "x", last_draft_json: null });
+      expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toEqual(staying);
+    } finally {
+      ledger.close();
+    }
+  });
+
   it("migration backfills existing X DM rows as channel x", () => {
     new Ledger(dbPath).close();
     const db = new Database(dbPath);
