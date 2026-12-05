@@ -2667,9 +2667,36 @@ export class Ledger {
     opts: Omit<QueueListFilters, "status"> & {
       member?: string | null;
       ids?: readonly number[];
+      maxRevision?: number;
     } = {},
   ): number {
     return this.queue.approveAllPending(opts);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.queueRevision */
+  queueRevision(): number {
+    return this.queue.queueRevision();
+  }
+
+  /**
+   * A person's approval of the row their page showed: `revision` is the one it
+   * carried, compared under the write lock. A row changed since is left alone.
+   */
+  approveQueueRowAsReviewed(input: {
+    id: number;
+    revision: number;
+    member?: string | null;
+    decisionReason?: DecisionReason | null;
+  }): "approved" | "changed" {
+    const { revision, ...decision } = input;
+    return this.db
+      .transaction((): "approved" | "changed" => {
+        const row = this.queue.getQueueRow(input.id);
+        if (!row || (row.revision ?? 0) !== revision) return "changed";
+        this.setQueueStatus({ ...decision, status: "approved", decidedBy: "human" });
+        return "approved";
+      })
+      .immediate();
   }
 
   /** @see ledger-queue.ts#QueueStore.dequeueApproved */

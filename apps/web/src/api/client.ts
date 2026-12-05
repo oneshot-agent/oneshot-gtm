@@ -768,16 +768,12 @@ export const api = {
     ),
   // `reason` is the structured fit judgment (#813): `fit` on a deliberate
   // single-row approve; absent on a bulk pass, which judges nothing.
-  // `channel` is the one the page showed: the server refuses the approval
-  // when the row has moved to another since.
-  approveQueue: (
-    id: number,
-    reason?: DecisionReason,
-    channel?: QueueListResponse["rows"][number]["channel"],
-  ) =>
+  // `revision` is the row's as the page read it (`QueueRowView.revision`): the
+  // server refuses the approval when the row has changed since, or names none.
+  approveQueue: (id: number, revision: number | undefined, reason?: DecisionReason) =>
     postJson<{ ok: boolean }>(`/queue/${id}/approve`, {
+      ...(revision === undefined ? {} : { revision }),
       ...(reason ? { reason } : {}),
-      ...(channel ? { channel } : {}),
     }),
   // `reason` undefined → the row's note is left alone; a string: including
   // "": is written, so a founder can clear a prefilled reason.
@@ -800,8 +796,12 @@ export const api = {
       ...(hint?.hint ? { hint: hint.hint } : {}),
       ...(hint?.decisionReason ? { decisionReason: hint.decisionReason } : {}),
     }),
-  /** Approve pending rows (of one play); `show`/`channel`/`role`/`size` narrow it to the filtered rows. */
+  /**
+   * Approve pending rows (of one play); `show`/`channel`/`role`/`size` narrow it to the filtered rows.
+   * `queueRevision` is the one the page read: rows changed or found since stay pending (`changed`).
+   */
   approveAllQueue: (
+    queueRevision: number | undefined,
     play?: string,
     filters: {
       show?: QueueShow;
@@ -810,7 +810,8 @@ export const api = {
       size?: SizeBucket;
     } = {},
   ) =>
-    postJson<{ approved: number }>("/queue/approve-all", {
+    postJson<{ approved: number; changed?: number }>("/queue/approve-all", {
+      ...(queueRevision === undefined ? {} : { queueRevision }),
       ...(play ? { play } : {}),
       ...(filters.show ? { show: filters.show } : {}),
       ...(filters.channel ? { channel: filters.channel } : {}),

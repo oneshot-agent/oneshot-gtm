@@ -1182,10 +1182,9 @@ async function dispatchViaIdentity(
         // the way the attempt it repeats did: a "Re:" subject as a reply to the
         // first email, anything else as a new email without "Re:".
         const isReply = input.requireThread || /^re:/i.test(content.subject);
-        // A "Re:" row with no target was written before targets were stored.
-        // Nothing records which email it answered, and this attempt's target
-        // is not proof: it is held rather than sent to a guessed thread, or
-        // as a second, unthreaded email under another key.
+        // A "Re:" row with no target predates stored targets. This attempt's
+        // target is no proof of the one it answered, so it is held, not sent
+        // to a guessed thread or as a new email under another key.
         const replyTo = isReply ? content.threadKey : null;
         if (isReply && !replyTo) throw new ThreadUnavailableError("transport");
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);

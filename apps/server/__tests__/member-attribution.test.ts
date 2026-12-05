@@ -60,6 +60,8 @@ const req = (body: unknown = {}, path = "/api/queue", who = member) =>
   });
 const params = (id: number) => ({ id: String(id) });
 const ledger = getLedger();
+/** The revision a page that read the row now would send with its approval. */
+const seen = (id: number) => ledger.getQueueRow(id)!.revision;
 function read(sql: string, ...args: Array<string | number>) {
   const db = new Database(join(configDir(), "ledger.sqlite"), { readonly: true });
   try {
@@ -114,7 +116,9 @@ afterEach(() => {
 
 it("approve and reject store the requester, ignoring a body-supplied member", async () => {
   const id = row();
-  expect((await queue.approveQueueRoute(req({ member: owner }), params(id))).status).toBe(200);
+  expect(
+    (await queue.approveQueueRoute(req({ member: owner, revision: seen(id) }), params(id))).status,
+  ).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({ decided_by: "human", decided_by_member: member });
   expect((await queue.rejectQueueRoute(req({}, "/api/queue", owner), params(id))).status).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({ decision: "reject", decided_by_member: owner });
@@ -123,7 +127,10 @@ it("approve and reject store the requester, ignoring a body-supplied member", as
 it("approve all stamps only the matching pending rows", async () => {
   const id = row();
   const other = row(true);
-  expect((await queue.approveAllRoute(req({ play: "show-hn" }))).status).toBe(200);
+  expect(
+    (await queue.approveAllRoute(req({ play: "show-hn", queueRevision: ledger.queueRevision() })))
+      .status,
+  ).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({
     decided_by: "human_bulk",
     decided_by_member: member,
@@ -313,7 +320,12 @@ it("a failed overlapping move preserves the intervening approver's decision", as
   const first = queue.moveQueueRowRoute(req({ workspace: "other" }), params(id));
   await waiting;
   expect(
-    (await queue.approveQueueRoute(req({ reason: "fit" }, "/api/queue", owner), params(id))).status,
+    (
+      await queue.approveQueueRoute(
+        req({ reason: "fit", revision: seen(id) }, "/api/queue", owner),
+        params(id),
+      )
+    ).status,
   ).toBe(200);
   const approved = ledger.getQueueRow(id)!;
   expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(409);

@@ -1085,6 +1085,8 @@ export interface QueueRow {
   sent_by_member?: string | null;
   /** Structured decision reason (#813, v13): fit | wrong_audience | wrong_person | bad_timing | already_contacted | draft_problem | other. */
   decision_reason?: DecisionReason | null;
+  /** `queue_revision.seq` at the row's last channel, payload or draft write; an approval names it. Older test fakes may omit it. */
+  revision?: number;
 }
 
 /** Who decided a queue row: `human` groups per-row and bulk clicks; `none` = undecided. */

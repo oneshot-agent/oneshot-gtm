@@ -121,6 +121,15 @@ vi.mock("@oneshot-gtm/core", async () => {
       setQueueStatus: (input: Record<string, unknown>) => {
         statusCalls.push(input);
       },
+      // As the ledger does: the approval lands only on the revision it names.
+      approveQueueRowAsReviewed: ({ revision, ...decision }: Record<string, unknown>) => {
+        const current = queueRows.get(decision["id"] as number) as
+          | { revision?: number }
+          | undefined;
+        if (!current || (current.revision ?? 0) !== revision) return "changed";
+        statusCalls.push({ ...decision, status: "approved", decidedBy: "human" });
+        return "approved";
+      },
     }),
   };
 });
@@ -314,6 +323,13 @@ describe("queueRowDetailRoute", () => {
   });
 });
 
+/** An approve click from a page that read the row at the revision the fakes carry. */
+const approvePost = (id: number, body: Record<string, unknown> = {}): Request =>
+  new Request(`http://x/api/queue/${id}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ revision: 0, ...body }),
+  });
+
 describe("approveQueueRoute status transitions", () => {
   beforeEach(() => {
     repliedProbes.length = 0;
@@ -321,38 +337,17 @@ describe("approveQueueRoute status transitions", () => {
   });
   it("records a fit judgment when the body carries one, none otherwise, and refuses an unknown reason (#813)", async () => {
     queueRows.set(21, row({ id: 21, status: "pending", sent_at: null, decision: null }));
-    let res = await approveQueueRoute(
-      new Request("http://x/api/queue/21/approve", {
-        method: "POST",
-        body: JSON.stringify({ reason: "fit" }),
-      }),
-      { id: "21" },
-    );
+    let res = await approveQueueRoute(approvePost(21, { reason: "fit" }), { id: "21" });
     expect(res.status).toBe(200);
     expect(statusCalls.at(-1)).toMatchObject({ status: "approved", decisionReason: "fit" });
-    res = await approveQueueRoute(
-      new Request("http://x/api/queue/21/approve", { method: "POST" }),
-      { id: "21" },
-    );
+    res = await approveQueueRoute(approvePost(21), { id: "21" });
     expect(res.status).toBe(200);
     expect(statusCalls.at(-1)).toMatchObject({ status: "approved" });
     expect(statusCalls.at(-1)).not.toHaveProperty("decisionReason");
-    res = await approveQueueRoute(
-      new Request("http://x/api/queue/21/approve", {
-        method: "POST",
-        body: JSON.stringify({ reason: "bogus" }),
-      }),
-      { id: "21" },
-    );
+    res = await approveQueueRoute(approvePost(21, { reason: "bogus" }), { id: "21" });
     expect(res.status).toBe(400);
     // A negative fit label on an approval would poison the ICP evidence.
-    res = await approveQueueRoute(
-      new Request("http://x/api/queue/21/approve", {
-        method: "POST",
-        body: JSON.stringify({ reason: "wrong_audience" }),
-      }),
-      { id: "21" },
-    );
+    res = await approveQueueRoute(approvePost(21, { reason: "wrong_audience" }), { id: "21" });
     expect(res.status).toBe(400);
     expect(statusCalls.filter((c) => c["decisionReason"] === "wrong_audience")).toEqual([]);
     // A body that cannot be read is refused rather than treated as reasonless.
@@ -366,12 +361,9 @@ describe("approveQueueRoute status transitions", () => {
   });
   it("refuses with 409 so drain cannot re-send", async () => {
     queueRows.set(9, row({ status: "sent" }));
-    const res = await approveQueueRoute(
-      new Request("http://x/api/queue/9/approve", { method: "POST" }),
-      {
-        id: "9",
-      },
-    );
+    const res = await approveQueueRoute(approvePost(9), {
+      id: "9",
+    });
     expect(res.status).toBe(409);
     expect(statusCalls).toEqual([]);
   });
@@ -379,10 +371,7 @@ describe("approveQueueRoute status transitions", () => {
   it("refuses to re-approve a rejected or expired row whose prospect has replied", async () => {
     // Row 13 resolves to prospect 44 by email, and 44 has a human reply on file.
     queueRows.set(13, row({ id: 13, status: "expired", sent_at: null }));
-    const res = await approveQueueRoute(
-      new Request("http://x/api/queue/13/approve", { method: "POST" }),
-      { id: "13" },
-    );
+    const res = await approveQueueRoute(approvePost(13), { id: "13" });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toMatch(/replied/);
     expect(statusCalls).toEqual([]);
@@ -400,10 +389,7 @@ describe("approveQueueRoute status transitions", () => {
         payload_json: JSON.stringify({ name: "New Prospect", email: "new@x.example" }),
       }),
     );
-    const res = await approveQueueRoute(
-      new Request("http://x/api/queue/11/approve", { method: "POST" }),
-      { id: "11" },
-    );
+    const res = await approveQueueRoute(approvePost(11), { id: "11" });
     expect(res.status).toBe(200);
     expect(statusCalls).toEqual([{ id: 11, status: "approved", decidedBy: "human", member: null }]);
   });
@@ -419,10 +405,7 @@ describe("approveQueueRoute status transitions", () => {
         sent_at: null,
       }),
     );
-    const res = await approveQueueRoute(
-      new Request("http://x/api/queue/11/approve", { method: "POST" }),
-      { id: "11" },
-    );
+    const res = await approveQueueRoute(approvePost(11), { id: "11" });
     expect(res.status).toBe(409);
     expect(statusCalls).toEqual([]);
   });
@@ -437,12 +420,9 @@ describe("approveQueueRoute status transitions", () => {
         payload_json: JSON.stringify({ name: "Nobody Yet", email: "new@x.example" }),
       }),
     );
-    const res = await approveQueueRoute(
-      new Request("http://x/api/queue/11/approve", { method: "POST" }),
-      {
-        id: "11",
-      },
-    );
+    const res = await approveQueueRoute(approvePost(11), {
+      id: "11",
+    });
     expect(res.status).toBe(200);
     expect(statusCalls).toEqual([{ id: 11, status: "approved", decidedBy: "human", member: null }]);
   });

@@ -27,8 +27,7 @@ export type OutboundStatus =
 
 /**
  * Whether the transport is on record accepting this send. `not_found` alone
- * is no proof: the sweep also settles an unknown outcome there, to stop
- * resends, and that one was never accepted as far as anyone knows.
+ * is no proof: the sweep also settles an unknown outcome there, to stop resends.
  */
 export function transportAccepted(send: Pick<OutboundSend, "status" | "submittedAt">): boolean {
   return (

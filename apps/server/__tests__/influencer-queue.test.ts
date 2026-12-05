@@ -38,9 +38,11 @@ vi.mock("@oneshot-gtm/find", async () => ({
 const { drainQueue } = await import("@oneshot-gtm/find");
 const { resolveQueueContactRoute } = await import("../src/api/queue-contact.ts");
 const {
+  approveAllRoute,
   approveQueueRoute,
   importQueueRowRoute,
   importRederiveSettled,
+  listQueueRoute,
   markSentRoute,
   sendDraftRoute,
   setQueueChannelRoute,
@@ -106,31 +108,6 @@ describe("an influencer queue row", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("an approval made from the X view of a row that has since moved to email is refused", async () => {
-    const id = ledger.enqueueTarget({
-      playName: "influencer",
-      dedupeKey: "github-stars:clinic/tools:dana-lee",
-      source: "find:github-stars:clinic/tools",
-      payload: { name: "Dana Lee", handle: "dana_lee" },
-    })!;
-    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "x", status: "pending" });
-    resolveContact.mockResolvedValue({ email: "dana@clinicnotes.example" });
-    ledger.setQueueStatus({ id, status: "approved" });
-    await resolveQueueContactRoute(post(`${id}/resolve-contact`), { id: String(id) });
-    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "pending" });
-
-    const approve = (channel: string) =>
-      approveQueueRoute(post(`${id}/approve`, { channel }), { id: String(id) });
-    const stale = await approve("x");
-    expect(stale.status).toBe(409);
-    expect(((await stale.json()) as { error: string }).error).toMatch(/moved from x to email/);
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", reviewed_at: null });
-    expect((await approve("sms")).status).toBe(400);
-    // The reviewer who reloaded approves the email row.
-    expect((await approve("email")).status).toBe(200);
-    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "approved" });
   });
 
   it("with no email lands on X, is drafted as a DM, and leaves the queue only by Mark sent", async () => {
@@ -316,5 +293,112 @@ describe("an influencer queue row", () => {
     expect(switched.status).toBe(400);
     expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email" });
     expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+  });
+});
+
+// An approval names the revision of the row the reviewer's page carried. The
+// ledger checks it with the write, so a decision made on one state of a row
+// never approves another.
+describe("an approval is bound to the row the reviewer saw", () => {
+  let n = 0;
+  const xRow = (): number =>
+    ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: `github-stars:clinic/tools:dana-lee-${++n}`,
+      source: "find:github-stars:clinic/tools",
+      payload: { name: "Dana Lee", handle: `dana_lee_${n}` },
+    })!;
+  /** What a page that read the row now would send with its approval. */
+  const seen = (id: number): unknown => toView(ledger.getQueueRow(id)!).revision;
+  const approve = (id: number, body?: unknown) =>
+    approveQueueRoute(post(`${id}/approve`, body), { id: String(id) });
+  const withEmail = (id: number, email: string | null): void => {
+    const { email: _old, ...rest } = JSON.parse(ledger.getQueueRow(id)!.payload_json) as Record<
+      string,
+      unknown
+    >;
+    ledger.updateQueuePayload({ id, payload: email ? { ...rest, email } : rest });
+  };
+  const stillPending = (id: number): void =>
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", reviewed_at: null });
+
+  it("a page opened before the row moved from X to email cannot approve the email, with or without a revision", async () => {
+    const id = xRow();
+    const onX = seen(id);
+    withEmail(id, "dana@clinicnotes.example");
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "pending" });
+    // An old page sends the id alone; a newer one the revision it read.
+    for (const body of [undefined, {}, { reason: "fit" }, { channel: "x" }, { revision: onX }]) {
+      const res = await approve(id, body);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/reload/);
+      stillPending(id);
+    }
+    expect((await approve(id, { revision: "latest" })).status).toBe(400);
+    stillPending(id);
+    // The reviewer who reloaded approves the email row.
+    expect((await approve(id, { revision: seen(id) })).status).toBe(200);
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "approved" });
+  });
+
+  it("a row that went from X to email and back to X is not the row that was reviewed", async () => {
+    const id = xRow();
+    const before = ledger.getQueueRow(id)!;
+    const onX = seen(id);
+    withEmail(id, "dana@clinicnotes.example");
+    withEmail(id, null);
+    // Channel, payload and draft are what they were; the row was still an email row in between.
+    const { channel, payload_json, last_draft_json } = before;
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel, payload_json, last_draft_json });
+    expect((await approve(id, { revision: onX })).status).toBe(409);
+    stillPending(id);
+    expect((await approve(id, { revision: seen(id) })).status).toBe(200);
+  });
+
+  it("a draft or an address replaced on the same channel is not what was reviewed", async () => {
+    const id = xRow();
+    withEmail(id, "dana@clinicnotes.example");
+    ledger.setQueueDraft({ id, draft: { ...draft, body: "the draft the reviewer read" } });
+    const first = seen(id);
+    ledger.setQueueDraft({ id, draft: { ...draft, body: "a draft written since" } });
+    expect((await approve(id, { revision: first })).status).toBe(409);
+    const second = seen(id);
+    withEmail(id, "someone.else@clinicnotes.example");
+    expect(ledger.getQueueRow(id)!.channel).toBe("email");
+    expect((await approve(id, { revision: second })).status).toBe(409);
+    stillPending(id);
+    expect((await approve(id, { revision: seen(id) })).status).toBe(200);
+  });
+
+  it("approve-all leaves rows changed or found after the page was read, and refuses a page that names no revision", async () => {
+    const [moved, kept] = [xRow(), xRow()];
+    const list = async (): Promise<unknown> =>
+      (
+        (await listQueueRoute(
+          new Request("http://127.0.0.1:4031/api/queue?status=pending&play=influencer"),
+        ).json()) as { queueRevision?: number }
+      ).queueRevision;
+    const approveAll = (body: Record<string, unknown>) =>
+      approveAllRoute(post("approve-all", { play: "influencer", ...body }));
+    const page = await list();
+    withEmail(moved, "dana@clinicnotes.example");
+    const found = xRow();
+
+    const unbound = await approveAll({});
+    expect(unbound.status).toBe(409);
+    expect(((await unbound.json()) as { error: string }).error).toMatch(/reload/);
+    for (const id of [moved, kept, found]) stillPending(id);
+
+    const stale = await approveAll({ queueRevision: page });
+    expect(stale.status).toBe(200);
+    expect(await stale.json()).toEqual({ approved: 1, changed: 2 });
+    expect(ledger.getQueueRow(kept)).toMatchObject({
+      status: "approved",
+      decided_by: "human_bulk",
+    });
+    for (const id of [moved, found]) stillPending(id);
+
+    const fresh = await approveAll({ queueRevision: await list() });
+    expect(await fresh.json()).toEqual({ approved: 2, changed: 0 });
   });
 });

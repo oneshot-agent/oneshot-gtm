@@ -378,6 +378,7 @@ export function toView(
   const offerSkip = offerSkipView(row, payload);
   return {
     id: row.id,
+    revision: row.revision ?? 0,
     playName: row.play_name,
     channel: channelOf(row.channel),
     sender: firstTouchSender(channelOf(row.channel)),
@@ -1166,6 +1167,9 @@ export function listQueueRoute(req: Request): Response {
   // An id pick ignores every filter; otherwise show, role and size may need a JS pass.
   const match =
     ids || "error" in metricParams ? null : rowMatcher(filters.show?.show, metricParams.metrics);
+  // Read before the rows: a row that changes after this carries a higher
+  // revision than the page reports, so an approve-all from it leaves it out.
+  const queueRevision = ledger.queueRevision();
   let page: ListPage | null = null;
   let ordered: QueueRow[];
   if (ids) {
@@ -1220,6 +1224,7 @@ export function listQueueRoute(req: Request): Response {
   if (filters.offerSkip) playCountArgs.offerSkip = filters.offerSkip;
   const body: QueueListResponse = {
     rows: views,
+    queueRevision,
     counts,
     approvedByPlay: ledger.approvedCountsByPlay(),
     playCounts: ledger.queueCountsByPlay(playCountArgs),
@@ -1235,6 +1240,15 @@ export function listQueueRoute(req: Request): Response {
   const capacity = sendsToday();
   if (capacity) body.sendsToday = capacity;
   return jsonResponse(body, 200, req);
+}
+
+/** The revision a request names under `key`: null when it names none. */
+function reviewedRevision(body: unknown, key: string): number | null | "malformed" {
+  const value = body && typeof body === "object" ? (body as Record<string, unknown>)[key] : null;
+  if (value == null) return null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : "malformed";
 }
 
 export async function approveQueueRoute(
@@ -1290,36 +1304,31 @@ export async function approveQueueRoute(
   if ("error" in parsedReason) return jsonResponse({ error: parsedReason.error }, 400, req);
   if (parsedReason.decisionReason && parsedReason.decisionReason !== "fit")
     return jsonResponse({ error: "an approval can only carry the reason 'fit'" }, 400, req);
-  // The channel the reviewer's page showed. Checked with the write: approving
-  // a DM sent by hand must not approve the email the row has since become.
-  const seen =
-    body && typeof body === "object" ? (body as { channel?: unknown }).channel : undefined;
-  if (seen != null && !isOutreachChannel(seen)) {
-    return jsonResponse({ error: `unknown channel: ${String(seen)}` }, 400, req);
+  // The revision the reviewer's page read, compared with the write. A page
+  // that sends none shows an unknown state of the row, so it approves nothing.
+  const seen = reviewedRevision(body, "revision");
+  if (seen === "malformed") {
+    return jsonResponse({ error: "revision must be the number the row was read with" }, 400, req);
   }
-  const approveRow = (): void =>
-    ledger.setQueueStatus({
-      id,
-      status: "approved",
-      decidedBy: "human",
-      member: currentMember(req)?.email ?? null,
-      ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
-    });
-  if (seen == null) approveRow();
-  else {
-    const movedTo = ledger.transaction(() => {
-      const current = channelOf(ledger.getQueueRow(id)?.channel);
-      if (current !== seen) return current;
-      approveRow();
-      return null;
-    });
-    if (movedTo) {
-      return jsonResponse(
-        { error: `row #${id} moved from ${seen} to ${movedTo}; reload and review it again` },
-        409,
-        req,
-      );
-    }
+  if (seen === null) {
+    return jsonResponse(
+      { error: `this page predates a change to approvals; reload it and review row #${id} again` },
+      409,
+      req,
+    );
+  }
+  const outcome = ledger.approveQueueRowAsReviewed({
+    id,
+    revision: seen,
+    member: currentMember(req)?.email ?? null,
+    ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
+  });
+  if (outcome === "changed") {
+    return jsonResponse(
+      { error: `row #${id} changed after this page read it; reload and review it again` },
+      409,
+      req,
+    );
   }
   // The founder's approval is the latest decision on a row a move holds: it
   // supersedes a reject made during the move, and a later move that
@@ -1964,7 +1973,23 @@ export async function approveAllRoute(req: Request): Promise<Response> {
   try {
     body = (await req.json()) as typeof body;
   } catch {
-    // empty body is fine
+    // An empty body names no filter; it names no revision either, and is refused below.
+  }
+  // The batch takes only rows unchanged since the reviewer's page read the queue.
+  const asOf = reviewedRevision(body, "queueRevision");
+  if (asOf === "malformed") {
+    return jsonResponse(
+      { error: "queueRevision must be the number the queue was read with" },
+      400,
+      req,
+    );
+  }
+  if (asOf === null) {
+    return jsonResponse(
+      { error: "this page predates a change to approvals; reload it before approving every row" },
+      409,
+      req,
+    );
   }
   // A filter the page never sends must not widen the batch to every pending row.
   if (body.show !== undefined && body.show !== null && !isQueueShow(body.show)) {
@@ -1992,12 +2017,14 @@ export async function approveAllRoute(req: Request): Promise<Response> {
   const n = ledger.approveAllPending({
     ...(exact ? filters : { ...filters, ids: pendingIds }),
     member: currentMember(req)?.email ?? null,
+    maxRevision: asOf,
   });
   if (n > 0) {
     scheduleNewsfeedOnApproval(pendingIds);
     schedulePhoneOnApproval(pendingIds);
   }
-  return jsonResponse({ approved: n }, 200, req);
+  // Rows of the batch left pending: changed or found after the page was read.
+  return jsonResponse({ approved: n, changed: Math.max(0, pendingIds.length - n) }, 200, req);
 }
 
 export async function drainQueueRoute(req: Request): Promise<Response> {

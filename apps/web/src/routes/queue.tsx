@@ -523,8 +523,8 @@ function QueuePage() {
   const approve = useMutation({
     // A plain approve records no fit judgment; "approve as fit" is the
     // explicit choice that makes the decision ICP evidence (#813).
-    mutationFn: (vars: { id: number; fit?: boolean; channel: QueueRowView["channel"] }) =>
-      api.approveQueue(vars.id, vars.fit ? "fit" : undefined, vars.channel),
+    mutationFn: (vars: { id: number; fit?: boolean; revision: number | undefined }) =>
+      api.approveQueue(vars.id, vars.revision, vars.fit ? "fit" : undefined),
     onSuccess: invalidate,
     onError: (err) => toast.error(`couldn't approve · ${err.message}`),
   });
@@ -578,7 +578,7 @@ function QueuePage() {
       role?: RoleGroup;
       size?: SizeBucket;
     }) =>
-      api.approveAllQueue(vars.play, {
+      api.approveAllQueue(queueRevisionShown(), vars.play, {
         ...(vars.show ? { show: vars.show } : {}),
         ...(vars.channel ? { channel: vars.channel } : {}),
         ...(vars.role ? { role: vars.role } : {}),
@@ -587,7 +587,9 @@ function QueuePage() {
     onSuccess: (data) => {
       setApproveFilteredOpen(false);
       invalidate();
-      toast.success(`approved ${data.approved} pending`);
+      toast.success(
+        `approved ${data.approved} pending${data.changed ? ` · ${data.changed} changed since this page loaded and stay pending` : ""}`,
+      );
     },
     onError: (err) => toast.error(`couldn't approve all · ${err.message}`),
   });
@@ -595,15 +597,22 @@ function QueuePage() {
   const [approveFilteredOpen, setApproveFilteredOpen] = useState(false);
 
   // Read on click, from the rows on the page then.
-  const channelShown = (id: number): QueueRowView["channel"] | undefined =>
-    queueQuery.data?.pages.flatMap((p) => p.rows).find((r) => r.id === id)?.channel;
+  const revisionShown = (id: number): number | undefined =>
+    queueQuery.data?.pages.flatMap((p) => p.rows).find((r) => r.id === id)?.revision;
+  // The oldest read among the pages on screen, so a row changed after any of
+  // them was read is left out of an approve-all.
+  const queueRevisionShown = (): number | undefined => {
+    const read = (queueQuery.data?.pages ?? []).map((p) => p.queueRevision);
+    const known = read.filter((r): r is number => r !== undefined);
+    return known.length > 0 && known.length === read.length ? Math.min(...known) : undefined;
+  };
   // Bulk selection mutations: operate over the current `selected` set.
   const bulkApprove = useMutation({
     mutationFn: async (ids: number[]) => {
       let ok = 0;
       for (const id of ids) {
         try {
-          await api.approveQueue(id, undefined, channelShown(id));
+          await api.approveQueue(id, revisionShown(id));
           ok++;
         } catch {
           // continue the batch; surface the count at the end
@@ -1039,7 +1048,7 @@ function QueuePage() {
                   onToggle={() => setExpanded(expanded === row.id ? null : row.id)}
                   generating={generating.has(row.id)}
                   liveReads={liveReads}
-                  onApprove={(fit) => approve.mutate({ id: row.id, fit, channel: row.channel })}
+                  onApprove={(fit) => approve.mutate({ id: row.id, fit, revision: row.revision })}
                   onMove={(workspace) => move.mutate({ id: row.id, workspace })}
                   moveTargets={targets}
                   onReject={() => {

@@ -85,6 +85,13 @@ vi.mock("@oneshot-gtm/core", async () => {
         if (row && typeof input["status"] === "string") row.status = input["status"];
         if (row && typeof input["notes"] === "string") row.notes = input["notes"];
       },
+      // As the ledger does: the approval lands only on the revision it names.
+      approveQueueRowAsReviewed: ({ revision, ...decision }: Record<string, unknown>) => {
+        if (!row || revision !== 0) return "changed";
+        statusCalls.push({ ...decision, status: "approved", decidedBy: "human" });
+        row.status = "approved";
+        return "approved";
+      },
       setQueueNotes: (input: Record<string, unknown>) => {
         noteCalls.push(input);
         if (row && typeof input["notes"] === "string") row.notes = input["notes"];
@@ -140,9 +147,12 @@ const req = (body: unknown) =>
     body: JSON.stringify(body),
   });
 
-/** A founder's reject/approve click on the row, with no body. */
+/** A founder's reject/approve click on the row: no reason, and for an approve the revision the page read. */
 const decide = (action: string) =>
-  new Request(`http://127.0.0.1:3030/api/queue/746/${action}`, { method: "POST" });
+  new Request(`http://127.0.0.1:3030/api/queue/746/${action}`, {
+    method: "POST",
+    ...(action === "approve" ? { body: JSON.stringify({ revision: 0 }) } : {}),
+  });
 
 beforeEach(() => {
   up = true;

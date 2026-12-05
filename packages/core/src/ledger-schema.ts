@@ -775,6 +775,24 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       );
     },
   },
+  {
+    // What an approval is bound to. `queue_revision.seq` steps on each write to
+    // a queue row's channel, payload or draft, and the row takes the new value:
+    // it never repeats, and a row changed or found after a page was read
+    // carries a higher one. Earlier rows stay at 0 until they change.
+    version: 38,
+    name: "queue-row-revision",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "revision", "INTEGER NOT NULL DEFAULT 0");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_revision (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          seq INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO queue_revision (id, seq) VALUES (1, 0);
+      `);
+    },
+  },
 ];
 
 /**

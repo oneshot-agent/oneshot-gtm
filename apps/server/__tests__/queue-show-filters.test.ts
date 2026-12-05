@@ -354,7 +354,7 @@ describe("Approve pending with a filter on", () => {
     const res = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify({ queueRevision: ledger.queueRevision(), ...body }),
       }),
     );
     return ((await res.json()) as { approved: number }).approved;
@@ -366,7 +366,7 @@ describe("Approve pending with a filter on", () => {
       const res = await approveAllRoute(
         new Request("http://localhost/api/queue/approve-all", {
           method: "POST",
-          body: JSON.stringify(body),
+          body: JSON.stringify({ queueRevision: ledger.queueRevision(), ...body }),
         }),
       );
       expect(res.status).toBe(400);
@@ -485,7 +485,7 @@ describe("role and size filters", () => {
     const res = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify({ role: "operations" }),
+        body: JSON.stringify({ role: "operations", queueRevision: ledger.queueRevision() }),
       }),
     );
     expect(((await res.json()) as { approved: number }).approved).toBe(2);
@@ -495,7 +495,7 @@ describe("role and size filters", () => {
     const bad = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify({ size: "huge" }),
+        body: JSON.stringify({ size: "huge", queueRevision: ledger.queueRevision() }),
       }),
     );
     expect(bad.status).toBe(400);

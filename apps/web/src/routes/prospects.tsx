@@ -499,7 +499,7 @@ function DetailPanel({ id }: { id: number }) {
   const approve = useMutation({
     // A plain approve records no fit judgment; "as fit" is the explicit choice (#813).
     mutationFn: (vars: { rowId: number; fit?: boolean }) =>
-      api.approveQueue(vars.rowId, vars.fit ? "fit" : undefined, d?.row.channel),
+      api.approveQueue(vars.rowId, d?.row.revision, vars.fit ? "fit" : undefined),
     onSuccess: () => {
       toast.success("approved — it will go out on the next drain");
       invalidate();
