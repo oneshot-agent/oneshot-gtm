@@ -2052,6 +2052,8 @@ async function reconcileRequiredEmailStep(
         advancePastSentStep(opts, seq, stepEntryIndex, step);
       },
       recordSent,
+      // Acceptance is history even if this cadence stops before reconciliation.
+      true,
     );
     if (!acknowledged)
       return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
@@ -2579,27 +2581,30 @@ export async function runCadenceStepForProspect(
         ...(step.label !== undefined ? { label: step.label } : {}),
       });
     } catch (err) {
-      if (built.kind === "email" && !withEmailStepClaim(opts, emailClaim, () => {}))
-        return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
       // A daily-cap deferral isn't a failure. The step stays due for
       // tomorrow. Genuine send errors are recorded, and so is an unknown
       // outcome: it blocks every Send until Sent has been checked.
       // A LinkedIn send OneShot accepted and had not finished is pending:
       // the LinkedIn sweep records its outcome, and Send checks it again.
       const unconfirmed = (err as Error)?.name === "UncertainSendError";
-      if (unconfirmed || !isSendDeferred(err)) {
-        ledger.recordCadenceSendError({
-          prospectId: opts.prospectId,
-          playName: opts.playName,
-          error: unconfirmed
-            ? CADENCE_SEND_UNCONFIRMED
-            : isLinkedInSendPending(err)
-              ? LINKEDIN_SEND_PENDING
-              : isThreadUnavailable(err)
-                ? NO_THREAD_NOTE
-                : ((err as Error)?.message ?? "send failed"),
-        });
-      }
+      const recordError = () => {
+        if (unconfirmed || !isSendDeferred(err))
+          ledger.recordCadenceSendError({
+            prospectId: opts.prospectId,
+            playName: opts.playName,
+            error: unconfirmed
+              ? CADENCE_SEND_UNCONFIRMED
+              : isLinkedInSendPending(err)
+                ? LINKEDIN_SEND_PENDING
+                : isThreadUnavailable(err)
+                  ? NO_THREAD_NOTE
+                  : ((err as Error)?.message ?? "send failed"),
+          });
+      };
+      if (built.kind === "email") {
+        if (!withEmailStepClaim(opts, emailClaim, recordError))
+          return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+      } else recordError();
       // The send refused it and nothing went out: held and left due, not a failed pass.
       if (isThreadUnavailable(err)) {
         return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };

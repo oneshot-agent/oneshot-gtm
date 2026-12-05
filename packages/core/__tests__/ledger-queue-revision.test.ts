@@ -252,7 +252,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
     );
     raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     raw.close();
@@ -307,7 +307,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);
@@ -539,7 +539,7 @@ describe("an approved row an older build rewrites", () => {
     ledger.close();
     withLegacy((raw) => {
       raw.exec(
-        "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+        "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
       );
       raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     });

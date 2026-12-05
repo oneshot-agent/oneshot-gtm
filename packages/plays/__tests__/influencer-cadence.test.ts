@@ -21,6 +21,7 @@ const inputs: string[] = [];
 const sends: SendEmailInput[] = [];
 /** What the send does once it has routed a sender: null sends. */
 let sendRefusal: Error | null = null;
+let beforeRefusal: (() => void) | null = null;
 let capacity = true;
 let afterAcceptance: ((input: SendEmailInput, receiptId: number) => Promise<void>) | null = null;
 let afterReplay: (() => Promise<void>) | null = null;
@@ -52,7 +53,10 @@ vi.mock("@oneshot-gtm/core", async () => {
           subject: prior.subject,
         };
       }
-      if (sendRefusal) throw sendRefusal;
+      if (sendRefusal) {
+        beforeRefusal?.();
+        throw sendRefusal;
+      }
       sends.push(input);
       const receiptId = ledger.recordReceipt({
         playName: "influencer",
@@ -158,6 +162,7 @@ beforeEach(() => {
   inputs.length = 0;
   sends.length = 0;
   sendRefusal = null;
+  beforeRefusal = null;
 });
 afterEach(() => ledger.close());
 
@@ -907,6 +912,86 @@ describe("the follow-up only goes out in the first email's thread", () => {
     } finally {
       spy.mockRestore();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps accepted replay history when its claim moves before a stop", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    const key = outboundSendKey({ play: PLAY, who: `prospect:${id}`, step: 1 });
+    const receiptId = ledger.recordReceipt({
+      playName: PLAY,
+      callType: "email.send",
+      signedReceipt: { provider: "test" },
+    });
+    ledger.outboundSends.claim({
+      key,
+      identityId: "smtp:a",
+      transport: "smtp",
+      recipient: ledger.getProspectById(id)!.email!,
+      subject: "Re: original subject",
+      body: "accepted follow-up",
+      messageId: "<accepted-replay@mail.example>",
+      sentEvidence: true,
+    });
+    ledger.outboundSends.mark(key, "submitted", { receiptId });
+    afterReplay = async () => {
+      const startedAtIso = new Date(Date.now() + 10 * 60_000).toISOString();
+      expect(
+        ledger.claimCadenceSendingMarker({
+          prospectId: id,
+          playName: PLAY,
+          startedAtIso,
+          staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+        }),
+      ).toBe(true);
+      ledger.clearCadenceSendingMarker({ prospectId: id, playName: PLAY, startedAtIso });
+    };
+    await advanceCadence();
+    const events = () => ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1);
+    expect(events()).toHaveLength(1);
+    expect(events()[0]).toMatchObject({ status: "sent", receipt_id: receiptId });
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ current_step: 0 });
+    expect(ledger.stopCadence({ prospectId: id, playName: PLAY, reason: "bad_timing" })).toBe(true);
+    const stopped = ledger.getCadence(id, PLAY);
+    await advanceCadence();
+    expect(events()).toHaveLength(1);
+    expect(sends).toHaveLength(0);
+    expect(ledger.getCadence(id, PLAY)).toEqual(stopped);
+  });
+
+  it("does not overwrite a successor's send error after releasing the claim transaction", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    sendRefusal = new Error("original worker failed");
+    const transaction = ledger.inTransaction.bind(ledger);
+    let interleaved = false;
+    beforeRefusal = () => {
+      vi.spyOn(ledger, "inTransaction").mockImplementationOnce((write) => {
+        const result = transaction(write);
+        // A successor acquires the database after the old worker's transaction ends.
+        const startedAtIso = new Date(Date.now() + 10 * 60_000).toISOString();
+        expect(
+          ledger.claimCadenceSendingMarker({
+            prospectId: id,
+            playName: PLAY,
+            startedAtIso,
+            staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+          }),
+        ).toBe(true);
+        ledger.recordCadenceSendError({ prospectId: id, playName: PLAY, error: "successor error" });
+        interleaved = true;
+        return result;
+      });
+    };
+    try {
+      await expect(advanceCadence()).rejects.toThrow("original worker failed");
+      expect(interleaved).toBe(true);
+      expect(ledger.getCadence(id, PLAY)?.last_send_error).toBe("successor error");
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 
