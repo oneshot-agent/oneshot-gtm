@@ -898,8 +898,11 @@ async function sendEmailViaGmail(
     isDefinite: gmailFailureIsDefinite,
     settledStatus: "submitted",
     send: async (_messageId, content) => {
-      // A row written before thread ids were stored takes this attempt's.
-      const threadId = content.threadKey ?? thread?.gmailThreadId;
+      // A row written before thread ids were stored takes this attempt's only
+      // when its own headers show both answer the same email.
+      const threadId =
+        content.threadKey ??
+        (thread?.inReplyTo === content.inReplyTo ? thread?.gmailThreadId : undefined);
       const out = await sendEmailViaGmailOnce(
         { ...input, to: content.to, subject: content.subject, body: content.body },
         ctx,
@@ -1175,9 +1178,10 @@ async function dispatchViaIdentity(
         // first email, anything else as a new email without "Re:".
         const isReply = input.requireThread || /^re:/i.test(content.subject);
         // A "Re:" row with no target was written before targets were stored.
-        // It replies to this attempt's target under its first key, or is held:
-        // without one it would go out as a second, unthreaded email.
-        const replyTo = isReply ? (content.threadKey ?? replyToEmailId) : null;
+        // Nothing records which email it answered, and this attempt's target
+        // is not proof: it is held rather than sent to a guessed thread, or
+        // as a second, unthreaded email under another key.
+        const replyTo = isReply ? content.threadKey : null;
         if (isReply && !replyTo) throw new ThreadUnavailableError("transport");
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);
         const result = await withPaymentOperation(key, () =>

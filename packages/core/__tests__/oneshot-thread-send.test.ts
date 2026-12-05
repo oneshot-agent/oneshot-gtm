@@ -226,6 +226,48 @@ describe("gmail: a follow-up into the first email's thread", () => {
     expect(sent.raw).toContain(`In-Reply-To: ${INTRO_ID}`);
   });
 
+  it("such a reply takes no thread id from an attempt that answers another email", async () => {
+    const fetchMock = stubGmailFetch();
+    const to = recipient();
+    const key = `gtm:test:email:alpha:${to}:1`;
+    scratch.outboundSends.claim({
+      key,
+      identityId: GMAIL,
+      transport: "gmail",
+      recipient: to,
+      subject: "Re: alpha pipeline",
+      body: "one more thing",
+      messageId: null,
+      sentEvidence: true,
+      inReplyTo: INTRO_ID,
+      references: [INTRO_ID],
+    });
+    scratch.outboundSends.mark(key, "uncertain");
+    scratch.outboundSends.mark(key, "failed");
+    const other = "<CAother456@mail.gmail.com>";
+    await sendEmail(
+      {
+        to,
+        subject: "Re: beta pipeline",
+        body: "redrafted",
+        idempotencyKey: key,
+        thread: {
+          identityId: GMAIL,
+          inReplyTo: other,
+          references: [other],
+          gmailThreadId: "th-other",
+        },
+      },
+      { playName: "alpha" },
+    );
+    const sent = gmailSend(fetchMock);
+    expect(sent.threadId).toBeUndefined();
+    expect(sent.raw).toContain(`In-Reply-To: ${INTRO_ID}`);
+    expect(sent.raw).toContain(`References: ${INTRO_ID}`);
+    expect(sent.raw).toContain("Subject: Re: alpha pipeline");
+    expect(sent.raw).not.toContain("redrafted");
+  });
+
   it("from another sender: no thread id, no headers, no Re:", async () => {
     const fetchMock = stubGmailFetch();
     const to = recipient();
@@ -584,22 +626,39 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     return key;
   }
 
-  it("a row from before reply targets were stored is resent as the same reply, under its first key", async () => {
-    const to = recipient();
-    const key = interruptedLegacyReply(to);
-    const input = { to, subject: "Re: alpha", body: "b", thread };
-    await sendEmail({ ...input, idempotencyKey: key }, { playName: "alpha" });
-    // What the attempt before the upgrade submitted: the same reply, content-keyed.
-    await sendEmail(
-      { ...input, idempotencyKey: `control:${to}`, allowContactedElsewhere: true },
-      { playName: "alpha" },
-    );
-    const [resend, original] = emailMock.mock.calls.map(
-      (c) => c[0] as { reply_to_email_id?: string; subject: string; idempotencyKey: string },
-    );
-    expect(resend).toMatchObject({ reply_to_email_id: "em-intro", subject: "Re: alpha" });
-    expect(resend!.idempotencyKey).toBe(original!.idempotencyKey);
-  });
+  it.each([
+    ["the target today's attempt carries", { thread }],
+    ["another target today", { thread: { identityId: ONESHOT, oneshotEmailId: "em-other" } }],
+    ["a required thread", { thread, requireThread: true }],
+  ])(
+    "a row from before reply targets were stored is held under %s: no target is proof of the first one",
+    async (_name, attempt) => {
+      const to = recipient();
+      const key = interruptedLegacyReply(to);
+      const before = scratch.outboundSends.get(key)!;
+      const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key, ...attempt };
+      for (let i = 0; i < 2; i++) {
+        await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
+          name: "ThreadUnavailableError",
+        });
+      }
+      expect(emailMock).not.toHaveBeenCalled();
+      expect(recordReceipt).not.toHaveBeenCalled();
+      const { subject, body, threadKey, inReplyTo, references, providerKeyGeneration } = before;
+      expect(scratch.outboundSends.get(key)).toMatchObject({
+        status: "failed",
+        exactResend: true,
+        subject,
+        body,
+        threadKey,
+        inReplyTo,
+        references,
+        providerKeyGeneration,
+      });
+      expect(subject).toBe("Re: alpha");
+      expect(threadKey).toBeNull();
+    },
+  );
 
   it("such a row with no reply target today is held, not sent as a new email", async () => {
     const to = recipient();
