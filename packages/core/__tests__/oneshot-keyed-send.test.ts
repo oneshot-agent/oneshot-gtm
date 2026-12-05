@@ -329,6 +329,85 @@ describe("sendVia smtp: a follow-up into the first email's thread", () => {
   });
 });
 
+describe("a follow-up that only goes out in the first email's thread (requireThread)", () => {
+  const INTRO_ID = "<intro-0001@mail.example.com>";
+  const followUp = (thread: { identityId: string; inReplyTo: string }, key: string) => ({
+    to,
+    subject: "Re: alpha pipeline",
+    body: "one more thing",
+    idempotencyKey: key,
+    thread,
+    requireThread: true,
+  });
+  /** Nothing went out, was claimed, or counts as a touch. */
+  function expectNothingSent(key: string): void {
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(key)).toBeNull();
+    expect(
+      getSharedDb()
+        .touchesFor(to)
+        .filter((t) => t.status === "sent"),
+    ).toHaveLength(0);
+  }
+
+  it("direct SMTP from the sender that sent it: threads as before", async () => {
+    const key = keyFor(1);
+    const out = await sendEmail(
+      followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key),
+      ctx,
+    );
+    const raw = (mocks.smtp.sendMail.mock.calls[0]![0] as { raw: Buffer }).raw;
+    expect((await simpleParser(raw)).inReplyTo).toBe(INTRO_ID);
+    expect(out.subject).toBe("Re: alpha pipeline");
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "submitted",
+      inReplyTo: INTRO_ID,
+    });
+  });
+
+  it("the mailbox now sends through the Smartlead API: refused, nothing sent", async () => {
+    mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
+    const key = keyFor(1);
+    await expect(
+      sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError", gap: "transport" });
+    expectNothingSent(key);
+  });
+
+  it("another sender is routed: refused, nothing sent", async () => {
+    const key = keyFor(1);
+    await expect(
+      sendEmail(
+        followUp({ identityId: "smartlead:beta@mail.example.com", inReplyTo: INTRO_ID }, key),
+        ctx,
+      ),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError", gap: "sender-changed" });
+    expectNothingSent(key);
+  });
+
+  it("no thread at all: refused, nothing sent", async () => {
+    const key = keyFor(1);
+    await expect(
+      sendEmail({ to, subject: "s", body: "b", idempotencyKey: key, requireThread: true }, ctx),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError" });
+    expectNothingSent(key);
+  });
+
+  it("the refusal frees the send for when the thread is back", async () => {
+    const key = keyFor(1);
+    const thread = { identityId: SMTP_ID.id, inReplyTo: INTRO_ID };
+    mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
+    await expect(sendEmail(followUp(thread, key), ctx)).rejects.toMatchObject({
+      name: "ThreadUnavailableError",
+    });
+    mocks.identities = [SMTP_ID];
+    await sendEmail(followUp(thread, key), ctx);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "submitted", attempts: 1 });
+  });
+});
+
 describe("sendVia provider (the default)", () => {
   it("still sends through the Smartlead API, unkeyed", async () => {
     const prior = process.env["SMARTLEAD_API_KEY"];

@@ -343,6 +343,29 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     });
   });
 
+  it("reply_target_not_found with requireThread: refused, no new email, and free to retry", async () => {
+    const to = recipient();
+    const key = `k:${to}`;
+    emailMock.mockRejectedValueOnce(
+      Object.assign(new Error("Email quote failed"), {
+        statusCode: 404,
+        responseBody: JSON.stringify({ error: "reply_target_not_found" }),
+      }),
+    );
+    const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key, thread };
+    await expect(
+      sendEmail({ ...input, requireThread: true }, { playName: "alpha" }),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError", gap: "reply-target" });
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(recordReceipt).not.toHaveBeenCalled();
+    expect(scratch.outboundSends.get(key)?.status).toBe("failed");
+
+    // Once the platform resolves the id, the same email goes into the thread.
+    const out = await sendEmail({ ...input, requireThread: true }, { playName: "alpha" });
+    expect(out.subject).toBe("Re: alpha");
+    expect(emailMock.mock.calls[1]![0]).toMatchObject({ reply_to_email_id: "em-intro" });
+  });
+
   it("any other failure is not retried without the thread", async () => {
     const to = recipient();
     const key = `k:${to}`;

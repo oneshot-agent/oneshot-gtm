@@ -124,6 +124,11 @@ export interface SendEmailInput {
    * leading "Re: " on the subject.
    */
   thread?: EmailThread;
+  /**
+   * The email goes out only as a reply in `thread`. A sender or transport that
+   * can't carry it sends nothing (`ThreadUnavailableError`) instead of a new email.
+   */
+  requireThread?: boolean;
 }
 
 /** Where an earlier sent email lives, per transport (see `SendEmailInput.thread`). */
@@ -357,6 +362,22 @@ export class UncertainSendError extends Error {
   }
 }
 
+/** Why a sender can't reply in a thread: another sender, a transport without its id, or a platform that refused it. */
+export type ThreadGap = "sender-changed" | "transport" | "reply-target";
+
+/** A `requireThread` email whose thread could not be used. Nothing was sent. */
+export class ThreadUnavailableError extends Error {
+  constructor(readonly gap: ThreadGap) {
+    super(`not sent: it only goes out as a reply in the earlier email's thread (${gap})`);
+    // Explicit name, as SendDeferredError: instanceof lies across module instances.
+    this.name = "ThreadUnavailableError";
+  }
+}
+
+export function isThreadUnavailable(err: unknown): boolean {
+  return err instanceof Error && err.name === "ThreadUnavailableError";
+}
+
 /**
  * The semantic idempotency key for one intended email: what it is, never what
  * it says. `who` is the recipient email or a stable prospect handle; `step` is
@@ -473,20 +494,30 @@ function threadForSender(
   identity: EmailIdentity,
 ): { input: SendEmailInput; thread: EmailThread | null } {
   const thread = input.thread;
-  if (!thread) return { input, thread: null };
-  const usable =
-    thread.identityId === identity.id &&
-    (identity.provider === "gmail"
+  if (!thread) {
+    if (input.requireThread) throw new ThreadUnavailableError("transport");
+    return { input, thread: null };
+  }
+  const gap = emailThreadGap(thread, identity);
+  if (!gap) return { input, thread };
+  if (input.requireThread) throw new ThreadUnavailableError(gap);
+  logEvent("send.thread.dropped", { reason: gap, provider: identity.provider });
+  return { input: newEmailFrom(input), thread: null };
+}
+
+/** Why `identity` can't reply in `thread`, or null when it can (see `threadForSender`). */
+export function emailThreadGap(
+  thread: EmailThread,
+  identity: EmailIdentity,
+): "sender-changed" | "transport" | null {
+  if (thread.identityId !== identity.id) return "sender-changed";
+  const carries =
+    identity.provider === "gmail"
       ? Boolean(thread.inReplyTo)
       : identity.provider === "smartlead"
         ? identity.sendVia === "smtp" && Boolean(thread.inReplyTo)
-        : identity.provider === "oneshot" && Boolean(thread.oneshotEmailId));
-  if (usable) return { input, thread };
-  logEvent("send.thread.dropped", {
-    reason: thread.identityId === identity.id ? "transport" : "sender-changed",
-    provider: identity.provider,
-  });
-  return { input: newEmailFrom(input), thread: null };
+        : identity.provider === "oneshot" && Boolean(thread.oneshotEmailId);
+  return carries ? null : "transport";
 }
 
 /** `input` as a new email: no thread, and no "Re: " on the subject. */
@@ -1131,6 +1162,7 @@ async function dispatchViaIdentity(
     // is marked failed, and the retry under the same key sends a new email on
     // the same topic, once.
     if (!isReplyTargetNotFound(err)) throw err;
+    if (input.requireThread) throw new ThreadUnavailableError("reply-target");
     logEvent("send.thread.fallback", { provider: "oneshot", reason: "reply_target_not_found" });
     return send(newEmailFrom(input), null);
   }
