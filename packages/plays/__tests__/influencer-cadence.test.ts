@@ -291,9 +291,14 @@ const due = (id: number) =>
 const HELD = new RegExp(`^held: ${NO_THREAD_FLAG} — .*Smartlead API.*stop the sequence`);
 
 describe("the follow-up only goes out in the first email's thread", () => {
-  it.each(["submitted", "uncertain", "pending"] as const)(
-    "reconciles a %s attempt before checking the current sender and thread",
-    async (status) => {
+  it.each([
+    ["submitted", "incompatible"],
+    ["uncertain", "incompatible"],
+    ["pending", "incompatible"],
+    ["confirmed", "removed"],
+  ] as const)(
+    "reconciles a %s attempt with a held preview and %s sender",
+    async (status, sender) => {
       workspace = mailbox("smtp");
       const id = sentIntro("paid");
       await previewCadenceStep({ prospectId: id, playName: PLAY });
@@ -320,9 +325,10 @@ describe("the follow-up only goes out in the first email's thread", () => {
         playName: PLAY,
         error: CADENCE_SEND_UNCONFIRMED,
       });
-      workspace = mailbox("provider", "smtp:b");
+      workspace = mailbox(sender === "removed" ? "smtp" : "provider", "smtp:b");
       const heldPreview = await previewCadenceStep({ prospectId: id, playName: PLAY });
       expect(heldPreview).toMatchObject({ flags: [NO_THREAD_FLAG] });
+      expect(ledger.getCadence(id, PLAY)?.last_send_error).toBe(CADENCE_SEND_UNCONFIRMED);
       const draftsBefore = inputs.length;
       const reviewed = await sendCadenceStep({
         prospectId: id,
@@ -331,7 +337,7 @@ describe("the follow-up only goes out in the first email's thread", () => {
       });
       expect(sends).toEqual([]);
       expect(inputs).toHaveLength(draftsBefore);
-      if (status === "submitted") {
+      if (status === "submitted" || status === "confirmed") {
         expect(reviewed).toMatchObject({ action: "step-sent", receiptIds: [receiptId] });
         expect(ledger.getCadence(id, PLAY)).toMatchObject({
           status: "completed",
