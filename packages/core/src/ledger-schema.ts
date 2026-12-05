@@ -835,6 +835,28 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 41,
+    name: "queue-approval-revision",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "approved_revision", "INTEGER");
+      // An approval stores the revision it was written against. An older process
+      // sharing this file stores none, so its approvals fail instead of landing
+      // on a row its reviewer may not have read. Evidence ends with the approval.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND NEW.approved_revision IS NOT OLD.revision
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
+        WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
+        BEGIN
+          UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END;
+      `);
+    },
+  },
 ];
 
 /**

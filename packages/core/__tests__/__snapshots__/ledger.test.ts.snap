@@ -1273,7 +1273,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         notes TEXT,
         prospect_id INTEGER,
         last_draft_json TEXT,
-        last_drafted_at TEXT, drain_claimed_at TEXT, send_started_at TEXT, priority_json TEXT, decision TEXT, decided_at TEXT, decided_by TEXT, channel TEXT NOT NULL DEFAULT 'email', decision_reason TEXT, decided_by_member TEXT, sent_by_member TEXT, revision INTEGER NOT NULL DEFAULT 0,
+        last_drafted_at TEXT, drain_claimed_at TEXT, send_started_at TEXT, priority_json TEXT, decision TEXT, decided_at TEXT, decided_by TEXT, channel TEXT NOT NULL DEFAULT 'email', decision_reason TEXT, decided_by_member TEXT, sent_by_member TEXT, revision INTEGER NOT NULL DEFAULT 0, approved_revision INTEGER,
         FOREIGN KEY(prospect_id) REFERENCES prospects(id)
       )",
       "tbl_name": "target_queue",
@@ -1318,6 +1318,26 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
         END",
       "tbl_name": "outbound_sends",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_approval_revision",
+      "sql": "CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND NEW.approved_revision IS NOT OLD.revision
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_approval_withdrawn",
+      "sql": "CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
+        WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
+        BEGIN
+          UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END",
+      "tbl_name": "target_queue",
       "type": "trigger",
     },
     {

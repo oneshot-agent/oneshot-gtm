@@ -34,7 +34,7 @@ sqlite3 ~/.oneshot-gtm/ledger.sqlite ".backup /path/to/ledger-backup.sqlite"
 
 A ledger records its schema version. Opening an older one runs the missing migrations in a single transaction, so a crash leaves it on the old version, not half-migrated. A ledger written by a newer build is never downgraded.
 
-Queue revisions are protected by database triggers even when an older build edits a draft. Unresolved sends are stored as `status = 'uncertain', unresolved = 1`, so older workers still hold them. A database guard refuses their retry or acknowledgment; use the current build's [receipt-based resolution](./sending.md#required-thread-retry-keys) to resolve a legacy reply with acceptance evidence.
+Queue revisions are protected by database triggers even when an older build edits a draft. An approval stores the revision it was written against in `approved_revision`, which is cleared when the row leaves `approved`. A build from before revisions stores none, so the database refuses every approval it writes (`approval requires the reviewed row revision`) and the row stays as it was: after a rollback, or while an older server still shares the ledger, approve from the current build. Unresolved sends are stored as `status = 'uncertain', unresolved = 1`, so older workers still hold them. A database guard refuses their retry or acknowledgment; use the current build's [receipt-based resolution](./sending.md#required-thread-retry-keys) to resolve a legacy reply with acceptance evidence.
 
 ## Conventions, for anyone querying the files
 

@@ -1087,6 +1087,8 @@ export interface QueueRow {
   decision_reason?: DecisionReason | null;
   /** `queue_revision.seq` at the row's last channel, payload or draft write; an approval names it. Older test fakes may omit it. */
   revision?: number;
+  /** The `revision` the row's standing approval was written against; null while not approved, or approved before approvals stored it. */
+  approved_revision?: number | null;
 }
 
 /** Who decided a queue row: `human` groups per-row and bulk clicks; `none` = undecided. */

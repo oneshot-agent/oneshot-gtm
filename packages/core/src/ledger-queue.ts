@@ -1115,7 +1115,7 @@ export class QueueStore {
         input.status === "approved"
           ? this.db
               .prepare(
-                `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
+                `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
               )
               .run({
                 $status: input.status,
@@ -1339,7 +1339,7 @@ export class QueueStore {
       Number(
         this.db
           .prepare(
-            `UPDATE target_queue SET status = 'approved', reviewed_at = ?, decision = 'approve', decided_at = ?, decided_by = 'human_bulk', decided_by_member = ? WHERE ${[...where, ...extra].join(" AND ")}`,
+            `UPDATE target_queue SET status = 'approved', approved_revision = revision, reviewed_at = ?, decision = 'approve', decided_at = ?, decided_by = 'human_bulk', decided_by_member = ? WHERE ${[...where, ...extra].join(" AND ")}`,
           )
           .run(...([now, now, opts.member ?? null, ...filters.args, ...extraArgs] as never[]))
           .changes,
@@ -2130,7 +2130,7 @@ export class QueueStore {
         : "";
     const r = this.db
       .prepare(
-        `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
+        `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, approved_revision = CASE WHEN $status = 'approved' THEN revision END, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
       )
       .run({
         $status: input.status,

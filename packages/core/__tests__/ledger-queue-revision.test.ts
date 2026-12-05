@@ -130,6 +130,75 @@ describe("an approval that names a revision", () => {
     expect(ledger.queueRevision()).toBeGreaterThan(page);
   });
 
+  // The approval statements a build from before revisions runs against this file.
+  const legacyApprovals: Array<[string, string]> = [
+    [
+      "single",
+      `UPDATE target_queue SET status = 'approved', reviewed_at = 'now', decision = 'approve',
+         decided_at = 'now', decided_by = 'human', send_started_at = NULL
+       WHERE id = ? AND status != 'sent' AND sent_at IS NULL`,
+    ],
+    [
+      "bulk",
+      `UPDATE target_queue SET status = 'approved', reviewed_at = 'now', decision = 'approve',
+         decided_at = 'now', decided_by = 'human_bulk'
+       WHERE status = 'pending' AND sent_at IS NULL AND id = ?`,
+    ],
+  ];
+  const asLegacyWriter = (write: (raw: Database) => void): void => {
+    const raw = new Database(dbPath);
+    try {
+      write(raw);
+    } finally {
+      raw.close();
+    }
+  };
+
+  it.each(legacyApprovals)(
+    "refuses an older server's %s approval, which names no revision",
+    (_kind, sql) => {
+      const id = enqueue();
+      ledger.setQueueDraft({ id, draft });
+      // The reviewer's page read here; the draft is replaced before the old server writes.
+      ledger.setQueueDraft({ id, draft: { ...draft, body: "replacement" } });
+      asLegacyWriter((raw) =>
+        expect(() => raw.query(sql).run(id)).toThrow(/reviewed row revision/),
+      );
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", decision: null });
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+      expect(ledger.approveQueueRowAsReviewed({ id, revision: revision(id) })).toBe("approved");
+      expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
+    },
+  );
+
+  it.each(legacyApprovals)(
+    "an approval since withdrawn is no evidence for an older server's %s approval",
+    (_kind, sql) => {
+      const id = enqueue();
+      expect(ledger.approveQueueRowAsReviewed({ id, revision: revision(id) })).toBe("approved");
+      asLegacyWriter((raw) => {
+        raw.query("UPDATE target_queue SET status = 'pending' WHERE id = ?").run(id);
+        expect(() => raw.query(sql).run(id)).toThrow(/reviewed row revision/);
+      });
+      expect(ledger.getQueueRow(id)!.status).toBe("pending");
+    },
+  );
+
+  it("keeps rows approved before the guard approved, sendable and re-approvable", () => {
+    const id = enqueue();
+    ledger.close();
+    const raw = new Database(dbPath);
+    raw.exec(
+      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+    );
+    raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
+    raw.close();
+    ledger = new Ledger(dbPath);
+    expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
+    ledger.setQueueStatus({ id, status: "pending" });
+    expect(ledger.approveAllPending({ maxRevision: ledger.queueRevision() })).toBe(1);
+  });
+
   it("lands only while the row still carries it", () => {
     const id = enqueue();
     const read = revision(id);
@@ -175,7 +244,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_update; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; ALTER TABLE target_queue DROP COLUMN approved_revision; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_update; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);

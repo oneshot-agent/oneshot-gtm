@@ -58,7 +58,7 @@ function row(
   })!;
   raw()
     .query(
-      "UPDATE target_queue SET channel = ?, status = ?, found_at = ?, last_draft_json = ? WHERE id = ?",
+      "UPDATE target_queue SET channel = ?, status = ?, approved_revision = revision, found_at = ?, last_draft_json = ? WHERE id = ?",
     )
     .run(
       opts.channel ?? "email",
