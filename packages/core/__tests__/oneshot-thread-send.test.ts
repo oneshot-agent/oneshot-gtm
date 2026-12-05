@@ -365,6 +365,45 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     },
   );
 
+  it("retries and replays a required-thread send with a non-Re subject in the same thread", async () => {
+    const to = recipient();
+    const key = `k:${to}`;
+    const input = {
+      to,
+      subject: "Scheduling thread",
+      body: "b",
+      idempotencyKey: key,
+      thread,
+      requireThread: true,
+    };
+    emailMock.mockRejectedValueOnce(
+      Object.assign(new Error("Email send failed"), {
+        statusCode: 404,
+        responseBody: JSON.stringify({ error: "reply_target_not_found" }),
+      }),
+    );
+    await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
+      name: "ThreadUnavailableError",
+    });
+    const sent = await sendEmail(input, { playName: "alpha" });
+    const replay = await sendEmail(input, { playName: "alpha" });
+    expect(replay.receiptId).toBe(sent.receiptId);
+    expect(replay.subject).toBe("Scheduling thread");
+    expect(emailMock).toHaveBeenCalledTimes(2);
+    for (const [opts] of emailMock.mock.calls) {
+      expect(opts).toMatchObject({
+        subject: "Scheduling thread",
+        reply_to_email_id: "em-intro",
+      });
+    }
+    expect(recordReceipt).toHaveBeenCalledTimes(1);
+    expect(scratch.outboundSends.get(key)).toMatchObject({
+      status: "confirmed",
+      threadKey: "em-intro",
+      attempts: 2,
+    });
+  });
+
   it.each([false, true])(
     "required-thread retry escapes cached refusal and preserves its key after uncertainty=%s",
     async (uncertain) => {
