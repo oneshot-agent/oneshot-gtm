@@ -138,6 +138,36 @@ describe("Ledger.restoreQueueMoveIf", () => {
     },
   );
 
+  it("excludes a row an older build restores to pending after the page read", () => {
+    const id = reserved(null);
+    const page = ledger.queueRevision();
+    const raw = new Database(dbPath);
+    try {
+      const restored = raw
+        .query(
+          `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved AND status != 'sent' AND sent_at IS NULL`,
+        )
+        .run({
+          $status: "pending",
+          $notes: null,
+          $member: null,
+          $reviewedAt: null,
+          $decision: null,
+          $decidedAt: null,
+          $decidedBy: null,
+          $decisionReason: null,
+          $id: id,
+          $reserved: "moved to alpha #1a2b3c4d",
+        });
+      expect(restored.changes).toBe(1);
+    } finally {
+      raw.close();
+    }
+    expect(ledger.approveAllPending({ maxRevision: page })).toBe(0);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
+    expect(ledger.getQueueRow(id)!.revision).toBeGreaterThan(page);
+  });
+
   it("returns an approved row captured without a revision to pending", () => {
     const id = reserved(null, "approved");
     expect(

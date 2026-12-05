@@ -985,6 +985,30 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 45,
+    name: "queue-pending-membership-revision",
+    up: (db) => {
+      const kept = new Set(["id", "revision", "approved_revision"]);
+      const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
+        .filter((c) => !kept.has(c.name))
+        .map((c) => `"${c.name}" = NEW."${c.name}"`)
+        .join(", ");
+      // A bulk read excludes later arrivals to pending, including legacy restores.
+      // One counted write keeps the older restore's success check truthful.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_pending_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision
+        BEGIN
+          UPDATE target_queue SET ${copied}, approved_revision = NULL,
+            revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+              (SELECT MAX(revision) FROM target_queue)) + 1
+          WHERE id = OLD.id;
+          SELECT RAISE(IGNORE);
+        END;
+      `);
+    },
+  },
 ];
 
 /**
