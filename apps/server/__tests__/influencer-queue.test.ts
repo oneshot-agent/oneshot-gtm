@@ -38,6 +38,7 @@ vi.mock("@oneshot-gtm/find", async () => ({
 const { drainQueue } = await import("@oneshot-gtm/find");
 const { resolveQueueContactRoute } = await import("../src/api/queue-contact.ts");
 const {
+  approveQueueRoute,
   importQueueRowRoute,
   importRederiveSettled,
   markSentRoute,
@@ -105,6 +106,31 @@ describe("an influencer queue row", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("an approval made from the X view of a row that has since moved to email is refused", async () => {
+    const id = ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: "github-stars:clinic/tools:dana-lee",
+      source: "find:github-stars:clinic/tools",
+      payload: { name: "Dana Lee", handle: "dana_lee" },
+    })!;
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "x", status: "pending" });
+    resolveContact.mockResolvedValue({ email: "dana@clinicnotes.example" });
+    ledger.setQueueStatus({ id, status: "approved" });
+    await resolveQueueContactRoute(post(`${id}/resolve-contact`), { id: String(id) });
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "pending" });
+
+    const approve = (channel: string) =>
+      approveQueueRoute(post(`${id}/approve`, { channel }), { id: String(id) });
+    const stale = await approve("x");
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { error: string }).error).toMatch(/moved from x to email/);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", reviewed_at: null });
+    expect((await approve("sms")).status).toBe(400);
+    // The reviewer who reloaded approves the email row.
+    expect((await approve("email")).status).toBe(200);
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "approved" });
   });
 
   it("with no email lands on X, is drafted as a DM, and leaves the queue only by Mark sent", async () => {

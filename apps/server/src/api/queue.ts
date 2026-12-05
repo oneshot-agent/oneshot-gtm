@@ -1290,13 +1290,37 @@ export async function approveQueueRoute(
   if ("error" in parsedReason) return jsonResponse({ error: parsedReason.error }, 400, req);
   if (parsedReason.decisionReason && parsedReason.decisionReason !== "fit")
     return jsonResponse({ error: "an approval can only carry the reason 'fit'" }, 400, req);
-  ledger.setQueueStatus({
-    id,
-    status: "approved",
-    decidedBy: "human",
-    member: currentMember(req)?.email ?? null,
-    ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
-  });
+  // The channel the reviewer's page showed. Checked with the write: approving
+  // a DM sent by hand must not approve the email the row has since become.
+  const seen =
+    body && typeof body === "object" ? (body as { channel?: unknown }).channel : undefined;
+  if (seen != null && !isOutreachChannel(seen)) {
+    return jsonResponse({ error: `unknown channel: ${String(seen)}` }, 400, req);
+  }
+  const approveRow = (): void =>
+    ledger.setQueueStatus({
+      id,
+      status: "approved",
+      decidedBy: "human",
+      member: currentMember(req)?.email ?? null,
+      ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
+    });
+  if (seen == null) approveRow();
+  else {
+    const movedTo = ledger.transaction(() => {
+      const current = channelOf(ledger.getQueueRow(id)?.channel);
+      if (current !== seen) return current;
+      approveRow();
+      return null;
+    });
+    if (movedTo) {
+      return jsonResponse(
+        { error: `row #${id} moved from ${seen} to ${movedTo}; reload and review it again` },
+        409,
+        req,
+      );
+    }
+  }
   // The founder's approval is the latest decision on a row a move holds: it
   // supersedes a reject made during the move, and a later move that
   // re-reserves the row puts it back approved if every hand-over fails

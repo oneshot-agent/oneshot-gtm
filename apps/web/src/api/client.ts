@@ -768,8 +768,17 @@ export const api = {
     ),
   // `reason` is the structured fit judgment (#813): `fit` on a deliberate
   // single-row approve; absent on a bulk pass, which judges nothing.
-  approveQueue: (id: number, reason?: DecisionReason) =>
-    postJson<{ ok: boolean }>(`/queue/${id}/approve`, reason ? { reason } : {}),
+  // `channel` is the one the page showed: the server refuses the approval
+  // when the row has moved to another since.
+  approveQueue: (
+    id: number,
+    reason?: DecisionReason,
+    channel?: QueueListResponse["rows"][number]["channel"],
+  ) =>
+    postJson<{ ok: boolean }>(`/queue/${id}/approve`, {
+      ...(reason ? { reason } : {}),
+      ...(channel ? { channel } : {}),
+    }),
   // `reason` undefined → the row's note is left alone; a string: including
   // "": is written, so a founder can clear a prefilled reason.
   // `decisionReason` is the structured why; only fit-kind ones teach the ICP.
