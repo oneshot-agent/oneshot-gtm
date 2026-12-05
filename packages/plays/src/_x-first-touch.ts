@@ -7,6 +7,7 @@ import {
   influencerDmFlags,
   influencerPostFlags,
   influencerPostLines,
+  influencerPosts,
   influencerSplitKey,
 } from "./_influencer-ask.ts";
 import { type LinkedInFirstTouchRow, signalLines } from "./_linkedin-first-touch.ts";
@@ -52,6 +53,7 @@ export async function draftXDm(
   // Refuses here, before the model call, when config has no ask to make.
   const ask =
     row.playName === INFLUENCER_PLAY ? influencerAskFor(cfg, influencerSplitKey(row.id, p)) : null;
+  const posts = ask ? influencerPosts(p) : [];
   const offerLines = offerBlock(offerOf(p), cfg, row.playName, { brief: false });
   const input = [
     ...(ask
@@ -64,7 +66,7 @@ export async function draftXDm(
       ? [`  ROLE: ${str("title") ?? str("currentRole")}`]
       : []),
     ...(str("company") ? [`  COMPANY: ${str("company")}`] : []),
-    ...(ask ? influencerPostLines(p) : ["SIGNAL:", ...signalLines(row).map((l) => `  ${l}`)]),
+    ...(ask ? influencerPostLines(posts) : ["SIGNAL:", ...signalLines(row).map((l) => `  ${l}`)]),
     ...(opts.draftAngle ? [`ANGLE: ${opts.draftAngle}`] : []),
     ...(offerLines ? [offerLines] : []),
     ...(voice ? [`VOICE:\n${voice.text}`] : []),
@@ -82,7 +84,7 @@ export async function draftXDm(
   if (!body) throw new Error("empty DM from the model");
   const flags: string[] = [];
   if (body.length > maxChars) flags.push(`dm-too-long: ${body.length}/${maxChars} characters`);
-  if (ask) flags.push(...influencerDmFlags(body, cfg), ...influencerPostFlags(p));
+  if (ask) flags.push(...influencerDmFlags(body, cfg), ...influencerPostFlags(posts));
   return {
     subject: `X DM → @${handle}`,
     body,

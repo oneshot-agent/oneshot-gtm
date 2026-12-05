@@ -166,9 +166,10 @@ export interface EmailPlayDef<T, X = Record<string, never>> {
    * Play-specific flags merged with the lint flags. Any non-empty flag set
    * holds the draft (sendDraftedEmail won't send when flags are present), so
    * this is how a play marks a target as draft-but-don't-auto-send for review
-   * (e.g. luma-events flags `stale-event` for long-passed events).
+   * (e.g. luma-events flags `stale-event` for long-passed events). `prep` is
+   * the object `buildInputBlock` was given for the same target.
    */
-  extraFlags?: (t: T) => string[];
+  extraFlags?: (t: T, prep: Prepared<X>) => string[];
   /**
    * When true, run `hardBanFlags()` (link / price / discount patterns)
    * against the drafted body and merge any hits into the lint flags before
@@ -497,7 +498,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           }),
           ...(def.hardBans ? hardBanFlags(draft.body, hardBanAllow) : []),
           ...(draftFlags?.(draft) ?? []),
-          ...(def.extraFlags?.(target) ?? []),
+          ...(def.extraFlags?.(target, prep) ?? []),
           ...lintGrounding(target, prep),
           ...lintStaleEmail(target),
         ];

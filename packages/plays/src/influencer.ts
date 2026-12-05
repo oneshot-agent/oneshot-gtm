@@ -17,6 +17,7 @@ import {
   influencerNotReadyMessage,
   influencerPostFlags,
   influencerPostLines,
+  influencerPosts,
   influencerReadiness,
   influencerSplitKey,
 } from "./_influencer-ask.ts";
@@ -95,6 +96,8 @@ function personLines(t: InfluencerTarget): string[] {
 
 function emailDef(cfg: AppConfig): EmailPlayDef<InfluencerTarget, InfluencerExtra> {
   const asks = influencerAsksOf(cfg);
+  // The posts each prompt was given, by its `prep`: the hold is read from them.
+  const postsGiven = new WeakMap<object, string[]>();
   return {
     playName: PLAY_NAME,
     promptName: "influencer",
@@ -103,7 +106,7 @@ function emailDef(cfg: AppConfig): EmailPlayDef<InfluencerTarget, InfluencerExtr
     // that bans them; the ask is paraphrased, so nothing is exempt.
     hardBans: true,
     draftFlags: (draft, _t, c) => influencerDraftFlags(`${draft.subject}\n${draft.body}`, c),
-    extraFlags: (t) => influencerPostFlags(t as unknown as Record<string, unknown>),
+    extraFlags: (_t, prep) => influencerPostFlags(postsGiven.get(prep) ?? []),
     ownFounderFacts: true,
     enrollCadence: true,
     // An email row whose address is gone has nothing to draft.
@@ -126,12 +129,14 @@ function emailDef(cfg: AppConfig): EmailPlayDef<InfluencerTarget, InfluencerExtr
     },
     buildInputBlock: (t, prep, c) => {
       const kind = t.influencerAsk ?? "goal";
+      const posts = influencerPosts(t as unknown as Record<string, unknown>);
+      postsGiven.set(prep, posts);
       return [
         ...influencerFactLines(c, { kind, text: asks[kind] }),
         "CHANNEL: email",
         "STEP: first",
         ...personLines(t),
-        ...influencerPostLines(t as unknown as Record<string, unknown>),
+        ...influencerPostLines(posts),
         `DOSSIER:\n${prep.dossier || "(no dossier; rely on the person and their posts only)"}`,
       ].join("\n");
     },
