@@ -396,6 +396,41 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     },
   );
 
+  it.each(["submitted", "confirmed", "not_found"] as const)(
+    "reconciles %s without a current sender, credentials or thread",
+    async (status) => {
+      const key = keyFor(1);
+      const first = await sendEmail(
+        followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key),
+        ctx,
+      );
+      ledger.outboundSends.mark(key, status);
+      mocks.identities = [];
+      mocks.creds = false;
+      const replay = await sendEmail(
+        { to, subject: "changed", body: "changed", idempotencyKey: key, requireThread: true },
+        ctx,
+      );
+      expect(replay).toMatchObject({ receiptId: first.receiptId, subject: "Re: alpha pipeline" });
+      expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+      expect(ledger.outboundSends.get(key)).toMatchObject({ status, attempts: 1 });
+    },
+  );
+
+  it("keeps an unknown send unknown when its sender and thread disappear", async () => {
+    const key = keyFor(1);
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(
+      sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    mocks.identities = [];
+    await expect(
+      sendEmail({ to, subject: "s", body: "b", idempotencyKey: key, requireThread: true }, ctx),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.outboundSends.get(key)?.status).toBe("uncertain");
+  });
+
   it("the mailbox now sends through the Smartlead API: refused, nothing sent", async () => {
     mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
     const key = keyFor(1);

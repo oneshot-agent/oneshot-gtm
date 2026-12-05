@@ -59,7 +59,7 @@ import {
 } from "./gmail.ts";
 import { gmailAccountFor, resolveIdentities } from "./identities.ts";
 import { validateSendVia } from "./identity-send-via.ts";
-import { outboundMessageId, type OutboundStatus } from "./ledger-outbound.ts";
+import { outboundMessageId, type OutboundStatus, type OutboundSend } from "./ledger-outbound.ts";
 import {
   listMailboxInbox,
   listMailboxBounces,
@@ -603,42 +603,7 @@ async function keyedSend(args: {
     threadKey: args.threadKey ?? null,
   });
   if (claim.verdict === "already_sent") {
-    const prior = claim.send;
-    const priorTo =
-      prior.recipient === args.input.to.trim().toLowerCase() ? args.input.to : prior.recipient;
-    logEvent("send.keyed.replayed", { key_hash: hashKey(args.key), status: prior.status });
-    const id = prior.messageId ?? args.key;
-    let receiptId = prior.receiptId;
-    if (receiptId == null) {
-      // Sent, but the process died before the receipt: record it now, once.
-      receiptId = recordCallReceipt({
-        ctx: args.ctx,
-        callType: args.callType ?? "email.send",
-        signedReceipt: {
-          provider: args.identity.provider,
-          transport: args.transport,
-          message_id: id,
-          to: priorTo,
-          subject: prior.subject,
-          replayed: true,
-        },
-        costUsd: 0,
-        oneshotRequestId: id,
-        senderIdentity: args.identity.id,
-      });
-      store.mark(args.key, prior.status, { receiptId });
-    }
-    return {
-      result: {
-        status: "sent",
-        request_id: id,
-        cost: 0,
-        email: { id, provider_message_id: id, status: "sent" },
-      } as EmailResult,
-      receiptId,
-      subject: prior.subject,
-      to: priorTo,
-    };
+    return replayKeyedSend(claim.send, args.input.to, args.ctx, args.callType);
   }
   if (claim.verdict !== "send") {
     logEvent("send.keyed.blocked", { key_hash: hashKey(args.key), verdict: claim.verdict });
@@ -703,6 +668,49 @@ async function keyedSend(args: {
       `the send to ${args.input.to} may have gone out — checking Sent before any retry`,
     );
   }
+}
+
+function replayKeyedSend(
+  prior: OutboundSend,
+  requestedTo: string,
+  ctx: CallContext,
+  callType: "email.send" | "email.reply" = "email.send",
+): KeyedOut {
+  const priorTo =
+    prior.recipient === requestedTo.trim().toLowerCase() ? requestedTo : prior.recipient;
+  logEvent("send.keyed.replayed", { key_hash: hashKey(prior.key), status: prior.status });
+  const id = prior.messageId ?? prior.key;
+  let receiptId = prior.receiptId;
+  if (receiptId == null) {
+    // Sent, but the process died before the receipt: record it now, once.
+    receiptId = recordCallReceipt({
+      ctx,
+      callType,
+      signedReceipt: {
+        provider: prior.transport === "smtp" ? "smartlead" : prior.transport,
+        transport: prior.transport,
+        message_id: id,
+        to: priorTo,
+        subject: prior.subject,
+        replayed: true,
+      },
+      costUsd: 0,
+      oneshotRequestId: id,
+      senderIdentity: prior.identityId,
+    });
+    getLedger().outboundSends.attachReceipt(prior.key, receiptId);
+  }
+  return {
+    result: {
+      status: "sent",
+      request_id: id,
+      cost: 0,
+      email: { id, provider_message_id: id, status: "sent" },
+    } as EmailResult,
+    receiptId,
+    subject: prior.subject,
+    to: priorTo,
+  };
 }
 
 function hashKey(key: string): string {
@@ -1218,6 +1226,18 @@ async function dispatchViaIdentity(
  * is deliberately not gated; it only records its touch.
  */
 export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
+  if (input.requireThread && input.idempotencyKey) {
+    const prior = getLedger().outboundSends.get(input.idempotencyKey);
+    if (prior && prior.status !== "failed") {
+      if (prior.status === "pending" || prior.status === "uncertain") {
+        throw new UncertainSendError(
+          "an earlier attempt has an unknown outcome — not sending again",
+        );
+      }
+      // Reconciliation records an accepted delivery; it needs no current sender or thread.
+      return replayKeyedSend(prior, input.to, ctx);
+    }
+  }
   const claim = claimContactTouch({
     email: input.to,
     playName: ctx.playName,

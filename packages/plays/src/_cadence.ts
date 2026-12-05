@@ -2129,6 +2129,52 @@ export async function runCadenceStepForProspect(
     };
   }
 
+  if (!opts.dryRun && seq.threadRequired && step.channel === "email") {
+    const key = outboundSendKey({
+      play: opts.playName,
+      who: `prospect:${opts.prospectId}`,
+      step: nextIndex,
+    });
+    const prior = ledger.outboundSends.get(key);
+    if (prior && prior.status !== "failed") {
+      if (prior.status === "pending" || prior.status === "uncertain") {
+        ledger.recordCadenceSendError({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          error: CADENCE_SEND_UNCONFIRMED,
+        });
+        return { action: "skipped", payload: null, receiptIds: [], note: CADENCE_SEND_UNCONFIRMED };
+      }
+      // Omitting the thread makes this replay incapable of authorizing a new delivery.
+      const sent = await sendEmail(
+        {
+          to: prior.recipient,
+          subject: prior.subject,
+          body: prior.body,
+          idempotencyKey: key,
+          requireThread: true,
+        },
+        { playName: opts.playName },
+      );
+      ledger.recordSequenceEvent({
+        prospectId: opts.prospectId,
+        playName: opts.playName,
+        stepIndex: nextIndex,
+        channel: "email",
+        status: "sent",
+        receiptId: sent.receiptId,
+        metadata: { subject: sent.subject, body: prior.body, label: step.label },
+      });
+      advancePastSentStep(opts, seq, stepEntryIndex, step);
+      return {
+        action: "step-sent",
+        payload: null,
+        receiptIds: [sent.receiptId],
+        note: "accepted email reconciled without re-send",
+      };
+    }
+  }
+
   // The founder's call is never dispatched: logging its outcome on the Calls
   // page moves the cadence on (`recordCall`). Here it only waits, or, with no
   // usable number, calls off, or `holdDays` gone by unlogged, is skipped so
@@ -3467,9 +3513,7 @@ async function dispatchStepImpl(input: {
         // Into the first email's thread; the send drops it (and the "Re: ")
         // when the sender or transport can't carry it.
         ...(input.payload.thread ? { thread: input.payload.thread } : {}),
-        ...(input.payload.thread && playSequences.get(input.playName)?.threadRequired
-          ? { requireThread: true }
-          : {}),
+        ...(playSequences.get(input.playName)?.threadRequired ? { requireThread: true } : {}),
       },
       {
         playName: input.playName,
