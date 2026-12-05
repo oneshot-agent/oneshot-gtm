@@ -1227,7 +1227,7 @@ async function dispatchViaIdentity(
  */
 export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
   if (input.requireThread && input.idempotencyKey) {
-    const prior = getLedger().outboundSends.get(input.idempotencyKey);
+    const prior = getLedger().outboundSends.settleStalePending(input.idempotencyKey);
     if (prior && prior.status !== "failed") {
       if (prior.status === "pending" || prior.status === "uncertain") {
         throw new UncertainSendError(

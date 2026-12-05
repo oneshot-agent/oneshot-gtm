@@ -62,7 +62,7 @@ vi.mock("nodemailer", async (original) => {
 
 const { sendEmail, replyEmail, outboundSendKey, contentSendKey, UncertainSendError } =
   await import("../src/oneshot.ts");
-const { outboundMessageId } = await import("../src/ledger-outbound.ts");
+const { outboundMessageId, STALE_PENDING_MS } = await import("../src/ledger-outbound.ts");
 const { parseMailboxMessage } = await import("../src/mailbox.ts");
 const { currentWorkspaceName } = await import("../src/shared-db.ts");
 const { isSendDeferred } = await import("../src/send-routing.ts");
@@ -462,6 +462,41 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     ).rejects.toBeInstanceOf(UncertainSendError);
     expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
     expect(ledger.outboundSends.get(key)?.status).toBe("uncertain");
+  });
+
+  it("a claim left pending by a dead process becomes uncertain, so the confirm sweep reaches it", async () => {
+    const claimedAt = (key: string, ageMs: number) =>
+      ledger.outboundSends.claim({
+        key,
+        identityId: SMTP_ID.id,
+        transport: "smtp",
+        recipient: to,
+        subject: "Re: alpha pipeline",
+        body: "one more thing",
+        messageId: "<interrupted@mail.example>",
+        sentEvidence: true,
+        inReplyTo: INTRO_ID,
+        now: new Date(Date.now() - ageMs),
+      });
+    const thread = { identityId: SMTP_ID.id, inReplyTo: INTRO_ID };
+    const [stale, fresh] = [keyFor(1), keyFor(2)];
+    claimedAt(stale, STALE_PENDING_MS + 1000);
+    claimedAt(fresh, 1000);
+    for (const key of [stale, fresh]) {
+      await expect(sendEmail(followUp(thread, key), ctx)).rejects.toBeInstanceOf(
+        UncertainSendError,
+      );
+    }
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(stale)).toMatchObject({
+      status: "uncertain",
+      exactResend: true,
+    });
+    expect(
+      ledger.outboundSends.listUnconfirmed({ minAgeMs: 0, limit: 10 }).map((r) => r.key),
+    ).toEqual([stale]);
+    // A live process may still be sending the fresh one.
+    expect(ledger.outboundSends.get(fresh)?.status).toBe("pending");
   });
 
   it("the mailbox now sends through the Smartlead API: refused, nothing sent", async () => {

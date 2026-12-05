@@ -420,6 +420,24 @@ export class OutboundSendStore {
     return run.immediate();
   }
 
+  /**
+   * The row under `key`, after settling a `pending` claim older than
+   * STALE_PENDING_MS to `uncertain`: its process died mid-send, and the
+   * confirm sweep reads `uncertain`, never `pending`. For a caller that
+   * refuses an unsettled row without reaching `claim`.
+   */
+  settleStalePending(key: string, now: Date = new Date()): OutboundSend | null {
+    this.db
+      .query(
+        `UPDATE outbound_sends
+            SET status = 'uncertain', exact_resend = 1,
+                error = 'send interrupted mid-flight; checking Sent before any retry'
+          WHERE key = ? AND status = 'pending' AND last_attempt_at <= ?`,
+      )
+      .run(key, new Date(now.getTime() - STALE_PENDING_MS).toISOString());
+    return this.get(key);
+  }
+
   /** Record a transport outcome or a confirm-sweep verdict. */
   mark(
     key: string,
