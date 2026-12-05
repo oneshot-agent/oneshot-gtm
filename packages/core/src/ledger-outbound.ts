@@ -74,6 +74,7 @@ export interface OutboundSend {
    * (the OneShot SDK key) replays the first send instead of sending another.
    */
   exactResend: boolean;
+  providerKeyGeneration: number;
   attempts: number;
   firstAttemptAt: string;
   lastAttemptAt: string;
@@ -106,6 +107,7 @@ interface Row {
   status: string;
   sent_evidence: number;
   exact_resend: number;
+  provider_key_generation: number;
   attempts: number;
   first_attempt_at: string;
   last_attempt_at: string;
@@ -151,6 +153,7 @@ function toSend(row: Row): OutboundSend {
     status: row.status as OutboundStatus,
     sentEvidence: row.sent_evidence === 1,
     exactResend: row.exact_resend === 1,
+    providerKeyGeneration: row.provider_key_generation,
     attempts: row.attempts,
     firstAttemptAt: row.first_attempt_at,
     lastAttemptAt: row.last_attempt_at,
@@ -425,6 +428,7 @@ export class OutboundSendStore {
       messageId?: string | null;
       receiptId?: number | null;
       error?: string | null;
+      advanceProviderKey?: boolean;
       observed?: number | null;
       now?: Date;
     } = {},
@@ -441,6 +445,7 @@ export class OutboundSendStore {
                 submitted_at = CASE WHEN ? = 'submitted' THEN ? ELSE submitted_at END,
                 confirmed_at = CASE WHEN ? = 'confirmed' THEN ? ELSE confirmed_at END,
                 exact_resend = CASE WHEN ? = 'uncertain' THEN 1 ELSE exact_resend END,
+                provider_key_generation = provider_key_generation + ?,
                 checked_at = CASE WHEN ? = 1 THEN ? ELSE checked_at END
           WHERE key = ?`,
       )
@@ -455,6 +460,7 @@ export class OutboundSendStore {
         status,
         nowIso,
         status,
+        extra.advanceProviderKey ? 1 : 0,
         // The confirm sweep passes `observed`; that is what "checked" means.
         extra.observed === undefined ? 0 : 1,
         nowIso,

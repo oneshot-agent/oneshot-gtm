@@ -366,6 +366,36 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     });
   });
 
+  it.each([null, "<other-intro@mail.example.com>"])(
+    "refuses exact resend headers %s that conflict with the required thread",
+    async (inReplyTo) => {
+      const key = keyFor(1);
+      mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+      await expect(
+        sendEmail(
+          {
+            to,
+            subject: "alpha pipeline",
+            body: "b",
+            idempotencyKey: key,
+            ...(inReplyTo ? { thread: { identityId: SMTP_ID.id, inReplyTo } } : {}),
+          },
+          ctx,
+        ),
+      ).rejects.toBeInstanceOf(UncertainSendError);
+      ledger.outboundSends.mark(key, "failed");
+      await expect(
+        sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+      ).rejects.toMatchObject({ name: "ThreadUnavailableError" });
+      expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+      expect(ledger.outboundSends.get(key)).toMatchObject({
+        status: "failed",
+        exactResend: true,
+        inReplyTo,
+      });
+    },
+  );
+
   it("the mailbox now sends through the Smartlead API: refused, nothing sent", async () => {
     mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
     const key = keyFor(1);

@@ -58,6 +58,34 @@ describe("runLedgerMigrations", () => {
     expect(versions.every((v, i) => i === 0 || v > versions[i - 1]!)).toBe(true);
   });
 
+  it("adds provider key generations to an existing ledger without changing its sends", () => {
+    const ledger = new Ledger(dbPath);
+    ledger.outboundSends.claim({
+      key: "retry",
+      identityId: "sender",
+      transport: "oneshot",
+      recipient: "a@b.example",
+      subject: "s",
+      body: "b",
+      messageId: null,
+      sentEvidence: false,
+    });
+    ledger.outboundSends.mark("retry", "uncertain");
+    ledger.close();
+    withRaw((db) => {
+      db.exec("ALTER TABLE outbound_sends DROP COLUMN provider_key_generation");
+      db.exec("PRAGMA user_version = 36");
+    });
+    const upgraded = new Ledger(dbPath);
+    expect(upgraded.outboundSends.get("retry")).toMatchObject({
+      status: "uncertain",
+      exactResend: true,
+      providerKeyGeneration: 0,
+    });
+    upgraded.close();
+    withRaw((db) => LEDGER_MIGRATIONS.find((m) => m.version === 37)!.up(db));
+  });
+
   it("does not re-run migrations on a ledger that is up to date", () => {
     new Ledger(dbPath).close();
     withRaw((db) => db.exec("ALTER TABLE prospects DROP COLUMN angle_json"));

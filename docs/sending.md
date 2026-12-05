@@ -151,3 +151,9 @@ Releasing a hold permits a subsequent attempt; it does not itself purchase or se
 If a purchase is confirmed complete but its hold remains (for example, local cleanup failed), verify the domain/address state with `oneshot-gtm domains list` and retain the completed result/receipt locally. Resolve `HOLD_KEY` with a note identifying the completed result; this atomically records the reconciliation and clears the hold. Do not replay the completed purchase. Domain purchases share a hold key across quotes, so clearing a reconciled completed purchase permits a later, separately reviewed address purchase for the same domain.
 
 OneShot replies require a persisted `sendRequestId` for each intended reply. The reply composer supplies it and retains it across edits and retries; both the payment hold and SDK idempotency key use that ID rather than editable message text.
+
+### Required-thread retry keys
+
+A required-thread follow-up stays held when OneShot refuses its reply target. A later retry keeps the local semantic send key, but advances the persisted provider-key generation after a definite refusal. Unknown outcomes keep the generation and exact content that were dispatched. An exact resend whose stored headers conflict with the required thread is held instead of changing those headers.
+
+Platform contract checked for #1110: `/email/quote` is not behind idempotency middleware, while `/email/send` is (`apps/api-service/src/routes/tools/email.ts` in oneshot-agent/one-shot). Send preparation resolves the reply target before dispatch; its `reply_target_not_found` 404 is a terminal response cached by `middleware/idempotency.ts`, not one of its released statuses. `services/x402-idempotency-store.ts` retains completed responses for 24 hours, matching Redis's 86,400-second window. SDK 0.65.0 supplies the caller's key to send, not quote. A send-stage refusal can therefore replay under the old provider key even after the target becomes available.

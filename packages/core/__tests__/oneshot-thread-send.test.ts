@@ -365,28 +365,76 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     },
   );
 
-  it("reply_target_not_found with requireThread: refused, no new email, and free to retry", async () => {
-    const to = recipient();
-    const key = `k:${to}`;
-    emailMock.mockRejectedValueOnce(
-      Object.assign(new Error("Email quote failed"), {
-        statusCode: 404,
-        responseBody: JSON.stringify({ error: "reply_target_not_found" }),
-      }),
-    );
-    const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key, thread };
-    await expect(
-      sendEmail({ ...input, requireThread: true }, { playName: "alpha" }),
-    ).rejects.toMatchObject({ name: "ThreadUnavailableError", gap: "reply-target" });
-    expect(emailMock).toHaveBeenCalledTimes(1);
-    expect(recordReceipt).not.toHaveBeenCalled();
-    expect(scratch.outboundSends.get(key)?.status).toBe("failed");
-
-    // Once the platform resolves the id, the same email goes into the thread.
-    const out = await sendEmail({ ...input, requireThread: true }, { playName: "alpha" });
-    expect(out.subject).toBe("Re: alpha");
-    expect(emailMock.mock.calls[1]![0]).toMatchObject({ reply_to_email_id: "em-intro" });
-  });
+  it.each([false, true])(
+    "required-thread retry escapes cached refusal and preserves its key after uncertainty=%s",
+    async (uncertain) => {
+      const to = recipient();
+      const key = `k:${to}`;
+      const holdsBefore = new Set(listPaymentHolds().map((h) => h.key));
+      const success = emailMock.getMockImplementation()!;
+      let refusedKey: unknown;
+      let timeout = uncertain;
+      const input = {
+        to,
+        subject: "Re: alpha",
+        body: "b",
+        idempotencyKey: key,
+        thread,
+        requireThread: true,
+      };
+      await emailMock.withImplementation(
+        async (opts) => {
+          refusedKey ??= opts["idempotencyKey"];
+          if (opts["idempotencyKey"] === refusedKey)
+            throw Object.assign(new Error("Email send failed"), {
+              statusCode: 404,
+              responseBody: JSON.stringify({ error: "reply_target_not_found" }),
+            });
+          if (timeout) {
+            timeout = false;
+            throw new Error("Job timed out after 120s");
+          }
+          return success(opts);
+        },
+        async () => {
+          await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
+            name: "ThreadUnavailableError",
+            gap: "reply-target",
+          });
+          expect(recordReceipt).not.toHaveBeenCalled();
+          expect(scratch.outboundSends.get(key)).toMatchObject({
+            status: "failed",
+            providerKeyGeneration: 1,
+          });
+          if (uncertain) {
+            await expect(sendEmail(input, { playName: "alpha" })).rejects.toThrow(
+              /may have gone out/,
+            );
+            await expect(sendEmail(input, { playName: "alpha" })).rejects.toThrow(
+              /unknown outcome/,
+            );
+            expect(emailMock).toHaveBeenCalledTimes(2);
+            const hold = listPaymentHolds().find((h) => !holdsBefore.has(h.key))!;
+            resolvePaymentHold(hold.key, "Confirmed non-execution and reconciled payment");
+            scratch.outboundSends.mark(key, "failed");
+          }
+          const out = await sendEmail(input, { playName: "alpha" });
+          expect(out.subject).toBe("Re: alpha");
+          expect(emailMock.mock.calls[1]![0]["idempotencyKey"]).not.toBe(refusedKey);
+          for (const [opts] of emailMock.mock.calls)
+            expect(opts).toMatchObject({ reply_to_email_id: "em-intro" });
+          if (uncertain)
+            expect(emailMock.mock.calls[2]![0]["idempotencyKey"]).toBe(
+              emailMock.mock.calls[1]![0]["idempotencyKey"],
+            );
+          expect(scratch.outboundSends.get(key)).toMatchObject({
+            status: "confirmed",
+            providerKeyGeneration: 1,
+          });
+        },
+      );
+    },
+  );
 
   it("any other failure is not retried without the thread", async () => {
     const to = recipient();

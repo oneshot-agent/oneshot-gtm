@@ -763,6 +763,18 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 37,
+    name: "outbound-provider-key-generation",
+    up: (db) => {
+      addColumnIfMissing(
+        db,
+        "outbound_sends",
+        "provider_key_generation",
+        "INTEGER NOT NULL DEFAULT 0",
+      );
+    },
+  },
 ];
 
 /**

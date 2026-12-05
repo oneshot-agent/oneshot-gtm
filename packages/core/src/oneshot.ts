@@ -555,6 +555,7 @@ type SendContent = {
   references: string[];
   /** The provider thread id on the row (a Gmail reply's threadId), or null. */
   threadKey: string | null;
+  providerKeyGeneration: number;
 };
 
 /**
@@ -648,6 +649,15 @@ async function keyedSend(args: {
     );
   }
   try {
+    if (
+      args.input.requireThread &&
+      (claim.send.inReplyTo !== (args.thread?.inReplyTo ?? null) ||
+        JSON.stringify(claim.send.references) !== JSON.stringify(args.thread?.references ?? []) ||
+        claim.send.threadKey !== (args.threadKey ?? null))
+    ) {
+      // An exact resend must not acquire different headers after an unknown outcome.
+      throw new ThreadUnavailableError("transport");
+    }
     // The row holds this attempt's content: the caller's draft, or after an
     // unknown outcome the first attempt's, resent unchanged.
     const claimedTo =
@@ -661,6 +671,7 @@ async function keyedSend(args: {
       inReplyTo: claim.send.inReplyTo,
       references: claim.send.references,
       threadKey: claim.send.threadKey,
+      providerKeyGeneration: claim.send.providerKeyGeneration,
     });
     store.mark(args.key, args.settledStatus, {
       messageId: out.messageId,
@@ -673,8 +684,15 @@ async function keyedSend(args: {
       to: claimedTo,
     };
   } catch (err) {
-    if (args.isDefinite(err)) {
-      store.mark(args.key, "failed", { error: ((err as Error).message ?? "").slice(0, 200) });
+    if (err instanceof ThreadUnavailableError || args.isDefinite(err)) {
+      store.mark(args.key, "failed", {
+        error: ((err as Error).message ?? "").slice(0, 200),
+        advanceProviderKey:
+          args.transport === "oneshot" &&
+          args.input.requireThread === true &&
+          !claim.send.exactResend &&
+          isReplyTargetNotFound(err),
+      });
       throw err;
     }
     store.mark(args.key, "uncertain", {
@@ -868,6 +886,7 @@ async function sendEmailViaGmail(
     // treats as not sent and allows to be retried.
     sentEvidence: true,
     thread: threadHeaders(thread),
+    threadKey: thread?.gmailThreadId ?? null,
     isDefinite: gmailFailureIsDefinite,
     settledStatus: "submitted",
     send: async (_messageId, content) => {
@@ -879,7 +898,7 @@ async function sendEmailViaGmail(
           ? {
               inReplyTo: content.inReplyTo,
               references: content.references,
-              ...(thread?.gmailThreadId ? { threadId: thread.gmailThreadId } : {}),
+              ...(content.threadKey ? { threadId: content.threadKey } : {}),
             }
           : null,
       );
@@ -1133,13 +1152,17 @@ async function dispatchViaIdentity(
       sentEvidence: false,
       isDefinite: oneshotFailureIsDefinite,
       settledStatus: "confirmed",
+      threadKey:
+        replyToEmailId && (input.requireThread || /^re:/i.test(attempt.subject))
+          ? replyToEmailId
+          : null,
       send: async (_messageId, content) => {
         // The subject on the row decides the mode, so an exact resend goes out
         // the way the attempt it repeats did: a "Re:" subject as a reply to the
         // first email, anything else as a new email without "Re:".
         const replyTo =
-          replyToEmailId && (input.requireThread || /^re:/i.test(content.subject))
-            ? replyToEmailId
+          content.threadKey && (input.requireThread || /^re:/i.test(content.subject))
+            ? content.threadKey
             : null;
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);
         const result = await withPaymentOperation(key, () =>
@@ -1148,7 +1171,15 @@ async function dispatchViaIdentity(
             to: content.to,
             subject,
             body: toHtmlBody(content.body),
-            idempotencyKey: emailIdempotencyKey([identity.id, content.to, subject, content.body]),
+            idempotencyKey: emailIdempotencyKey([
+              identity.id,
+              content.to,
+              subject,
+              content.body,
+              ...(content.providerKeyGeneration
+                ? [`reply-retry:${content.providerKeyGeneration}`]
+                : []),
+            ]),
             ...(replyTo ? { reply_to_email_id: replyTo } : {}),
           }),
         );
