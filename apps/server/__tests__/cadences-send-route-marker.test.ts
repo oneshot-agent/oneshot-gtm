@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // marker, or the row reads "sending…" until the stale sweep.
 
 const sendMock = vi.fn();
-const claimMarkerMock = vi.fn(() => true);
+const claimMarkerMock = vi.fn((_input: { startedAtIso: string }) => true);
 const clearMarkerMock = vi.fn();
 let held = false;
 // The stored preview's payload kind and config key (absent: written before keys).

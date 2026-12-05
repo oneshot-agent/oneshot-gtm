@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const previewBatchMock = vi.fn();
 const sendBatchMock = vi.fn();
-const claimMarkerMock = vi.fn(() => true);
+const claimMarkerMock = vi.fn((_input: { startedAtIso: string }) => true);
 const clearMarkerMock = vi.fn();
 // Cadences an out-of-office holds, by prospect id: `held_until` in the future.
 let heldIds = new Set<number>();

@@ -1785,7 +1785,7 @@ export async function advanceCadence(
         step: cad.current_step + 1,
       }),
     );
-    return prior != null && prior.status !== "failed";
+    return prior != null && transportAccepted(prior);
   };
   const heldForCapacity = noEmailCapacity ? due.filter((cad) => !canRunWithoutCapacity(cad)) : [];
   for (const cad of heldForCapacity) {
@@ -2608,6 +2608,7 @@ export async function runCadenceStepForProspect(
             action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",
             payload: built,
             receiptIds: channelOutcome.receiptIds,
+            note: step.label ?? `step ${nextIndex}`,
           }
         : { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     }
