@@ -34,7 +34,6 @@ import {
   type WebReadResult,
   type WebSearchResult,
 } from "@oneshot-agent/sdk";
-import { legacyOneShotReplyMissingTarget, LEGACY_REPLY_UNRESOLVED } from "./ledger-outbound.ts";
 import { createHash } from "node:crypto";
 import { getLedger } from "./ledger.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
@@ -62,6 +61,8 @@ import { gmailAccountFor, resolveIdentities } from "./identities.ts";
 import { validateSendVia } from "./identity-send-via.ts";
 import {
   outboundMessageId,
+  legacyOneShotReplyMissingTarget,
+  LEGACY_REPLY_UNRESOLVED,
   transportAccepted,
   type OutboundStatus,
   type OutboundSend,

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { parseSince } from "../src/commands/sends.ts";
+import { describe, expect, it, vi } from "vitest";
+import { parseSince, commandSendsResolve } from "../src/commands/sends.ts";
 
 describe("sends check --since", () => {
   const now = Date.parse("2026-09-30T12:00:00.000Z");
@@ -15,4 +15,22 @@ describe("sends check --since", () => {
   it("rejects nonsense", () => {
     expect(() => parseSince("soon", now)).toThrow(/--since/);
   });
+});
+
+const resolveSend = vi.hoisted(() => vi.fn());
+vi.mock("@oneshot-gtm/core", async (original) => ({
+  ...(await original<typeof import("@oneshot-gtm/core")>()),
+  resolveLegacyOneShotSend: resolveSend,
+}));
+
+it("sends resolve requires a receipt id and forwards evidence refusals", () => {
+  for (const receiptId of ["", "0", "NaN", "1.5"]) {
+    expect(() => commandSendsResolve("legacy-send", { receiptId })).toThrow(/positive integer/);
+  }
+  expect(resolveSend).not.toHaveBeenCalled();
+  resolveSend.mockImplementationOnce(() => {
+    throw new Error("a matching accepted receipt is required");
+  });
+  expect(() => commandSendsResolve("legacy-send", { receiptId: "7" })).toThrow(/matching accepted/);
+  expect(resolveSend).toHaveBeenCalledWith("legacy-send", 7);
 });
