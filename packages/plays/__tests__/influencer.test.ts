@@ -242,6 +242,41 @@ describe("a row without an email", () => {
 });
 
 describe("lints", () => {
+  it("holds qualified won amounts ending in eleven through nineteen", async () => {
+    for (const amount of ["eleven", "five hundred thousand and nineteen"]) {
+      for (const target of [withEmail, noEmail]) {
+        const body = `Your reminder thread rang true. Would ${amount} South Korean won work for a slot?`;
+        calls.replies.push(
+          target === withEmail
+            ? JSON.stringify({ subject: "a slot", body: `Hi Dana,\n\n${body}\n\nFounder` })
+            : body,
+        );
+        const { drafted } = await runInfluencer({ dryRun: false, targets: [target] });
+        expect.soft(drafted[0]!.flags).toEqual(["influencer:currency-amount"]);
+        expect.soft(drafted[0]!.sent).toBe(false);
+      }
+    }
+    for (const number of [
+      "eleven",
+      "twelve",
+      "thirteen",
+      "fourteen",
+      "fifteen",
+      "sixteen",
+      "seventeen",
+      "eighteen",
+      "nineteen",
+    ]) {
+      for (const qualifier of ["South Korean", "North Korean", "Korean"]) {
+        for (const amount of [number, `five hundred thousand and ${number}`]) {
+          const text = `Would ${amount} ${qualifier} won work for a slot?`;
+          expect(influencerMoneyFlags(text), text).toEqual(["influencer:currency-amount"]);
+        }
+      }
+    }
+    expect(influencerMoneyFlags("No one won. All three Korean teams won.")).toEqual([]);
+  });
+
   it("holds spelled-out qualified won in email and DM drafts", async () => {
     const amounts = [
       "five hundred thousand South Korean won",
