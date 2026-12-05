@@ -89,9 +89,9 @@ export interface HeldOptions {
 export function flagAdvice(flag: string, opts: HeldOptions = {}): string {
   // Every send checks again: nothing on this page clears it sooner.
   if (flag.split(":")[0] === "live-elsewhere") return "send once their sequence there has ended";
-  // A redraft does not clear it: the first email's sender has to carry its thread again.
+  // The sender must carry the thread before a fresh preview can clear the hold.
   if (flag === "no-thread") {
-    return "restore the sender that sent the first email (never possible after a Smartlead API send), or reply from that mailbox yourself and stop the sequence";
+    return "restore the sender that sent the first email (never possible after a Smartlead API send), then regenerate the held preview; or reply from that mailbox yourself and stop the sequence";
   }
   const offer = Object.hasOwn(OFFER_ADVICE, flag) ? OFFER_ADVICE[flag] : undefined;
   if (offer && (flag !== "weak-offer" || opts.offerHeld !== false)) return offer;
