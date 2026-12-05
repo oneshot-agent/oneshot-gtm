@@ -226,6 +226,42 @@ describe("the influencer sequence", () => {
     expect(await build(sentIntro("paid"))).toBeNull();
     expect(inputs).toEqual([]);
   });
+
+  it("holds an unsupported cohort claim in unattended and preview/manual follow-ups", async () => {
+    workspace = mailbox("smtp");
+    followUpBody = "I am in YC W25. Would a sponsored post fit your schedule?";
+    const unattended = sentIntro("paid");
+    due(unattended);
+    const pass = await advanceCadence();
+    expect(pass.stepsExecuted).toBe(0);
+    expect(pass.details[0]?.note).toContain("shared-cohort:");
+
+    const reviewed = sentIntro("paid");
+    const preview = await previewCadenceStep({ prospectId: reviewed, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([expect.stringContaining("shared-cohort:")]);
+    await expect(sendCadenceStep({ prospectId: reviewed, playName: PLAY })).rejects.toThrow(
+      /draft held by lint.*shared-cohort:/,
+    );
+    for (const id of [unattended, reviewed]) {
+      expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+      expect(ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1)).toEqual(
+        [],
+      );
+    }
+    expect(sends).toEqual([]);
+  });
+
+  it("uses the same verified-cohort exception as first-touch drafts", async () => {
+    workspace = { ...mailbox("smtp"), founderCohort: "yc-w25" };
+    followUpBody = "I am in YC W25. Would a sponsored post fit your schedule?";
+    const id = sentIntro("paid");
+    const preview = await previewCadenceStep({ prospectId: id, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([]);
+    await sendCadenceStep({ prospectId: id, playName: PLAY });
+    expect(sends).toHaveLength(1);
+  });
 });
 
 const shape = (seq: { steps: Array<{ channel: string; dayOffset: number }> } | undefined) =>

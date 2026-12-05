@@ -113,7 +113,7 @@ import {
   type ReaderRole,
 } from "./_linkedin-evidence.ts";
 import { followUpEdgeBlock, followUpEdgeSelection } from "./_angles.ts";
-import { influencerMoneyFlags } from "./_influencer-ask.ts";
+import { influencerDraftFlags } from "./_influencer-ask.ts";
 import { templatedLinkedIn } from "./_linkedin-template.ts";
 import {
   offerBlock,
@@ -243,7 +243,7 @@ export type StepPayload =
       hardBans?: boolean;
       /** With `hardBans`: spans the price and discount holds skip (the member offer the originating send made). */
       hardBanAllow?: string[];
-      /** Hold a currency amount or the word "free" before it sends (the `influencer` play's asks agree no terms). */
+      /** Apply influencer holds: no money terms or unsupported shared-cohort claims. */
       noMoney?: boolean;
       /**
        * Sent as a reply in the first email's thread (`introThreadFor`); the
@@ -4088,14 +4088,16 @@ export function buildFollowUpEmail(opts: {
   };
 }
 
-/** A price or a link in a draft that must carry neither (`hardBans`), a currency amount or "free" in one that agrees no terms (`noMoney`); empty otherwise. */
+/** Enforce the draft's hard bans on both previews and unattended sends. */
 export function hardBanHold(payload: StepPayload): string[] {
   if (payload.kind === "linkedin_message" || payload.kind === "linkedin_invite")
     return payload.flags ?? [];
   if (payload.kind !== "email") return [];
   return [
     ...(payload.hardBans ? hardBanFlags(payload.body, payload.hardBanAllow) : []),
-    ...(payload.noMoney ? influencerMoneyFlags(payload.body) : []),
+    ...(payload.noMoney
+      ? influencerDraftFlags(`${payload.subject}\n${payload.body}`, loadConfig())
+      : []),
   ];
 }
 
