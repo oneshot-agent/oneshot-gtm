@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SendEmailInput } from "@oneshot-gtm/core";
 import { Ledger } from "../../core/src/ledger.ts";
 
 // The influencer sequence (#1110): one follow-up five days after the first
@@ -16,6 +17,9 @@ let followUpBody = "";
 /** Workspace settings beyond the play's own, merged over the base config. */
 let workspace: Record<string, unknown> = {};
 const inputs: string[] = [];
+const sends: SendEmailInput[] = [];
+/** What the send does once it has routed a sender: null sends. */
+let sendRefusal: Error | null = null;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -30,6 +34,20 @@ vi.mock("@oneshot-gtm/core", async () => {
       influencerAskMode: "split",
       ...workspace,
     }),
+    hasAnySendCapacity: () => true,
+    recentTouchElsewhere: () => null,
+    listInbox: async () => ({ emails: [], has_more: false }),
+    listBounces: async () => ({ bounces: [], failedSources: [] }),
+    sendEmail: async (input: SendEmailInput) => {
+      if (sendRefusal) throw sendRefusal;
+      sends.push(input);
+      const receiptId = ledger.recordReceipt({
+        playName: "influencer",
+        callType: "email.send",
+        signedReceipt: { provider: "test" },
+      });
+      return { receiptId, result: { status: "sent", cost: 0 }, subject: input.subject };
+    },
   };
 });
 vi.mock("@oneshot-gtm/intel", async () => {
@@ -43,7 +61,12 @@ vi.mock("@oneshot-gtm/intel", async () => {
   };
 });
 
+const { ThreadUnavailableError } = await import("@oneshot-gtm/core");
 const {
+  advanceCadence,
+  NO_THREAD_FLAG,
+  runCadenceStepForProspect,
+  sendCadenceStep,
   continueCadencesOntoLinkedIn,
   defaultSequence,
   effectiveSequence,
@@ -65,6 +88,7 @@ let n = 0;
 function sentIntro(
   ask: "goal" | "paid" | null,
   trigger: { linkedinContinuation?: boolean } = {},
+  via: "smtp" | "smartlead-api" = "smtp",
 ): number {
   const id = ledger.upsertProspect({
     name: "Dana Lee",
@@ -74,21 +98,27 @@ function sentIntro(
   const receiptId = ledger.recordReceipt({
     playName: PLAY,
     callType: "email.send",
-    signedReceipt: { provider: "smartlead", transport: "smtp", message_id: SMTP_ID },
+    // The Smartlead API returns its own id and keeps no row in `outbound_sends`.
+    signedReceipt:
+      via === "smtp"
+        ? { provider: "smartlead", transport: "smtp", message_id: SMTP_ID }
+        : { provider: "smartlead", message_id: "sl-1" },
     senderIdentity: "smtp:a",
   });
+  ledger.assignSender(ledger.getProspectById(id)!.email!, "smtp:a");
   const key = `test:${PLAY}:${id}:0`;
-  ledger.outboundSends.claim({
-    key,
-    identityId: "smtp:a",
-    transport: "smtp",
-    recipient: ledger.getProspectById(id)!.email!,
-    subject: INTRO_SUBJECT,
-    body: "b",
-    messageId: SMTP_ID,
-    sentEvidence: true,
-  });
-  ledger.outboundSends.mark(key, "submitted", { receiptId });
+  if (via === "smtp")
+    ledger.outboundSends.claim({
+      key,
+      identityId: "smtp:a",
+      transport: "smtp",
+      recipient: ledger.getProspectById(id)!.email!,
+      subject: INTRO_SUBJECT,
+      body: "b",
+      messageId: SMTP_ID,
+      sentEvidence: true,
+    });
+  if (via === "smtp") ledger.outboundSends.mark(key, "submitted", { receiptId });
   ledger.recordSequenceEvent({
     prospectId: id,
     playName: PLAY,
@@ -109,6 +139,8 @@ beforeEach(() => {
   followUpBody =
     "Hi Dana,\n\nStill glad to hear what a sponsored post with you costs, and whether a slot is open.\n\nIs that something you take on?\n\nFounder";
   inputs.length = 0;
+  sends.length = 0;
+  sendRefusal = null;
 });
 afterEach(() => ledger.close());
 
@@ -229,5 +261,155 @@ describe("with the workspace's cadence add-ons on", () => {
       ["linkedin", 2],
       ["linkedin", 6],
     ]);
+  });
+});
+
+/** The mailbox that sent the first email, as the workspace has it set up. */
+const mailbox = (sendVia: "smtp" | "provider", id = "smtp:a") => ({
+  emailIdentities: [{ id, provider: "smartlead", sendVia, address: "a@alpha.example" }],
+});
+const due = (id: number) =>
+  ledger.postponeCadence({
+    prospectId: id,
+    playName: PLAY,
+    nextDueAt: new Date(Date.now() - 1000).toISOString(),
+  });
+const HELD = new RegExp(`^held: ${NO_THREAD_FLAG} — .*Smartlead API.*stop the sequence`);
+
+describe("the follow-up only goes out in the first email's thread", () => {
+  it("direct SMTP: previews clean, and both Send and the unattended pass reply in the thread", async () => {
+    workspace = mailbox("smtp");
+    const thread = { identityId: "smtp:a", inReplyTo: SMTP_ID, references: [SMTP_ID] };
+    const reviewed = sentIntro("paid");
+    const preview = await previewCadenceStep({ prospectId: reviewed, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([]);
+    await sendCadenceStep({ prospectId: reviewed, playName: PLAY });
+
+    const unattended = sentIntro("paid");
+    due(unattended);
+    const pass = await advanceCadence();
+    expect(pass.stepsExecuted).toBe(1);
+    expect(sends).toHaveLength(2);
+    for (const send of sends) {
+      expect(send).toMatchObject({
+        subject: `Re: ${INTRO_SUBJECT}`,
+        thread,
+        // The send refuses, rather than starts a new email, if the sender moves under it.
+        requireThread: true,
+      });
+    }
+    expect(ledger.getCadence(unattended, PLAY)).toMatchObject({ status: "completed" });
+  });
+
+  it("a first email sent through the Smartlead API: the preview is held and says what frees it", async () => {
+    workspace = mailbox("provider");
+    const id = sentIntro("paid", {}, "smartlead-api");
+    const preview = await previewCadenceStep({ prospectId: id, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([NO_THREAD_FLAG]);
+    // Still drafted, so the founder can send it by hand.
+    expect(preview.body).toBe(followUpBody);
+    await expect(sendCadenceStep({ prospectId: id, playName: PLAY })).rejects.toThrow(
+      /draft held by lint \(no-thread\)/,
+    );
+    expect(sends).toEqual([]);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+  });
+
+  it("a first email sent through the Smartlead API: the unattended pass holds it, undrafted and still due", async () => {
+    workspace = mailbox("provider");
+    const id = sentIntro("paid", {}, "smartlead-api");
+    due(id);
+    const pass = await advanceCadence();
+    expect(pass.stepsExecuted).toBe(0);
+    expect(pass.details.find((d) => d.playName === PLAY)).toMatchObject({ action: "skipped" });
+    expect(pass.details.find((d) => d.playName === PLAY)!.note).toMatch(HELD);
+    expect(inputs).toEqual([]);
+    expect(sends).toEqual([]);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+
+    // It becomes sendable only with a thread: a later pass does not give up and send.
+    const again = await runCadenceStepForProspect({
+      prospectId: id,
+      playName: PLAY,
+      dryRun: false,
+    });
+    expect(again.note).toMatch(HELD);
+    expect(sends).toEqual([]);
+  });
+
+  it("the mailbox moved off direct SMTP after the first email: held in preview and unattended, sent once it is back", async () => {
+    const id = sentIntro("paid");
+    workspace = mailbox("provider");
+    const preview = await previewCadenceStep({ prospectId: id, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([NO_THREAD_FLAG]);
+    due(id);
+    expect((await advanceCadence()).details.find((d) => d.playName === PLAY)!.note).toMatch(HELD);
+    expect(sends).toEqual([]);
+
+    workspace = mailbox("smtp");
+    expect((await advanceCadence()).stepsExecuted).toBe(1);
+    expect(sends[0]).toMatchObject({ subject: `Re: ${INTRO_SUBJECT}`, requireThread: true });
+  });
+
+  it("another sender is now this person's: held in preview and unattended", async () => {
+    workspace = mailbox("smtp", "smtp:b");
+    const id = sentIntro("paid");
+    const to = ledger.getProspectById(id)!.email!;
+    (ledger as unknown as { db: { query: (sql: string) => { run: (...a: string[]) => void } } }).db
+      .query("UPDATE sender_assignments SET identity_id = ? WHERE email = ?")
+      .run("smtp:b", to);
+    const preview = await previewCadenceStep({ prospectId: id, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([NO_THREAD_FLAG]);
+    const run = await runCadenceStepForProspect({ prospectId: id, playName: PLAY, dryRun: false });
+    expect(run).toMatchObject({ action: "skipped" });
+    expect(run.note).toMatch(HELD);
+    expect(sends).toEqual([]);
+  });
+
+  it("a reviewed preview whose sender changed before Send is held, and the row says why", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    await previewCadenceStep({ prospectId: id, playName: PLAY });
+    workspace = mailbox("provider");
+    const sent = await sendCadenceStep({ prospectId: id, playName: PLAY, confirmStale: true });
+    expect(sent).toMatchObject({ action: "skipped" });
+    expect(sends).toEqual([]);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+    expect(ledger.getCadence(id, PLAY)!.last_send_error).toMatch(HELD);
+  });
+
+  it("a send that finds the thread unusable after routing is a hold, not a failed pass or a new email", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    sendRefusal = new ThreadUnavailableError("reply-target");
+    const pass = await advanceCadence();
+    expect(pass.stepsExecuted).toBe(0);
+    expect(pass.details.find((d) => d.playName === PLAY)!.note).toMatch(HELD);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+    expect(ledger.getCadence(id, PLAY)!.last_send_error).toMatch(HELD);
+  });
+
+  it("another play's follow-up without a usable first email still goes out as a new email", async () => {
+    workspace = mailbox("provider");
+    const id = ledger.upsertProspect({ name: "Sam Roe", email: "sam@beta.example" });
+    ledger.recordSequenceEvent({
+      prospectId: id,
+      playName: "job-change",
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: INTRO_SUBJECT, body: "b" },
+    });
+    enrollInCadence({ prospectId: id, playName: "job-change" });
+    const preview = await previewCadenceStep({ prospectId: id, playName: "job-change" });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).not.toContain(NO_THREAD_FLAG);
+    expect(preview.payload).not.toHaveProperty("thread");
+    expect(preview.payload).not.toHaveProperty("requireThread");
   });
 });

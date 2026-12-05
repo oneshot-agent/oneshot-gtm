@@ -78,6 +78,9 @@ import {
   replySubject,
   gmailSentMessageIdFor,
   type EmailThread,
+  emailThreadGap,
+  isThreadUnavailable,
+  resolveIdentities,
   isKnownConnectionMarker,
   productBriefText,
   autoReplyConfigOf,
@@ -206,6 +209,20 @@ export interface CadenceContext {
 export const NO_OFFER_FLAG = "no-offer";
 
 /**
+ * Flag on a follow-up that only goes out as a reply in the first email's
+ * thread (`Sequence.threadRequired`) while that thread can't be used. A
+ * redraft does not clear it: see `NO_THREAD_RECOVERY`.
+ */
+export const NO_THREAD_FLAG = "no-thread";
+
+/** What a `no-thread` hold tells the founder; with the flag it fits a cadence row's send error whole. */
+export const NO_THREAD_RECOVERY =
+  "sent only as a reply in the first email's thread, unusable now: a Smartlead API send never " +
+  "threads; otherwise restore that email's sender. Or reply by hand and stop the sequence";
+
+const NO_THREAD_NOTE = `held: ${NO_THREAD_FLAG} — ${NO_THREAD_RECOVERY}`;
+
+/**
  * Note on a follow-up the unattended runner leaves due because the
  * sequence's offer was written under an older setup (`sequenceOfferIsStale`):
  * a preview writes it again.
@@ -325,6 +342,11 @@ export interface Sequence {
    */
   threadsLastEmail?: boolean;
   /**
+   * A step that threads (`threadsIntoIntro`) is held (`NO_THREAD_FLAG`) while
+   * the first email's thread can't be used, never sent as a new email.
+   */
+  threadRequired?: boolean;
+  /**
    * The registered steps are the whole sequence, on their registered days:
    * no letter, call or LinkedIn step joins it and `cadenceOverrides` does not
    * retime it, for a new cadence or one in flight.
@@ -396,7 +418,7 @@ function stringField(v: unknown): string | null {
  * - OneShot: the platform's id of the sent email.
  * Null when there is no usable first email or id (a manual or LinkedIn first
  * touch, the Smartlead API, an older send without a sender): the follow-up
- * then goes out as a new email.
+ * then goes out as a new email, or is held (`Sequence.threadRequired`).
  */
 export async function introThreadFor(
   prospectId: number,
@@ -467,6 +489,27 @@ async function introThreadForStep(
   playName: string,
 ): Promise<IntroThread | null> {
   return threadsIntoIntro(seq, stepEntryIndex) ? introThreadFor(prospectId, playName) : null;
+}
+
+/**
+ * Why a step that must reply in the first email's thread can't today, or null:
+ * it need not (`Sequence.threadRequired`), or it can. No thread means no first
+ * email with a usable id; one that is there needs the sender that sent it.
+ */
+function requiredThreadGap(
+  seq: Sequence,
+  stepEntryIndex: number,
+  thread: EmailThread | null | undefined,
+  to: string | null,
+  cfg: OneShotConfig,
+): "no-thread-id" | "sender-changed" | "transport" | null {
+  if (!playSequences.get(seq.playName)?.threadRequired || !threadsIntoIntro(seq, stepEntryIndex))
+    return null;
+  if (!thread) return "no-thread-id";
+  const assigned = to ? getLedger().getSenderAssignment(to) : null;
+  const sender = assigned ? resolveIdentities(cfg).find((i) => i.id === assigned) : undefined;
+  // No sender assigned, or one no longer configured: the send itself refuses.
+  return sender ? emailThreadGap(thread, sender) : null;
 }
 
 /** A drafted email step as a reply in the first email's thread: "Re: <first subject>", whatever the model wrote. */
@@ -2259,6 +2302,33 @@ export async function runCadenceStepForProspect(
     mailDraft || opts.persistedPayload
       ? null
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
+  // Before the draft is paid for. A stored preview is checked again: the
+  // sender may have changed since it was written.
+  const threadGap = mailDraft
+    ? null
+    : requiredThreadGap(
+        seq,
+        stepEntryIndex,
+        opts.persistedPayload
+          ? opts.persistedPayload.kind === "email"
+            ? opts.persistedPayload.thread
+            : null
+          : intro,
+        cadence.prospect_email,
+        cfg,
+      );
+  if (threadGap) {
+    logEvent("cadence.thread.held", { play_name: opts.playName, reason: threadGap });
+    // A founder's Send returns nothing to the page: the row carries the reason.
+    if (opts.persistedPayload && !opts.dryRun) {
+      ledger.recordCadenceSendError({
+        prospectId: opts.prospectId,
+        playName: opts.playName,
+        error: NO_THREAD_NOTE,
+      });
+    }
+    return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
+  }
   const built: StepPayload | null = mailDraft
     ? { kind: "direct_mail", draftId: mailDraft.id }
     : opts.persistedPayload
@@ -2361,8 +2431,14 @@ export async function runCadenceStepForProspect(
             ? CADENCE_SEND_UNCONFIRMED
             : isLinkedInSendPending(err)
               ? LINKEDIN_SEND_PENDING
-              : ((err as Error)?.message ?? "send failed"),
+              : isThreadUnavailable(err)
+                ? NO_THREAD_NOTE
+                : ((err as Error)?.message ?? "send failed"),
         });
+      }
+      // The send refused it and nothing went out: held and left due, not a failed pass.
+      if (isThreadUnavailable(err)) {
+        return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
       }
       throw err;
     }
@@ -2710,6 +2786,10 @@ export async function previewCadenceStep(input: {
   if (!drafted) throw new Error("builder returned null — nothing to preview");
   // A step that threads shows, stores and sends "Re: <first subject>".
   const built = withIntroThread(drafted, intro);
+  // Drafted all the same: the founder can send the text by hand.
+  const threadGap = mailDraft
+    ? null
+    : requiredThreadGap(seq, stepEntryIndex, intro, cadence.prospect_email, cfg);
 
   const subject =
     built.kind === "email"
@@ -2755,6 +2835,7 @@ export async function previewCadenceStep(input: {
             ...ledger.recentSentEmailBodies({ playName: input.playName, stepIndex: nextIndex }),
           ]),
           ...hardBanHold(built),
+          ...(threadGap ? [NO_THREAD_FLAG] : []),
           // A weak-fit offer the founder has not approved holds the touch, as
           // it holds an intro (`offerHoldsSend`); not one the intro already sent.
           ...(seqOffer && !seqOffer.record.introCarriedOffer && offerHoldsSend(seqOffer.offer)
@@ -3400,6 +3481,7 @@ async function dispatchStepImpl(input: {
         // Into the first email's thread; the send drops it (and the "Re: ")
         // when the sender or transport can't carry it.
         ...(input.payload.thread ? { thread: input.payload.thread } : {}),
+        ...(playSequences.get(input.playName)?.threadRequired ? { requireThread: true } : {}),
       },
       {
         playName: input.playName,

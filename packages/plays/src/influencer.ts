@@ -255,6 +255,7 @@ registerSequence({
   // of someone who owes the founder no answer costs the relationship.
   fixed: true,
   threadsLastEmail: true,
+  threadRequired: true,
   steps: [
     {
       dayOffset: FOLLOW_UP_DAYS,
