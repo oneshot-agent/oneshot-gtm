@@ -1813,6 +1813,7 @@ export async function advanceCadence(
         prospectId: cad.prospect_id,
         playName: cad.play_name,
         startedAtIso: nowIso,
+        expect: { enrolledAt: cad.enrolled_at, currentStep: cad.current_step },
       });
     if (!opts.dryRun && !claimed) {
       return {
@@ -2630,8 +2631,8 @@ export async function runCadenceStepForProspect(
           advancePastSentStep(opts, seq, stepEntryIndex, step);
         },
         recordSent,
-        // No reconciliation replays this play's accepted send; a required thread has one.
-        !seq.threadRequired,
+        // Acceptance is history even if this cadence stops before reconciliation.
+        true,
       );
       return acknowledged
         ? {

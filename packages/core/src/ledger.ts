@@ -1004,12 +1004,19 @@ export class Ledger {
     playName: string;
     startedAtIso: string;
     staleCutoffIso?: string;
+    expect?: { enrolledAt: string; currentStep: number };
   }): boolean {
     return this.claimMarker({
       table: "cadence_state",
-      pkeyWhere: "prospect_id = ? AND play_name = ?",
+      pkeyWhere:
+        "prospect_id = ? AND play_name = ?" +
+        (input.expect ? " AND enrolled_at = ? AND current_step = ? AND status = 'active'" : ""),
       column: "sending_started_at",
-      pkeyValues: [input.prospectId, input.playName],
+      pkeyValues: [
+        input.prospectId,
+        input.playName,
+        ...(input.expect ? [input.expect.enrolledAt, input.expect.currentStep] : []),
+      ],
       startedAtIso: input.startedAtIso,
       ...(input.staleCutoffIso ? { staleCutoffIso: input.staleCutoffIso } : {}),
     });

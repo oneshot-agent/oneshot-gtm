@@ -451,7 +451,7 @@ describe("the follow-up only goes out in the first email's thread", () => {
         });
         expect(
           ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1),
-        ).toHaveLength(0);
+        ).toHaveLength(1);
         releaseReplacement.resolve();
         await replacement;
       }
@@ -856,6 +856,89 @@ describe("the follow-up only goes out in the first email's thread", () => {
     expect(ledger.getCadence(id, PLAY)!.last_send_error).toMatch(HELD);
   });
 
+  it("does not lend an accepted step's capacity exception to the next step", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-05T12:00:00Z"));
+    const OTHER = "job-change";
+    workspace = mailbox("provider");
+    const id = ledger.upsertProspect({ name: "Sam Roe", email: "sam@beta.example" });
+    ledger.recordSequenceEvent({
+      prospectId: id,
+      playName: OTHER,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: INTRO_SUBJECT, body: "b" },
+    });
+    enrollInCadence({
+      prospectId: id,
+      playName: OTHER,
+      offer: { offer: "a scheduling audit for the new team", steps: "" },
+    });
+    ledger.postponeCadence({
+      prospectId: id,
+      playName: OTHER,
+      nextDueAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    ledger.recordSequenceEvent({
+      prospectId: id,
+      playName: OTHER,
+      stepIndex: 1,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "follow-up", body: "b" },
+    });
+    capacity = false;
+    const claim = ledger.claimCadenceSendingMarker.bind(ledger);
+    let moved: ReturnType<Ledger["getCadence"]> = null;
+    const spy = vi.spyOn(ledger, "claimCadenceSendingMarker").mockImplementationOnce((input) => {
+      const nextDueAt = new Date(Date.now() + 9 * 86400_000).toISOString();
+      ledger.advanceCadence({ prospectId: id, playName: OTHER, newStep: 1, nextDueAt });
+      moved = ledger.getCadence(id, OTHER);
+      return claim(input);
+    });
+    try {
+      const pass = await advanceCadence();
+      expect(spy).toHaveBeenCalledOnce();
+      expect(pass.stepsExecuted).toBe(0);
+      expect(inputs).toHaveLength(0);
+      expect(sends).toHaveLength(0);
+      expect(ledger.getCadence(id, OTHER)).toEqual(moved);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps required-thread acceptance when a replaced claim is followed by a stop", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    afterAcceptance = async () => {
+      const startedAtIso = new Date(Date.now() + 10 * 60_000).toISOString();
+      expect(
+        ledger.claimCadenceSendingMarker({
+          prospectId: id,
+          playName: PLAY,
+          startedAtIso,
+          staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+        }),
+      ).toBe(true);
+      ledger.clearCadenceSendingMarker({ prospectId: id, playName: PLAY, startedAtIso });
+    };
+    await advanceCadence();
+    const events = () => ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1);
+    expect(events()).toHaveLength(1);
+    expect(events()[0]).toMatchObject({ status: "sent", channel: "email" });
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ current_step: 0 });
+    expect(ledger.stopCadence({ prospectId: id, playName: PLAY, reason: "bad_timing" })).toBe(true);
+    const stopped = ledger.getCadence(id, PLAY);
+    await advanceCadence();
+    expect(events()).toHaveLength(1);
+    expect(sends).toHaveLength(1);
+    expect(ledger.getCadence(id, PLAY)).toEqual(stopped);
+  });
+
   it.each(["the daily caps exhausted", "no sender left to route"] as const)(
     "another play's accepted follow-up keeps its history under a replaced claim, and is acknowledged with %s",
     async (later) => {
@@ -890,24 +973,31 @@ describe("the follow-up only goes out in the first email's thread", () => {
         await releaseOriginal.promise;
       };
       const original = advanceCadence();
-      await acceptedBarrier.promise;
-      // The claim ages out; its replacement returns before the transport answers.
-      const sendingStartedAt = new Date(Date.now() + 10 * 60_000).toISOString();
-      expect(
-        ledger.claimCadenceSendingMarker({
+      const early = original.then(() => {
+        throw new Error("Worker finished before acceptance");
+      });
+      void early.catch(() => {});
+      try {
+        await Promise.race([acceptedBarrier.promise, early]);
+        // The claim ages out; its replacement returns before the transport answers.
+        const sendingStartedAt = new Date(Date.now() + 10 * 60_000).toISOString();
+        expect(
+          ledger.claimCadenceSendingMarker({
+            prospectId: id,
+            playName: OTHER,
+            startedAtIso: sendingStartedAt,
+            staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+          }),
+        ).toBe(true);
+        ledger.clearCadenceSendingMarker({
           prospectId: id,
           playName: OTHER,
           startedAtIso: sendingStartedAt,
-          staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
-        }),
-      ).toBe(true);
-      ledger.clearCadenceSendingMarker({
-        prospectId: id,
-        playName: OTHER,
-        startedAtIso: sendingStartedAt,
-      });
-      releaseOriginal.resolve();
-      await original;
+        });
+      } finally {
+        releaseOriginal.resolve();
+        await original;
+      }
       expect(stepEvents()).toHaveLength(1);
       expect(stepEvents()[0]).toMatchObject({ channel: "email", status: "sent" });
       expect(ledger.getCadence(id, OTHER)).toMatchObject({ status: "active", current_step: 0 });

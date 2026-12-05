@@ -88,7 +88,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       },
       // As the ledger does: the approval lands only on the revision it names.
       approveQueueRowAsReviewed: ({ revision, ...decision }: Record<string, unknown>) => {
-        if (!row || revision !== 0) return "changed";
+        if (!row || revision !== (row.revision ?? 0)) return "changed";
         statusCalls.push({ ...decision, status: "approved", decidedBy: "human" });
         row.status = "approved";
         return "approved";
@@ -149,10 +149,10 @@ const req = (body: unknown) =>
   });
 
 /** A founder's reject/approve click on the row: no reason, and for an approve the revision the page read. */
-const decide = (action: string) =>
+const decide = (action: string, revision = row?.revision ?? 0) =>
   new Request(`http://127.0.0.1:3030/api/queue/746/${action}`, {
     method: "POST",
-    ...(action === "approve" ? { body: JSON.stringify({ revision: 0 }) } : {}),
+    ...(action === "approve" ? { body: JSON.stringify({ revision }) } : {}),
   });
 
 beforeEach(() => {
@@ -391,10 +391,14 @@ describe("POST /api/queue/:id/move", () => {
       reached();
       return paused;
     });
+    row!.revision = 7;
+    const reviewedRevision = row!.revision;
     const first = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
     await waiting;
     expect((await rejectQueueRoute(decide("reject"), { id: "746" })).status).toBe(200);
-    expect((await approveQueueRoute(decide("approve"), { id: "746" })).status).toBe(200);
+    expect(
+      (await approveQueueRoute(decide("approve", reviewedRevision), { id: "746" })).status,
+    ).toBe(200);
     expect(row!.status).toBe("approved");
     // A second move re-reserves the approved row; its destination refuses.
     importReply = { status: 409, body: { error: "refused" } };
