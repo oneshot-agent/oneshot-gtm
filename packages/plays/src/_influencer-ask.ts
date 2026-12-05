@@ -12,7 +12,7 @@ import {
 } from "@oneshot-gtm/core";
 import { hardBanFlags, lintEmail } from "./_lib.ts";
 import { lintSharedCohort } from "./_linkedin-evidence.ts";
-import { recentPosts } from "./_recent-posts.ts";
+import { MAX_POST_AGE_DAYS, recentPosts } from "./_recent-posts.ts";
 
 /**
  * The `influencer` play's ask: which of the workspace's two asks a row gets,
@@ -233,13 +233,20 @@ export function influencerDmFlags(text: string, cfg: Pick<AppConfig, "founderCoh
  * hold, so a feed cached while the model writes clears nothing.
  */
 export function influencerPosts(target: Record<string, unknown>): string[] {
+  const now = new Date();
+  const cutoff = now.getTime() - MAX_POST_AGE_DAYS * 24 * 3600 * 1000;
   const own = Array.isArray(target["recentPosts"])
     ? target["recentPosts"]
         .filter((p): p is string => typeof p === "string" && p.trim() !== "")
+        .filter((p) => {
+          const date = p.match(/^(\d{4}-\d{2}-\d{2}):\s/)?.[1];
+          const at = Date.parse(date ?? "");
+          return Number.isFinite(at) && at >= cutoff && at <= now.getTime();
+        })
         .map((p) => p.replace(/\s+/g, " ").trim())
         .map((p) => `- ${p.length > MAX_POST_CHARS ? `${sliceText(p, MAX_POST_CHARS - 1)}…` : p}`)
     : [];
-  return [...own, ...recentPosts(target)].slice(0, MAX_POSTS);
+  return [...own, ...recentPosts(target, now, { requireDated: true })].slice(0, MAX_POSTS);
 }
 
 /**

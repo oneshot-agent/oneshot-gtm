@@ -109,12 +109,16 @@ const withEmail: InfluencerTarget = {
   handle: "dana_lee",
   twitterUrl: "https://x.com/dana_lee",
   dossier: "Writes a newsletter for clinic managers.",
-  recentPosts: ["Our no-show rate halved once reminders went out by text, not email."],
+  recentPosts: [
+    `${new Date().toISOString().slice(0, 10)}: Our no-show rate halved once reminders went out by text, not email.`,
+  ],
 };
 const noEmail: InfluencerTarget = {
   name: "Sam Roe",
   handle: "sam_roe",
-  recentPosts: ["Text reminders beat email reminders for our clinic, two to one."],
+  recentPosts: [
+    `${new Date().toISOString().slice(0, 10)}: Text reminders beat email reminders for our clinic, two to one.`,
+  ],
 };
 
 beforeEach(() => {
@@ -144,7 +148,7 @@ describe("the ask comes from config, one per row", () => {
     expect(input).toContain("FOUNDER: Founder");
     expect(input).toContain("PRODUCT: a scheduling tool for clinics");
     expect(input).toContain("It books follow-up visits by text.");
-    expect(input).toContain("- Our no-show rate halved once reminders went out by text");
+    expect(input).toContain("Our no-show rate halved once reminders went out by text");
     // No founder fact beyond the name, the one-liner, the brief and the ask.
     expect(input).not.toContain("SOCIAL PROOF");
     expect(drafted[0]).toMatchObject({ askKey: "goal", channel: "email", flags: [], sent: false });
@@ -534,11 +538,47 @@ describe("opening on a recent post", () => {
     expect(sent.drafted[0]).toMatchObject({ flags: [], sent: true });
   });
 
+  it("uses only dated posts in the recency window for the prompt and hold", async () => {
+    const target = {
+      ...withEmail,
+      recentPosts: ["Undated row post", "2020-01-01: Stale row post"],
+    };
+    feed = {
+      posts: [
+        { content: "Undated cached post" },
+        { content: "Invalid cached date", postedAt: "unknown" },
+        { content: "Stale cached post", postedAt: "2020-01-01" },
+        { content: "Future cached post", postedAt: "2099-01-01" },
+      ],
+    };
+    const held = await runInfluencer({ dryRun: false, targets: [target] });
+    expect(held.drafted[0]).toMatchObject({ flags: ["influencer:no-recent-post"], sent: false });
+    expect(calls.inputs.at(-1)).not.toContain("RECENT POSTS");
+    feed = {
+      posts: [
+        ...(feed as { posts: unknown[] }).posts,
+        { content: "Dated reminder post", postedAt: new Date().toISOString() },
+      ],
+    };
+    const sent = await runInfluencer({ dryRun: false, targets: [target] });
+    expect(sent.drafted[0]).toMatchObject({ flags: [], sent: true });
+    expect(calls.inputs.at(-1)).toContain("Dated reminder post");
+    expect(calls.inputs.at(-1)).not.toMatch(/Undated|Invalid cached|Stale|Future/);
+  });
+
   it("stays held when their feed is cached while the draft is written, until a redraft is given it", async () => {
     const { recentPosts: _a, ...emailNoPost } = withEmail;
     const xNoPost = { name: "Sam Roe", handle: "sam_roe", twitterUrl: "https://x.com/sam_roe" };
     duringModel = () => {
-      feed = { posts: [{ content: "Text reminders beat email reminders.", isRepost: false }] };
+      feed = {
+        posts: [
+          {
+            content: "Text reminders beat email reminders.",
+            postedAt: new Date().toISOString(),
+            isRepost: false,
+          },
+        ],
+      };
     };
     calls.replies.push(EMAIL);
     const email = await runInfluencer({ dryRun: false, targets: [emailNoPost] });
@@ -552,7 +592,7 @@ describe("opening on a recent post", () => {
 
     calls.replies.push(EMAIL);
     const redraft = await runInfluencer({ dryRun: false, targets: [emailNoPost] });
-    expect(calls.inputs.at(-1)).toContain("- Text reminders beat email reminders.");
+    expect(calls.inputs.at(-1)).toContain("Text reminders beat email reminders.");
     expect(redraft.drafted[0]).toMatchObject({ flags: [], sent: true });
   });
 
