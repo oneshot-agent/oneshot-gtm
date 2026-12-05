@@ -310,6 +310,8 @@ describe("lints", () => {
 
   it("holds spelled-out qualified won in email and DM drafts", async () => {
     const amounts = [
+      "five thousand won",
+      "eleven South-Korean won",
       "five hundred thousand South Korean won",
       "twenty Korean won",
       "one hundred North Korean won",

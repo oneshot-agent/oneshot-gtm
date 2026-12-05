@@ -178,9 +178,9 @@ const NOT_QUALIFIER =
   "a|an|the|of|on|in|about|for|to|with|at|by|from|per|into|over|or|but|than|as|is|are|was|were|be|that|this|these|those|your|my|our|their|his|her|its|who|which|not|no|you|i|we|it|they|if|so|when|while";
 /** Up to three words qualifying the name: "Swiss", "U.S.", "Hong Kong", "West African CFA". */
 const QUALIFIER = `(?:(?!(?:${NOT_QUALIFIER})${EDGE_AFTER})(?:(?:\\p{L}\\.){2,}|\\p{L}+(?:['’]\\p{L}+)*)[\\s-]+){0,3}`;
-// Bare "won" needs digits; a Korean qualifier disambiguates spelled-out amounts from "one won".
+// Digits, a scale or a Korean qualifier disambiguate won amounts from "one won".
 const NAMED_AMOUNT = new RegExp(
-  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES}|${MORE_NAMES})|${SLANG_NAMES})|${DIGITS}won|${AMOUNT}(?:(?:south|north)\\s+)?korean\\s+won)${EDGE_AFTER}`,
+  `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES}|${MORE_NAMES})|${SLANG_NAMES})|${DIGITS}won|${EDGE_BEFORE}(?:${SCALE_WORDS})[\\s-]+won|${AMOUNT}(?:(?:south|north)[\\s-]+)?korean[\\s-]+won)${EDGE_AFTER}`,
   "iu",
 );
 // After a code an amount is digits or a whole number word: "USD k" is none.
