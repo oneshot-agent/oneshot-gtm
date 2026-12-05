@@ -1080,7 +1080,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           queue_id INTEGER,
           prospect_id INTEGER,
           error TEXT
-        , kind TEXT NOT NULL DEFAULT 'initial', inbound_id TEXT, thread_key TEXT, in_reply_to TEXT, references_json TEXT, date_header TEXT, provider_key_generation INTEGER NOT NULL DEFAULT 0)",
+        , kind TEXT NOT NULL DEFAULT 'initial', inbound_id TEXT, thread_key TEXT, in_reply_to TEXT, references_json TEXT, date_header TEXT, provider_key_generation INTEGER NOT NULL DEFAULT 0, unresolved INTEGER NOT NULL DEFAULT 0)",
       "tbl_name": "outbound_sends",
       "type": "table",
     },
@@ -1309,6 +1309,43 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       )",
       "tbl_name": "x_harvested_tweets",
       "type": "table",
+    },
+    {
+      "name": "outbound_unresolved_hold",
+      "sql": "CREATE TRIGGER outbound_unresolved_hold BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND NEW.status != 'uncertain'
+        BEGIN
+          SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
+        END",
+      "tbl_name": "outbound_sends",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_revision_insert",
+      "sql": "CREATE TRIGGER queue_revision_insert AFTER INSERT ON target_queue
+        WHEN NEW.revision = 0
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_revision_update",
+      "sql": "CREATE TRIGGER queue_revision_update
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND
+          (NEW.channel IS NOT OLD.channel OR NEW.payload_json IS NOT OLD.payload_json
+            OR NEW.last_draft_json IS NOT OLD.last_draft_json)
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
     },
   ],
   "version": [
