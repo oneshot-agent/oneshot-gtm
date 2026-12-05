@@ -856,6 +856,80 @@ describe("the follow-up only goes out in the first email's thread", () => {
     expect(ledger.getCadence(id, PLAY)!.last_send_error).toMatch(HELD);
   });
 
+  it.each(["the daily caps exhausted", "no sender left to route"] as const)(
+    "another play's accepted follow-up keeps its history under a replaced claim, and is acknowledged with %s",
+    async (later) => {
+      const OTHER = "job-change";
+      workspace = mailbox("provider");
+      const id = ledger.upsertProspect({ name: "Sam Roe", email: "sam@beta.example" });
+      ledger.recordSequenceEvent({
+        prospectId: id,
+        playName: OTHER,
+        stepIndex: 0,
+        channel: "email",
+        status: "sent",
+        metadata: { subject: INTRO_SUBJECT, body: "b" },
+      });
+      // The first email carried an offer, so the unattended pass may draft the follow-up.
+      enrollInCadence({
+        prospectId: id,
+        playName: OTHER,
+        offer: { offer: "a scheduling audit for the new team", steps: "" },
+      });
+      ledger.postponeCadence({
+        prospectId: id,
+        playName: OTHER,
+        nextDueAt: new Date(Date.now() - 1000).toISOString(),
+      });
+      const stepEvents = () =>
+        ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1);
+      const acceptedBarrier = Promise.withResolvers<void>();
+      const releaseOriginal = Promise.withResolvers<void>();
+      afterAcceptance = async () => {
+        acceptedBarrier.resolve();
+        await releaseOriginal.promise;
+      };
+      const original = advanceCadence();
+      await acceptedBarrier.promise;
+      // The claim ages out; its replacement returns before the transport answers.
+      const sendingStartedAt = new Date(Date.now() + 10 * 60_000).toISOString();
+      expect(
+        ledger.claimCadenceSendingMarker({
+          prospectId: id,
+          playName: OTHER,
+          startedAtIso: sendingStartedAt,
+          staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+        }),
+      ).toBe(true);
+      ledger.clearCadenceSendingMarker({
+        prospectId: id,
+        playName: OTHER,
+        startedAtIso: sendingStartedAt,
+      });
+      releaseOriginal.resolve();
+      await original;
+      expect(stepEvents()).toHaveLength(1);
+      expect(stepEvents()[0]).toMatchObject({ channel: "email", status: "sent" });
+      expect(ledger.getCadence(id, OTHER)).toMatchObject({ status: "active", current_step: 0 });
+
+      if (later === "the daily caps exhausted") capacity = false;
+      else {
+        workspace = {};
+        sendRefusal = new Error("no sender identity available");
+      }
+      const drafts = inputs.length;
+      await advanceCadence();
+      expect(ledger.getCadence(id, OTHER)).toMatchObject({
+        status: "active",
+        current_step: 1,
+        last_send_error: null,
+      });
+      expect(stepEvents()).toHaveLength(1);
+      expect(sends).toHaveLength(1);
+      expect(inputs).toHaveLength(drafts);
+    },
+  );
+
   it("another play's follow-up without a usable first email still goes out as a new email", async () => {
     workspace = mailbox("provider");
     const id = ledger.upsertProspect({ name: "Sam Roe", email: "sam@beta.example" });

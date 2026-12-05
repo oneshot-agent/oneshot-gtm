@@ -1775,9 +1775,11 @@ export async function advanceCadence(
   const canRunWithoutCapacity = (cad: (typeof due)[number]): boolean => {
     if (isLinkedInStep(cad)) return true;
     const seq = effectiveSequence(cad.play_name, cad.prospect_id);
-    if (!seq?.threadRequired || seq.steps[cad.current_step]?.channel !== "email") return false;
+    if (seq?.steps[cad.current_step]?.channel !== "email") return false;
+    // A step with its send on record is only acknowledged: it advances and sends nothing.
     if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, cad.current_step + 1))
       return true;
+    if (!seq.threadRequired) return false;
     const prior = ledger.outboundSends.get(
       outboundSendKey({
         play: cad.play_name,
@@ -1948,7 +1950,8 @@ function withEmailStepClaim(
   opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
   claim: EmailStepClaim,
   write: () => void,
-  recordStoppedSend?: () => void,
+  recordAcceptedSend?: () => void,
+  historyOutlivesClaim = false,
 ): boolean {
   const ledger = getLedger();
   return ledger.inTransaction(() => {
@@ -1961,10 +1964,14 @@ function withEmailStepClaim(
       return false;
     if (current.status !== "active") {
       // Stopping dispatch cannot undo transport acceptance; only history may still change.
-      recordStoppedSend?.();
+      recordAcceptedSend?.();
       return false;
     }
-    if (current.sending_started_at !== claim.sendingStartedAt) return false;
+    if (current.sending_started_at !== claim.sendingStartedAt) {
+      // A replaced claim loses the advance, not the history of what the transport took.
+      if (historyOutlivesClaim) recordAcceptedSend?.();
+      return false;
+    }
     write();
     return true;
   });
@@ -2623,6 +2630,8 @@ export async function runCadenceStepForProspect(
           advancePastSentStep(opts, seq, stepEntryIndex, step);
         },
         recordSent,
+        // No reconciliation replays this play's accepted send; a required thread has one.
+        !seq.threadRequired,
       );
       return acknowledged
         ? {
