@@ -108,6 +108,8 @@ function emailDef(cfg: AppConfig): EmailPlayDef<InfluencerTarget, InfluencerExtr
     draftFlags: (draft, _t, c) => influencerDraftFlags(`${draft.subject}\n${draft.body}`, c),
     extraFlags: (_t, prep) => influencerPostFlags(postsGiven.get(prep) ?? []),
     ownFounderFacts: true,
+    // The brief format forbids opening on the reader's post, which this play requires.
+    fixedOpening: true,
     enrollCadence: true,
     // An email row whose address is gone has nothing to draft.
     requiredFields: ["name", "email"],

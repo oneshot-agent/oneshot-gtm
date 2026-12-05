@@ -209,6 +209,11 @@ export interface EmailPlayDef<T, X = Record<string, never>> {
    * state: the shared SOCIAL PROOF and ADMISSION blocks are left out.
    */
   ownFounderFacts?: boolean;
+  /**
+   * The play's prompt fixes how its email opens: a first-touch format the
+   * row carries from its trigger is not applied, and no arm is recorded.
+   */
+  fixedOpening?: boolean;
   /** Enroll the prospect in this play's cadence after a real send. */
   enrollCadence?: boolean;
   /** Extra fields merged onto the row when a target throws (e.g. jobPostHook). */
@@ -428,7 +433,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // FORMAT: only when the trigger opted into a first-touch format. The
         // arm is a stable per-prospect hash (see _first-touch.ts), so an
         // untouched trigger's prompt is byte-identical to before.
-        const formatKey = firstTouchArm(target, def.toEmail(target));
+        const formatKey = def.fixedOpening ? null : firstTouchArm(target, def.toEmail(target));
         const brief = formatKey === "brief";
         const titleForRegister =
           typeof (target as { title?: unknown }).title === "string"

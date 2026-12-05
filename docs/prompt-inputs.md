@@ -156,4 +156,4 @@ A row whose active offer has angles uses those five in place of the trigger's ed
 - `brief`: at most three sentences and under 70 words, no opening observation, one ask.
 - `split`: each prospect is fixed to one arm. `firstTouchSplit` is the share on `brief`, default 0.5.
 
-A brief draft over the limit gets one tighter redraft, and is held if it is still over. Follow-ups are unchanged. The trigger editor shows results per arm.
+A brief draft over the limit gets one tighter redraft, and is held if it is still over. Follow-ups are unchanged. The trigger editor shows results per arm. The `influencer` play takes no format: its first email always opens on one of the person's recent posts, which `brief` forbids.
