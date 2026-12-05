@@ -102,6 +102,39 @@ describe("regenerate while its own company research lands", () => {
     expect(JSON.parse(ledger.getQueueRow(rowId)!.payload_json).productResearch).toEqual(pages);
   });
 
+  it("returns a person's replacement draft to review before a drain can select it", async () => {
+    ledger.setQueueDraft({
+      id: rowId,
+      draft: {
+        subject: "s",
+        body: "reviewed",
+        flags: [],
+        sent: false,
+        receiptIds: [],
+        dryRun: true,
+      },
+    });
+    const before = ledger.getQueueRow(rowId)!;
+    duringGeneration = researchLands;
+    expect((await regenerateQueueDraft(rowId, { member: "owner@example.com" })).status).toBe(200);
+    expect(savedDraft()?.body).toBe("a fresh draft");
+    expect(ledger.getQueueRow(rowId)).toMatchObject({
+      status: "pending",
+      reviewed_at: null,
+      approved_revision: null,
+    });
+    expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+    expect(ledger.approveQueueRowAsReviewed({ id: rowId, revision: before.revision! })).toBe(
+      "changed",
+    );
+    expect(
+      ledger.approveQueueRowAsReviewed({
+        id: rowId,
+        revision: ledger.getQueueRow(rowId)!.revision!,
+      }),
+    ).toBe("approved");
+  });
+
   it("still refuses the save when another writer changed the payload", async () => {
     duringGeneration = () => {
       ledger.patchLiveQueuePayload({ id: rowId, patch: { title: "Head of Tides" } });

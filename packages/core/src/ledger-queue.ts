@@ -1502,7 +1502,7 @@ export class QueueStore {
     this.db.prepare(`UPDATE target_queue SET prospect_id = ? WHERE id = ?`).run(prospectId, id);
   }
 
-  /** Save a generated draft only if no concurrent edit/send changed its inputs. */
+  /** A replacement requested outside the drain needs review of its new text. */
   setQueueDraftIfCurrent(input: {
     id: number;
     member?: string | null;
@@ -1520,7 +1520,9 @@ export class QueueStore {
         this.stepRevision();
         const saved =
           this.db
-            .prepare(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, revision = ${NEXT_REVISION}
+            .prepare(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, revision = ${NEXT_REVISION},
+        status = CASE WHEN status = 'approved' THEN 'pending' ELSE status END,
+        approved_revision = NULL, reviewed_at = CASE WHEN status = 'approved' THEN NULL ELSE reviewed_at END
       WHERE id = ? AND last_draft_json IS ? AND payload_json = ? AND channel = COALESCE(?, channel)
       AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL`)
             .run(

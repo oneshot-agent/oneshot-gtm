@@ -347,6 +347,12 @@ it("send draft preserves another member's approval and draft editor", async () =
     200,
   );
   expect(queue.toView(ledger.getQueueRow(id)!).lastDraft?.editedBy).toBe(owner);
+  expect(ledger.getQueueRow(id)!.status).toBe("pending");
+  expect((await queue.sendDraftRoute(req({ confirmStale: true }), params(id))).status).toBe(409);
+  expect(
+    (await queue.approveQueueRoute(req({ revision: seen(id) }, "/api/queue", owner), params(id)))
+      .status,
+  ).toBe(200);
   expect((await queue.sendDraftRoute(req({ confirmStale: true }), params(id))).status).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({
     status: "sent",
