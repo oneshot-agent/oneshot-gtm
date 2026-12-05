@@ -532,7 +532,7 @@ describe("setQueueStatus refuses to re-open a sent row (#561)", () => {
     })!;
     (ledger as unknown as { db: { prepare(s: string): { run(...a: unknown[]): unknown } } }).db
       .prepare(
-        "UPDATE target_queue SET status = 'approved', approved_revision = revision, sent_at = ? WHERE id = ?",
+        "UPDATE target_queue SET status = 'approved', approval_write = approval_write + 1, approved_revision = revision, sent_at = ? WHERE id = ?",
       )
       .run(new Date().toISOString(), id);
     expect(ledger.dequeueApproved({ playName: "show-hn", limit: 10 })).toEqual([]);

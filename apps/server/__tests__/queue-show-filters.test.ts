@@ -59,7 +59,7 @@ function row(
   raw().exec("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1");
   raw()
     .query(
-      "UPDATE target_queue SET channel = ?, status = ?, approved_revision = revision, found_at = ?, last_draft_json = ?, revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?",
+      "UPDATE target_queue SET channel = ?, status = ?, approval_write = approval_write + 1, approved_revision = revision, found_at = ?, last_draft_json = ?, revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?",
     )
     .run(
       opts.channel ?? "email",
