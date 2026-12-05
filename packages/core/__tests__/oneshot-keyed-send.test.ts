@@ -417,6 +417,39 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     },
   );
 
+  it("recovers an accepted delivery's missing receipt and cross-workspace touch", async () => {
+    const key = keyFor(1);
+    ledger.outboundSends.claim({
+      key,
+      identityId: SMTP_ID.id,
+      transport: "smtp",
+      recipient: to,
+      subject: "Re: alpha pipeline",
+      body: "accepted body",
+      messageId: "<accepted@mail.example>",
+      sentEvidence: true,
+      inReplyTo: INTRO_ID,
+    });
+    ledger.outboundSends.mark(key, "submitted");
+    mocks.identities = [];
+    mocks.creds = false;
+    expect(getSharedDb().touchesFor(to)).toEqual([]);
+    const replay = await sendEmail(
+      { to, subject: "changed", body: "changed", idempotencyKey: key, requireThread: true },
+      ctx,
+    );
+    expect(replay.subject).toBe("Re: alpha pipeline");
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "submitted",
+      receiptId: replay.receiptId,
+      attempts: 1,
+    });
+    expect(getSharedDb().touchesFor(to)).toEqual([
+      expect.objectContaining({ status: "sent", play_name: ctx.playName }),
+    ]);
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+  });
+
   it("keeps an unknown send unknown when its sender and thread disappear", async () => {
     const key = keyFor(1);
     mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));

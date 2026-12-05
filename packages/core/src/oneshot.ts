@@ -1235,7 +1235,9 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
         );
       }
       // Reconciliation records an accepted delivery; it needs no current sender or thread.
-      return replayKeyedSend(prior, input.to, ctx);
+      const out = replayKeyedSend(prior, input.to, ctx);
+      recordContactTouch(out.to, ctx.playName);
+      return out;
     }
   }
   const claim = claimContactTouch({
