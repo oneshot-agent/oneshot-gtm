@@ -25,6 +25,19 @@ export type OutboundStatus =
   | "confirmed"
   | "not_found";
 
+/**
+ * Whether the transport is on record accepting this send. `not_found` alone
+ * is no proof: the sweep also settles an unknown outcome there, to stop
+ * resends, and that one was never accepted as far as anyone knows.
+ */
+export function transportAccepted(send: Pick<OutboundSend, "status" | "submittedAt">): boolean {
+  return (
+    send.status === "submitted" ||
+    send.status === "confirmed" ||
+    (send.status === "not_found" && send.submittedAt != null)
+  );
+}
+
 /** A pending claim older than this belonged to a process that died mid-send. */
 export const STALE_PENDING_MS = 5 * 60_000;
 

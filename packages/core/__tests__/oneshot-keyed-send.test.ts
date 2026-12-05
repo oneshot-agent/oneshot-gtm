@@ -450,6 +450,32 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
   });
 
+  it("an attempt the sweep gave up on is not replayed as sent: no receipt, no touch, no resend", async () => {
+    const key = keyFor(1);
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(
+      sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown; not resent" });
+    const receipts = ledger.listReceipts({ limit: 100 }).length;
+    // The interrupted attempt keeps its own touch; the refusals add none.
+    const touches = getSharedDb().touchesFor(to);
+    for (const input of [
+      followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key),
+      { to, subject: "changed", body: "changed", idempotencyKey: key, requireThread: true },
+    ]) {
+      await expect(sendEmail(input, ctx)).rejects.toBeInstanceOf(UncertainSendError);
+    }
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.listReceipts({ limit: 100 })).toHaveLength(receipts);
+    expect(getSharedDb().touchesFor(to)).toEqual(touches);
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "not_found",
+      receiptId: null,
+      attempts: 1,
+    });
+  });
+
   it("keeps an unknown send unknown when its sender and thread disappear", async () => {
     const key = keyFor(1);
     mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));

@@ -59,7 +59,12 @@ import {
 } from "./gmail.ts";
 import { gmailAccountFor, resolveIdentities } from "./identities.ts";
 import { validateSendVia } from "./identity-send-via.ts";
-import { outboundMessageId, type OutboundStatus, type OutboundSend } from "./ledger-outbound.ts";
+import {
+  outboundMessageId,
+  transportAccepted,
+  type OutboundStatus,
+  type OutboundSend,
+} from "./ledger-outbound.ts";
 import {
   listMailboxInbox,
   listMailboxBounces,
@@ -1241,9 +1246,11 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
   if (input.requireThread && input.idempotencyKey) {
     const prior = getLedger().outboundSends.settleStalePending(input.idempotencyKey);
     if (prior && prior.status !== "failed") {
-      if (prior.status === "pending" || prior.status === "uncertain") {
+      if (!transportAccepted(prior)) {
         throw new UncertainSendError(
-          "an earlier attempt has an unknown outcome — not sending again",
+          prior.status === "not_found"
+            ? "an earlier attempt could not be confirmed — not sending again, and not counting it as sent"
+            : "an earlier attempt has an unknown outcome — not sending again",
         );
       }
       // Reconciliation records an accepted delivery; it needs no current sender or thread.

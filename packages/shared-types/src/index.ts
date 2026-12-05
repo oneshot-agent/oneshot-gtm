@@ -44,6 +44,14 @@ export const CADENCE_SEND_UNCONFIRMED =
   "may have gone out; checking the Sent folder before any retry, so Send works again about 15 minutes after the first try";
 
 /**
+ * `lastSendError` for a send whose outcome stayed unknown after every check:
+ * nothing shows it was accepted, and nothing shows it was not. It is never
+ * sent again and never counted as sent; the step waits for the founder.
+ */
+export const CADENCE_SEND_UNRESOLVED =
+  "may have gone out and could not be confirmed, so it is not sent again or counted as sent; check the recipient's thread";
+
+/**
  * `lastSendError` for a LinkedIn message or invite OneShot accepted and had
  * not finished when GTM stopped waiting. It is not a failure: the LinkedIn
  * sweep reads the outcome and records it, and Send checks the same job again

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CADENCE_SEND_UNCONFIRMED } from "@oneshot-gtm/shared-types";
+import { CADENCE_SEND_UNCONFIRMED, CADENCE_SEND_UNRESOLVED } from "@oneshot-gtm/shared-types";
 import type { SendEmailInput } from "@oneshot-gtm/core";
 import { Ledger } from "../../core/src/ledger.ts";
 
@@ -368,6 +368,54 @@ describe("the follow-up only goes out in the first email's thread", () => {
       }
     },
   );
+
+  it("an attempt the sweep gave up on is not a sent step: held and never resent, until its outcome is known", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    const key = outboundSendKey({ play: PLAY, who: `prospect:${id}`, step: 1 });
+    ledger.outboundSends.claim({
+      key,
+      identityId: "smtp:a",
+      transport: "smtp",
+      recipient: ledger.getProspectById(id)!.email!,
+      subject: "Re: original subject",
+      body: "original follow-up",
+      messageId: "<follow-up@mail.example>",
+      sentEvidence: false,
+    });
+    ledger.outboundSends.mark(key, "uncertain");
+    ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown; not resent" });
+    const receiptsBefore = ledger.listReceipts({ limit: 100 }).length;
+    await previewCadenceStep({ prospectId: id, playName: PLAY });
+    for (const pass of [
+      () => runCadenceStepForProspect({ prospectId: id, playName: PLAY, dryRun: false }),
+      () => sendCadenceStep({ prospectId: id, playName: PLAY, confirmStale: true }),
+    ]) {
+      expect(await pass()).toMatchObject({
+        action: "skipped",
+        receiptIds: [],
+        note: CADENCE_SEND_UNRESOLVED,
+      });
+    }
+    expect(sends).toEqual([]);
+    expect(ledger.listReceipts({ limit: 100 })).toHaveLength(receiptsBefore);
+    expect(ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1)).toEqual([]);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({
+      status: "active",
+      current_step: 0,
+      last_send_error: CADENCE_SEND_UNRESOLVED,
+    });
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "not_found", receiptId: null });
+    // The founder found it in the recipient's thread: the sweep's verdict is now a delivery.
+    ledger.outboundSends.mark(key, "confirmed");
+    const reconciled = await runCadenceStepForProspect({
+      prospectId: id,
+      playName: PLAY,
+      dryRun: false,
+    });
+    expect(reconciled.action).toBe("step-sent");
+    expect(sends).toEqual([]);
+  });
 
   it("a claim left pending by a dead process is handed to the confirm sweep, a fresh one is left alone", async () => {
     workspace = mailbox("smtp");

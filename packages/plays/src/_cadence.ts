@@ -7,6 +7,7 @@ import type {
 } from "@oneshot-gtm/shared-types";
 import {
   CADENCE_SEND_UNCONFIRMED,
+  CADENCE_SEND_UNRESOLVED,
   CALL_OUTCOMES,
   LINKEDIN_SEND_PENDING,
   isFounderOrCeoTitle,
@@ -80,6 +81,7 @@ import {
   type EmailThread,
   emailThreadGap,
   isThreadUnavailable,
+  transportAccepted,
   resolveIdentities,
   isKnownConnectionMarker,
   productBriefText,
@@ -1932,13 +1934,16 @@ async function reconcileRequiredEmailStep(
   });
   const prior = ledger.outboundSends.settleStalePending(key);
   if (prior && prior.status !== "failed") {
-    if (prior.status === "pending" || prior.status === "uncertain") {
+    if (!transportAccepted(prior)) {
+      // A sweep that ran out of checks proved nothing: no event, no advance.
+      const note =
+        prior.status === "not_found" ? CADENCE_SEND_UNRESOLVED : CADENCE_SEND_UNCONFIRMED;
       ledger.recordCadenceSendError({
         prospectId: opts.prospectId,
         playName: opts.playName,
-        error: CADENCE_SEND_UNCONFIRMED,
+        error: note,
       });
-      return { action: "skipped", payload: null, receiptIds: [], note: CADENCE_SEND_UNCONFIRMED };
+      return { action: "skipped", payload: null, receiptIds: [], note };
     }
     // Omitting the thread makes this replay incapable of authorizing a new delivery.
     const sent = await sendEmail(
