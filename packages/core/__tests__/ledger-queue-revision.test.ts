@@ -176,6 +176,27 @@ describe("an approval that names a revision", () => {
     },
   );
 
+  it("refuses a legacy re-approval without overwriting the existing decision", () => {
+    const id = enqueue();
+    const read = revision(id);
+    expect(ledger.approveQueueRowAsReviewed({ id, revision: read, member: "a@x.example" })).toBe(
+      "approved",
+    );
+    const before = ledger.getQueueRow(id)!;
+    asLegacyWriter((raw) =>
+      expect(() => raw.query(legacyApprovals[0]![1]).run(id)).toThrow(/reviewed row revision/),
+    );
+    expect(ledger.getQueueRow(id)).toEqual(before);
+    expect(ledger.approveQueueRowAsReviewed({ id, revision: read, member: "b@x.example" })).toBe(
+      "approved",
+    );
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      revision: read,
+      decided_by: "human",
+      decided_by_member: "b@x.example",
+    });
+  });
+
   it.each(legacyApprovals)(
     "an approval since withdrawn is no evidence for an older server's %s approval",
     (_kind, sql) => {

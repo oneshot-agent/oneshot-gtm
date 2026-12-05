@@ -968,6 +968,23 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 44,
+    name: "queue-approval-write",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "approval_write", "INTEGER NOT NULL DEFAULT 0");
+      // A retained revision proves the earlier approval, not this writer's review.
+      db.exec(`
+        DROP TRIGGER IF EXISTS queue_approval_revision;
+        CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
+          OR NEW.approval_write IS NOT OLD.approval_write + 1)
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END;
+      `);
+    },
+  },
 ];
 
 /**

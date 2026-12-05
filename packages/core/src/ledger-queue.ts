@@ -1125,7 +1125,7 @@ export class QueueStore {
           ? this.revising(() =>
               this.db
                 .prepare(
-                  `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
+                  `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approval_write = approval_write + 1, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
                 )
                 .run({
                   $status: input.status,
@@ -1350,7 +1350,7 @@ export class QueueStore {
       Number(
         this.db
           .prepare(
-            `UPDATE target_queue SET status = 'approved', approved_revision = revision, reviewed_at = ?, decision = 'approve', decided_at = ?, decided_by = 'human_bulk', decided_by_member = ? WHERE ${[...where, ...extra].join(" AND ")}`,
+            `UPDATE target_queue SET status = 'approved', approval_write = approval_write + 1, approved_revision = revision, reviewed_at = ?, decision = 'approve', decided_at = ?, decided_by = 'human_bulk', decided_by_member = ? WHERE ${[...where, ...extra].join(" AND ")}`,
           )
           .run(...([now, now, opts.member ?? null, ...filters.args, ...extraArgs] as never[]))
           .changes,
@@ -2148,7 +2148,7 @@ export class QueueStore {
     const r = this.revising(() =>
       this.db
         .prepare(
-          `UPDATE target_queue SET status = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN 'pending' ELSE $status END, revision = CASE WHEN $status = 'pending' OR ($status = 'approved' AND revision IS NOT $revision) THEN ${NEXT_REVISION} ELSE revision END, notes = $notes, decided_by_member = $member, send_started_at = NULL, approved_revision = CASE WHEN $status = 'approved' AND revision IS $revision THEN revision END, reviewed_at = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN NULL ELSE $reviewedAt END, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
+          `UPDATE target_queue SET status = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN 'pending' ELSE $status END, revision = CASE WHEN $status = 'pending' OR ($status = 'approved' AND revision IS NOT $revision) THEN ${NEXT_REVISION} ELSE revision END, notes = $notes, decided_by_member = $member, send_started_at = NULL, approval_write = approval_write + 1, approved_revision = CASE WHEN $status = 'approved' AND revision IS $revision THEN revision END, reviewed_at = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN NULL ELSE $reviewedAt END, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
         )
         .run({
           $revision: input.revision ?? null,
