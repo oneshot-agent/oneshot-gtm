@@ -386,6 +386,11 @@ const DRAIN_LEASE_SECONDS = 900;
 
 /** The queue revision as a SQL value: right after `stepRevision`, the one a changed row takes. */
 const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
+/**
+ * The newest revision in use, read from `queue_revision`. An older build's
+ * edit numbers its row past the counter without moving it (migration 43).
+ */
+const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0))";
 
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
@@ -400,7 +405,7 @@ export class QueueStore {
    * revision an approval of the old content names.
    */
   private stepRevision(): void {
-    this.db.prepare("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1").run();
+    this.db.prepare(`UPDATE queue_revision SET seq = ${NEWEST_REVISION} + 1 WHERE id = 1`).run();
   }
 
   /** `write` under a stepped revision, for a statement not in a transaction yet. */
@@ -413,9 +418,9 @@ export class QueueStore {
 
   /** The newest revision any row carries: what a page that reads the queue now has seen. */
   queueRevision(): number {
-    const row = this.db.query("SELECT seq FROM queue_revision WHERE id = 1").get() as {
-      seq: number;
-    } | null;
+    const row = this.db
+      .query(`SELECT ${NEWEST_REVISION} AS seq FROM queue_revision WHERE id = 1`)
+      .get() as { seq: number } | null;
     return row?.seq ?? 0;
   }
 
@@ -1098,7 +1103,7 @@ export class QueueStore {
       // approvals never override.
       // The override moves the revision in its own statement, as every write
       // to the payload here does: the ledger takes a payload changed under an
-      // unmoved revision for an older build's, and refuses it.
+      // unmoved revision for an older build's, and withdraws the approval.
       const overrides = `json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
                  OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))`;
       const overrideSql =

@@ -327,6 +327,12 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_queue_revision",
+      "sql": "CREATE INDEX idx_queue_revision ON target_queue(revision)",
+      "tbl_name": "target_queue",
+      "type": "index",
+    },
+    {
       "name": "idx_queue_status",
       "sql": "CREATE INDEX idx_queue_status ON target_queue(status)",
       "tbl_name": "target_queue",
@@ -1358,18 +1364,34 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "trigger",
     },
     {
-      "name": "queue_legacy_edit",
-      "sql": "CREATE TRIGGER queue_legacy_edit
-        BEFORE UPDATE OF payload_json, last_draft_json ON target_queue
-        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL AND OLD.send_started_at IS NULL AND NEW.channel IS OLD.channel
-          AND ((NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
-        CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
-          THEN json_remove(NEW.payload_json, '$.phoneLookup')
-            = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)) OR (NEW.last_draft_json IS NOT OLD.last_draft_json AND NOT COALESCE(
-            CASE WHEN json_valid(NEW.last_draft_json)
-              THEN json_extract(NEW.last_draft_json, '$.sent') = 1 END, 0)))
+      "name": "queue_legacy_write",
+      "sql": "CREATE TRIGGER queue_legacy_write
+        BEFORE UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
         BEGIN
-          SELECT RAISE(ABORT, 'queue edit requires the current oneshot-gtm build: upgrade to change a draft or details');
+          UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "reviewed_at" = NEW."reviewed_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue)) + 1,
+            status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+              THEN 'pending' ELSE NEW.status END,
+            approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+              THEN NEW.approved_revision END
+          WHERE id = OLD.id;
+          SELECT RAISE(IGNORE);
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_revision_delete",
+      "sql": "CREATE TRIGGER queue_revision_delete AFTER DELETE ON target_queue
+        WHEN OLD.revision > (SELECT seq FROM queue_revision WHERE id = 1)
+        BEGIN
+          UPDATE queue_revision SET seq = OLD.revision WHERE id = 1;
         END",
       "tbl_name": "target_queue",
       "type": "trigger",
@@ -1379,24 +1401,8 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TRIGGER queue_revision_insert AFTER INSERT ON target_queue
         WHEN NEW.revision = 0
         BEGIN
-          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
-          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
-            WHERE id = NEW.id;
-        END",
-      "tbl_name": "target_queue",
-      "type": "trigger",
-    },
-    {
-      "name": "queue_revision_update",
-      "sql": "CREATE TRIGGER queue_revision_update
-        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
-        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL AND (NEW.channel IS NOT OLD.channel
-          OR NEW.last_draft_json IS NOT OLD.last_draft_json OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
-        CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
-          THEN json_remove(NEW.payload_json, '$.phoneLookup')
-            = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
-        BEGIN
-          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE queue_revision SET seq = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue)) + 1 WHERE id = 1;
           UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
             WHERE id = NEW.id;
         END",

@@ -912,6 +912,62 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 43,
+    name: "queue-legacy-write",
+    up: (db) => {
+      // An older build's edit to an unsent row has to land (its sends record
+      // themselves through one) and report the single change that build reads
+      // as stored. So the trigger makes the write itself, with the new revision
+      // and the withdrawn approval, and skips the statement's own: one counted
+      // change in all. That leaves no second write for the counter, so a
+      // revision is numbered past the counter and every row's, and a deleted
+      // row hands its number to the counter.
+      const kept = ["id", "revision", "status", "approved_revision"];
+      const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
+        .filter((c) => !kept.includes(c.name))
+        .map((c) => `"${c.name}" = NEW."${c.name}"`)
+        .join(", ");
+      const head = `MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue))`;
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_queue_revision ON target_queue(revision);
+        DROP TRIGGER IF EXISTS queue_legacy_edit;
+        DROP TRIGGER IF EXISTS queue_revision_update;
+        DROP TRIGGER IF EXISTS queue_revision_insert;
+        CREATE TRIGGER queue_revision_insert AFTER INSERT ON target_queue
+        WHEN NEW.revision = 0
+        BEGIN
+          UPDATE queue_revision SET seq = ${head} + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+        DROP TRIGGER IF EXISTS queue_legacy_write;
+        CREATE TRIGGER queue_legacy_write
+        BEFORE UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
+        BEGIN
+          UPDATE target_queue SET ${copied}, revision = ${head} + 1,
+            status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+              THEN 'pending' ELSE NEW.status END,
+            approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+              THEN NEW.approved_revision END
+          WHERE id = OLD.id;
+          SELECT RAISE(IGNORE);
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_revision_delete AFTER DELETE ON target_queue
+        WHEN OLD.revision > (SELECT seq FROM queue_revision WHERE id = 1)
+        BEGIN
+          UPDATE queue_revision SET seq = OLD.revision WHERE id = 1;
+        END;
+      `);
+    },
+  },
 ];
 
 /**

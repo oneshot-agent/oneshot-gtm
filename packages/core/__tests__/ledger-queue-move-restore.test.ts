@@ -76,21 +76,10 @@ describe("Ledger.restoreQueueMoveIf", () => {
       (id: number) => {
         const raw = new Database(dbPath);
         try {
-          expect(() =>
-            raw
-              .query(
-                `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`,
-              )
-              .run(JSON.stringify({ subject: "s", body: "replacement" }), "now", id),
-          ).toThrow(/requires the current oneshot-gtm build/);
-          // Its channel switch is the rewrite of an idle row that still lands.
-          raw
-            .query(
-              `UPDATE target_queue SET channel = ?, last_draft_json = NULL, last_drafted_at = NULL
-             WHERE id = ? AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL
-               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)`,
-            )
-            .run("linkedin", id, "9999");
+          const stored = raw
+            .query(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`)
+            .run(JSON.stringify({ subject: "s", body: "replacement" }), "now", id);
+          expect(stored.changes).toBe(1);
         } finally {
           raw.close();
         }

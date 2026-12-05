@@ -4,12 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
+import { LEDGER_MIGRATIONS } from "../src/ledger-schema.ts";
 
 // A queue row's revision is what an approval is bound to. It moves on every
 // write to what a reviewer reads of the row (channel, payload, draft), never
 // repeats, and is compared under the write lock when the approval lands.
-
-const UPGRADE = /requires the current oneshot-gtm build/;
 
 let ledger: Ledger;
 let dbPath: string;
@@ -94,45 +93,26 @@ describe("a queue row's revision", () => {
 });
 
 describe("an approval that names a revision", () => {
-  it.each(["payload_json", "last_draft_json"])(
-    "refuses a legacy writer's change to %s whole, so the revision read still approves",
-    (column) => {
-      const id = enqueue();
-      const read = revision(id);
-      const before = ledger.getQueueRow(id)!;
-      const raw = new Database(dbPath);
-      try {
-        expect(() =>
-          raw
-            .query(`UPDATE target_queue SET ${column} = ? WHERE id = ?`)
-            .run(JSON.stringify({ body: "replacement" }), id),
-        ).toThrow(UPGRADE);
-      } finally {
-        raw.close();
-      }
-      ledger.close();
-      ledger = new Ledger(dbPath);
-      expect(ledger.getQueueRow(id)).toEqual(before);
-      expect(ledger.approveQueueRowAsReviewed({ id, revision: read })).toBe("approved");
-    },
-  );
-
-  it.each(["channel"])(
+  it.each(["channel", "payload_json", "last_draft_json"])(
     "refuses an old approval after a legacy writer changes %s, including after reopening",
     (column) => {
       const id = enqueue();
       const read = revision(id);
       const page = ledger.queueRevision();
+      const value = column === "channel" ? "x" : JSON.stringify({ body: "replacement" });
       const raw = new Database(dbPath);
       try {
-        raw
+        const stored = raw
           .query(`UPDATE target_queue SET ${column} = ? WHERE id = ?`)
-          .run(column === "channel" ? "x" : JSON.stringify({ body: "replacement" }), id);
+          .run(value, id);
+        // The one change an older build reads as "saved".
+        expect(stored.changes).toBe(1);
       } finally {
         raw.close();
       }
       ledger.close();
       ledger = new Ledger(dbPath);
+      expect((ledger.getQueueRow(id) as unknown as Record<string, unknown>)[column]).toBe(value);
       expect(ledger.approveQueueRowAsReviewed({ id, revision: read })).toBe("changed");
       expect(ledger.approveAllPending({ maxRevision: page })).toBe(0);
       expect(revision(id)).toBeGreaterThan(read);
@@ -209,12 +189,47 @@ describe("an approval that names a revision", () => {
     },
   );
 
+  it("numbers an older build's edit past every revision in use, and never hands one out twice", () => {
+    const [a, b] = [enqueue(), enqueue()];
+    const edit = (id: number): number => {
+      asLegacyWriter((raw) =>
+        raw
+          .query("UPDATE target_queue SET last_draft_json = ? WHERE id = ?")
+          .run(JSON.stringify({ body: `edit ${++n}` }), id),
+      );
+      return revision(id);
+    };
+    const first = edit(a);
+    expect(edit(a)).toBeGreaterThan(first);
+    // A page read now has seen the edit, and anything later is past it.
+    const page = ledger.queueRevision();
+    expect(page).toBe(revision(a));
+    expect(edit(b)).toBeGreaterThan(page);
+    ledger.setQueueDraft({ id: a, draft });
+    expect(revision(a)).toBeGreaterThan(revision(b));
+    // The newest row's number outlives the row.
+    const top = edit(b);
+    expect(ledger.removePendingQueueTarget(b)).toBe(true);
+    expect(ledger.queueRevision()).toBe(top);
+    expect(edit(a)).toBeGreaterThan(top);
+    asLegacyWriter((raw) =>
+      raw
+        .query(`INSERT INTO target_queue(play_name, payload_json, dedupe_key, source)
+        VALUES ('show-hn', '{}', 'legacy', 'test')`)
+        .run(),
+    );
+    const found = ledger.getQueueRowByDedupe("show-hn", "legacy")!;
+    expect(found.revision).toBeGreaterThan(revision(a));
+    expect(enqueue()).toBeGreaterThan(found.id);
+    expect(ledger.queueRevision()).toBeGreaterThan(found.revision!);
+  });
+
   it("keeps rows approved before the guard approved, sendable and re-approvable", () => {
     const id = enqueue();
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
     );
     raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     raw.close();
@@ -269,7 +284,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; ALTER TABLE target_queue DROP COLUMN approved_revision; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_update; DROP TRIGGER queue_legacy_edit; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);
@@ -378,36 +393,44 @@ describe("an approved row an older build rewrites", () => {
     return { id, read };
   };
 
-  // An older build takes `changes === 1` for "saved", and a trigger's own
-  // writes are counted there: an edit one of its guarded statements could make
-  // is refused before it lands, never stored and then reported as a conflict.
-  it.each(legacyEdits)(
-    "refuses an older build's %s edit whole, on an approved row and a pending one",
+  // An older build takes `changes === 1` for "saved", and a statement's count
+  // includes its triggers' writes: each edit is stored and reports one change.
+  it.each([...legacyEdits, legacyChannel])(
+    "stores an older build's %s edit as the one change it reads as saved",
     (what, write) => {
       const pending = enqueue();
       ledger.setQueueDraft({ id: pending, draft });
-      const { id, read } = approved();
-      const attempt = (row: number): number | string =>
-        withLegacy((raw) => {
-          try {
-            return write(raw, row).changes;
-          } catch (err) {
-            return (err as Error).message;
-          }
-        });
+      const { id } = approved();
+      const page = ledger.queueRevision();
+      const content = (row: number): unknown[] => {
+        const r = ledger.getQueueRow(row)!;
+        return [r.channel, r.payload_json, r.last_draft_json];
+      };
       for (const row of [id, pending]) {
         const before = ledger.getQueueRow(row)!;
+        const changes = withLegacy((raw) => write(raw, row).changes);
         // The old phone statement matches approved and sent rows only.
-        if (row === pending && what === "phone number") expect(attempt(row)).toBe(0);
-        else expect(attempt(row)).toMatch(UPGRADE);
-        expect(ledger.getQueueRow(row)).toEqual(before);
+        if (row === pending && what === "phone number") {
+          expect(changes).toBe(0);
+          expect(ledger.getQueueRow(row)).toEqual(before);
+          continue;
+        }
+        expect(changes).toBe(1);
+        expect(content(row)).not.toEqual([
+          before.channel,
+          before.payload_json,
+          before.last_draft_json,
+        ]);
+        expect(revision(row)).toBeGreaterThan(page);
+        expect(ledger.getQueueRow(row)).toMatchObject({
+          status: "pending",
+          found_at: before.found_at,
+        });
       }
-      expect(revision(id)).toBe(read);
-      expect(legacyDrained()).toEqual([id]);
-      expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
-      expect(ledger.approveQueueRowAsReviewed({ id: pending, revision: revision(pending) })).toBe(
-        "approved",
-      );
+      // A page read before the edits approves only a row they left alone.
+      const untouched = what === "phone number" ? 1 : 0;
+      expect(ledger.approveAllPending({ maxRevision: page })).toBe(untouched);
+      expect(ledger.approveAllPending({ maxRevision: ledger.queueRevision() })).toBe(2 - untouched);
     },
   );
 
@@ -436,7 +459,7 @@ describe("an approved row an older build rewrites", () => {
     expect(ledger.approveQueueRowAsReviewed({ id, revision: read })).toBe("changed");
   });
 
-  it.each([legacyChannel])(
+  it.each([...legacyEdits, legacyChannel])(
     "returns it to pending when the %s changes, for an old drain and this one",
     (_what, write) => {
       const { id, read } = approved();
@@ -462,18 +485,17 @@ describe("an approved row an older build rewrites", () => {
     ledger.close();
     withLegacy((raw) => {
       raw.exec(
-        "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+        "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
       );
       raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     });
     ledger = new Ledger(dbPath);
     expect(legacyDrained()).toEqual([id]);
-    withLegacy((raw) =>
-      expect(() => raw.query(legacyDraft).run(replacement, "now", id)).toThrow(UPGRADE),
-    );
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", last_draft_json: null });
-    withLegacy((raw) => legacyChannel[1](raw, id));
-    expect(ledger.getQueueRow(id)!.status).toBe("pending");
+    withLegacy((raw) => expect(raw.query(legacyDraft).run(replacement, "now", id).changes).toBe(1));
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      last_draft_json: replacement,
+    });
     expect(legacyDrained()).toEqual([]);
   });
 
@@ -516,6 +538,56 @@ describe("an approved row an older build rewrites", () => {
     expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ phone: "+15550100" });
   });
 
+  // What that build runs after a provider accepted an intro it sent outside
+  // the queue: the details as sent, the sent draft and the sent status, on the
+  // unsent row it finds for the same person.
+  it.each(["approved", "pending"])(
+    "keeps an old build's intro, sent outside the queue, on the %s row it finds",
+    (status) => {
+      const id = status === "approved" ? approved().id : enqueue();
+      const before = ledger.getQueueRow(id)!;
+      const email = JSON.parse(before.payload_json).email as string;
+      const receiptId = ledger.recordReceipt({
+        playName: "show-hn",
+        callType: "email.send",
+        signedReceipt: { provider: "test" },
+      });
+      const asSent = JSON.stringify({ ...JSON.parse(before.payload_json), offer: { offer: "o" } });
+      const sent = JSON.stringify({ ...draft, sent: true, dryRun: false, receiptIds: [receiptId] });
+      withLegacy((raw) => {
+        expect(() =>
+          raw
+            .query(
+              `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source) VALUES (?, ?, ?, 'manual')`,
+            )
+            .run("show-hn", asSent, before.dedupe_key),
+        ).toThrow(/UNIQUE constraint failed/);
+        const payload = raw.query(`UPDATE target_queue SET payload_json = ? WHERE id = ?`);
+        expect(payload.run(asSent, id).changes).toBe(1);
+        expect(raw.query(legacyDraft).run(sent, "now", id).changes).toBe(1);
+        expect(
+          raw
+            .query(legacySent)
+            .run("sent", "2026-12-05T10:00:00.000Z", "x", "x", "machine", null, null, id).changes,
+        ).toBe(1);
+      });
+      expect(ledger.getQueueRow(id)).toMatchObject({
+        status: "sent",
+        sent_at: "2026-12-05T10:00:00.000Z",
+        payload_json: asSent,
+        last_draft_json: sent,
+        approved_revision: null,
+      });
+      expect(ledger.latestSentQueueRow("show-hn", email)?.id).toBe(id);
+      expect(ledger.latestSentQueuePayload("show-hn", email)).toMatchObject({
+        offer: { offer: "o" },
+      });
+      // Sent once: no drain, old or current, picks the row up again.
+      expect(legacyDrained()).toEqual([]);
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+    },
+  );
+
   it("keeps an old server's hand-sent row on record with the draft it was read with", () => {
     const { id, read } = approved();
     const before = ledger.getQueueRow(id)!;
@@ -545,37 +617,42 @@ describe("an approved row an older build rewrites", () => {
     });
   });
 
-  it("replaces the counting trigger of a ledger this branch already migrated", () => {
+  it("replaces the triggers of a ledger an earlier build of this branch migrated", () => {
     const { id } = approved();
     ledger.close();
-    withLegacy((raw) =>
-      raw.exec(`DROP TRIGGER queue_legacy_edit; DROP TRIGGER queue_revision_update;
-        CREATE TRIGGER queue_revision_update
-        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
-        WHEN NEW.revision = OLD.revision AND
-          (NEW.channel IS NOT OLD.channel OR NEW.payload_json IS NOT OLD.payload_json
-            OR NEW.last_draft_json IS NOT OLD.last_draft_json)
-        BEGIN
-          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
-          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
-            WHERE id = NEW.id;
-        END;
-        PRAGMA user_version = 41`),
-    );
+    const step = (raw: Database, version: number): void =>
+      LEDGER_MIGRATIONS.find((m) => m.version === version)!.up(raw);
     const marker = legacyLookup(`json_set(payload_json, '$.phoneLookup', json(?))`);
     const mark = (): number =>
       withLegacy(
-        (raw) => raw.query(marker).run(JSON.stringify({ status: "running" }), id, "9999").changes,
+        (raw) =>
+          raw.query(marker).run(JSON.stringify({ status: "running", at: ++n }), id, "9999").changes,
       );
+    withLegacy((raw) => {
+      raw.exec(
+        "DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete",
+      );
+      step(raw, 39);
+    });
+    // The counting trigger: three changes reported for one stored write.
     expect(mark()).toBe(3);
+    withLegacy((raw) => {
+      step(raw, 42);
+      raw.exec("PRAGMA user_version = 42");
+    });
+    // The refusal that followed it, which also stopped an older build's send record.
+    withLegacy((raw) =>
+      expect(() => raw.query(legacyDraft).run(replacement, "now", id)).toThrow(
+        /requires the current oneshot-gtm build/,
+      ),
+    );
     ledger = new Ledger(dbPath);
-    withLegacy((raw) =>
-      raw.query(legacyLookup(`json_remove(payload_json, '$.phoneLookup')`)).run(id, "9999"),
-    );
     expect(mark()).toBe(1);
-    withLegacy((raw) =>
-      expect(() => raw.query(legacyDraft).run(replacement, "now", id)).toThrow(UPGRADE),
-    );
+    withLegacy((raw) => expect(raw.query(legacyDraft).run(replacement, "now", id).changes).toBe(1));
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      last_draft_json: replacement,
+    });
   });
 
   it("leaves it approved through an old phone lookup's own marker", () => {
