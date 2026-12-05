@@ -159,8 +159,11 @@ const SLANG_NAMES = "bucks?|quid|grand";
 // Letter-aware word edges: `\b` does not see "ł" or a currency sign as part of a word.
 const EDGE_BEFORE = "(?<![\\p{L}\\d])";
 const EDGE_AFTER = "(?![\\p{L}\\d])";
-const SCALE = "k|m|mm|bn|hundred|thousand|million|billion|lakh|crore";
-const NUMBER_WORDS = `zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|${SCALE}`;
+const SCALE_WORDS = "hundred|thousand|million|billion|lakh|crore";
+const SCALE = `k|m|mm|bn|${SCALE_WORDS}`;
+const CARDINALS =
+  "zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety";
+const NUMBER_WORDS = `${CARDINALS}|${SCALE}`;
 const DIGITS = `\\d[\\d,.]*[\\s-]?(?:${SCALE})?[\\s-]?`;
 /** An amount, up to what it counts: digits with an optional scale ("5k", "2 lakh"), or one spelled out ("five hundred"). */
 const AMOUNT = `(?:${DIGITS}|${EDGE_BEFORE}(?:${NUMBER_WORDS})[\\s-]+)`;
@@ -180,7 +183,11 @@ const NAMED_AMOUNT = new RegExp(
   `(?:${AMOUNT}(?:${QUALIFIER}(?:${CURRENCY_NAMES}|${MORE_NAMES})|${SLANG_NAMES})|${DIGITS}won|${AMOUNT}(?:(?:south|north)\\s+)?korean\\s+won)${EDGE_AFTER}`,
   "iu",
 );
-const CODE_THEN_AMOUNT = new RegExp(`${EDGE_BEFORE}(${CODES})\\s?\\d`, "giu");
+// After a code an amount is digits or a whole number word: "USD k" is none.
+const CODE_THEN_AMOUNT = new RegExp(
+  `${EDGE_BEFORE}(${CODES})(?:\\s?\\d|[\\s-]+(?:${CARDINALS}|${SCALE_WORDS})${EDGE_AFTER})`,
+  "giu",
+);
 const AMOUNT_THEN_CODE = new RegExp(`${AMOUNT}(${CODES})${EDGE_AFTER}`, "giu");
 
 /** Whether the text puts a number next to a currency: its sign, its ISO code or its name, in either order. */
