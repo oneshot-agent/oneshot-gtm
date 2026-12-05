@@ -1098,7 +1098,7 @@ export class QueueStore {
       // approvals never override.
       // The override moves the revision in its own statement, as every write
       // to the payload here does: the ledger takes a payload changed under an
-      // unmoved revision for an older build's, and withdraws the approval.
+      // unmoved revision for an older build's, and refuses it.
       const overrides = `json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
                  OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))`;
       const overrideSql =

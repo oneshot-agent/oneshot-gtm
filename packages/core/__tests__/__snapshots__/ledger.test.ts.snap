@@ -1358,6 +1358,23 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "trigger",
     },
     {
+      "name": "queue_legacy_edit",
+      "sql": "CREATE TRIGGER queue_legacy_edit
+        BEFORE UPDATE OF payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL AND OLD.send_started_at IS NULL AND NEW.channel IS OLD.channel
+          AND ((NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+        CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+          THEN json_remove(NEW.payload_json, '$.phoneLookup')
+            = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)) OR (NEW.last_draft_json IS NOT OLD.last_draft_json AND NOT COALESCE(
+            CASE WHEN json_valid(NEW.last_draft_json)
+              THEN json_extract(NEW.last_draft_json, '$.sent') = 1 END, 0)))
+        BEGIN
+          SELECT RAISE(ABORT, 'queue edit requires the current oneshot-gtm build: upgrade to change a draft or details');
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
       "name": "queue_revision_insert",
       "sql": "CREATE TRIGGER queue_revision_insert AFTER INSERT ON target_queue
         WHEN NEW.revision = 0
@@ -1373,9 +1390,11 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "name": "queue_revision_update",
       "sql": "CREATE TRIGGER queue_revision_update
         AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
-        WHEN NEW.revision = OLD.revision AND
-          (NEW.channel IS NOT OLD.channel OR NEW.payload_json IS NOT OLD.payload_json
-            OR NEW.last_draft_json IS NOT OLD.last_draft_json)
+        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL AND (NEW.channel IS NOT OLD.channel
+          OR NEW.last_draft_json IS NOT OLD.last_draft_json OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+        CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+          THEN json_remove(NEW.payload_json, '$.phoneLookup')
+            = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
         BEGIN
           UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
           UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)

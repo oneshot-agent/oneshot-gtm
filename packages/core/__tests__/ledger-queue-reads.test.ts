@@ -168,7 +168,10 @@ describe("listQueue({ columns }) (#929)", () => {
     const numeric = enqueue("luma-events", "num", { eventCity: 42 });
     const noCity = enqueue("luma-events", "none", { name: "no city" });
     const malformed = enqueue("luma-events", "bad", { eventCity: "Lost" });
-    db.prepare("UPDATE target_queue SET payload_json = ? WHERE id = ?").run("{not json", malformed);
+    db.exec("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1");
+    db.prepare(
+      "UPDATE target_queue SET payload_json = ?, revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?",
+    ).run("{not json", malformed);
     const otherPlay = enqueue("show-hn", "other", { eventCity: "Paris" });
 
     statements = [];
