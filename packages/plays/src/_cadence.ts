@@ -499,9 +499,11 @@ function requiredThreadGap(
     return null;
   if (!thread) return "no-thread-id";
   const assigned = to ? getLedger().getSenderAssignment(to) : null;
-  const sender = assigned ? resolveIdentities(cfg).find((i) => i.id === assigned) : undefined;
-  // No sender assigned, or one no longer configured: the send itself refuses.
-  return sender ? emailThreadGap(thread, sender) : null;
+  // No sender assigned yet: the send routes one and refuses a mismatch itself.
+  if (!assigned) return null;
+  const sender = resolveIdentities(cfg).find((i) => i.id === assigned);
+  // A sender the workspace no longer has sends nothing until it is restored.
+  return sender ? emailThreadGap(thread, sender) : "sender-changed";
 }
 
 /** A drafted email step as a reply in the first email's thread: "Re: <first subject>", whatever the model wrote. */

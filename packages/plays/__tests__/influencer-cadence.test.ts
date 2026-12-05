@@ -156,6 +156,7 @@ describe("the influencer sequence", () => {
   });
 
   it("previews as Re: the first subject, repeating the ask the first email made", async () => {
+    workspace = mailbox("smtp");
     const id = sentIntro("paid");
     const preview = await previewCadenceStep({ prospectId: id, playName: PLAY });
     if (!("subject" in preview)) throw new Error("expected a preview");
