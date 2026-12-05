@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
@@ -57,12 +58,71 @@ describe("Ledger.restoreQueueMoveIf", () => {
       reservedNotes: "looks good · moved to alpha #1a2b3c4d",
       status: "approved",
       notes: "looks good",
+      revision: ledger.getQueueRow(id)!.revision,
     });
     expect(ok).toBe(true);
     const row = ledger.getQueueRow(id)!;
     expect(row).toMatchObject({ status: "approved", notes: "looks good", decision: "approve" });
+    expect(row.approved_revision).toBe(row.revision);
     expect(row.decided_by).toBe("human");
     expect(row.send_started_at).toBeNull();
+  });
+
+  // The reservation withdrew an approval of the row as it was captured. What
+  // replaced its content while it was reserved was never reviewed.
+  it.each([
+    [
+      "an older build",
+      (id: number) => {
+        const raw = new Database(dbPath);
+        try {
+          raw
+            .query(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`)
+            .run(JSON.stringify({ subject: "s", body: "replacement" }), "now", id);
+        } finally {
+          raw.close();
+        }
+      },
+    ],
+    [
+      "this build",
+      (id: number) =>
+        ledger.updateQueuePayload({ id, payload: { name: "Ada", email: "other@example.com" } }),
+    ],
+  ])("returns an approved row %s rewrote while reserved to pending", (_who, rewrite) => {
+    const id = reserved("looks good", "approved");
+    const captured = ledger.getQueueRow(id)!.revision!;
+    rewrite(id);
+    expect(ledger.getQueueRow(id)!.revision).toBeGreaterThan(captured);
+    expect(
+      ledger.restoreQueueMoveIf({
+        id,
+        reservedNotes: "looks good · moved to alpha #1a2b3c4d",
+        status: "approved",
+        notes: "looks good",
+        revision: captured,
+      }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      notes: "looks good",
+      reviewed_at: null,
+      approved_revision: null,
+    });
+    expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+  });
+
+  it("returns an approved row captured without a revision to pending", () => {
+    const id = reserved(null, "approved");
+    expect(
+      ledger.restoreQueueMoveIf({
+        id,
+        reservedNotes: "moved to alpha #1a2b3c4d",
+        status: "approved",
+        notes: null,
+      }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)!.status).toBe("pending");
   });
 
   it("restores a pending row with no note to pending and a null note", () => {

@@ -843,6 +843,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // An approval stores the revision it was written against. An older process
       // sharing this file stores none, so its approvals fail instead of landing
       // on a row its reviewer may not have read. Evidence ends with the approval.
+      // The same process rewrites a channel, payload or draft without moving the
+      // revision: an approved row it changes returns to pending, because its
+      // drain reads status alone. A phone lookup's own marker is not outreach
+      // content; the review time stays for the send that may follow.
       db.exec(`
         CREATE TRIGGER IF NOT EXISTS queue_approval_revision BEFORE UPDATE OF status ON target_queue
         WHEN NEW.status = 'approved' AND NEW.approved_revision IS NOT OLD.revision
@@ -853,6 +857,18 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_approval_outlived
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN OLD.status = 'approved' AND NEW.status = 'approved' AND NEW.sent_at IS NULL
+          AND NEW.revision = OLD.revision
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
+        BEGIN
+          UPDATE target_queue SET status = 'pending' WHERE id = NEW.id;
         END;
       `);
     },

@@ -1341,6 +1341,7 @@ export async function approveQueueRoute(
     moving.rejected = false;
     moving.previous = {
       status: "approved",
+      revision: approved.revision ?? 0,
       member: currentMember(req)?.email ?? null,
       notes: notes === moving.reserved ? moving.previous.notes : notes,
       previousDecision: {
@@ -1582,6 +1583,8 @@ const activeQueueMoves = new Map<
     rejected: boolean;
     reserved: string;
     previous: Pick<QueueRow, "status" | "notes"> & {
+      /** The row's revision at capture: a restored approval covers that content only. */
+      revision: number;
       member: string | null;
       previousDecision: Pick<
         QueueRow,
@@ -1654,6 +1657,7 @@ export async function moveQueueRowRoute(
     reserved: "",
     previous: {
       status: row.status,
+      revision: row.revision ?? 0,
       notes: row.notes,
       member: row.decided_by_member ?? null,
       previousDecision: {

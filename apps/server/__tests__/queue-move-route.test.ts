@@ -61,6 +61,7 @@ type Row = {
   sent_at: string | null;
   send_started_at: string | null;
   drain_claimed_at: string | null;
+  revision?: number;
 };
 let row: Row | null = null;
 /** Every status/notes write, in order. The reserve/restore dance is the point. */
@@ -287,6 +288,7 @@ describe("POST /api/queue/:id/move", () => {
   it("reserves the row as rejected before the awaits and restores it when the destination refuses", async () => {
     row!.status = "approved";
     row!.notes = "looks good";
+    row!.revision = 7;
     importReply = {
       status: 409,
       body: { error: "already sent to this person from this workspace (row #9)" },
@@ -310,6 +312,8 @@ describe("POST /api/queue/:id/move", () => {
           decision_reason: null,
         },
         status: "approved",
+        // The revision the approval was captured on: the ledger restores it on no other.
+        revision: 7,
         notes: "looks good",
         landed: true,
       },

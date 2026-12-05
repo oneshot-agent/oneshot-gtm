@@ -1096,11 +1096,15 @@ export class QueueStore {
       // off-ICP at send time. The machine verdict is kept under
       // `icpOverride` for audit; the reason says who overrode what. Machine
       // approvals never override.
+      // The override moves the revision in its own statement, as every write
+      // to the payload here does: the ledger takes a payload changed under an
+      // unmoved revision for an older build's, and withdraws the approval.
+      const overrides = `json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
+                 OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))`;
       const overrideSql =
         decidedBy === "human"
-          ? `, payload_json = CASE
-               WHEN json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
-                 OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))
+          ? `, revision = CASE WHEN ${overrides} THEN ${NEXT_REVISION} ELSE revision END, payload_json = CASE
+               WHEN ${overrides}
                THEN json_set(payload_json,
                  '$.icpOverride', json_object(
                    'by', 'human', 'at', $now,
@@ -1113,23 +1117,25 @@ export class QueueStore {
           : "";
       const result =
         input.status === "approved"
-          ? this.db
-              .prepare(
-                `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
-              )
-              .run({
-                $status: input.status,
-                $now: now,
-                $decision: decision,
-                $decidedBy: decidedBy,
-                $member: member,
-                $id: input.id,
-                ...reasonArg,
-                ...(decidedBy === "human"
-                  ? { $storedFitReason: input.storedFitReason ?? null }
-                  : {}),
-                ...(input.notes ? { $notes: input.notes } : {}),
-              })
+          ? this.revising(() =>
+              this.db
+                .prepare(
+                  `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
+                )
+                .run({
+                  $status: input.status,
+                  $now: now,
+                  $decision: decision,
+                  $decidedBy: decidedBy,
+                  $member: member,
+                  $id: input.id,
+                  ...reasonArg,
+                  ...(decidedBy === "human"
+                    ? { $storedFitReason: input.storedFitReason ?? null }
+                    : {}),
+                  ...(input.notes ? { $notes: input.notes } : {}),
+                }),
+            )
           : this.db
               .prepare(
                 `UPDATE target_queue SET status = ?, reviewed_at = NULL, send_started_at = NULL ${input.notes !== undefined ? ", notes = ?" : ""} WHERE id = ? AND status != 'sent' AND sent_at IS NULL`,
@@ -2107,6 +2113,12 @@ export class QueueStore {
     >;
     status: QueueStatus;
     notes: string | null;
+    /**
+     * The revision the row carried when the reservation captured it. Its
+     * approval comes back only while the row still carries it; a row changed
+     * while reserved, or captured without one, comes back pending.
+     */
+    revision?: number;
   }): boolean {
     const now = new Date().toISOString();
     const decision =
@@ -2130,9 +2142,10 @@ export class QueueStore {
         : "";
     const r = this.db
       .prepare(
-        `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, approved_revision = CASE WHEN $status = 'approved' THEN revision END, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
+        `UPDATE target_queue SET status = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN 'pending' ELSE $status END, notes = $notes, decided_by_member = $member, send_started_at = NULL, approved_revision = CASE WHEN $status = 'approved' AND revision IS $revision THEN revision END, reviewed_at = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN NULL ELSE $reviewedAt END, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
       )
       .run({
+        $revision: input.revision ?? null,
         $status: input.status,
         $notes: input.notes === "" ? null : input.notes,
         $id: input.id,

@@ -3104,6 +3104,7 @@ export class Ledger {
     >;
     status: QueueStatus;
     notes: string | null;
+    revision?: number;
   }): boolean {
     return this.queue.restoreQueueMoveIf(input);
   }

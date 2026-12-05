@@ -189,7 +189,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
     );
     raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     raw.close();
@@ -244,7 +244,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; ALTER TABLE target_queue DROP COLUMN approved_revision; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_update; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; ALTER TABLE target_queue DROP COLUMN approved_revision; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_update; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);
@@ -254,5 +254,231 @@ describe("an approval that names a revision", () => {
     expect(revision(id)).toBe(1);
     expect(ledger.approveQueueRowAsReviewed({ id, revision: 0 })).toBe("changed");
     expect(ledger.approveQueueRowAsReviewed({ id, revision: 1 })).toBe("approved");
+  });
+});
+
+// What a build from before revisions runs against this file. Its drain reads
+// status alone, so an approval has to leave the row with the content it covered.
+describe("an approved row an older build rewrites", () => {
+  const LEASE_CUTOFF = "9999";
+  const legacyDrain = `SELECT * FROM target_queue
+     WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+       AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+     ORDER BY found_at ASC, id ASC
+     LIMIT ?`;
+  const legacySent = `UPDATE target_queue SET status = ?, sent_at = ?, reviewed_at = COALESCE(reviewed_at, ?), decision = COALESCE(decision, 'approve'), decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, ?), decided_by_member = CASE WHEN decision IS NULL THEN COALESCE(decided_by_member, ?) ELSE decided_by_member END, sent_by_member = CASE WHEN sent_at IS NULL THEN ? ELSE sent_by_member END, send_started_at = NULL  WHERE id = ?`;
+  const legacyDraft = `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`;
+  const legacyLookup = (set: string): string => `UPDATE target_queue
+        SET payload_json = ${set}
+      WHERE id = ?
+        AND status IN ('approved', 'sent')
+        AND send_started_at IS NULL
+        AND (status = 'sent' OR drain_claimed_at IS NULL OR drain_claimed_at < ?)
+        AND json_valid(payload_json)`;
+  const replacement = JSON.stringify({ ...draft, body: "replacement" });
+  const legacyWrites: Array<[string, (raw: Database, id: number) => unknown]> = [
+    ["draft", (raw, id) => raw.query(legacyDraft).run(replacement, "now", id)],
+    [
+      "draft, saved against its inputs",
+      (raw, id) => {
+        const row = ledger.getQueueRow(id)!;
+        return raw
+          .query(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?
+      WHERE id = ? AND last_draft_json IS ? AND payload_json = ? AND channel = COALESCE(?, channel)
+      AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL`)
+          .run(replacement, "now", id, row.last_draft_json, row.payload_json, null);
+      },
+    ],
+    [
+      "payload",
+      (raw, id) =>
+        raw
+          .query(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
+          .run(JSON.stringify({ name: "Ada", email: "someone-else@x.example" }), id),
+    ],
+    [
+      "payload, patched",
+      (raw, id) =>
+        raw
+          .query(`UPDATE target_queue
+              SET payload_json = json_patch(payload_json, ?)
+            WHERE id = ?
+              AND status IN ('pending', 'approved')
+              AND sent_at IS NULL
+              AND send_started_at IS NULL
+              AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+              AND json_valid(payload_json)`)
+          .run(JSON.stringify({ email: "someone-else@x.example" }), id, LEASE_CUTOFF),
+    ],
+    [
+      "channel",
+      (raw, id) =>
+        raw
+          .query(`UPDATE target_queue SET channel = ?, last_draft_json = NULL, last_drafted_at = NULL
+             WHERE id = ? AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL
+               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)`)
+          .run("linkedin", id, LEASE_CUTOFF),
+    ],
+    [
+      "phone number",
+      (raw, id) =>
+        raw
+          .query(legacyLookup(`json_set(payload_json, '$.phoneLookup', json(?), '$.phone', ?)`))
+          .run(JSON.stringify({ status: "done", at: "now" }), "+15550100", id, LEASE_CUTOFF),
+    ],
+  ];
+  const withLegacy = <T>(use: (raw: Database) => T): T => {
+    const raw = new Database(dbPath);
+    try {
+      return use(raw);
+    } finally {
+      raw.close();
+    }
+  };
+  const legacyDrained = (): number[] =>
+    withLegacy((raw) =>
+      (raw.query(legacyDrain).all("show-hn", LEASE_CUTOFF, 50) as Array<{ id: number }>).map(
+        (r) => r.id,
+      ),
+    );
+  const approved = (): { id: number; read: number } => {
+    const id = enqueue();
+    ledger.setQueueDraft({ id, draft });
+    const read = revision(id);
+    expect(ledger.approveQueueRowAsReviewed({ id, revision: read, member: "a@x.example" })).toBe(
+      "approved",
+    );
+    expect(legacyDrained()).toEqual([id]);
+    return { id, read };
+  };
+
+  it.each(legacyWrites)(
+    "returns it to pending when the %s changes, for an old drain and this one",
+    (_what, write) => {
+      const { id, read } = approved();
+      withLegacy((raw) => write(raw, id));
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", approved_revision: null });
+      expect(revision(id)).toBeGreaterThan(read);
+      expect(legacyDrained()).toEqual([]);
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+      // Neither the old approval nor an old server's new one brings it back.
+      expect(ledger.approveQueueRowAsReviewed({ id, revision: read })).toBe("changed");
+      withLegacy((raw) =>
+        expect(() =>
+          raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id),
+        ).toThrow(/reviewed row revision/),
+      );
+      expect(ledger.approveQueueRowAsReviewed({ id, revision: revision(id) })).toBe("approved");
+      expect(legacyDrained()).toEqual([id]);
+    },
+  );
+
+  it("does the same for a row approved before approvals stored a revision", () => {
+    const id = enqueue();
+    ledger.close();
+    withLegacy((raw) => {
+      raw.exec(
+        "DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; ALTER TABLE target_queue DROP COLUMN approved_revision; PRAGMA user_version = 40",
+      );
+      raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
+    });
+    ledger = new Ledger(dbPath);
+    expect(legacyDrained()).toEqual([id]);
+    withLegacy((raw) => raw.query(legacyDraft).run(replacement, "now", id));
+    expect(ledger.getQueueRow(id)!.status).toBe("pending");
+    expect(legacyDrained()).toEqual([]);
+  });
+
+  it("keeps an old drain's send on record: approver, review time, sent row", () => {
+    const { id } = approved();
+    const before = ledger.getQueueRow(id)!;
+    withLegacy((raw) => {
+      raw.query("UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (?)").run("now", id);
+      raw.query(legacyDraft).run(JSON.stringify({ ...draft, sent: true }), "now", id);
+      raw
+        .query(legacySent)
+        .run("sent", "2026-12-05T10:00:00.000Z", "x", "x", "machine", null, null, id);
+    });
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "sent",
+      sent_at: "2026-12-05T10:00:00.000Z",
+      reviewed_at: before.reviewed_at,
+      decision: "approve",
+      decided_at: before.decided_at,
+      decided_by: "human",
+      decided_by_member: "a@x.example",
+      approved_revision: null,
+    });
+    const email = JSON.parse(before.payload_json).email as string;
+    expect(ledger.latestSentQueueRow("show-hn", email)?.id).toBe(id);
+    // A sent row is history: an older build's later writes leave it sent.
+    withLegacy((raw) => {
+      raw.query(legacyDraft).run(replacement, "now", id);
+      raw
+        .query(legacyLookup(`json_set(payload_json, '$.phoneLookup', json(?), '$.phone', ?)`))
+        .run(JSON.stringify({ status: "done", at: "now" }), "+15550100", id, LEASE_CUTOFF);
+    });
+    expect(ledger.getQueueRow(id)!.status).toBe("sent");
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ phone: "+15550100" });
+  });
+
+  it("leaves it approved through an old phone lookup's own marker", () => {
+    const { id } = approved();
+    withLegacy((raw) => {
+      raw
+        .query(legacyLookup(`json_set(payload_json, '$.phoneLookup', json(?))`))
+        .run(JSON.stringify({ status: "running", at: "now" }), id, LEASE_CUTOFF);
+      raw.query(legacyLookup(`json_remove(payload_json, '$.phoneLookup')`)).run(id, LEASE_CUTOFF);
+    });
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+    expect(legacyDrained()).toEqual([id]);
+  });
+});
+
+describe("an approved row this build writes", () => {
+  it("stays approved through a phone lookup, research and its drain's draft", () => {
+    const id = enqueue();
+    ledger.setQueueStatus({ id, status: "approved" });
+    const writes: Array<[string, () => unknown]> = [
+      [
+        "lookup started",
+        () => ledger.setQueuePhoneLookup(id, { lookup: { status: "running", at: "now" } }),
+      ],
+      [
+        "number found",
+        () =>
+          ledger.setQueuePhoneLookup(id, {
+            phone: "+15550100",
+            lookup: { status: "done", at: "now" },
+          }),
+      ],
+      ["research", () => ledger.patchLiveQueuePayload({ id, patch: { title: "CTO" } })],
+      ["drain draft", () => ledger.setQueueDraft({ id, draft })],
+    ];
+    for (const [name, write] of writes) {
+      const at = revision(id);
+      write();
+      expect(revision(id), name).toBeGreaterThan(at);
+      expect(ledger.getQueueRow(id)!.status, name).toBe("approved");
+    }
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({
+      phone: "+15550100",
+      title: "CTO",
+    });
+    expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
+  });
+
+  it("stays approved when a person approves it again over a new fit rejection", () => {
+    const id = enqueue();
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.patchLiveQueuePayload({
+      id,
+      patch: { icpVerdict: "reject", icpVerdictReason: "role does not fit" },
+    });
+    const at = revision(id);
+    expect(ledger.approveQueueRowAsReviewed({ id, revision: at })).toBe("approved");
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", approved_revision: at });
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ icpVerdict: "pass" });
+    expect(revision(id)).toBeGreaterThan(at);
   });
 });
