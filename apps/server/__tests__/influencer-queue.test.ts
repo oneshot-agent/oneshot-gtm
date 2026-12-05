@@ -11,6 +11,7 @@ const DM =
 
 let ledger: Ledger;
 const send = vi.fn();
+const resolveContact = vi.fn();
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   getLedger: () => ledger,
@@ -31,9 +32,11 @@ vi.mock("@oneshot-gtm/find", async () => ({
   // The import's background research: nothing this test reads.
   rederiveQueueRow: async () => ({ ok: false, reason: "not run" }),
   ensureQueueRowOffer: async (row: unknown) => row,
+  resolveQueueContact: (...args: unknown[]) => resolveContact(...args),
 }));
 
 const { drainQueue } = await import("@oneshot-gtm/find");
+const { resolveQueueContactRoute } = await import("../src/api/queue-contact.ts");
 const {
   importQueueRowRoute,
   importRederiveSettled,
@@ -53,10 +56,57 @@ const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [],
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   send.mockClear();
+  resolveContact.mockReset();
 });
 afterEach(() => ledger.close());
 
 describe("an influencer queue row", () => {
+  it("resolving an approved clean X draft to email requires approval before the next drain", async () => {
+    const id = ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: "github-stars:clinic/tools:dana-lee",
+      source: "find:github-stars:clinic/tools",
+      payload: {
+        name: "Dana Lee",
+        handle: "dana_lee",
+        recentPosts: [`${new Date().toISOString().slice(0, 10)}: Text reminders cut no-shows.`],
+      },
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    await drainQueue({ playName: "influencer", dryRun: false });
+    const approved = ledger.getQueueRow(id)!;
+    expect(approved).toMatchObject({ channel: "x", status: "approved" });
+    expect(JSON.parse(approved.last_draft_json!)).toMatchObject({ body: DM, flags: [] });
+    resolveContact.mockResolvedValue({ email: "dana@clinicnotes.example" });
+
+    vi.useFakeTimers({ now: Date.now() + 16 * 60_000, toFake: ["Date"] });
+    try {
+      const response = await resolveQueueContactRoute(post(`${id}/resolve-contact`), {
+        id: String(id),
+      });
+      expect(response.status).toBe(200);
+      expect(resolveContact).toHaveBeenCalledTimes(1);
+      const resolved = ledger.getQueueRow(id)!;
+      expect(resolved).toMatchObject({
+        channel: "email",
+        status: "pending",
+        reviewed_at: null,
+        last_draft_json: null,
+      });
+      expect(JSON.parse(resolved.payload_json)).toMatchObject({
+        email: "dana@clinicnotes.example",
+      });
+      expect(await drainQueue({ playName: "influencer", dryRun: false })).toMatchObject({
+        drained: 0,
+        sent: 0,
+        errors: [],
+      });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("with no email lands on X, is drafted as a DM, and leaves the queue only by Mark sent", async () => {
     const imported = await importQueueRowRoute(
       post("import", {
