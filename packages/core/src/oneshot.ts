@@ -898,6 +898,8 @@ async function sendEmailViaGmail(
     isDefinite: gmailFailureIsDefinite,
     settledStatus: "submitted",
     send: async (_messageId, content) => {
+      // A row written before thread ids were stored takes this attempt's.
+      const threadId = content.threadKey ?? thread?.gmailThreadId;
       const out = await sendEmailViaGmailOnce(
         { ...input, to: content.to, subject: content.subject, body: content.body },
         ctx,
@@ -906,7 +908,7 @@ async function sendEmailViaGmail(
           ? {
               inReplyTo: content.inReplyTo,
               references: content.references,
-              ...(content.threadKey ? { threadId: content.threadKey } : {}),
+              ...(threadId ? { threadId } : {}),
             }
           : null,
       );
