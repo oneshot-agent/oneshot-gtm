@@ -528,6 +528,74 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     expect(calls[2]!.idempotencyKey).toBe(calls[1]!.idempotencyKey);
   });
 
+  /** A reply whose outcome was unknown, as a row written before reply targets were stored. */
+  function interruptedLegacyReply(to: string): string {
+    const key = `legacy:${to}`;
+    scratch.outboundSends.claim({
+      key,
+      identityId: ONESHOT,
+      transport: "oneshot",
+      recipient: to,
+      subject: "Re: alpha",
+      body: "b",
+      messageId: null,
+      sentEvidence: false,
+    });
+    scratch.outboundSends.mark(key, "uncertain");
+    scratch.outboundSends.mark(key, "failed");
+    return key;
+  }
+
+  it("a row from before reply targets were stored is resent as the same reply, under its first key", async () => {
+    const to = recipient();
+    const key = interruptedLegacyReply(to);
+    const input = { to, subject: "Re: alpha", body: "b", thread };
+    await sendEmail({ ...input, idempotencyKey: key }, { playName: "alpha" });
+    // What the attempt before the upgrade submitted: the same reply, content-keyed.
+    await sendEmail(
+      { ...input, idempotencyKey: `control:${to}`, allowContactedElsewhere: true },
+      { playName: "alpha" },
+    );
+    const [resend, original] = emailMock.mock.calls.map(
+      (c) => c[0] as { reply_to_email_id?: string; subject: string; idempotencyKey: string },
+    );
+    expect(resend).toMatchObject({ reply_to_email_id: "em-intro", subject: "Re: alpha" });
+    expect(resend!.idempotencyKey).toBe(original!.idempotencyKey);
+  });
+
+  it("such a row with no reply target today is held, not sent as a new email", async () => {
+    const to = recipient();
+    const key = interruptedLegacyReply(to);
+    await expect(
+      sendEmail(
+        { to, subject: "Re: alpha", body: "b", idempotencyKey: key },
+        { playName: "alpha" },
+      ),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError" });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(scratch.outboundSends.get(key)).toMatchObject({ status: "failed", exactResend: true });
+  });
+
+  it("a Re: subject sent with no thread is stored as it went out, and resent the same way", async () => {
+    const holdsBefore = new Set(listPaymentHolds().map((h) => h.key));
+    const to = recipient();
+    const key = `k:${to}`;
+    const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key };
+    emailMock.mockRejectedValueOnce(new Error("Job timed out after 120s"));
+    await expect(sendEmail(input, { playName: "alpha" })).rejects.toThrow(/may have gone out/);
+    expect(scratch.outboundSends.get(key)).toMatchObject({ subject: "alpha", threadKey: null });
+    const hold = listPaymentHolds().find((h) => !holdsBefore.has(h.key))!;
+    resolvePaymentHold(hold.key, "Confirmed non-execution and reconciled payment");
+    scratch.outboundSends.mark(key, "failed");
+    await sendEmail(input, { playName: "alpha" });
+    const calls = emailMock.mock.calls.map(
+      (c) => c[0] as { reply_to_email_id?: string; subject: string; idempotencyKey: string },
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({ subject: "alpha", idempotencyKey: calls[0]!.idempotencyKey });
+    expect(calls[1]!.reply_to_email_id).toBeUndefined();
+  });
+
   it("without a OneShot email id: a new email, no Re:", async () => {
     const to = recipient();
     await sendEmail(

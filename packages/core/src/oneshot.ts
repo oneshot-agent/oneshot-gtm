@@ -1146,12 +1146,18 @@ async function dispatchViaIdentity(
   // The SDK key above stays content-derived: the platform rejects a reused key
   // with a different body, and replays pre-dispatch failures under it. The
   // semantic key is our own claim on top, so a re-draft can't send twice.
-  const send = (attempt: SendEmailInput, replyToEmailId: string | null) =>
-    keyedSend({
+  const send = (attempt: SendEmailInput, replyToEmailId: string | null) => {
+    const threadKey =
+      replyToEmailId && (input.requireThread || /^re:/i.test(attempt.subject))
+        ? replyToEmailId
+        : null;
+    return keyedSend({
       key,
       identity,
       transport: "oneshot",
-      input: attempt,
+      // The row holds the subject the email goes out under, so a "Re:" on a
+      // row written here always has its reply target beside it.
+      input: threadKey ? attempt : { ...attempt, subject: withoutReplyPrefix(attempt.subject) },
       ctx,
       messageId: null,
       // No Sent folder to read. An unknown outcome is settled by the sweep and
@@ -1160,18 +1166,17 @@ async function dispatchViaIdentity(
       sentEvidence: false,
       isDefinite: oneshotFailureIsDefinite,
       settledStatus: "confirmed",
-      threadKey:
-        replyToEmailId && (input.requireThread || /^re:/i.test(attempt.subject))
-          ? replyToEmailId
-          : null,
+      threadKey,
       send: async (_messageId, content) => {
         // The subject on the row decides the mode, so an exact resend goes out
         // the way the attempt it repeats did: a "Re:" subject as a reply to the
         // first email, anything else as a new email without "Re:".
-        const replyTo =
-          content.threadKey && (input.requireThread || /^re:/i.test(content.subject))
-            ? content.threadKey
-            : null;
+        const isReply = input.requireThread || /^re:/i.test(content.subject);
+        // A "Re:" row with no target was written before targets were stored.
+        // It replies to this attempt's target under its first key, or is held:
+        // without one it would go out as a second, unthreaded email.
+        const replyTo = isReply ? (content.threadKey ?? replyToEmailId) : null;
+        if (isReply && !replyTo) throw new ThreadUnavailableError("transport");
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);
         const result = await withPaymentOperation(key, () =>
           agent.email({
@@ -1203,6 +1208,7 @@ async function dispatchViaIdentity(
         return { result, receiptId, messageId: result.request_id ?? null, subject };
       },
     });
+  };
   if (!thread?.oneshotEmailId) return send(input, null);
   try {
     return await send(input, thread.oneshotEmailId);
