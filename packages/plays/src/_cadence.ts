@@ -1948,18 +1948,23 @@ function withEmailStepClaim(
   opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
   claim: EmailStepClaim,
   write: () => void,
+  recordStoppedSend?: () => void,
 ): boolean {
   const ledger = getLedger();
   return ledger.inTransaction(() => {
     const current = ledger.getCadence(opts.prospectId, opts.playName);
     if (
       !current ||
-      current.status !== "active" ||
       current.enrolled_at !== claim.enrolledAt ||
-      current.current_step !== claim.currentStep ||
-      current.sending_started_at !== claim.sendingStartedAt
+      current.current_step !== claim.currentStep
     )
       return false;
+    if (current.status !== "active") {
+      // Stopping dispatch cannot undo transport acceptance; only history may still change.
+      recordStoppedSend?.();
+      return false;
+    }
+    if (current.sending_started_at !== claim.sendingStartedAt) return false;
     write();
     return true;
   });
@@ -2019,7 +2024,7 @@ async function reconcileRequiredEmailStep(
       },
       { playName: opts.playName },
     );
-    const acknowledged = withEmailStepClaim(opts, claim, () => {
+    const recordSent = () => {
       if (!ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex))
         ledger.recordSequenceEvent({
           prospectId: opts.prospectId,
@@ -2030,8 +2035,16 @@ async function reconcileRequiredEmailStep(
           receiptId: sent.receiptId,
           metadata: { subject: sent.subject, body: prior.body, label: step.label },
         });
-      advancePastSentStep(opts, seq, stepEntryIndex, step);
-    });
+    };
+    const acknowledged = withEmailStepClaim(
+      opts,
+      claim,
+      () => {
+        recordSent();
+        advancePastSentStep(opts, seq, stepEntryIndex, step);
+      },
+      recordSent,
+    );
     if (!acknowledged)
       return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     return {
@@ -2598,11 +2611,19 @@ export async function runCadenceStepForProspect(
     }
     if (channelOutcome.emailSent) {
       const sent = channelOutcome.emailSent;
-      const acknowledged = withEmailStepClaim(opts, emailClaim, () => {
+      const recordSent = () => {
         if (!ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex))
           ledger.recordSequenceEvent(sent);
-        advancePastSentStep(opts, seq, stepEntryIndex, step);
-      });
+      };
+      const acknowledged = withEmailStepClaim(
+        opts,
+        emailClaim,
+        () => {
+          recordSent();
+          advancePastSentStep(opts, seq, stepEntryIndex, step);
+        },
+        recordSent,
+      );
       return acknowledged
         ? {
             action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",

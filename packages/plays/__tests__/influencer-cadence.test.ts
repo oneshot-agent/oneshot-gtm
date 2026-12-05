@@ -464,6 +464,54 @@ describe("the follow-up only goes out in the first email's thread", () => {
     },
   );
 
+  it.each(["replied", "stopped"] as const)(
+    "records an accepted send after the cadence becomes %s without advancing it",
+    async (status) => {
+      workspace = mailbox("smtp");
+      const id = sentIntro("paid");
+      due(id);
+      const acceptedBarrier = Promise.withResolvers<void>();
+      const releaseOriginal = Promise.withResolvers<void>();
+      afterAcceptance = async () => {
+        acceptedBarrier.resolve();
+        await releaseOriginal.promise;
+      };
+      const original = advanceCadence();
+      await acceptedBarrier.promise;
+      if (status === "replied") {
+        ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status });
+      } else {
+        const sendingStartedAt = new Date(Date.now() + 10 * 60_000).toISOString();
+        expect(
+          ledger.claimCadenceSendingMarker({
+            prospectId: id,
+            playName: PLAY,
+            startedAtIso: sendingStartedAt,
+            staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+          }),
+        ).toBe(true);
+        ledger.clearCadenceSendingMarker({
+          prospectId: id,
+          playName: PLAY,
+          startedAtIso: sendingStartedAt,
+        });
+        expect(ledger.stopCadence({ prospectId: id, playName: PLAY, reason: "bad_timing" })).toBe(
+          true,
+        );
+      }
+      const stopped = ledger.getCadence(id, PLAY);
+      releaseOriginal.resolve();
+      await original;
+      await advanceCadence();
+      expect(sends).toHaveLength(1);
+      expect(
+        ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1),
+      ).toHaveLength(1);
+      expect(ledger.countSends({ playName: PLAY })).toBe(2);
+      expect(ledger.getCadence(id, PLAY)).toEqual(stopped);
+    },
+  );
+
   it.each([
     ["submitted", "incompatible"],
     ["uncertain", "incompatible"],
