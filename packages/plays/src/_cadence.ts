@@ -208,11 +208,7 @@ export interface CadenceContext {
  */
 export const NO_OFFER_FLAG = "no-offer";
 
-/**
- * Flag on a follow-up that only goes out as a reply in the first email's
- * thread (`Sequence.threadRequired`) while that thread can't be used. A
- * redraft does not clear it: see `NO_THREAD_RECOVERY`.
- */
+/** Flag on a follow-up that must reply in the first email's thread (`Sequence.threadRequired`) while it can't; no redraft clears it. */
 export const NO_THREAD_FLAG = "no-thread";
 
 /** What a `no-thread` hold tells the founder; with the flag it fits a cadence row's send error whole. */
@@ -491,11 +487,7 @@ async function introThreadForStep(
   return threadsIntoIntro(seq, stepEntryIndex) ? introThreadFor(prospectId, playName) : null;
 }
 
-/**
- * Why a step that must reply in the first email's thread can't today, or null:
- * it need not (`Sequence.threadRequired`), or it can. No thread means no first
- * email with a usable id; one that is there needs the sender that sent it.
- */
+/** Why a step that must reply in the first email's thread (`Sequence.threadRequired`) can't today; null when it can or need not. */
 function requiredThreadGap(
   seq: Sequence,
   stepEntryIndex: number,
@@ -2304,19 +2296,13 @@ export async function runCadenceStepForProspect(
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.
-  const threadGap = mailDraft
-    ? null
-    : requiredThreadGap(
-        seq,
-        stepEntryIndex,
-        opts.persistedPayload
-          ? opts.persistedPayload.kind === "email"
-            ? opts.persistedPayload.thread
-            : null
-          : intro,
-        cadence.prospect_email,
-        cfg,
-      );
+  const threadGap = requiredThreadGap(
+    seq,
+    stepEntryIndex,
+    opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread : intro,
+    cadence.prospect_email,
+    cfg,
+  );
   if (threadGap) {
     logEvent("cadence.thread.held", { play_name: opts.playName, reason: threadGap });
     // A founder's Send returns nothing to the page: the row carries the reason.
@@ -2787,9 +2773,7 @@ export async function previewCadenceStep(input: {
   // A step that threads shows, stores and sends "Re: <first subject>".
   const built = withIntroThread(drafted, intro);
   // Drafted all the same: the founder can send the text by hand.
-  const threadGap = mailDraft
-    ? null
-    : requiredThreadGap(seq, stepEntryIndex, intro, cadence.prospect_email, cfg);
+  const threadGap = requiredThreadGap(seq, stepEntryIndex, intro, cadence.prospect_email, cfg);
 
   const subject =
     built.kind === "email"
@@ -3481,7 +3465,9 @@ async function dispatchStepImpl(input: {
         // Into the first email's thread; the send drops it (and the "Re: ")
         // when the sender or transport can't carry it.
         ...(input.payload.thread ? { thread: input.payload.thread } : {}),
-        ...(playSequences.get(input.playName)?.threadRequired ? { requireThread: true } : {}),
+        ...(input.payload.thread && playSequences.get(input.playName)?.threadRequired
+          ? { requireThread: true }
+          : {}),
       },
       {
         playName: input.playName,
