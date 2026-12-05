@@ -321,6 +321,8 @@ describe("the follow-up only goes out in the first email's thread", () => {
         error: CADENCE_SEND_UNCONFIRMED,
       });
       workspace = mailbox("provider", "smtp:b");
+      const heldPreview = await previewCadenceStep({ prospectId: id, playName: PLAY });
+      expect(heldPreview).toMatchObject({ flags: [NO_THREAD_FLAG] });
       const draftsBefore = inputs.length;
       const reviewed = await sendCadenceStep({
         prospectId: id,

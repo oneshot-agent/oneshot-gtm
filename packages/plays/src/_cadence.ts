@@ -1916,6 +1916,61 @@ export interface RunCadenceStepResult {
   note?: string;
 }
 
+async function reconcileRequiredEmailStep(
+  opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
+  seq: Sequence,
+  stepEntryIndex: number,
+  step: SequenceStep,
+): Promise<RunCadenceStepResult | null> {
+  if (!seq.threadRequired || step.channel !== "email") return null;
+  const ledger = getLedger();
+  const nextIndex = stepEntryIndex + 1;
+  const key = outboundSendKey({
+    play: opts.playName,
+    who: `prospect:${opts.prospectId}`,
+    step: nextIndex,
+  });
+  const prior = ledger.outboundSends.get(key);
+  if (prior && prior.status !== "failed") {
+    if (prior.status === "pending" || prior.status === "uncertain") {
+      ledger.recordCadenceSendError({
+        prospectId: opts.prospectId,
+        playName: opts.playName,
+        error: CADENCE_SEND_UNCONFIRMED,
+      });
+      return { action: "skipped", payload: null, receiptIds: [], note: CADENCE_SEND_UNCONFIRMED };
+    }
+    // Omitting the thread makes this replay incapable of authorizing a new delivery.
+    const sent = await sendEmail(
+      {
+        to: prior.recipient,
+        subject: prior.subject,
+        body: prior.body,
+        idempotencyKey: key,
+        requireThread: true,
+      },
+      { playName: opts.playName },
+    );
+    ledger.recordSequenceEvent({
+      prospectId: opts.prospectId,
+      playName: opts.playName,
+      stepIndex: nextIndex,
+      channel: "email",
+      status: "sent",
+      receiptId: sent.receiptId,
+      metadata: { subject: sent.subject, body: prior.body, label: step.label },
+    });
+    advancePastSentStep(opts, seq, stepEntryIndex, step);
+    return {
+      action: "step-sent",
+      payload: null,
+      receiptIds: [sent.receiptId],
+      note: "accepted email reconciled without re-send",
+    };
+  }
+  return null;
+}
+
 /**
  * Per-prospect cadence step runner: single source of truth for the batch
  * `advanceCadence` and the per-row /cadences UI. On a successful send,
@@ -2129,50 +2184,9 @@ export async function runCadenceStepForProspect(
     };
   }
 
-  if (!opts.dryRun && seq.threadRequired && step.channel === "email") {
-    const key = outboundSendKey({
-      play: opts.playName,
-      who: `prospect:${opts.prospectId}`,
-      step: nextIndex,
-    });
-    const prior = ledger.outboundSends.get(key);
-    if (prior && prior.status !== "failed") {
-      if (prior.status === "pending" || prior.status === "uncertain") {
-        ledger.recordCadenceSendError({
-          prospectId: opts.prospectId,
-          playName: opts.playName,
-          error: CADENCE_SEND_UNCONFIRMED,
-        });
-        return { action: "skipped", payload: null, receiptIds: [], note: CADENCE_SEND_UNCONFIRMED };
-      }
-      // Omitting the thread makes this replay incapable of authorizing a new delivery.
-      const sent = await sendEmail(
-        {
-          to: prior.recipient,
-          subject: prior.subject,
-          body: prior.body,
-          idempotencyKey: key,
-          requireThread: true,
-        },
-        { playName: opts.playName },
-      );
-      ledger.recordSequenceEvent({
-        prospectId: opts.prospectId,
-        playName: opts.playName,
-        stepIndex: nextIndex,
-        channel: "email",
-        status: "sent",
-        receiptId: sent.receiptId,
-        metadata: { subject: sent.subject, body: prior.body, label: step.label },
-      });
-      advancePastSentStep(opts, seq, stepEntryIndex, step);
-      return {
-        action: "step-sent",
-        payload: null,
-        receiptIds: [sent.receiptId],
-        note: "accepted email reconciled without re-send",
-      };
-    }
+  if (!opts.dryRun) {
+    const reconciled = await reconcileRequiredEmailStep(opts, seq, stepEntryIndex, step);
+    if (reconciled) return reconciled;
   }
 
   // The founder's call is never dispatched: logging its outcome on the Calls
@@ -2976,6 +2990,13 @@ export async function sendCadenceStep(input: {
     throw new Error(CALL_STEP_NOT_SENT);
   }
   if (!draft) throw new Error("no persisted preview — click Preview first");
+  const cadence = ledger.getCadence(input.prospectId, input.playName);
+  const seq = effectiveSequence(input.playName, input.prospectId);
+  const step = cadence && seq?.steps[cadence.current_step];
+  if (cadence?.status === "active" && seq && step) {
+    const reconciled = await reconcileRequiredEmailStep(input, seq, cadence.current_step, step);
+    if (reconciled) return reconciled;
+  }
   // The UI disables Send on a flagged draft; enforce the same rule here so a
   // direct API call cannot dispatch copy the lint held back.
   if (draft.flags.length > 0) {
