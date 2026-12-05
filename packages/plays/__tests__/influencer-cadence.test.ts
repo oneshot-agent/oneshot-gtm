@@ -21,6 +21,7 @@ const inputs: string[] = [];
 const sends: SendEmailInput[] = [];
 /** What the send does once it has routed a sender: null sends. */
 let sendRefusal: Error | null = null;
+let capacity = true;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -35,7 +36,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       influencerAskMode: "split",
       ...workspace,
     }),
-    hasAnySendCapacity: () => true,
+    hasAnySendCapacity: () => capacity,
     recentTouchElsewhere: () => null,
     listInbox: async () => ({ emails: [], has_more: false }),
     listBounces: async () => ({ bounces: [], failedSources: [] }),
@@ -142,6 +143,7 @@ function sentIntro(
 }
 
 beforeEach(() => {
+  capacity = true;
   ledger = new Ledger(":memory:");
   asks = { goal: GOAL, paid: PAID };
   workspace = {};
@@ -291,6 +293,65 @@ const due = (id: number) =>
 const HELD = new RegExp(`^held: ${NO_THREAD_FLAG} — .*Smartlead API.*stop the sequence`);
 
 describe("the follow-up only goes out in the first email's thread", () => {
+  function accepted(id: number) {
+    const key = outboundSendKey({ play: PLAY, who: `prospect:${id}`, step: 1 });
+    const receiptId = ledger.recordReceipt({
+      playName: PLAY,
+      callType: "email.send",
+      signedReceipt: { provider: "test" },
+    });
+    ledger.outboundSends.claim({
+      key,
+      identityId: "smtp:a",
+      transport: "smtp",
+      recipient: ledger.getProspectById(id)!.email!,
+      subject: "Re: original subject",
+      body: "original follow-up",
+      messageId: "<follow-up@mail.example>",
+      sentEvidence: true,
+    });
+    ledger.outboundSends.mark(key, "submitted", { receiptId });
+    return receiptId;
+  }
+
+  it("manual recovery after an event-write crash counts the accepted send only once", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    await previewCadenceStep({ prospectId: id, playName: PLAY });
+    const receiptId = accepted(id);
+    ledger.recordSequenceEvent({
+      prospectId: id,
+      playName: PLAY,
+      stepIndex: 1,
+      channel: "email",
+      status: "sent",
+      receiptId,
+    });
+    const before = ledger.countSends({ playName: PLAY });
+    await sendCadenceStep({ prospectId: id, playName: PLAY });
+    expect(ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1)).toHaveLength(
+      1,
+    );
+    expect(ledger.countSends({ playName: PLAY })).toBe(before);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "completed", current_step: 1 });
+    expect(sends).toEqual([]);
+  });
+
+  it("reconciles accepted email at zero capacity without drafting or sending a fresh due row", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    const fresh = sentIntro("paid");
+    accepted(id);
+    due(id);
+    due(fresh);
+    capacity = false;
+    await advanceCadence();
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "completed", current_step: 1 });
+    expect(ledger.getCadence(fresh, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+    expect(inputs).toEqual([]);
+    expect(sends).toEqual([]);
+  });
+
   it.each([
     ["submitted", "incompatible"],
     ["uncertain", "incompatible"],

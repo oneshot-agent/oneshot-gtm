@@ -1772,7 +1772,22 @@ export async function advanceCadence(
     const channel = nextStepInfo(cad.play_name, cad.current_step, cad.prospect_id)?.channel;
     return channel === "linkedin" || channel === "call";
   };
-  const heldForCapacity = noEmailCapacity ? due.filter((cad) => !isLinkedInStep(cad)) : [];
+  const canRunWithoutCapacity = (cad: (typeof due)[number]): boolean => {
+    if (isLinkedInStep(cad)) return true;
+    const seq = effectiveSequence(cad.play_name, cad.prospect_id);
+    if (!seq?.threadRequired || seq.steps[cad.current_step]?.channel !== "email") return false;
+    if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, cad.current_step + 1))
+      return true;
+    const prior = ledger.outboundSends.get(
+      outboundSendKey({
+        play: cad.play_name,
+        who: `prospect:${cad.prospect_id}`,
+        step: cad.current_step + 1,
+      }),
+    );
+    return prior != null && prior.status !== "failed";
+  };
+  const heldForCapacity = noEmailCapacity ? due.filter((cad) => !canRunWithoutCapacity(cad)) : [];
   for (const cad of heldForCapacity) {
     result.details.push({
       prospectEmail: cad.prospect_email,
@@ -1782,7 +1797,7 @@ export async function advanceCadence(
       receiptIds: [],
     });
   }
-  const runnable = noEmailCapacity ? due.filter(isLinkedInStep) : due;
+  const runnable = noEmailCapacity ? due.filter(canRunWithoutCapacity) : due;
   if (runnable.length === 0) return result;
 
   const outs = await parallelMap(runnable, 3, async (cad): Promise<RunCadenceStepResult> => {
@@ -1932,6 +1947,15 @@ async function reconcileRequiredEmailStep(
     who: `prospect:${opts.prospectId}`,
     step: nextIndex,
   });
+  if (ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex)) {
+    advancePastSentStep(opts, seq, stepEntryIndex, step);
+    return {
+      action: "skipped",
+      payload: null,
+      receiptIds: [],
+      note: "already sent — reconciled without re-send",
+    };
+  }
   const prior = ledger.outboundSends.settleStalePending(key);
   if (prior && prior.status !== "failed") {
     if (!transportAccepted(prior)) {
