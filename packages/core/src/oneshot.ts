@@ -1041,6 +1041,14 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   // Sender rotation: resolve the sticky per-prospect identity BEFORE any
   // network call. Throws SendDeferredError when every identity is at its
   // daily cap: callers leave the work queued for tomorrow.
+  // A reply that only goes out in its thread is held, not failed, while the
+  // recipient's sender is out of the pool: restoring the sender frees it.
+  if (input.requireThread) {
+    const pinned = getLedger().getSenderAssignment(input.to);
+    if (pinned && !resolveIdentities(loadConfig()).some((i) => i.id === pinned)) {
+      throw new ThreadUnavailableError("sender-changed");
+    }
+  }
   const { identity, reservationId } = resolveSenderSlot(input.to);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
