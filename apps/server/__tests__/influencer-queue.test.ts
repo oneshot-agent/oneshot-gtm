@@ -63,7 +63,11 @@ describe("an influencer queue row", () => {
         playName: "influencer",
         dedupeKey: "x:dana_lee",
         source: "manual",
-        payload: { name: "Dana Lee", handle: "dana_lee" },
+        payload: {
+          name: "Dana Lee",
+          handle: "dana_lee",
+          recentPosts: [`${new Date().toISOString().slice(0, 10)}: Text reminders cut no-shows.`],
+        },
         movedFrom: { workspace: "beta", queueId: 9 },
       }),
     );

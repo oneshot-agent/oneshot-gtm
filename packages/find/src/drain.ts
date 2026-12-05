@@ -296,6 +296,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
       ...dm,
       sent: false,
       receiptIds: [],
+      ...(dm.flags.some((flag) => flag.startsWith("influencer:")) ? { needsReview: true } : {}),
       ...(dm.voiceKey ? { voiceKey: dm.voiceKey } : {}),
     };
   }

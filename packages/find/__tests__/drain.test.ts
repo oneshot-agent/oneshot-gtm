@@ -862,6 +862,24 @@ describe("drainQueue X rows", () => {
     expect(saved.draft.body).toBe("dm");
   });
 
+  it.each(["influencer:currency-amount", "influencer:free", "influencer:no-recent-post"])(
+    "returns an influencer DM with %s to pending review",
+    async (flag) => {
+      draftXDmMock.mockResolvedValue({ subject: "X DM → @sam", body: "dm", flags: [flag] });
+      ledgerStub.dequeueApproved.mockReturnValue([
+        { ...row(41, { handle: "sam" }), play_name: "influencer", channel: "x" },
+      ]);
+      const out = await drainQueue({ playName: "influencer", dryRun: false });
+      expect(out).toMatchObject({ sent: 0, errors: [] });
+      expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 41, status: "pending" }),
+      );
+      expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ draft: expect.objectContaining({ flags: [flag], sent: false }) }),
+      );
+    },
+  );
+
   it("stores the ask an influencer DM makes on the row's draft", async () => {
     draftXDmMock.mockReset();
     draftXDmMock.mockResolvedValue({
@@ -880,6 +898,7 @@ describe("drainQueue X rows", () => {
       draft: { askKey?: string; sent: boolean };
     };
     expect(saved.draft).toMatchObject({ askKey: "paid", sent: false });
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalled();
   });
 });
 
