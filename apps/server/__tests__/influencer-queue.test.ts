@@ -134,6 +134,12 @@ describe("an influencer queue row", () => {
 
     vi.useFakeTimers({ now: Date.now() + 16 * 60_000, toFake: ["Date"] });
     try {
+      const setStatus = ledger.setQueueStatus.bind(ledger);
+      vi.spyOn(ledger, "setQueueStatus").mockImplementation((input) => {
+        // Even interruption before the route's status write leaves reapproval required.
+        expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "pending" });
+        setStatus(input);
+      });
       expect((await reimport()).status).toBe(200);
       await importRederiveSettled();
       const moved = ledger.getQueueRow(id)!;

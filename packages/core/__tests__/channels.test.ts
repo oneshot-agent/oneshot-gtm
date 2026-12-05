@@ -196,6 +196,9 @@ describe("queue channel column", () => {
       expect(JSON.parse(moved.payload_json)).toEqual(withEmail);
       expect(moved.last_draft_json).toBeNull();
 
+      expect(moved.status).toBe("pending");
+      expect(ledger.dequeueApproved({ playName: "influencer" })).toEqual([]);
+      ledger.setQueueStatus({ id, status: "approved" });
       // Claimed again, losing the address is refused the same way.
       expect(ledger.dequeueApproved({ playName: "influencer" }).map((r) => r.id)).toEqual([id]);
       expect(ledger.updateQueuePayload({ id, payload: onX })).toBe("busy");

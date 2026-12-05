@@ -1646,8 +1646,8 @@ export class QueueStore {
     return this.db
       .transaction((): "changed" | "sent" | "busy" => {
         const current = this.db
-          .query(`SELECT channel, status, sent_at FROM target_queue WHERE id = ?`)
-          .get(id) as { channel: string; status: string; sent_at: string | null } | null;
+          .query(`SELECT play_name, channel, status, sent_at FROM target_queue WHERE id = ?`)
+          .get(id) as { play_name: string; channel: string; status: string; sent_at: string | null } | null;
         if (!current || current.status === "sent" || current.sent_at) return "sent";
         // Already on this channel: nothing to switch, and its draft stays.
         if (current.channel === channel) return "changed";
@@ -1663,6 +1663,10 @@ export class QueueStore {
             .query(`SELECT status, sent_at FROM target_queue WHERE id = ?`)
             .get(id) as { status: string; sent_at: string | null } | null;
           return !row || row.status === "sent" || row.sent_at ? "sent" : "busy";
+        }
+        // Approval of a manual DM cannot authorize a newly generated email.
+        if (current.play_name === "influencer" && current.status === "approved") {
+          this.setQueueStatus({ id, status: "pending" });
         }
         this.drafts.close({ queueId: id }, "discarded", "redraft");
         return "changed";
