@@ -370,6 +370,69 @@ describe("the follow-up only goes out in the first email's thread", () => {
     expect(sends).toEqual([]);
   });
 
+  it("the first email's sender is removed from the workspace: the preview is held until it is restored", async () => {
+    const id = sentIntro("paid");
+    // This person stays assigned to smtp:a, which the workspace no longer has.
+    workspace = mailbox("smtp", "smtp:b");
+    const preview = await previewCadenceStep({ prospectId: id, playName: PLAY });
+    if (!("flags" in preview)) throw new Error("expected a preview");
+    expect(preview.flags).toEqual([NO_THREAD_FLAG]);
+    expect(preview.body).toBe(followUpBody);
+    await expect(sendCadenceStep({ prospectId: id, playName: PLAY })).rejects.toThrow(
+      /draft held by lint \(no-thread\)/,
+    );
+
+    workspace = mailbox("smtp");
+    const restored = await previewCadenceStep({ prospectId: id, playName: PLAY });
+    if (!("flags" in restored)) throw new Error("expected a preview");
+    expect(restored.flags).toEqual([]);
+    expect(sends).toEqual([]);
+  });
+
+  it("the first email's sender is removed from the workspace: the unattended pass holds it undrafted, and sends once it is restored", async () => {
+    const id = sentIntro("paid");
+    workspace = mailbox("smtp", "smtp:b");
+    due(id);
+    const pass = await advanceCadence();
+    expect(pass.stepsExecuted).toBe(0);
+    expect(pass.details.find((d) => d.playName === PLAY)).toMatchObject({ action: "skipped" });
+    expect(pass.details.find((d) => d.playName === PLAY)!.note).toMatch(HELD);
+    expect(inputs).toEqual([]);
+    expect(sends).toEqual([]);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+
+    workspace = mailbox("smtp");
+    expect((await advanceCadence()).stepsExecuted).toBe(1);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({
+      subject: `Re: ${INTRO_SUBJECT}`,
+      thread: { identityId: "smtp:a", inReplyTo: SMTP_ID },
+      requireThread: true,
+    });
+  });
+
+  it("a reviewed preview whose sender was removed before Send is held with the reason on the row, and sends once it is restored", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    await previewCadenceStep({ prospectId: id, playName: PLAY });
+    workspace = mailbox("smtp", "smtp:b");
+    const held = await sendCadenceStep({ prospectId: id, playName: PLAY, confirmStale: true });
+    expect(held).toMatchObject({ action: "skipped" });
+    expect(sends).toEqual([]);
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "active", current_step: 0 });
+    expect(ledger.getCadence(id, PLAY)!.last_send_error).toMatch(HELD);
+
+    workspace = mailbox("smtp");
+    await sendCadenceStep({ prospectId: id, playName: PLAY, confirmStale: true });
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({
+      subject: `Re: ${INTRO_SUBJECT}`,
+      thread: { identityId: "smtp:a", inReplyTo: SMTP_ID },
+      requireThread: true,
+    });
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "completed" });
+  });
+
   it("a reviewed preview whose sender changed before Send is held, and the row says why", async () => {
     workspace = mailbox("smtp");
     const id = sentIntro("paid");

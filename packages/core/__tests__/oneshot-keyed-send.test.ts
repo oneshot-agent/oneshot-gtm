@@ -386,6 +386,24 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
     expectNothingSent(key);
   });
 
+  it("the recipient's sender is no longer configured: refused as a thread hold, sent once it is restored", async () => {
+    const key = keyFor(1);
+    const thread = { identityId: SMTP_ID.id, inReplyTo: INTRO_ID };
+    ledger.assignSender(to, SMTP_ID.id);
+    mocks.identities = [{ ...SMTP_ID, id: "smartlead:beta@mail.example.com" }];
+    await expect(sendEmail(followUp(thread, key), ctx)).rejects.toMatchObject({
+      name: "ThreadUnavailableError",
+      gap: "sender-changed",
+    });
+    expectNothingSent(key);
+
+    mocks.identities = [SMTP_ID];
+    await sendEmail(followUp(thread, key), ctx);
+    const raw = (mocks.smtp.sendMail.mock.calls[0]![0] as { raw: Buffer }).raw;
+    expect((await simpleParser(raw)).inReplyTo).toBe(INTRO_ID);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "submitted", attempts: 1 });
+  });
+
   it("no thread at all: refused, nothing sent", async () => {
     const key = keyFor(1);
     await expect(
