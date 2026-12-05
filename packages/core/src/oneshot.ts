@@ -34,6 +34,7 @@ import {
   type WebReadResult,
   type WebSearchResult,
 } from "@oneshot-agent/sdk";
+import { legacyOneShotReplyMissingTarget, LEGACY_REPLY_UNRESOLVED } from "./ledger-outbound.ts";
 import { createHash } from "node:crypto";
 import { getLedger } from "./ledger.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
@@ -1242,9 +1243,14 @@ async function dispatchViaIdentity(
  * is deliberately not gated; it only records its touch.
  */
 export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
-  if (input.requireThread && input.idempotencyKey) {
+  if (input.idempotencyKey) {
     const prior = getLedger().outboundSends.settleStalePending(input.idempotencyKey);
-    if (prior && prior.status !== "failed") {
+    if (prior?.status === "unresolved") throw new UncertainSendError(LEGACY_REPLY_UNRESOLVED);
+    if (
+      prior &&
+      prior.status !== "failed" &&
+      (input.requireThread || (legacyOneShotReplyMissingTarget(prior) && transportAccepted(prior)))
+    ) {
       if (!transportAccepted(prior)) {
         throw new UncertainSendError(
           prior.status === "not_found"
@@ -1276,6 +1282,44 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
     claim.finish(err instanceof UncertainSendError);
     throw err;
   }
+}
+
+export function resolveLegacyOneShotSend(key: string, receiptId: number): void {
+  const ledger = getLedger();
+  ledger.inTransaction(() => {
+    const row = ledger.outboundSends.settleStalePending(key);
+    if (!row || row.status !== "unresolved" || !legacyOneShotReplyMissingTarget(row))
+      throw new Error("send is not an unresolved legacy OneShot reply");
+    const receipt = ledger.getReceipt(receiptId);
+    const proof = receipt?.signed_receipt ? JSON.parse(receipt.signed_receipt) : null;
+    const context = receipt?.decision_context ? JSON.parse(receipt.decision_context) : null;
+    if (
+      !receipt ||
+      receipt.call_type !== "email.send" ||
+      receipt.sender_identity !== row.identityId ||
+      !receipt.oneshot_request_id ||
+      proof?.request_id !== receipt.oneshot_request_id ||
+      proof?.status !== "sent" ||
+      proof?.email?.status !== "sent" ||
+      !proof?.email?.id ||
+      context?.source !== "cadence" ||
+      !Number.isInteger(context?.prospectId) ||
+      !Number.isInteger(context?.stepIndex) ||
+      context?.prospectEmail?.trim().toLowerCase() !== row.recipient ||
+      context?.subject !== row.subject ||
+      outboundSendKey({
+        play: receipt.play_name,
+        who: `prospect:${context.prospectId}`,
+        step: context.stepIndex,
+      }) !== key ||
+      Date.parse(receipt.created_at.replace(" ", "T") + "Z") < Date.parse(row.firstAttemptAt) - 1000
+    )
+      throw new Error("a matching accepted OneShot cadence receipt is required");
+    ledger.outboundSends.mark(key, "confirmed", {
+      receiptId,
+      messageId: receipt.oneshot_request_id,
+    });
+  });
 }
 
 export interface ReplyEmailInput {

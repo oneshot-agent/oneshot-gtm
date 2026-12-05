@@ -71,7 +71,7 @@ import {
 import { commandCadenceAdvance, commandCadenceReclassifyAuto } from "./commands/cadence.ts";
 import { commandGmailAuth, commandGmailPlacement } from "./commands/gmail.ts";
 import { commandSmartleadConnect } from "./commands/smartlead.ts";
-import { commandSendsCheck } from "./commands/sends.ts";
+import { commandSendsCheck, commandSendsResolve } from "./commands/sends.ts";
 import {
   commandDomainsList,
   commandDomainsQuote,
@@ -533,10 +533,10 @@ smartlead
   .description("Store the Smartlead API key and add its mailboxes to the rotation pool")
   .action(runOrFail(commandSmartleadConnect));
 
-// Sends: read-only delivery check against each mailbox's Sent folder.
+// Unknown outcomes need evidence before they can be acknowledged.
 const sends = program
   .command("sends")
-  .description("Check recent sends against their mailbox's Sent folder (read-only)");
+  .description("Check delivery evidence and resolve legacy unknown outcomes");
 sends
   .command("check")
   .description(
@@ -554,6 +554,14 @@ sends
       }),
     ),
   );
+
+sends
+  .command("resolve <key>")
+  .description(
+    "Acknowledge an unresolved legacy OneShot reply using its matching accepted cadence receipt",
+  )
+  .requiredOption("--receipt-id <id>", "local accepted-send receipt")
+  .action(runOrFail(commandSendsResolve));
 
 // Identities: manage the OneShot sender rotation pool (multiple wallet-owned
 // domains + multiple mailboxes per domain). Gmail accounts join via `gmail auth`.

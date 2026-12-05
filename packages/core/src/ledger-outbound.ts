@@ -21,6 +21,7 @@ export type OutboundStatus =
   | "pending"
   | "submitted"
   | "uncertain"
+  | "unresolved"
   | "failed"
   | "confirmed"
   | "not_found";
@@ -34,6 +35,19 @@ export function transportAccepted(send: Pick<OutboundSend, "status" | "submitted
     send.status === "submitted" ||
     send.status === "confirmed" ||
     (send.status === "not_found" && send.submittedAt != null)
+  );
+}
+
+export const LEGACY_REPLY_UNRESOLVED =
+  "unresolved: legacy OneShot reply has no recorded target; use sends resolve with a matching accepted receipt";
+
+export function legacyOneShotReplyMissingTarget(send: OutboundSend): boolean {
+  return (
+    send.kind === "initial" &&
+    send.transport === "oneshot" &&
+    send.exactResend &&
+    /^re:/i.test(send.subject) &&
+    !send.threadKey
   );
 }
 
@@ -352,7 +366,7 @@ export class OutboundSendStore {
     const now = input.now ?? new Date();
     const nowIso = now.toISOString();
     const run = this.db.transaction((): OutboundClaim => {
-      const existing = this.get(input.key);
+      const existing = this.settleStalePending(input.key, now);
       if (!existing) {
         this.db
           .query(
@@ -423,6 +437,7 @@ export class OutboundSendStore {
           });
           return { verdict: "uncertain", send: this.get(input.key)! };
         }
+        case "unresolved":
         case "uncertain":
           return { verdict: "uncertain", send: existing };
         default:
@@ -447,7 +462,18 @@ export class OutboundSendStore {
           WHERE key = ? AND status = 'pending' AND last_attempt_at <= ?`,
       )
       .run(key, new Date(now.getTime() - STALE_PENDING_MS).toISOString());
-    return this.get(key);
+    const row = this.get(key);
+    if (
+      row &&
+      legacyOneShotReplyMissingTarget(row) &&
+      !transportAccepted(row) &&
+      row.status !== "pending" &&
+      row.status !== "unresolved"
+    ) {
+      this.mark(key, "unresolved", { error: LEGACY_REPLY_UNRESOLVED, now });
+      return this.get(key);
+    }
+    return row;
   }
 
   /** Record a transport outcome or a confirm-sweep verdict. */
@@ -477,7 +503,8 @@ export class OutboundSendStore {
                 exact_resend = CASE WHEN ? = 'uncertain' THEN 1 ELSE exact_resend END,
                 provider_key_generation = provider_key_generation + ?,
                 checked_at = CASE WHEN ? = 1 THEN ? ELSE checked_at END
-          WHERE key = ?`,
+          WHERE key = ? AND (? != 'unresolved' OR
+            (status IN ('failed', 'uncertain', 'not_found') AND submitted_at IS NULL))`,
       )
       .run(
         status,
@@ -495,6 +522,7 @@ export class OutboundSendStore {
         extra.observed === undefined ? 0 : 1,
         nowIso,
         key,
+        status,
       );
   }
 

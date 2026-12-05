@@ -1998,7 +1998,9 @@ async function reconcileRequiredEmailStep(
     if (!transportAccepted(prior)) {
       // A sweep that ran out of checks proved nothing: no event, no advance.
       const note =
-        prior.status === "not_found" ? CADENCE_SEND_UNRESOLVED : CADENCE_SEND_UNCONFIRMED;
+        prior.status === "not_found" || prior.status === "unresolved"
+          ? CADENCE_SEND_UNRESOLVED
+          : CADENCE_SEND_UNCONFIRMED;
       ledger.recordCadenceSendError({
         prospectId: opts.prospectId,
         playName: opts.playName,

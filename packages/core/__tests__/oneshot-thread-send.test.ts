@@ -44,6 +44,8 @@ vi.mock("../src/ledger.ts", async () => {
   return {
     ...actual,
     getLedger: () => ({
+      inTransaction: <T>(fn: () => T) => scratch.inTransaction(fn),
+      getReceipt: (id: number) => scratch.getReceipt(id),
       suppressionFor: () => null,
       contactSuppressionFor: () => null,
       recordReceipt,
@@ -61,7 +63,13 @@ vi.mock("../src/ledger.ts", async () => {
   };
 });
 
-const { sendEmail, gmailSentMessageIdFor, withoutReplyPrefix } = await import("../src/oneshot.ts");
+const {
+  sendEmail,
+  gmailSentMessageIdFor,
+  withoutReplyPrefix,
+  resolveLegacyOneShotSend,
+  outboundSendKey,
+} = await import("../src/oneshot.ts");
 const { listPaymentHolds, resolvePaymentHold } = await import("../src/payment-holds.ts");
 const { _resetGmailCache } = await import("../src/gmail.ts");
 const { Ledger } = await import("../src/ledger.ts");
@@ -609,8 +617,7 @@ describe("oneshot: a follow-up into the first email's thread", () => {
   });
 
   /** A reply whose outcome was unknown, as a row written before reply targets were stored. */
-  function interruptedLegacyReply(to: string): string {
-    const key = `legacy:${to}`;
+  function interruptedLegacyReply(to: string, key = `legacy:${to}`): string {
     scratch.outboundSends.claim({
       key,
       identityId: ONESHOT,
@@ -639,14 +646,14 @@ describe("oneshot: a follow-up into the first email's thread", () => {
       const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key, ...attempt };
       for (let i = 0; i < 2; i++) {
         await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
-          name: "ThreadUnavailableError",
+          name: "UncertainSendError",
         });
       }
       expect(emailMock).not.toHaveBeenCalled();
       expect(recordReceipt).not.toHaveBeenCalled();
       const { subject, body, threadKey, inReplyTo, references, providerKeyGeneration } = before;
       expect(scratch.outboundSends.get(key)).toMatchObject({
-        status: "failed",
+        status: "unresolved",
         exactResend: true,
         subject,
         body,
@@ -668,9 +675,58 @@ describe("oneshot: a follow-up into the first email's thread", () => {
         { to, subject: "Re: alpha", body: "b", idempotencyKey: key },
         { playName: "alpha" },
       ),
-    ).rejects.toMatchObject({ name: "ThreadUnavailableError" });
+    ).rejects.toMatchObject({ name: "UncertainSendError" });
     expect(emailMock).not.toHaveBeenCalled();
-    expect(scratch.outboundSends.get(key)).toMatchObject({ status: "failed", exactResend: true });
+    expect(scratch.outboundSends.get(key)).toMatchObject({
+      status: "unresolved",
+      exactResend: true,
+    });
+  });
+
+  it("disposes a legacy unknown outcome only with its matching accepted receipt, then replays without dispatch", async () => {
+    const to = recipient();
+    const key = interruptedLegacyReply(
+      to,
+      outboundSendKey({ play: "alpha", who: "prospect:7", step: 1 }),
+    );
+    const input = { to, subject: "Re: alpha", body: "b", idempotencyKey: key };
+    await expect(sendEmail(input, { playName: "alpha" })).rejects.toMatchObject({
+      name: "UncertainSendError",
+    });
+    let requestNumber = 0;
+    const receipt = (subject: string, status = "sent") =>
+      scratch.recordReceipt({
+        playName: "alpha",
+        callType: "email.send",
+        senderIdentity: ONESHOT,
+        oneshotRequestId: `accepted-request-${++requestNumber}`,
+        signedReceipt: {
+          status,
+          request_id: `accepted-request-${requestNumber}`,
+          email: { id: "accepted-email", status },
+        },
+        decisionContext: {
+          source: "cadence",
+          prospectId: 7,
+          prospectEmail: to,
+          stepIndex: 1,
+          subject,
+        },
+      });
+    for (const id of [receipt("different subject"), receipt("Re: alpha", "failed")]) {
+      expect(() => resolveLegacyOneShotSend(key, id)).toThrow(/matching accepted/);
+      expect(scratch.outboundSends.get(key)?.status).toBe("unresolved");
+    }
+    const receiptId = receipt("Re: alpha");
+    resolveLegacyOneShotSend(key, receiptId);
+    expect(scratch.outboundSends.get(key)).toMatchObject({
+      status: "confirmed",
+      receiptId,
+      threadKey: null,
+    });
+    expect(await sendEmail(input, { playName: "alpha" })).toMatchObject({ receiptId });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(recordReceipt).not.toHaveBeenCalled();
   });
 
   it("a Re: subject sent with no thread is stored as it went out, and resent the same way", async () => {
