@@ -22,6 +22,8 @@ const sends: SendEmailInput[] = [];
 /** What the send does once it has routed a sender: null sends. */
 let sendRefusal: Error | null = null;
 let capacity = true;
+let afterAcceptance: ((input: SendEmailInput, receiptId: number) => Promise<void>) | null = null;
+let afterReplay: (() => Promise<void>) | null = null;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -43,6 +45,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     sendEmail: async (input: SendEmailInput) => {
       const prior = input.idempotencyKey ? ledger.outboundSends.get(input.idempotencyKey) : null;
       if (prior && ["submitted", "confirmed", "not_found"].includes(prior.status)) {
+        await afterReplay?.();
         return {
           receiptId: prior.receiptId!,
           result: { status: "sent", cost: 0 },
@@ -56,6 +59,7 @@ vi.mock("@oneshot-gtm/core", async () => {
         callType: "email.send",
         signedReceipt: { provider: "test" },
       });
+      await afterAcceptance?.(input, receiptId);
       return { receiptId, result: { status: "sent", cost: 0 }, subject: input.subject };
     },
   };
@@ -144,6 +148,8 @@ function sentIntro(
 
 beforeEach(() => {
   capacity = true;
+  afterAcceptance = null;
+  afterReplay = null;
   ledger = new Ledger(":memory:");
   asks = { goal: GOAL, paid: PAID };
   workspace = {};
@@ -351,6 +357,76 @@ describe("the follow-up only goes out in the first email's thread", () => {
     expect(inputs).toEqual([]);
     expect(sends).toEqual([]);
   });
+
+  it.each([true, false])(
+    "fences an overlapping worker after claim handoff (replacement first: %s)",
+    async (replacementFirst) => {
+      workspace = mailbox("smtp");
+      const id = sentIntro("paid");
+      await previewCadenceStep({ prospectId: id, playName: PLAY });
+      due(id);
+      const acceptedBarrier = Promise.withResolvers<void>();
+      const releaseOriginal = Promise.withResolvers<void>();
+      const replayBarrier = Promise.withResolvers<void>();
+      const releaseReplacement = Promise.withResolvers<void>();
+      afterAcceptance = async (input, receiptId) => {
+        ledger.outboundSends.claim({
+          key: input.idempotencyKey!,
+          identityId: "smtp:a",
+          transport: "smtp",
+          recipient: input.to,
+          subject: input.subject,
+          body: input.body,
+          messageId: "<follow-up@mail.example>",
+          sentEvidence: true,
+        });
+        ledger.outboundSends.mark(input.idempotencyKey!, "submitted", { receiptId });
+        acceptedBarrier.resolve();
+        await releaseOriginal.promise;
+      };
+      afterReplay = async () => {
+        replayBarrier.resolve();
+        await releaseReplacement.promise;
+      };
+      const original = advanceCadence();
+      await acceptedBarrier.promise;
+      const sendingStartedAt = new Date(Date.now() + 10 * 60_000).toISOString();
+      expect(
+        ledger.claimCadenceSendingMarker({
+          prospectId: id,
+          playName: PLAY,
+          startedAtIso: sendingStartedAt,
+          staleCutoffIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+        }),
+      ).toBe(true);
+      const replacement = sendCadenceStep({ prospectId: id, playName: PLAY, sendingStartedAt });
+      await replayBarrier.promise;
+      if (replacementFirst) {
+        releaseReplacement.resolve();
+        await replacement;
+        releaseOriginal.resolve();
+        await original;
+      } else {
+        releaseOriginal.resolve();
+        await original;
+        expect(ledger.getCadence(id, PLAY)).toMatchObject({
+          current_step: 0,
+          sending_started_at: sendingStartedAt,
+        });
+        expect(
+          ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1),
+        ).toHaveLength(0);
+        releaseReplacement.resolve();
+        await replacement;
+      }
+      expect(sends).toHaveLength(1);
+      expect(
+        ledger.listSequenceEventsForProspect(id).filter((e) => e.step_index === 1),
+      ).toHaveLength(1);
+      expect(ledger.countSends({ playName: PLAY })).toBe(2);
+      expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "completed", current_step: 1 });
+    },
+  );
 
   it.each([
     ["submitted", "incompatible"],

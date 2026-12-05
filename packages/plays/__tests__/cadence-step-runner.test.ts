@@ -128,6 +128,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       return mailDraft;
     },
     getLedger: () => ({
+      inTransaction: <T>(fn: () => T) => fn(),
       getCadencePlan: () => null,
       getDirectMail: () => mailDraft,
       findDirectMail: () => null,

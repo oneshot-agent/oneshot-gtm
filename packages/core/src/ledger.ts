@@ -1016,12 +1016,22 @@ export class Ledger {
   }
 
   /** Release the sending marker for this cadence (sets sending_started_at = NULL). */
-  clearCadenceSendingMarker(input: { prospectId: number; playName: string }): void {
+  clearCadenceSendingMarker(input: {
+    prospectId: number;
+    playName: string;
+    startedAtIso?: string;
+  }): void {
     this.clearMarker({
       table: "cadence_state",
-      pkeyWhere: "prospect_id = ? AND play_name = ?",
+      pkeyWhere:
+        "prospect_id = ? AND play_name = ?" +
+        (input.startedAtIso ? " AND sending_started_at = ?" : ""),
       column: "sending_started_at",
-      pkeyValues: [input.prospectId, input.playName],
+      pkeyValues: [
+        input.prospectId,
+        input.playName,
+        ...(input.startedAtIso ? [input.startedAtIso] : []),
+      ],
     });
   }
 

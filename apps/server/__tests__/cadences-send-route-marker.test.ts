@@ -78,7 +78,11 @@ describe("sendCadenceStepRoute releases the sending marker", () => {
     const res = await sendCadenceStepRoute(request(), params);
     expect(res.status).toBe(202);
     await settle();
-    expect(clearMarkerMock).toHaveBeenCalledWith({ prospectId: 7, playName: "accelerator-batch" });
+    expect(clearMarkerMock).toHaveBeenCalledWith({
+      prospectId: 7,
+      playName: "accelerator-batch",
+      startedAtIso: claimMarkerMock.mock.calls[0]![0].startedAtIso,
+    });
   });
 
   it("after a failed send", async () => {

@@ -1825,6 +1825,7 @@ export async function advanceCadence(
         prospectId: cad.prospect_id,
         playName: cad.play_name,
         dryRun: opts.dryRun,
+        ...(!opts.dryRun ? { sendingStartedAt: nowIso } : {}),
         ...(opts.linkedIn ? { linkedIn: opts.linkedIn } : {}),
       });
     } catch (err) {
@@ -1854,6 +1855,7 @@ export async function advanceCadence(
         ledger.clearCadenceSendingMarker({
           prospectId: cad.prospect_id,
           playName: cad.play_name,
+          startedAtIso: nowIso,
         });
       }
     }
@@ -1878,6 +1880,7 @@ export async function advanceCadence(
 }
 
 export interface RunCadenceStepOptions {
+  sendingStartedAt?: string;
   prospectId: number;
   playName: string;
   dryRun: boolean;
@@ -1933,14 +1936,46 @@ export interface RunCadenceStepResult {
   note?: string;
 }
 
+interface EmailStepClaim {
+  enrolledAt: string;
+  currentStep: number;
+  sendingStartedAt: string | null;
+}
+
+const CLAIM_MOVED = "cadence enrollment, step or sending claim changed";
+
+function withEmailStepClaim(
+  opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
+  claim: EmailStepClaim,
+  write: () => void,
+): boolean {
+  const ledger = getLedger();
+  return ledger.inTransaction(() => {
+    const current = ledger.getCadence(opts.prospectId, opts.playName);
+    if (
+      !current ||
+      current.status !== "active" ||
+      current.enrolled_at !== claim.enrolledAt ||
+      current.current_step !== claim.currentStep ||
+      current.sending_started_at !== claim.sendingStartedAt
+    )
+      return false;
+    write();
+    return true;
+  });
+}
+
 async function reconcileRequiredEmailStep(
   opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
   seq: Sequence,
   stepEntryIndex: number,
   step: SequenceStep,
+  claim: EmailStepClaim,
 ): Promise<RunCadenceStepResult | null> {
   if (!seq.threadRequired || step.channel !== "email") return null;
   const ledger = getLedger();
+  if (!withEmailStepClaim(opts, claim, () => {}))
+    return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
   const nextIndex = stepEntryIndex + 1;
   const key = outboundSendKey({
     play: opts.playName,
@@ -1948,12 +1983,14 @@ async function reconcileRequiredEmailStep(
     step: nextIndex,
   });
   if (ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex)) {
-    advancePastSentStep(opts, seq, stepEntryIndex, step);
+    const moved = withEmailStepClaim(opts, claim, () =>
+      advancePastSentStep(opts, seq, stepEntryIndex, step),
+    );
     return {
       action: "skipped",
       payload: null,
       receiptIds: [],
-      note: "already sent — reconciled without re-send",
+      note: moved ? "already sent — reconciled without re-send" : CLAIM_MOVED,
     };
   }
   const prior = ledger.outboundSends.settleStalePending(key);
@@ -1980,16 +2017,21 @@ async function reconcileRequiredEmailStep(
       },
       { playName: opts.playName },
     );
-    ledger.recordSequenceEvent({
-      prospectId: opts.prospectId,
-      playName: opts.playName,
-      stepIndex: nextIndex,
-      channel: "email",
-      status: "sent",
-      receiptId: sent.receiptId,
-      metadata: { subject: sent.subject, body: prior.body, label: step.label },
+    const acknowledged = withEmailStepClaim(opts, claim, () => {
+      if (!ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex))
+        ledger.recordSequenceEvent({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          stepIndex: nextIndex,
+          channel: "email",
+          status: "sent",
+          receiptId: sent.receiptId,
+          metadata: { subject: sent.subject, body: prior.body, label: step.label },
+        });
+      advancePastSentStep(opts, seq, stepEntryIndex, step);
     });
-    advancePastSentStep(opts, seq, stepEntryIndex, step);
+    if (!acknowledged)
+      return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     return {
       action: "step-sent",
       payload: null,
@@ -2015,6 +2057,13 @@ export async function runCadenceStepForProspect(
   if (!cadence) {
     return { action: "skipped", payload: null, receiptIds: [], note: "no cadence" };
   }
+  const emailClaim: EmailStepClaim = {
+    enrolledAt: cadence.enrolled_at,
+    currentStep: cadence.current_step,
+    sendingStartedAt: opts.sendingStartedAt ?? cadence.sending_started_at,
+  };
+  if (opts.sendingStartedAt && cadence.sending_started_at !== opts.sendingStartedAt)
+    return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
   if (cadence.status !== "active") {
     return {
       action: "skipped",
@@ -2201,7 +2250,12 @@ export async function runCadenceStepForProspect(
       { prospect_id: opts.prospectId, play_name: opts.playName, step_index: nextIndex },
       "warn",
     );
-    const moved = advancePastSentStep(opts, seq, stepEntryIndex, step);
+    let moved: string = "advanced";
+    const acknowledged = withEmailStepClaim(opts, emailClaim, () => {
+      moved = advancePastSentStep(opts, seq, stepEntryIndex, step);
+    });
+    if (!acknowledged)
+      return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     return {
       action: "skipped",
       payload: null,
@@ -2214,7 +2268,13 @@ export async function runCadenceStepForProspect(
   }
 
   if (!opts.dryRun) {
-    const reconciled = await reconcileRequiredEmailStep(opts, seq, stepEntryIndex, step);
+    const reconciled = await reconcileRequiredEmailStep(
+      opts,
+      seq,
+      stepEntryIndex,
+      step,
+      emailClaim,
+    );
     if (reconciled) return reconciled;
   }
 
@@ -2482,6 +2542,8 @@ export async function runCadenceStepForProspect(
     // indistinguishable "overdue"; cleared on the next successful advance.
     let channelOutcome: Awaited<ReturnType<typeof dispatchStep>>;
     try {
+      if (built.kind === "email" && !withEmailStepClaim(opts, emailClaim, () => {}))
+        return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
       channelOutcome = await dispatchStep({
         playName: opts.playName,
         prospectId: opts.prospectId,
@@ -2494,6 +2556,8 @@ export async function runCadenceStepForProspect(
         ...(step.label !== undefined ? { label: step.label } : {}),
       });
     } catch (err) {
+      if (built.kind === "email" && !withEmailStepClaim(opts, emailClaim, () => {}))
+        return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
       // A daily-cap deferral isn't a failure. The step stays due for
       // tomorrow. Genuine send errors are recorded, and so is an unknown
       // outcome: it blocks every Send until Sent has been checked.
@@ -2529,6 +2593,21 @@ export async function runCadenceStepForProspect(
         receiptIds: [],
         note: channelOutcome.skipReason,
       };
+    }
+    if (channelOutcome.emailSent) {
+      const sent = channelOutcome.emailSent;
+      const acknowledged = withEmailStepClaim(opts, emailClaim, () => {
+        if (!ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex))
+          ledger.recordSequenceEvent(sent);
+        advancePastSentStep(opts, seq, stepEntryIndex, step);
+      });
+      return acknowledged
+        ? {
+            action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",
+            payload: built,
+            receiptIds: channelOutcome.receiptIds,
+          }
+        : { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     }
     receiptIds.push(...channelOutcome.receiptIds);
   }
@@ -2999,6 +3078,7 @@ function storePreview(
  * against the new current_step.
  */
 export async function sendCadenceStep(input: {
+  sendingStartedAt?: string;
   prospectId: number;
   playName: string;
   /** How LinkedIn steps reach OneShot (the server's callLinkedIn). */
@@ -3023,7 +3103,11 @@ export async function sendCadenceStep(input: {
   const seq = effectiveSequence(input.playName, input.prospectId);
   const step = cadence && seq?.steps[cadence.current_step];
   if (cadence?.status === "active" && seq && step) {
-    const reconciled = await reconcileRequiredEmailStep(input, seq, cadence.current_step, step);
+    const reconciled = await reconcileRequiredEmailStep(input, seq, cadence.current_step, step, {
+      enrolledAt: cadence.enrolled_at,
+      currentStep: cadence.current_step,
+      sendingStartedAt: input.sendingStartedAt ?? cadence.sending_started_at,
+    });
     if (reconciled) return reconciled;
   }
   // The UI disables Send on a flagged draft; enforce the same rule here so a
@@ -3041,6 +3125,7 @@ export async function sendCadenceStep(input: {
     playName: input.playName,
     dryRun: false,
     persistedPayload: draft.payload as StepPayload,
+    ...(input.sendingStartedAt ? { sendingStartedAt: input.sendingStartedAt } : {}),
     ...(input.linkedIn ? { linkedIn: input.linkedIn } : {}),
     ...(input.confirmHold ? { confirmHold: true } : {}),
   });
@@ -3078,6 +3163,7 @@ export async function sendDirectMailCadenceStep(id: string): Promise<RunCadenceS
 }
 
 export interface BatchItem {
+  sendingStartedAt?: string;
   prospectId: number;
   playName: string;
 }
@@ -3290,7 +3376,12 @@ async function dispatchStepImpl(input: {
   step: SequenceStep;
   payload: StepPayload;
   label?: string | undefined;
-}): Promise<{ receiptIds: number[]; skipReason?: string; guardRefusal?: string }> {
+}): Promise<{
+  receiptIds: number[];
+  skipReason?: string;
+  guardRefusal?: string;
+  emailSent?: Parameters<ReturnType<typeof getLedger>["recordSequenceEvent"]>[0];
+}> {
   const ledger = getLedger();
   const receiptIds: number[] = [];
 
@@ -3572,22 +3663,24 @@ async function dispatchStepImpl(input: {
       },
     );
     receiptIds.push(send.receiptId);
-    ledger.recordSequenceEvent({
-      prospectId: input.prospectId,
-      playName: input.playName,
-      stepIndex: input.stepIndex,
-      channel: "email",
-      status: "sent",
-      receiptId: send.receiptId,
-      metadata: {
-        // What went out: a follow-up that could not thread lost its "Re: ".
-        subject: send.subject ?? input.payload.subject,
-        body: input.payload.body,
-        label: input.label,
-        ...(input.payload.angle ? { angleText: input.payload.angle.text } : {}),
+    return {
+      receiptIds,
+      emailSent: {
+        prospectId: input.prospectId,
+        playName: input.playName,
+        stepIndex: input.stepIndex,
+        channel: "email",
+        status: "sent",
+        receiptId: send.receiptId,
+        metadata: {
+          // What went out: a follow-up that could not thread lost its "Re: ".
+          subject: send.subject ?? input.payload.subject,
+          body: input.payload.body,
+          label: input.label,
+          ...(input.payload.angle ? { angleText: input.payload.angle.text } : {}),
+        },
       },
-    });
-    return { receiptIds };
+    };
   }
 
   if (input.payload.kind === "sms") {

@@ -256,7 +256,13 @@ describe("sendCadenceBatchRoute (fire-and-forget)", () => {
     ]);
     // The held row is never claimed, so it never reads "sending…".
     expect(claimMarkerMock).toHaveBeenCalledTimes(1);
-    expect(sendBatchMock.mock.calls[0]?.[0]).toEqual([{ prospectId: 1, playName: "show-hn" }]);
+    expect(sendBatchMock.mock.calls[0]?.[0]).toEqual([
+      {
+        prospectId: 1,
+        playName: "show-hn",
+        sendingStartedAt: claimMarkerMock.mock.calls[0]![0].startedAtIso,
+      },
+    ]);
   });
 
   it("skips a preview written under an older setup, or before previews had a key", async () => {
@@ -290,7 +296,13 @@ describe("sendCadenceBatchRoute (fire-and-forget)", () => {
       },
     ]);
     expect(claimMarkerMock).toHaveBeenCalledTimes(1);
-    expect(sendBatchMock.mock.calls[0]?.[0]).toEqual([{ prospectId: 1, playName: "show-hn" }]);
+    expect(sendBatchMock.mock.calls[0]?.[0]).toEqual([
+      {
+        prospectId: 1,
+        playName: "show-hn",
+        sendingStartedAt: claimMarkerMock.mock.calls[0]![0].startedAtIso,
+      },
+    ]);
   });
 
   it("409s when every selected preview is stale, saying so", async () => {
