@@ -516,6 +516,35 @@ describe("an approved row an older build rewrites", () => {
     expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ phone: "+15550100" });
   });
 
+  it("keeps an old server's hand-sent row on record with the draft it was read with", () => {
+    const { id, read } = approved();
+    const before = ledger.getQueueRow(id)!;
+    withLegacy((raw) => {
+      raw.query(`UPDATE target_queue SET prospect_id = ? WHERE id = ?`).run(null, id);
+      const sent = raw
+        .query(legacySent)
+        .run(
+          "sent",
+          "2026-12-05T10:00:00.000Z",
+          "x",
+          "x",
+          "human",
+          "b@x.example",
+          "b@x.example",
+          id,
+        );
+      expect(sent.changes).toBeGreaterThan(0);
+    });
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "sent",
+      revision: read,
+      last_draft_json: before.last_draft_json,
+      reviewed_at: before.reviewed_at,
+      decided_by_member: "a@x.example",
+      sent_by_member: "b@x.example",
+    });
+  });
+
   it("replaces the counting trigger of a ledger this branch already migrated", () => {
     const { id } = approved();
     ledger.close();
