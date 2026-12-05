@@ -369,6 +369,44 @@ describe("the follow-up only goes out in the first email's thread", () => {
     },
   );
 
+  it("a claim left pending by a dead process is handed to the confirm sweep, a fresh one is left alone", async () => {
+    workspace = mailbox("smtp");
+    const claimed = (ageMs: number) => {
+      const id = sentIntro("paid");
+      const key = outboundSendKey({ play: PLAY, who: `prospect:${id}`, step: 1 });
+      ledger.outboundSends.claim({
+        key,
+        identityId: "smtp:a",
+        transport: "smtp",
+        recipient: ledger.getProspectById(id)!.email!,
+        subject: "Re: original subject",
+        body: "original follow-up",
+        messageId: `<follow-up-${id}@mail.example>`,
+        sentEvidence: true,
+        now: new Date(Date.now() - ageMs),
+      });
+      return { id, key };
+    };
+    const stale = claimed(6 * 60_000);
+    const fresh = claimed(1000);
+    for (const { id } of [stale, fresh]) {
+      const pass = await runCadenceStepForProspect({
+        prospectId: id,
+        playName: PLAY,
+        dryRun: false,
+      });
+      expect(pass).toMatchObject({ action: "skipped", note: CADENCE_SEND_UNCONFIRMED });
+    }
+    expect(sends).toEqual([]);
+    expect(ledger.outboundSends.get(stale.key)?.status).toBe("uncertain");
+    expect(ledger.outboundSends.get(fresh.key)?.status).toBe("pending");
+    const awaitingSweep = ledger.outboundSends
+      .listUnconfirmed({ minAgeMs: 0, limit: 10 })
+      .map((r) => r.key);
+    expect(awaitingSweep).toContain(stale.key);
+    expect(awaitingSweep).not.toContain(fresh.key);
+  });
+
   it("direct SMTP: previews clean, and both Send and the unattended pass reply in the thread", async () => {
     workspace = mailbox("smtp");
     const thread = { identityId: "smtp:a", inReplyTo: SMTP_ID, references: [SMTP_ID] };

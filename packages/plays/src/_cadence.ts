@@ -1930,7 +1930,7 @@ async function reconcileRequiredEmailStep(
     who: `prospect:${opts.prospectId}`,
     step: nextIndex,
   });
-  const prior = ledger.outboundSends.get(key);
+  const prior = ledger.outboundSends.settleStalePending(key);
   if (prior && prior.status !== "failed") {
     if (prior.status === "pending" || prior.status === "uncertain") {
       ledger.recordCadenceSendError({
