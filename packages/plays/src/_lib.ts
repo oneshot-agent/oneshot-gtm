@@ -914,7 +914,8 @@ export function hardBanFlags(body: string, allow: readonly string[] = []): strin
   const flags: string[] = [];
   if (/https?:\/\/|www\./i.test(body)) flags.push("hard-ban:link");
   const rest = withoutAllowedSpans(body, allow);
-  if (/\$\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|dollars?)\b/i.test(rest)) flags.push("hard-ban:price");
+  if (/\p{Sc}\s*(?:\d|[.,]\d)|\b\d+(?:\.\d+)?\s?(?:usd|dollars?)\b/iu.test(rest))
+    flags.push("hard-ban:price");
   if (/\bfree trial\b|\bfree for you\b|\bdiscount\b/i.test(rest)) {
     flags.push("hard-ban:discount-offer");
   }

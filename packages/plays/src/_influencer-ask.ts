@@ -170,7 +170,7 @@ const AMOUNT = `(?:${DIGITS}|${EDGE_BEFORE}(?:${NUMBER_WORDS})[\\s-]+)`;
 const CODES = CURRENCY_CODES.replaceAll(" ", "|");
 
 const SIGN_AMOUNT = new RegExp(
-  `\\p{Sc}\\s?\\d|${AMOUNT}\\p{Sc}|${EDGE_BEFORE}(?:rs\\.?|kr|zł|sfr\\.?)\\s?\\d|\\d\\s?(?:kr|zł)${EDGE_AFTER}`,
+  `\\p{Sc}\\s*(?:\\d|[.,]\\d)|${AMOUNT}\\p{Sc}|${EDGE_BEFORE}(?:rs\\.?|kr|zł|sfr\\.?)\\s?\\d|\\d\\s?(?:kr|zł)${EDGE_AFTER}`,
   "iu",
 );
 // Words never inside a currency's name: "3 posts about the dollar" names no amount.

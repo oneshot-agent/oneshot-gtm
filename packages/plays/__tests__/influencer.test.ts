@@ -393,6 +393,24 @@ describe("lints", () => {
     }
   });
 
+  it("holds leading decimals and spaced currency signs, but allows numeric counts", async () => {
+    for (const amount of ["$.50", "€  500", "£\t .50"]) {
+      calls.replies.push(
+        JSON.stringify({ subject: "a slot", body: `Could we do ${amount} per view?` }),
+      );
+      const { drafted } = await runInfluencer({ dryRun: false, targets: [withEmail] });
+      expect(drafted[0]).toMatchObject({ sent: false });
+      expect(drafted[0]!.flags).toEqual(
+        expect.arrayContaining(["hard-ban:price", "influencer:currency-amount"]),
+      );
+      expect(influencerDmFlags(`Could we do ${amount} per view?`, {})).toEqual(
+        expect.arrayContaining(["hard-ban:price", "influencer:currency-amount"]),
+      );
+    }
+    expect(influencerDmFlags("your .50 ratio across 500 views", {})).toEqual([]);
+    expect(calls.sends).toBe(0);
+  });
+
   it("flags an amount spelled out after a currency code, and no plain word that also names one", () => {
     for (const text of [
       "EUR five hundred",
