@@ -2145,23 +2145,25 @@ export class QueueStore {
       input.status === "pending" || input.status === "approved"
         ? " AND status != 'sent' AND sent_at IS NULL"
         : "";
-    const r = this.db
-      .prepare(
-        `UPDATE target_queue SET status = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN 'pending' ELSE $status END, notes = $notes, decided_by_member = $member, send_started_at = NULL, approved_revision = CASE WHEN $status = 'approved' AND revision IS $revision THEN revision END, reviewed_at = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN NULL ELSE $reviewedAt END, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
-      )
-      .run({
-        $revision: input.revision ?? null,
-        $status: input.status,
-        $notes: input.notes === "" ? null : input.notes,
-        $id: input.id,
-        $reserved: input.reservedNotes,
-        $member: input.member ?? null,
-        $reviewedAt: previousDecision.reviewed_at,
-        $decision: previousDecision.decision,
-        $decidedAt: previousDecision.decided_at,
-        $decidedBy: previousDecision.decided_by,
-        $decisionReason: previousDecision.decision_reason ?? null,
-      });
+    const r = this.revising(() =>
+      this.db
+        .prepare(
+          `UPDATE target_queue SET status = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN 'pending' ELSE $status END, revision = CASE WHEN $status = 'pending' OR ($status = 'approved' AND revision IS NOT $revision) THEN ${NEXT_REVISION} ELSE revision END, notes = $notes, decided_by_member = $member, send_started_at = NULL, approved_revision = CASE WHEN $status = 'approved' AND revision IS $revision THEN revision END, reviewed_at = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN NULL ELSE $reviewedAt END, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
+        )
+        .run({
+          $revision: input.revision ?? null,
+          $status: input.status,
+          $notes: input.notes === "" ? null : input.notes,
+          $id: input.id,
+          $reserved: input.reservedNotes,
+          $member: input.member ?? null,
+          $reviewedAt: previousDecision.reviewed_at,
+          $decision: previousDecision.decision,
+          $decidedAt: previousDecision.decided_at,
+          $decidedBy: previousDecision.decided_by,
+          $decisionReason: previousDecision.decision_reason ?? null,
+        }),
+    );
     return r.changes === 1;
   }
 

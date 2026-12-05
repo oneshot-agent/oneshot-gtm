@@ -113,6 +113,31 @@ describe("Ledger.restoreQueueMoveIf", () => {
     expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
   });
 
+  it.each(["pending", "approved"] as const)(
+    "excludes a restored %s row from a pending batch read during its move",
+    (status) => {
+      const id = reserved(null, status);
+      const captured = ledger.getQueueRow(id)!.revision!;
+      if (status === "approved") {
+        ledger.updateQueuePayload({ id, payload: { name: "Ada", email: "other@example.com" } });
+      }
+      const page = ledger.queueRevision();
+      expect(
+        ledger.restoreQueueMoveIf({
+          id,
+          reservedNotes: "moved to alpha #1a2b3c4d",
+          status,
+          notes: null,
+          revision: captured,
+        }),
+      ).toBe(true);
+      expect(ledger.getQueueRow(id)!.status).toBe("pending");
+      expect(ledger.approveAllPending({ maxRevision: page })).toBe(0);
+      expect(ledger.getQueueRow(id)!.revision).toBeGreaterThan(page);
+      expect(ledger.approveAllPending({ maxRevision: ledger.queueRevision() })).toBe(1);
+    },
+  );
+
   it("returns an approved row captured without a revision to pending", () => {
     const id = reserved(null, "approved");
     expect(
