@@ -1647,7 +1647,12 @@ export class QueueStore {
       .transaction((): "changed" | "sent" | "busy" => {
         const current = this.db
           .query(`SELECT play_name, channel, status, sent_at FROM target_queue WHERE id = ?`)
-          .get(id) as { play_name: string; channel: string; status: string; sent_at: string | null } | null;
+          .get(id) as {
+          play_name: string;
+          channel: string;
+          status: string;
+          sent_at: string | null;
+        } | null;
         if (!current || current.status === "sent" || current.sent_at) return "sent";
         // Already on this channel: nothing to switch, and its draft stays.
         if (current.channel === channel) return "changed";
