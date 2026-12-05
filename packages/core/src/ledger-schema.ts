@@ -873,6 +873,45 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 42,
+    name: "queue-legacy-edit-refusal",
+    up: (db) => {
+      // A statement's change count includes its triggers' writes, and an older
+      // build reads any count but 1 from its guarded draft, details and phone
+      // statements as a refusal. So no trigger writes where one of those can
+      // land: a sent row and a lookup's own marker keep their revision, and
+      // any other edit to an idle unsent row is refused before it is stored.
+      // What stays is what those statements never write: a channel switch, a
+      // send in flight, and the draft that records a send.
+      const details = `(NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+        CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+          THEN json_remove(NEW.payload_json, '$.phoneLookup')
+            = json_remove(OLD.payload_json, '$.phoneLookup') END, 0))`;
+      const unsent = "NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL";
+      db.exec(`
+        DROP TRIGGER IF EXISTS queue_revision_update;
+        CREATE TRIGGER queue_revision_update
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN ${unsent} AND (NEW.channel IS NOT OLD.channel
+          OR NEW.last_draft_json IS NOT OLD.last_draft_json OR ${details})
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_legacy_edit
+        BEFORE UPDATE OF payload_json, last_draft_json ON target_queue
+        WHEN ${unsent} AND OLD.send_started_at IS NULL AND NEW.channel IS OLD.channel
+          AND (${details} OR (NEW.last_draft_json IS NOT OLD.last_draft_json AND NOT COALESCE(
+            CASE WHEN json_valid(NEW.last_draft_json)
+              THEN json_extract(NEW.last_draft_json, '$.sent') = 1 END, 0)))
+        BEGIN
+          SELECT RAISE(ABORT, 'queue edit requires the current oneshot-gtm build: upgrade to change a draft or details');
+        END;
+      `);
+    },
+  },
 ];
 
 /**
