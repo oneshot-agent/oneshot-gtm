@@ -45,3 +45,7 @@ Queue revisions are protected by database triggers even when an older build shar
 ## Size
 
 `doctor` says when more than 20 MB of old receipt payloads could be trimmed. `compact-receipts` shows what it would remove; `compact-receipts --apply` removes it and shrinks the file. Stop that workspace's dashboard first.
+
+Use the current build for workspace moves while an older server shares the ledger. An older build can reserve an approved source row as rejected, then fail to restore its approval when the destination refuses the move: its restore supplies no reviewed revision. The source stays rejected with a `moved to <workspace> #<move id>` note, and the approval error can replace the destination’s error response. Upgrading does not retry that restore.
+
+To recover, open Queue in the source workspace on the current build, select **Rejected**, and find the person or search for `moved to` in the notes. Check the named destination for the person first: a move note alone does not prove whether the import succeeded. If the destination already holds the intended row, leave the source rejected. If the move failed and you want to send from the source, open the source row, review its current recipient, channel and draft, then approve it again. This records a new approval against the revision you just read; it does not recover the earlier approval automatically.
