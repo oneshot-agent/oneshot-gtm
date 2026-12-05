@@ -15,6 +15,10 @@ let mode: unknown;
 let founderCohort: string | null = null;
 /** Queue rows by id: the split hashes a row's dedupe key, and its channel decides the draft. */
 let queueRows: Record<number, { dedupe_key: string; channel?: string }> = {};
+/** Their cached feed, as a capture finishing in the background leaves it. */
+let feed: unknown = null;
+/** Runs when the model is called: what changes while a draft is being written. */
+let duringModel: (() => void) | null = null;
 const calls = {
   inputs: [] as string[],
   replies: [] as string[],
@@ -40,7 +44,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       influencerAskMode: mode,
     }),
     logEvent: () => {},
-    getCachedNewsfeed: () => null,
+    getCachedNewsfeed: () => feed,
     enrichProfile: async () => {
       calls.enrich++;
       return { result: { profile: {} }, receiptId: 1 };
@@ -73,6 +77,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
     ...actual,
     complete: async (input: { messages: Array<{ role: string; content: string }> }) => {
       calls.inputs.push(input.messages.find((m) => m.role === "user")?.content ?? "");
+      duringModel?.();
       return { content: calls.replies.shift() ?? EMAIL, provider: "t", model: "t" };
     },
   };
@@ -117,6 +122,8 @@ beforeEach(() => {
   mode = undefined;
   founderCohort = null;
   queueRows = {};
+  feed = null;
+  duringModel = null;
   calls.inputs = [];
   calls.replies = [];
   calls.enrich = 0;
@@ -214,6 +221,21 @@ describe("a row without an email", () => {
     });
     expect(drafted[1]).toMatchObject({ subject: "X DM → @dana_lee", channel: "x", body: DM });
     expect(calls.inputs).toHaveLength(1);
+  });
+
+  it("labels each DM with the ask its own prompt made when the mode changes during the run", async () => {
+    const targets = Array.from({ length: 5 }, (_, i) => ({ ...noEmail, handle: `sam_roe_${i}` }));
+    calls.replies.push(...targets.map(() => DM));
+    duringModel = () => {
+      mode = "paid";
+    };
+    const { drafted } = await runInfluencer({ dryRun: true, targets });
+    drafted.forEach((d, i) => {
+      const input = calls.inputs.find((p) => p.includes(`@sam_roe_${i}`))!;
+      expect(input).toContain(`ASK KIND: ${d.askKey}`);
+      expect(d.target.influencerAsk).toBe(d.askKey);
+    });
+    expect(drafted.map((d) => d.askKey)).toContain("paid");
   });
 
   it("holds a DM over the limit or naming an amount", async () => {
@@ -371,6 +393,25 @@ describe("lints", () => {
     }
   });
 
+  it("flags an amount spelled out after a currency code, and no plain word that also names one", () => {
+    for (const text of [
+      "EUR five hundred",
+      "usd twenty-five a post",
+      "a budget of CHF two thousand",
+      "TRY ninety",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual(["influencer:currency-amount"]);
+    }
+    for (const text of [
+      "try one of these",
+      "Try one thing first",
+      "all five of your posts",
+      "your top ten list",
+    ]) {
+      expect(influencerMoneyFlags(text), text).toEqual([]);
+    }
+  });
+
   it("flags an amount whose currency name is qualified by a country", () => {
     for (const text of [
       "Would 500 Swiss francs work for a slot?",
@@ -473,6 +514,41 @@ describe("opening on a recent post", () => {
     calls.replies.push(EMAIL);
     const sent = await runInfluencer({ dryRun: false, targets: [withEmail] });
     expect(sent.drafted[0]).toMatchObject({ flags: [], sent: true });
+  });
+
+  it("stays held when their feed is cached while the draft is written, until a redraft is given it", async () => {
+    const { recentPosts: _a, ...emailNoPost } = withEmail;
+    const xNoPost = { name: "Sam Roe", handle: "sam_roe", twitterUrl: "https://x.com/sam_roe" };
+    duringModel = () => {
+      feed = { posts: [{ content: "Text reminders beat email reminders.", isRepost: false }] };
+    };
+    calls.replies.push(EMAIL);
+    const email = await runInfluencer({ dryRun: false, targets: [emailNoPost] });
+    feed = null;
+    calls.replies.push(DM);
+    const dm = await runInfluencer({ dryRun: false, targets: [xNoPost] });
+    // Neither draft was given a post: the feed landed after its prompt was built.
+    expect(calls.inputs.join("\n")).not.toContain("RECENT POSTS");
+    expect(email.drafted[0]).toMatchObject({ flags: ["influencer:no-recent-post"], sent: false });
+    expect(dm.drafted[0]).toMatchObject({ flags: ["influencer:no-recent-post"], sent: false });
+
+    calls.replies.push(EMAIL);
+    const redraft = await runInfluencer({ dryRun: false, targets: [emailNoPost] });
+    expect(calls.inputs.at(-1)).toContain("- Text reminders beat email reminders.");
+    expect(redraft.drafted[0]).toMatchObject({ flags: [], sent: true });
+  });
+
+  it("is not overridden by a first-touch format the row carries from its trigger", async () => {
+    for (const firstTouchFormat of ["brief", "split"]) {
+      calls.inputs = [];
+      const target = { ...withEmail, firstTouchFormat, firstTouchSplit: 1 } as InfluencerTarget;
+      const { drafted } = await runInfluencer({ dryRun: true, targets: [target] });
+      expect(calls.inputs[0]).not.toContain("FORMAT: brief");
+      expect(calls.inputs[0]).toContain("RECENT POSTS");
+      expect(calls.inputs[0]).toContain(`in the founder's words): ${GOAL}`);
+      expect(drafted[0]).toMatchObject({ askKey: "goal", flags: [], sent: false });
+      expect(drafted[0]).not.toHaveProperty("formatKey");
+    }
   });
 });
 
