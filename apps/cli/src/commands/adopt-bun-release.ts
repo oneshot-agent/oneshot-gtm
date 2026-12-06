@@ -32,8 +32,9 @@ function answers(port: number): Promise<boolean> {
 }
 
 /**
- * The only way the ledger's recorded Bun release changes. An older build
- * cannot check it, so the switch waits until nothing has the ledger open.
+ * The only way the ledger's recorded Bun release is set on an existing ledger
+ * or changed. An older build cannot check it, so this waits until nothing has
+ * the ledger open.
  */
 export async function commandAdoptBunRelease(opts: AdoptBunReleaseOpts): Promise<void> {
   if (!opts.allStopped) {
@@ -49,7 +50,11 @@ export async function commandAdoptBunRelease(opts: AdoptBunReleaseOpts): Promise
   const path = opts.ledgerPath ?? join(configDir(), "ledger.sqlite");
   const result = adoptLedgerBunRelease(path);
   if (!result) {
-    note(`ledger: ${path} records no Bun release yet; the next run records Bun ${Bun.version}`);
+    note(`ledger: no ledger at ${path} yet; the next run creates one for Bun ${Bun.version}`);
+  } else if (result.from === null) {
+    ok(
+      `ledger upgraded and set up for Bun ${Bun.version}; run every build that uses this workspace on it`,
+    );
   } else if (result.from === result.to) {
     ok(`ledger already set up for Bun ${Bun.version}; nothing to change`);
   } else {

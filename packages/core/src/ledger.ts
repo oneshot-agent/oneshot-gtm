@@ -219,8 +219,11 @@ import {
 } from "./ledger-runs.ts";
 import {
   assertLegacyWriteCount,
+  countsTriggerWrites,
+  LEDGER_MIGRATIONS,
   LedgerBunReleaseError,
   recordLegacyWriteCount,
+  refuseUnrecordedLedger,
   runLedgerMigrations,
 } from "./ledger-schema.ts";
 import {
@@ -373,17 +376,21 @@ export function openLedgerDatabase(path: string, opts: { readonly?: boolean } = 
 export { LedgerBunReleaseError } from "./ledger-schema.ts";
 
 /**
- * Record this Bun release's change counting in a ledger, so the current build
- * opens it again after a Bun upgrade. Every process using the ledger must be
- * stopped first. Null for a ledger the current build has not yet migrated.
+ * Migrate a ledger and record this Bun release's change counting in it, so
+ * the current build opens it after an upgrade or a Bun change. Every process
+ * using the ledger must be stopped first. `from` is null for a ledger that
+ * recorded none; the result is null when there is no ledger yet.
  */
 export function adoptLedgerBunRelease(
   path: string = DEFAULT_DB_PATH,
-): { from: boolean; to: boolean } | null {
+): { from: boolean | null; to: boolean } | null {
   if (!existsSync(path)) return null;
   const db = openLedgerDatabase(path);
   try {
-    return recordLegacyWriteCount(db);
+    const recorded = recordLegacyWriteCount(db);
+    // A ledger without a record gets this runtime's from the migration that adds it.
+    runLedgerMigrations(db);
+    return recorded ?? { from: null, to: countsTriggerWrites() };
   } finally {
     db.close();
   }
@@ -585,7 +592,7 @@ export class Ledger {
     try {
       // Checked again after: another runtime may have migrated it meanwhile.
       assertLegacyWriteCount(this.db);
-      runLedgerMigrations(this.db);
+      runLedgerMigrations(this.db, LEDGER_MIGRATIONS, refuseUnrecordedLedger);
       assertLegacyWriteCount(this.db);
     } catch (err) {
       if (err instanceof LedgerBunReleaseError) this.db.close();

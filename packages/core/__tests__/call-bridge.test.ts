@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { LEDGER_MIGRATIONS, LEDGER_SCHEMA_VERSION } from "../src/ledger-schema.ts";
 import { getSharedDb, memberPhoneKey } from "../src/shared-db.ts";
 import {
@@ -667,6 +667,7 @@ describe("migration v28", () => {
     raw.exec("PRAGMA user_version = 27");
     raw.close();
 
+    adoptLedgerBunRelease(dbPath);
     const ledger = new Ledger(dbPath);
     try {
       const check = new Database(dbPath, { readonly: true });
@@ -730,6 +731,7 @@ describe("migration v29", () => {
         raw.exec(`ALTER TABLE calls DROP COLUMN ${col}`);
       raw.exec("PRAGMA user_version = 28");
       raw.close();
+      adoptLedgerBunRelease(dbPath);
       new Ledger(dbPath).close();
       const check = new Database(dbPath, { readonly: true });
       const cols = (check.query("PRAGMA table_info(calls)").all() as Array<{ name: string }>).map(
@@ -1158,6 +1160,7 @@ describe("migration v36", () => {
       const old = raw.query("SELECT * FROM calls WHERE id = ?").get(id) as Record<string, unknown>;
       raw.close();
 
+      adoptLedgerBunRelease(path);
       ledger = new Ledger(path);
       expect(ledger.getCall(id)).toEqual(expected);
       expect(ledger.getCall(tel)).toEqual(telView);

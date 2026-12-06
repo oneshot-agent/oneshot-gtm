@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import {
   countsTriggerWrites,
   LEDGER_MIGRATIONS,
@@ -283,6 +283,7 @@ describe("an approval that names a revision", () => {
     raw.exec("PRAGMA user_version = 40");
     raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     raw.close();
+    adoptLedgerBunRelease(dbPath);
     ledger = new Ledger(dbPath);
     expect(queueColumns()).toEqual(expect.arrayContaining(APPROVAL_COLUMNS));
     expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
@@ -339,6 +340,7 @@ describe("an approval that names a revision", () => {
       "DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
+    adoptLedgerBunRelease(dbPath);
     ledger = new Ledger(dbPath);
     expect(queueColumns()).toEqual(expect.arrayContaining(APPROVAL_COLUMNS));
     expect(revision(id)).toBe(0);
@@ -627,6 +629,7 @@ describe("an approved row an older build rewrites", () => {
       raw.exec("PRAGMA user_version = 40");
       raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     });
+    adoptLedgerBunRelease(dbPath);
     ledger = new Ledger(dbPath);
     expect(queueColumns()).toEqual(expect.arrayContaining(APPROVAL_COLUMNS));
     expect(legacyDrained()).toEqual([id]);
@@ -785,6 +788,7 @@ describe("an approved row an older build rewrites", () => {
         /requires the current oneshot-gtm build/,
       ),
     );
+    adoptLedgerBunRelease(dbPath);
     ledger = new Ledger(dbPath);
     expect(mark()).toBe(1);
     withLegacy((raw) => expect(raw.query(legacyDraft).run(replacement, "now", id).changes).toBe(1));

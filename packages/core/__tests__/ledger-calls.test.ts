@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { LEDGER_SCHEMA_VERSION } from "../src/ledger-schema.ts";
 import { callsOf, DEFAULT_CALL_HOLD_DAYS } from "../src/config.ts";
 import { callReplyIntent } from "../src/ledger-calls.ts";
@@ -124,6 +124,7 @@ describe("migration v27", () => {
     const raw = new Database(dbPath);
     raw.exec("DROP TABLE calls; DROP TABLE call_briefs; PRAGMA user_version = 26");
     raw.close();
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     const db = new Database(dbPath);
     try {

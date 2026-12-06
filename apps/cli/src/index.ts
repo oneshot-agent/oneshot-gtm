@@ -186,7 +186,9 @@ program
   );
 program
   .command("adopt-bun-release")
-  .description("After changing Bun release with every process stopped: let it open the ledger")
+  .description(
+    "With every process stopped, after an upgrade or a Bun change: let this build open the ledger",
+  )
   .option("--all-stopped", "confirm that nothing uses this workspace's ledger", false)
   .action(runOrFail((opts: { allStopped: boolean }) => commandAdoptBunRelease(opts)));
 program

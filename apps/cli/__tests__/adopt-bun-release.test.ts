@@ -6,7 +6,10 @@ import { Database } from "bun:sqlite";
 import { Ledger, LedgerBunReleaseError } from "@oneshot-gtm/core";
 import {
   countsTriggerWrites,
+  LEDGER_MIGRATIONS,
+  LEDGER_SCHEMA_VERSION,
   recordLegacyWriteCount,
+  runLedgerMigrations,
 } from "../../../packages/core/src/ledger-schema.ts";
 import { commandAdoptBunRelease } from "../src/commands/adopt-bun-release.ts";
 import { CommandExit } from "../src/output.ts";
@@ -60,4 +63,20 @@ it("refuses while a dashboard still answers for the workspace", async () => {
     server.stop(true);
   }
   expect(opens()).toBe(false);
+});
+
+it("upgrades a ledger the released build left so the current build opens it", async () => {
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(`${ledgerPath}${suffix}`, { force: true });
+  const old = new Database(ledgerPath);
+  runLedgerMigrations(
+    old,
+    LEDGER_MIGRATIONS.filter((m) => m.version <= 36),
+  );
+  old.close();
+  expect(opens()).toBe(false);
+  await commandAdoptBunRelease({ allStopped: true, port, ledgerPath });
+  const db = new Database(ledgerPath, { readonly: true });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: LEDGER_SCHEMA_VERSION });
+  db.close();
+  expect(opens()).toBe(true);
 });

@@ -30,6 +30,9 @@ export interface LedgerMigration {
  * which is idempotent, so it brings any older ledger (user_version 0) to the
  * same shape a fresh install gets.
  */
+/** The migration that records which way the ledger's Bun release counts changes. */
+const COUNT_RECORDED = 46;
+
 export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
   { version: 1, name: "baseline", up: (db) => migrateLedgerSchema(db) },
   {
@@ -1010,7 +1013,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     },
   },
   {
-    version: 46,
+    version: COUNT_RECORDED,
     name: "queue-legacy-write-count",
     up: (db) => {
       addColumnIfMissing(db, "queue_revision", "direct_count", "INTEGER NOT NULL DEFAULT 0");
@@ -1187,6 +1190,23 @@ export function assertLegacyWriteCount(db: Database, counted = countsTriggerWrit
       `Bun ${Bun.version} counts them ${counting(counted)}, so an older oneshot-gtm build sharing the ledger would misreport its edits. Nothing was changed. ` +
       "Run every oneshot-gtm build that uses this workspace on one Bun release. To move the workspace to this release, stop every process using it " +
       "(the dashboard, CLI runs and any older build), then run `oneshot-gtm adopt-bun-release --all-stopped`.",
+  );
+}
+
+/**
+ * Refuse to migrate an existing ledger that records no change counting yet.
+ * An older build may have it open on a Bun release that counts the other way,
+ * so only an adoption made with every process stopped may record one. A file
+ * with no tables yet has no such writer.
+ */
+export function refuseUnrecordedLedger(db: Database, current: number): void {
+  if (current >= COUNT_RECORDED) return;
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get()) return;
+  throw new LedgerBunReleaseError(
+    "This ledger was last migrated by a oneshot-gtm build that does not record which Bun release its writers run on, " +
+      `and an older build still using it on a Bun release that counts changes other than Bun ${Bun.version} would misreport its edits after this build upgraded it. Nothing was changed. ` +
+      "Stop every process using this workspace (the dashboard, CLI runs and any older build), then run `oneshot-gtm adopt-bun-release --all-stopped` " +
+      "on the Bun release every build of this workspace will use.",
   );
 }
 
@@ -1576,11 +1596,13 @@ function userVersion(db: Database): number {
  * BEGIN IMMEDIATE, so a crash leaves the file on its old version rather than
  * half-migrated, and a second process waiting on the lock sees the new
  * version and does nothing. A file from a newer build is left alone.
- * `migrations` is for tests.
+ * `migrations` is for tests. `check` sees the version under the lock and may
+ * throw to leave the file untouched.
  */
 export function runLedgerMigrations(
   db: Database,
   migrations: ReadonlyArray<LedgerMigration> = LEDGER_MIGRATIONS,
+  check?: (db: Database, current: number) => void,
 ): void {
   const latest = migrations[migrations.length - 1]!.version;
   if (userVersion(db) >= latest) return;
@@ -1588,6 +1610,7 @@ export function runLedgerMigrations(
   try {
     const current = userVersion(db);
     if (current < latest) {
+      check?.(db, current);
       for (const step of migrations) {
         if (step.version > current) step.up(db);
       }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { STALE_PENDING_MS } from "../src/ledger-outbound.ts";
 
 let ledger: Ledger;
@@ -150,6 +150,7 @@ describe("migration v11: mailbox_attempts → outbound_sends", () => {
       seedLegacy(db);
       db.exec("PRAGMA user_version = 10");
       first.close();
+      adoptLedgerBunRelease(path);
       const reopened = new Ledger(path);
       try {
         const version = rawDb(reopened).query("PRAGMA user_version").get() as {

@@ -3,6 +3,11 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
+import {
+  LEDGER_MIGRATIONS,
+  LEDGER_SCHEMA_VERSION,
+  runLedgerMigrations,
+} from "../src/ledger-schema.ts";
 
 // An older build cannot see which Bun release a ledger's legacy-write triggers
 // were chosen for, so an opener on a release that counts changes the other way
@@ -137,3 +142,89 @@ it.each(orders)(
   },
   30_000,
 );
+
+// A ledger the released build left: no recorded counting, no legacy-write triggers.
+function preModeLedger(): number {
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  const db = new Database(dbPath);
+  try {
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version <= 36),
+    );
+    return Number(
+      db
+        .query(`INSERT INTO target_queue (play_name, payload_json, dedupe_key, source, status)
+          VALUES ('show-hn', '{"name":"Ada"}', 'k', 'test', 'approved')`)
+        .run().lastInsertRowid,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+const snapshot = (): unknown => {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return {
+      version: db.query("PRAGMA user_version").get(),
+      schema: db.query("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all(),
+      queue: db.query("SELECT * FROM target_queue ORDER BY id").all(),
+    };
+  } finally {
+    db.close();
+  }
+};
+
+async function olderBuildEdit(bun: string, id: number, tag: string, opened: () => Promise<void>) {
+  const ready = join(dir, `ready-${tag}`);
+  const go = join(dir, `go-${tag}`);
+  const older = run(bun, olderBuild, dbPath, String(id), ready, go);
+  for (let i = 0; i < 500 && !existsSync(ready); i++) await Bun.sleep(10);
+  expect(existsSync(ready)).toBe(true);
+  await opened();
+  writeFileSync(go, "1");
+  return older;
+}
+
+const preModeOrders: Array<[string, Side, Side]> = [
+  [`${here.label} open, ${here.label} opening`, here, here],
+  ...(alt
+    ? ([
+        [`${here.label} open, the other Bun opening`, here, alt],
+        [`the other Bun open, ${here.label} opening`, alt, here],
+      ] as Array<[string, Side, Side]>)
+    : []),
+];
+
+it.each(preModeOrders)(
+  "%s a ledger that records no counting: refused untouched until adopted with everything stopped",
+  async (_order, first, second) => {
+    const id = preModeLedger();
+    const before = snapshot();
+
+    const edit = await olderBuildEdit(first.bun, id, "1", async () => {
+      expect(await run(second.bun, opener, dbPath)).toBe("LedgerBunReleaseError");
+      expect(snapshot()).toEqual(before);
+    });
+    expect(edit).toBe("1");
+
+    const adopted = JSON.parse(await run(second.bun, adopt, dbPath));
+    expect(adopted).toMatchObject({ from: null });
+    expect(read("SELECT direct_count FROM queue_revision")).toEqual({
+      direct_count: adopted.to ? 0 : 1,
+    });
+    expect(read("PRAGMA user_version")).toEqual({ user_version: LEDGER_SCHEMA_VERSION });
+    expect(await run(second.bun, opener, dbPath)).toBe("opened");
+    // An older build on the adopted release still reads its one stored edit.
+    const again = await olderBuildEdit(second.bun, id, "2", async () => {});
+    expect(again).toBe("1");
+  },
+  30_000,
+);
+
+it("initializes a file that has no tables yet", () => {
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  new Database(dbPath).close();
+  return run(process.execPath, opener, dbPath).then((out) => expect(out).toBe("opened"));
+});

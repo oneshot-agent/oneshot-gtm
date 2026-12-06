@@ -11,7 +11,7 @@ import {
   rowChannelFor,
   xHandleFrom,
 } from "../src/channels.ts";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 
 describe("channel registry", () => {
   it("knows email, linkedin and x", () => {
@@ -258,6 +258,7 @@ describe("queue channel column", () => {
     db.exec("PRAGMA user_version = 3");
     db.close();
 
+    adoptLedgerBunRelease(dbPath);
     const ledger = new Ledger(dbPath);
     try {
       const rows = ledger.listQueue({ limit: 10 });
