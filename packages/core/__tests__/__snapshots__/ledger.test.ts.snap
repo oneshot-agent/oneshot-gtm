@@ -1317,9 +1317,36 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
+      "name": "outbound_unresolved_accepted",
+      "sql": "CREATE TRIGGER outbound_unresolved_accepted AFTER UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND COALESCE(NEW.status = 'confirmed' AND NEW.transport = 'oneshot' AND EXISTS (
+        SELECT 1 FROM receipts r WHERE r.id = NEW.receipt_id AND r.call_type = 'email.send'
+          AND r.sender_identity = NEW.identity_id AND r.oneshot_request_id = NEW.message_id
+          AND json_valid(r.signed_receipt)
+          AND json_extract(r.signed_receipt, '$.request_id') = r.oneshot_request_id
+          AND json_extract(r.signed_receipt, '$.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.id') IS NOT NULL
+          AND julianday(r.created_at) >= julianday(NEW.first_attempt_at) - 1.0 / 86400), 0)
+        BEGIN
+          UPDATE outbound_sends SET unresolved = 0 WHERE key = NEW.key;
+        END",
+      "tbl_name": "outbound_sends",
+      "type": "trigger",
+    },
+    {
       "name": "outbound_unresolved_hold",
       "sql": "CREATE TRIGGER outbound_unresolved_hold BEFORE UPDATE OF status ON outbound_sends
         WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND NEW.status != 'uncertain'
+          AND NOT COALESCE(NEW.status = 'confirmed' AND NEW.transport = 'oneshot' AND EXISTS (
+        SELECT 1 FROM receipts r WHERE r.id = NEW.receipt_id AND r.call_type = 'email.send'
+          AND r.sender_identity = NEW.identity_id AND r.oneshot_request_id = NEW.message_id
+          AND json_valid(r.signed_receipt)
+          AND json_extract(r.signed_receipt, '$.request_id') = r.oneshot_request_id
+          AND json_extract(r.signed_receipt, '$.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.id') IS NOT NULL
+          AND julianday(r.created_at) >= julianday(NEW.first_attempt_at) - 1.0 / 86400), 0)
         BEGIN
           SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
         END",

@@ -1097,6 +1097,39 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       });
     },
   },
+  {
+    version: 48,
+    name: "outbound-unresolved-acceptance",
+    up: (db) => {
+      // A send still in flight when another caller held its expired claim as
+      // unresolved confirms with the receipt of its own acceptance. That is the
+      // evidence `sends resolve` asks for, so it lands and releases the hold
+      // instead of leaving accepted mail for manual resolution.
+      const accepted = `NEW.status = 'confirmed' AND NEW.transport = 'oneshot' AND EXISTS (
+        SELECT 1 FROM receipts r WHERE r.id = NEW.receipt_id AND r.call_type = 'email.send'
+          AND r.sender_identity = NEW.identity_id AND r.oneshot_request_id = NEW.message_id
+          AND json_valid(r.signed_receipt)
+          AND json_extract(r.signed_receipt, '$.request_id') = r.oneshot_request_id
+          AND json_extract(r.signed_receipt, '$.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.id') IS NOT NULL
+          AND julianday(r.created_at) >= julianday(NEW.first_attempt_at) - 1.0 / 86400)`;
+      db.exec(`
+        DROP TRIGGER IF EXISTS outbound_unresolved_hold;
+        CREATE TRIGGER outbound_unresolved_hold BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND NEW.status != 'uncertain'
+          AND NOT COALESCE(${accepted}, 0)
+        BEGIN
+          SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
+        END;
+        CREATE TRIGGER IF NOT EXISTS outbound_unresolved_accepted AFTER UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND COALESCE(${accepted}, 0)
+        BEGIN
+          UPDATE outbound_sends SET unresolved = 0 WHERE key = NEW.key;
+        END;
+      `);
+    },
+  },
 ];
 
 /** Whether the ledger's recorded runtime counts a statement's changes without its triggers' writes. */
