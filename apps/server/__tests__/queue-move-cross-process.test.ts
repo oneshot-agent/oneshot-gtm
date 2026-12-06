@@ -25,7 +25,11 @@ const server = `import { getLedger } from "@oneshot-gtm/core";
       ledger.getQueueRow = read;
       const row = read(rowId);
       fs.writeFileSync(ready, "1");
-      while (!fs.existsSync(go)) Bun.sleepSync(10);
+      const deadline = Date.now() + 30_000;
+      while (!fs.existsSync(go)) {
+        if (Date.now() >= deadline) throw new Error("move test release timed out");
+        Bun.sleepSync(10);
+      }
       return row;
     };
   }
@@ -42,6 +46,7 @@ const server = `import { getLedger } from "@oneshot-gtm/core";
 let dir: string;
 let ledger: Ledger;
 let destination: ReturnType<typeof Bun.serve>;
+let children: Array<{ child: ReturnType<typeof Bun.spawn>; status: Promise<number> }>;
 /** Each import the destination received, answered when its `reply` is called. */
 let imports: Array<{ reply: (status: number) => void }>;
 
@@ -78,6 +83,9 @@ function spawnServer(id: number, pause?: { ready: string; go: string }) {
     expect(await child.exited, err).toBe(0);
     return Number(out.trim().split("\n").at(-1));
   })();
+  // Teardown may kill a paused child before the test reaches its status assertion.
+  void status.catch(() => {});
+  children.push({ child, status });
   return { child, status };
 }
 
@@ -85,6 +93,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "oneshot-move-processes-"));
   for (const ws of ["default", "alpha"]) mkdirSync(join(dir, ws), { recursive: true });
   imports = [];
+  children = [];
   destination = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -118,10 +127,17 @@ beforeEach(() => {
   ledger = new Ledger(join(dir, "default", "ledger.sqlite"));
 });
 
-afterEach(() => {
-  ledger.close();
-  void destination.stop(true);
-  rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  try {
+    for (const { child } of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    await Promise.allSettled(children.flatMap(({ child, status }) => [child.exited, status]));
+  } finally {
+    await destination.stop(true);
+    ledger.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function approvedRow(): number {
