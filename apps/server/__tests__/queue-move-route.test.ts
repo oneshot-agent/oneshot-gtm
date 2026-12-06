@@ -75,17 +75,47 @@ const movedTo = (workspace: string, prefix = "") =>
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+  const setQueueStatus = (input: Record<string, unknown>) => {
+    statusCalls.push(input);
+    // Mirror the write so the post-import re-read sees it.
+    if (row && typeof input["status"] === "string") row.status = input["status"];
+    if (row && typeof input["notes"] === "string") row.notes = input["notes"];
+  };
+  const restoreQueueMoveIf = (input: {
+    id: number;
+    reservedNotes: string;
+    status: string;
+    notes: string | null;
+  }) => {
+    // Mirror the ledger's single UPDATE: lands only while the row is still
+    // `rejected` with the reservation note, never puts a sent row back live.
+    const live = input.status === "pending" || input.status === "approved";
+    const landed =
+      !!row &&
+      row.status === "rejected" &&
+      row.notes === input.reservedNotes &&
+      !(live && row.sent_at != null);
+    restoreCalls.push({ ...input, landed });
+    if (landed && row) {
+      row.status = input.status;
+      row.notes = input.notes === "" ? null : input.notes;
+    }
+    return landed;
+  };
   return {
     ...actual,
     getLedger: () => ({
       getQueueRow: () => row,
       findProspectByEmail: () => undefined,
-      setQueueStatus: (input: Record<string, unknown>) => {
-        statusCalls.push(input);
-        // Mirror the write so the post-import re-read sees it.
-        if (row && typeof input["status"] === "string") row.status = input["status"];
-        if (row && typeof input["notes"] === "string") row.notes = input["notes"];
+      setQueueStatus,
+      reserveQueueMove: ({ moveId: _moveId, ...input }: Record<string, unknown>) => {
+        const found = row ? { ...row } : null;
+        setQueueStatus({ ...input, status: "rejected" });
+        return found;
       },
+      // This file's moves all run in one process: no other move holds the row.
+      settleQueueMove: (input: { restore?: Parameters<typeof restoreQueueMoveIf>[0] }) =>
+        input.restore ? restoreQueueMoveIf(input.restore) : false,
       // As the ledger does: the approval lands only on the revision it names.
       approveQueueRowAsReviewed: ({ revision, ...decision }: Record<string, unknown>) => {
         if (!row || revision !== (row.revision ?? 0)) return "changed";
@@ -96,27 +126,6 @@ vi.mock("@oneshot-gtm/core", async () => {
       setQueueNotes: (input: Record<string, unknown>) => {
         noteCalls.push(input);
         if (row && typeof input["notes"] === "string") row.notes = input["notes"];
-      },
-      restoreQueueMoveIf: (input: {
-        id: number;
-        reservedNotes: string;
-        status: string;
-        notes: string | null;
-      }) => {
-        // Mirror the ledger's single UPDATE: lands only while the row is still
-        // `rejected` with the reservation note, never puts a sent row back live.
-        const live = input.status === "pending" || input.status === "approved";
-        const landed =
-          !!row &&
-          row.status === "rejected" &&
-          row.notes === input.reservedNotes &&
-          !(live && row.sent_at != null);
-        restoreCalls.push({ ...input, landed });
-        if (landed && row) {
-          row.status = input.status;
-          row.notes = input.notes === "" ? null : input.notes;
-        }
-        return landed;
       },
     }),
   };

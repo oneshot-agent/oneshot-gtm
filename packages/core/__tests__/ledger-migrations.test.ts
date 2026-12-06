@@ -138,6 +138,28 @@ describe("runLedgerMigrations", () => {
     expect(withRaw(triggers)).toEqual(fresh);
   });
 
+  it("upgrades a ledger at schema 48 to record moves, with a fresh ledger's triggers", () => {
+    new Ledger(dbPath).close();
+    const fresh = withRaw(triggers);
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
+    withRaw((db) =>
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version <= 48),
+      ),
+    );
+    expect(withRaw((db) => columns(db, "queue_moves"))).toEqual([]);
+    new Ledger(dbPath).close();
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw(triggers)).toEqual(fresh);
+    expect(withRaw((db) => columns(db, "queue_moves"))).toEqual([
+      "move_id",
+      "queue_id",
+      "state",
+      "started_at",
+    ]);
+  });
+
   it("migrates literal unresolved outcomes to holds older workers understand", () => {
     withRaw((db) => {
       runLedgerMigrations(

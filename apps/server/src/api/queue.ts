@@ -1,5 +1,5 @@
 import { currentMember } from "../members.ts";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { draftAngleFor, parseDraftAngle } from "./_draft-angle.ts";
 import { toDraftVersionView } from "./_draft-versions.ts";
 import {
@@ -1568,6 +1568,9 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
 
 // Each server owns one workspace ledger. Overlapping moves share a reservation:
 // restore the original snapshot only after all settle and none imported the row.
+// Another process's moves of the row are known only from the ledger
+// (`settleQueueMove`), which refuses the restore while any of them imported
+// the row or may still.
 // `reserved` is the latest move's note (its token): the restore is a
 // compare-and-set on it, so it never lands on a row some other writer (a move
 // this map did not see, the founder's own edit) changed meanwhile (#983).
@@ -1650,35 +1653,40 @@ export async function moveQueueRowRoute(
   // will touch, so nothing can send it while the destination starts up and
   // imports. Restored only if every overlapping hand-over fails, and only
   // while the row still carries the note this reservation wrote (#983).
+  const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
+  const moveId = randomUUID();
+  let settled = false;
+  // A move is a routing decision, never a fit judgment about the person.
+  // The snapshot a failed move restores is the row as this reservation found
+  // it, not as read above: another process may have moved it in between.
+  const found =
+    ledger.reserveQueueMove({
+      moveId,
+      id,
+      decidedBy: "human",
+      member: currentMember(req)?.email ?? null,
+      decisionReason: "other",
+      notes: note,
+    }) ?? row;
   const moves = activeQueueMoves.get(id) ?? {
     pending: 0,
     imported: false,
     rejected: false,
     reserved: "",
     previous: {
-      status: row.status,
-      revision: row.revision ?? 0,
-      notes: row.notes,
-      member: row.decided_by_member ?? null,
+      status: found.status,
+      revision: found.revision ?? 0,
+      notes: found.notes,
+      member: found.decided_by_member ?? null,
       previousDecision: {
-        reviewed_at: row.reviewed_at ?? null,
-        decision: row.decision ?? null,
-        decided_at: row.decided_at ?? null,
-        decided_by: row.decided_by ?? null,
-        decision_reason: row.decision_reason ?? null,
+        reviewed_at: found.reviewed_at ?? null,
+        decision: found.decision ?? null,
+        decided_at: found.decided_at ?? null,
+        decided_by: found.decided_by ?? null,
+        decision_reason: found.decision_reason ?? null,
       },
     },
   };
-  const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
-  // A move is a routing decision, never a fit judgment about the person.
-  ledger.setQueueStatus({
-    id,
-    status: "rejected",
-    decidedBy: "human",
-    member: currentMember(req)?.email ?? null,
-    decisionReason: "other",
-    notes: note,
-  });
   moves.pending++;
   moves.reserved = note;
   activeQueueMoves.set(id, moves);
@@ -1716,6 +1724,8 @@ export async function moveQueueRowRoute(
         );
       }
       moves.imported = true;
+      ledger.settleQueueMove({ moveId, id, imported: true });
+      settled = true;
       imported = { queueId: out.queueId, reused: out.reused === true };
     } catch (err) {
       return jsonResponse(
@@ -1744,15 +1754,17 @@ export async function moveQueueRowRoute(
     };
     return jsonResponse(result, 200, req);
   } finally {
-    if (--moves.pending === 0) {
-      activeQueueMoves.delete(id);
-      if (!moves.imported && !moves.rejected) {
-        ledger.restoreQueueMoveIf({
-          id,
-          reservedNotes: moves.reserved,
-          ...moves.previous,
-        });
-      }
+    const last = --moves.pending === 0;
+    if (last) activeQueueMoves.delete(id);
+    if (!settled) {
+      ledger.settleQueueMove({
+        moveId,
+        id,
+        imported: false,
+        ...(last && !moves.imported && !moves.rejected
+          ? { restore: { id, reservedNotes: moves.reserved, ...moves.previous } }
+          : {}),
+      });
     }
   }
 }

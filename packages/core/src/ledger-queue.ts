@@ -11,6 +11,7 @@ import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
 import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
+import { liveQueueMove } from "./ledger-schema.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import type {
   IcpDecisionExample,
@@ -2187,6 +2188,66 @@ export class QueueStore {
         }),
     );
     return r.changes === 1;
+  }
+
+  /**
+   * Reserve a row for a cross-workspace move (`rejected` under the move's
+   * note) and record the move as in flight, in one transaction, where every
+   * server sharing the ledger reads it. Returns the row as the reservation
+   * found it: the state a failed move may restore. A settled move's outcome
+   * is already in that state, so only moves still in flight stay recorded.
+   */
+  reserveQueueMove(
+    input: { moveId: string } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
+  ): QueueRow | null {
+    const { moveId, ...reservation } = input;
+    return this.db
+      .transaction((): QueueRow | null => {
+        const found = this.getQueueRow(input.id);
+        this.db
+          .prepare(
+            `DELETE FROM queue_moves AS m WHERE m.queue_id = ?
+               AND NOT (m.state = 'pending' AND ${liveQueueMove("m")})`,
+          )
+          .run(input.id);
+        this.db
+          .prepare(
+            `INSERT INTO queue_moves (move_id, queue_id, state, started_at) VALUES (?, ?, 'pending', ?)`,
+          )
+          .run(moveId, input.id, new Date().toISOString());
+        this.setQueueStatus({ ...reservation, status: "rejected" });
+        return found;
+      })
+      .immediate();
+  }
+
+  /**
+   * Record how a reserved move's hand-over ended. A failed move's `restore`
+   * lands only while no move of the row, in any process, imported it or is
+   * still in flight (its destination may hold the person already), and then
+   * only as `restoreQueueMoveIf` allows. Returns whether the row was restored.
+   */
+  settleQueueMove(input: {
+    moveId: string;
+    id: number;
+    imported: boolean;
+    restore?: Parameters<QueueStore["restoreQueueMoveIf"]>[0];
+  }): boolean {
+    return this.db
+      .transaction((): boolean => {
+        this.db
+          .prepare(`UPDATE queue_moves SET state = ? WHERE move_id = ?`)
+          .run(input.imported ? "imported" : "failed", input.moveId);
+        if (input.imported || !input.restore) return false;
+        const held = this.db
+          .query(
+            `SELECT 1 FROM queue_moves m WHERE m.queue_id = ? AND (m.state = 'imported'
+               OR (m.state = 'pending' AND ${liveQueueMove("m")})) LIMIT 1`,
+          )
+          .get(input.id);
+        return held ? false : this.restoreQueueMoveIf(input.restore);
+      })
+      .immediate();
   }
 
   /**

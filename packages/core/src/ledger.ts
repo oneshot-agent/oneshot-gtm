@@ -3152,6 +3152,16 @@ export class Ledger {
     return this.queue.restoreQueueMoveIf(input);
   }
 
+  /** @see ledger-queue.ts#QueueStore.reserveQueueMove */
+  reserveQueueMove(input: Parameters<QueueStore["reserveQueueMove"]>[0]): QueueRow | null {
+    return this.queue.reserveQueueMove(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.settleQueueMove */
+  settleQueueMove(input: Parameters<QueueStore["settleQueueMove"]>[0]): boolean {
+    return this.queue.settleQueueMove(input);
+  }
+
   /** @see ledger-queue.ts#QueueStore.setQueuePriority */
   setQueuePriority(id: number, priority: ProspectPriority | null): void {
     this.queue.setQueuePriority(id, priority);

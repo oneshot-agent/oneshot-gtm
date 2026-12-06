@@ -1056,16 +1056,11 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // other status write touched meanwhile, comes back pending.
       // Each exclusion below is COALESCEd: a NULL (a row with no note) must
       // read as "not a reservation", or it would switch the guard off.
-      const moveNote = "LIKE '%moved to % #%'";
-      const restore = `NEW.status = 'approved' AND OLD.status = 'rejected'
-        AND NEW.approval_write IS OLD.approval_write
-        AND COALESCE(OLD.notes ${moveNote}, 0) AND NEW.notes IS NOT OLD.notes`;
-      const covered = "OLD.approved_revision IS OLD.revision";
       // A later overlapping move re-reserves the row under its own note, and
       // its failure restores the approval the first reservation kept.
-      const reservation = `NEW.status = 'rejected' AND COALESCE(NEW.notes ${moveNote}, 0)
+      const reservation = `NEW.status = 'rejected' AND COALESCE(NEW.notes ${MOVE_NOTE}, 0)
         AND (OLD.status = 'approved' OR (OLD.status = 'rejected'
-          AND COALESCE(OLD.notes ${moveNote}, 0) AND NEW.notes IS NOT OLD.notes))`;
+          AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes))`;
       db.exec(`
         DROP TRIGGER IF EXISTS queue_approval_withdrawn;
         CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
@@ -1077,24 +1072,12 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         DROP TRIGGER IF EXISTS queue_approval_revision;
         CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
         WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
-          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT COALESCE(${restore}, 0)
+          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT COALESCE(${MOVE_RESTORE}, 0)
         BEGIN
           SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
         END;
       `);
-      installLegacyRewrite(db, {
-        name: "queue_move_restore",
-        of: "status",
-        when: restore,
-        kept: ["revision", "status", "approved_revision", "approval_write", "reviewed_at"],
-        set: `status = CASE WHEN ${covered} THEN 'approved' ELSE 'pending' END,
-          approved_revision = CASE WHEN ${covered} THEN OLD.revision END,
-          approval_write = OLD.approval_write + 1,
-          revision = CASE WHEN ${covered} THEN OLD.revision
-            ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
-              (SELECT MAX(revision) FROM target_queue)) + 1 END,
-          reviewed_at = CASE WHEN ${covered} THEN NEW.reviewed_at END`,
-      });
+      installMoveRestore(db, "OLD.approved_revision IS OLD.revision");
     },
   },
   {
@@ -1130,7 +1113,69 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 49,
+    name: "queue-move-outcome",
+    up: (db) => {
+      // A move's hand-over outcome lives only in the process that made it, so
+      // every server sharing the ledger records its moves here. A failed move
+      // restores nothing while another move of the row imported it or may
+      // still: its destination can hold the person before its process knows.
+      // An older build records none, and its restore comes back pending.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_moves (
+          move_id TEXT PRIMARY KEY,
+          queue_id INTEGER NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'failed')),
+          started_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_queue_moves_queue ON queue_moves(queue_id);
+      `);
+      installMoveRestore(
+        db,
+        `OLD.approved_revision IS OLD.revision
+          AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
+            AND (m.state = 'imported' OR (m.state = 'pending' AND ${liveQueueMove("m")})))`,
+      );
+    },
+  },
 ];
+
+/**
+ * How long a recorded move may stay in flight. A move awaits a destination's
+ * start (150 s) and its import (10 s); a record older than this belongs to a
+ * process that stopped mid-move.
+ */
+export const QUEUE_MOVE_LEASE_SECONDS = 3600;
+
+/** A `queue_moves` record (aliased `m`) still within its lease. */
+export function liveQueueMove(m: string): string {
+  return `julianday(${m}.started_at) > julianday('now') - ${QUEUE_MOVE_LEASE_SECONDS} / 86400.0`;
+}
+
+const MOVE_NOTE = "LIKE '%moved to % #%'";
+
+/** An older build approving its failed move's reservation again, with no reviewed revision. */
+const MOVE_RESTORE = `NEW.status = 'approved' AND OLD.status = 'rejected'
+        AND NEW.approval_write IS OLD.approval_write
+        AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes`;
+
+/** Completes that restore: approved again only where `covered` holds, else pending. */
+function installMoveRestore(db: Database, covered: string): void {
+  installLegacyRewrite(db, {
+    name: "queue_move_restore",
+    of: "status",
+    when: MOVE_RESTORE,
+    kept: ["revision", "status", "approved_revision", "approval_write", "reviewed_at"],
+    set: `status = CASE WHEN ${covered} THEN 'approved' ELSE 'pending' END,
+          approved_revision = CASE WHEN ${covered} THEN OLD.revision END,
+          approval_write = OLD.approval_write + 1,
+          revision = CASE WHEN ${covered} THEN OLD.revision
+            ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
+              (SELECT MAX(revision) FROM target_queue)) + 1 END,
+          reviewed_at = CASE WHEN ${covered} THEN NEW.reviewed_at END`,
+  });
+}
 
 /** Whether the ledger's recorded runtime counts a statement's changes without its triggers' writes. */
 const directCount = (is: "=" | "!="): string =>

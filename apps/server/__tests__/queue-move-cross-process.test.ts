@@ -1,0 +1,202 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Ledger } from "@oneshot-gtm/core";
+
+// Two server processes on one workspace ledger move the same approved row.
+// Each process knows only its own moves, so a failed move must learn from the
+// ledger whether another process's move imported the row or may still. Real
+// child processes run the production route; the destination is a real HTTP
+// server in this process that holds or refuses each import.
+
+const QUEUE_ROUTE = new URL("../src/api/queue.ts", import.meta.url).pathname;
+
+// The move route in its own process. With a `ready`/`go` pair it reads the row,
+// then waits before reserving it: the window in which another process moves it.
+const server = `import { getLedger } from "@oneshot-gtm/core";
+  import { moveQueueRowRoute } from ${JSON.stringify(QUEUE_ROUTE)};
+  const fs = require("node:fs");
+  const [id, ready, go] = process.argv.slice(1);
+  if (ready) {
+    const ledger = getLedger();
+    const read = ledger.getQueueRow.bind(ledger);
+    ledger.getQueueRow = (rowId) => {
+      ledger.getQueueRow = read;
+      const row = read(rowId);
+      fs.writeFileSync(ready, "1");
+      while (!fs.existsSync(go)) Bun.sleepSync(10);
+      return row;
+    };
+  }
+  const res = await moveQueueRowRoute(
+    new Request("http://127.0.0.1:3030/api/queue/" + id + "/move", {
+      method: "POST",
+      body: JSON.stringify({ workspace: "alpha" }),
+    }),
+    { id },
+  );
+  console.log(res.status);
+  process.exit(0);`;
+
+let dir: string;
+let ledger: Ledger;
+let destination: ReturnType<typeof Bun.serve>;
+/** Each import the destination received, answered when its `reply` is called. */
+let imports: Array<{ reply: (status: number) => void }>;
+
+function until(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (check()) return resolve();
+      if (Date.now() > deadline) return reject(new Error(`timed out waiting for ${what}`));
+      setTimeout(poll, 10);
+    };
+    poll();
+  });
+}
+
+function spawnServer(id: number, pause?: { ready: string; go: string }) {
+  const child = Bun.spawn(
+    [process.execPath, "-e", server, String(id), ...(pause ? [pause.ready, pause.go] : [])],
+    {
+      env: {
+        ...process.env,
+        ONESHOT_GTM_HOME: join(dir, "default"),
+        ONESHOT_GTM_WORKSPACES: dir,
+        ONESHOT_GTM_WORKSPACE: "default",
+        PORT: "3030",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const status = (async () => {
+    const out = await new Response(child.stdout).text();
+    const err = await new Response(child.stderr).text();
+    expect(await child.exited, err).toBe(0);
+    return Number(out.trim().split("\n").at(-1));
+  })();
+  return { child, status };
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "oneshot-move-processes-"));
+  for (const ws of ["default", "alpha"]) mkdirSync(join(dir, ws), { recursive: true });
+  imports = [];
+  destination = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/health") return Response.json({ workspace: "alpha" });
+      if (path !== "/api/queue/import") return new Response("not found", { status: 404 });
+      await req.json();
+      const status = await new Promise<number>((reply) => {
+        imports.push({ reply });
+      });
+      return status === 201
+        ? Response.json({ queueId: 77, reused: false }, { status })
+        : Response.json({ error: "refused" }, { status });
+    },
+  });
+  writeFileSync(
+    join(dir, "registry.json"),
+    JSON.stringify({
+      default: "default",
+      workspaces: {
+        default: { home: join(dir, "default"), port: 3030, createdAt: "2026-12-01T00:00:00Z" },
+        alpha: {
+          home: join(dir, "alpha"),
+          port: destination.port,
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      },
+    }),
+  );
+  ledger = new Ledger(join(dir, "default", "ledger.sqlite"));
+});
+
+afterEach(() => {
+  ledger.close();
+  void destination.stop(true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function approvedRow(): number {
+  const id = ledger.enqueueTarget({
+    playName: "show-hn",
+    payload: { name: "Ada", email: "ada@example.com" },
+    dedupeKey: "ada@example.com",
+    source: "manual",
+  })!;
+  ledger.setQueueDraft({
+    id,
+    draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
+  });
+  ledger.setQueueStatus({ id, status: "approved" });
+  return id;
+}
+
+describe("overlapping moves of one row from two server processes", () => {
+  it.each(["after", "before"] as const)(
+    "a move that fails %s the other process's move imports the row restores no approval",
+    async (order) => {
+      const id = approvedRow();
+      const pause = { ready: join(dir, "ready"), go: join(dir, "go") };
+      // The second process reads the row while it is still approved.
+      const second = spawnServer(id, pause);
+      await until(() => existsSync(pause.ready), "the second process's read");
+      expect(ledger.getQueueRow(id)!.status).toBe("approved");
+
+      const first = spawnServer(id);
+      await until(() => imports.length === 1, "the first process's import");
+      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+      const firstImport = imports[0]!;
+      if (order === "after") {
+        firstImport.reply(201);
+        expect(await first.status).toBe(200);
+      }
+
+      // The second process reserves the row under its own note, and its
+      // destination refuses the person.
+      writeFileSync(pause.go, "1");
+      await until(() => imports.length === 2, "the second process's import");
+      imports[1]!.reply(409);
+      expect(await second.status).toBe(409);
+      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+
+      if (order === "before") {
+        firstImport.reply(201);
+        expect(await first.status).toBe(200);
+      }
+      // The destination holds the person; nothing here may send to them.
+      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+      expect(ledger.getQueueRow(id)!.notes).toMatch(/^moved to alpha #[0-9a-f]{8}$/);
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+    },
+    60_000,
+  );
+
+  it("a move that fails alone, in one process, restores the approval it reserved", async () => {
+    const id = approvedRow();
+    const before = ledger.getQueueRow(id)!;
+    const only = spawnServer(id);
+    await until(() => imports.length === 1, "the import");
+    imports[0]!.reply(409);
+    expect(await only.status).toBe(409);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "approved",
+      notes: null,
+      revision: before.revision,
+      approved_revision: before.revision,
+    });
+    // A later move of the same row is not held by this one's settled record.
+    const again = spawnServer(id);
+    await until(() => imports.length === 2, "the second import");
+    imports[1]!.reply(409);
+    expect(await again.status).toBe(409);
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+  }, 60_000);
+});
