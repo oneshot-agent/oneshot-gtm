@@ -1041,6 +1041,51 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       });
     },
   },
+  {
+    version: 47,
+    name: "queue-move-restore",
+    up: (db) => {
+      // An older build reserves an approved row for a workspace move as
+      // rejected and, when the move fails, approves it again with no reviewed
+      // revision. The reservation keeps the approved revision, so that restore
+      // lands only on content the approval covered: a changed row, or one any
+      // other status write touched meanwhile, comes back pending.
+      const reserved = (row: "OLD" | "NEW"): string => `${row}.notes LIKE '%moved to % #%'`;
+      const restore = `NEW.status = 'approved' AND OLD.status = 'rejected'
+        AND NEW.approval_write IS OLD.approval_write
+        AND ${reserved("OLD")} AND NEW.notes IS NOT OLD.notes`;
+      const covered = "OLD.approved_revision IS OLD.revision";
+      db.exec(`
+        DROP TRIGGER IF EXISTS queue_approval_withdrawn;
+        CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
+        WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
+          AND NOT (OLD.status = 'approved' AND NEW.status = 'rejected' AND ${reserved("NEW")})
+        BEGIN
+          UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END;
+        DROP TRIGGER IF EXISTS queue_approval_revision;
+        CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
+          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT (${restore})
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END;
+      `);
+      installLegacyRewrite(db, {
+        name: "queue_move_restore",
+        of: "status",
+        when: restore,
+        kept: ["revision", "status", "approved_revision", "approval_write", "reviewed_at"],
+        set: `status = CASE WHEN ${covered} THEN 'approved' ELSE 'pending' END,
+          approved_revision = CASE WHEN ${covered} THEN OLD.revision END,
+          approval_write = OLD.approval_write + 1,
+          revision = CASE WHEN ${covered} THEN OLD.revision
+            ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
+              (SELECT MAX(revision) FROM target_queue)) + 1 END,
+          reviewed_at = CASE WHEN ${covered} THEN NEW.reviewed_at END`,
+      });
+    },
+  },
 ];
 
 /** Whether the build that last opened the ledger counts a statement's changes without its triggers' writes. */

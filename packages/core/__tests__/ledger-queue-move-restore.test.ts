@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
+import { matchLegacyWriteCount } from "../src/ledger-schema.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
 // one compare-and-set UPDATE keyed on the note its reservation wrote. A row a
@@ -166,6 +167,145 @@ describe("Ledger.restoreQueueMoveIf", () => {
     expect(ledger.approveAllPending({ maxRevision: page })).toBe(0);
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
     expect(ledger.getQueueRow(id)!.revision).toBeGreaterThan(page);
+  });
+
+  // The merge-base build's own statements: its reservation, the restore its
+  // failed move runs, and its approve. None names a revision or an approval write.
+  describe("an older build's failed move of an approved row", () => {
+    const NOTE = "looks good · moved to alpha #1a2b3c4d";
+    const legacyReserve = `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, decision_reason = $decisionReason, notes = $notes WHERE id = $id`;
+    const legacyRestore = `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved AND status != 'sent' AND sent_at IS NULL`;
+    const legacyApprove = `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, decision_reason = $decisionReason WHERE id = $id AND status != 'sent' AND sent_at IS NULL`;
+    const decided = (status: string, member: string | null) => ({
+      $status: status,
+      $now: "2026-12-06T10:00:00.000Z",
+      $decision: status === "approved" ? "approve" : "reject",
+      $decidedBy: "human",
+      $member: member,
+      $decisionReason: status === "approved" ? null : "other",
+    });
+    const withLegacy = <T>(use: (raw: Database) => T): T => {
+      const raw = new Database(dbPath);
+      try {
+        return use(raw);
+      } finally {
+        raw.close();
+      }
+    };
+    /** An approved row an older build has reserved, as it was before the reservation. */
+    const reservedByLegacy = () => {
+      const id = ledger.enqueueTarget({
+        playName: "show-hn",
+        payload: { name: "Ada", email: "ada@example.com" },
+        dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
+        source: "find:show-hn",
+      })!;
+      const revision = ledger.getQueueRow(id)!.revision!;
+      expect(ledger.approveQueueRowAsReviewed({ id, revision, member: "owner@example.com" })).toBe(
+        "approved",
+      );
+      ledger.setQueueNotes({ id, notes: "looks good" });
+      const before = ledger.getQueueRow(id)!;
+      withLegacy((raw) =>
+        raw
+          .query(legacyReserve)
+          .run({ ...decided("rejected", "mia@example.com"), $notes: NOTE, $id: id }),
+      );
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+      return before;
+    };
+    const restore = (raw: Database, before: ReturnType<typeof reservedByLegacy>) =>
+      raw.query(legacyRestore).run({
+        $status: "approved",
+        $notes: before.notes,
+        $member: before.decided_by_member ?? null,
+        $reviewedAt: before.reviewed_at ?? null,
+        $decision: before.decision ?? null,
+        $decidedAt: before.decided_at ?? null,
+        $decidedBy: before.decided_by ?? null,
+        $decisionReason: before.decision_reason ?? null,
+        $id: before.id,
+        $reserved: NOTE,
+      });
+
+    it.each([
+      ["with its triggers' writes", true],
+      ["without them", false],
+    ])("restores the approval it reserved as one change, counted %s", (_how, counted) => {
+      const before = reservedByLegacy();
+      const reported = withLegacy((raw) => {
+        matchLegacyWriteCount(raw, counted);
+        const total = (): number =>
+          (raw.query("SELECT total_changes() AS n").get() as { n: number }).n;
+        const start = total();
+        restore(raw, before);
+        const own = (raw.query("SELECT changes() AS n").get() as { n: number }).n;
+        return counted ? total() - start : own;
+      });
+      expect(reported).toBe(1);
+      const row = ledger.getQueueRow(before.id)!;
+      expect(row).toMatchObject({
+        status: "approved",
+        notes: "looks good",
+        revision: before.revision,
+        approved_revision: before.revision,
+        reviewed_at: before.reviewed_at,
+        decision: "approve",
+        decided_by_member: "owner@example.com",
+      });
+      expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([before.id]);
+    });
+
+    it.each([
+      [
+        "an older build rewrote",
+        (id: number) =>
+          withLegacy((raw) =>
+            raw
+              .query(
+                `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`,
+              )
+              .run(JSON.stringify({ subject: "s", body: "replacement" }), "now", id),
+          ),
+      ],
+      [
+        "this build rewrote",
+        (id: number) =>
+          ledger.updateQueuePayload({ id, payload: { name: "Ada", email: "other@example.com" } }),
+      ],
+      [
+        "approved before approvals stored a revision",
+        (id: number) =>
+          withLegacy((raw) =>
+            raw.query(`UPDATE target_queue SET approved_revision = NULL WHERE id = ?`).run(id),
+          ),
+      ],
+    ])("returns a row %s to pending, never approved", (_what, change) => {
+      const before = reservedByLegacy();
+      change(before.id);
+      const page = ledger.queueRevision();
+      expect(withLegacy((raw) => restore(raw, before).changes)).toBe(1);
+      const row = ledger.getQueueRow(before.id)!;
+      expect(row).toMatchObject({
+        status: "pending",
+        notes: "looks good",
+        reviewed_at: null,
+        approved_revision: null,
+      });
+      expect(row.revision).toBeGreaterThan(page);
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+    });
+
+    it("still refuses that build's approve of the reserved row", () => {
+      const before = reservedByLegacy();
+      withLegacy((raw) =>
+        expect(() =>
+          raw.query(legacyApprove).run({ ...decided("approved", null), $id: before.id }),
+        ).toThrow(/approval requires the reviewed row revision/),
+      );
+      expect(ledger.getQueueRow(before.id)).toMatchObject({ status: "rejected", notes: NOTE });
+    });
   });
 
   it("returns an approved row captured without a revision to pending", () => {
