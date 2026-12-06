@@ -245,6 +245,7 @@ describe("queue channel column", () => {
   it("migration backfills existing X DM rows as channel x", () => {
     new Ledger(dbPath).close();
     const db = new Database(dbPath);
+    db.exec("DROP TRIGGER queue_move_held; DROP TRIGGER queue_move_held_direct");
     db.exec("DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct");
     db.exec("DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct");
     db.exec("DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct");
