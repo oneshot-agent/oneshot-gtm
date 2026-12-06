@@ -1049,15 +1049,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     version: 47,
     name: "queue-move-restore",
     up: (db) => {
-      // An older build reserves an approved row for a workspace move as
-      // rejected and, when the move fails, approves it again with no reviewed
-      // revision. The reservation keeps the approved revision, so that restore
-      // lands only on content the approval covered: a changed row, or one any
-      // other status write touched meanwhile, comes back pending.
-      // Each exclusion below is COALESCEd: a NULL (a row with no note) must
-      // read as "not a reservation", or it would switch the guard off.
-      // A later overlapping move re-reserves the row under its own note, and
-      // its failure restores the approval the first reservation kept.
+      // Older builds restore failed workspace moves without a revision.
+      // Preserve the reviewed revision across overlapping reservations so
+      // only unchanged content can regain approval. COALESCE keeps a NULL
+      // note from bypassing the guard.
       const reservation = `NEW.status = 'rejected' AND COALESCE(NEW.notes ${MOVE_NOTE}, 0)
         AND (OLD.status = 'approved' OR (OLD.status = 'rejected'
           AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes))`;
