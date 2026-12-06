@@ -40,6 +40,7 @@ const NAMED: Record<string, string> = {
   "off-icp": "off ICP",
   "weak-offer": "the offer was rated a weak fit",
   "no-offer": "no offer could be written",
+  "no-thread": "the first email's thread can't be replied in",
   "thin-body": "too thin to send",
   "no-product-line": "never says what the product is",
   "slogan-line": "slogan line",
@@ -88,6 +89,10 @@ export interface HeldOptions {
 export function flagAdvice(flag: string, opts: HeldOptions = {}): string {
   // Every send checks again: nothing on this page clears it sooner.
   if (flag.split(":")[0] === "live-elsewhere") return "send once their sequence there has ended";
+  // The sender must carry the thread before a fresh preview can clear the hold.
+  if (flag === "no-thread") {
+    return "restore the sender that sent the first email (never possible after a Smartlead API send), then regenerate the held preview; or reply from that mailbox yourself and stop the sequence";
+  }
   const offer = Object.hasOwn(OFFER_ADVICE, flag) ? OFFER_ADVICE[flag] : undefined;
   if (offer && (flag !== "weak-offer" || opts.offerHeld !== false)) return offer;
   if (blockingFlags([flag]).length > 0) return "regenerate the draft";

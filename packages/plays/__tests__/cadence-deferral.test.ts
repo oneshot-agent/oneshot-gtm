@@ -18,6 +18,7 @@ let cadenceRows: Array<{
   current_step: number;
   status: string;
   enrolled_at: string;
+  sending_started_at: string | null;
   next_due_at: string | null;
   last_polled_at: string | null;
   next_step_draft_json: string | null;
@@ -68,6 +69,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     },
     listInbox: async () => ({ emails: [], has_more: false }),
     getLedger: () => ({
+      inTransaction: <T>(fn: () => T) => fn(),
       getCadencePlan: () => null,
       findDirectMail: () => null,
       // Opener-frequency cap: no send history in these fakes, so nothing is worn out.
@@ -82,7 +84,19 @@ vi.mock("@oneshot-gtm/core", async () => {
       latestMeetingOutcomeFor: () => null,
       listAllCadences: () => cadenceRows,
       listActiveCadences: () => cadenceRows.filter((c) => c.status === "active"),
-      claimCadenceSendingMarker: () => cadenceClaimable,
+      claimCadenceSendingMarker: (input: {
+        prospectId: number;
+        playName: string;
+        startedAtIso: string;
+      }) => {
+        if (!cadenceClaimable) return false;
+        const row = cadenceRows.find(
+          (c) => c.prospect_id === input.prospectId && c.play_name === input.playName,
+        );
+        if (!row) return false;
+        row.sending_started_at = input.startedAtIso;
+        return true;
+      },
       clearCadenceSendingMarker: () => {},
       recordCadenceSendError: (input: { error: string }) => {
         sendErrors.push(input.error);
@@ -187,6 +201,7 @@ function seedOverdueCadence(): void {
       current_step: 0,
       status: "active",
       enrolled_at: new Date().toISOString(),
+      sending_started_at: null,
       next_due_at: new Date(Date.now() - 1000).toISOString(),
       last_polled_at: null,
       next_step_draft_json: null,

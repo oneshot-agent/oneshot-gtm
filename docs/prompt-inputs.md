@@ -16,6 +16,7 @@ The model knows only what you put in config, and each field reaches some drafts 
 | `noOfferPlays`                                       | no offer for those plays    | none, but see next row    | no                                   |
 | `followUpOfferPlays`                                 | no change                   | the sequence's offer      | no                                   |
 | `memberOffer`                                        | `multiplier` only, verbatim | `multiplier` letter only  | no                                   |
+| `influencerAsks`, `influencerAskMode`                | `influencer` only, one ask  | `influencer`, same ask    | no                                   |
 | `icpOneLiner`                                        | no [^icp]                   | no                        | yes                                  |
 | `productBrief`                                       | yes [^offer]                | yes [^offer]              | yes, and the only source of links    |
 | `founderVoice`, the [voice card](./voice.md)         | yes                         | yes                       | yes                                  |
@@ -30,7 +31,7 @@ The model knows only what you put in config, and each field reaches some drafts 
 
 [^style]: Always, as a `GREETING` or `SUBJECT CASE` line; unset reads as `Hi` and sentence case. See [Greeting and subject case](./voice.md#greeting-and-subject-case).
 
-[^offer]: With the prospect offer, below. Plays that make no offer (`discovery-interview`, `pmf-survey`, `demo-no-show`, `x-amplify`, `community-reply`, `multiplier`) do not get it.
+[^offer]: With the prospect offer, below. Plays that make no offer (`discovery-interview`, `pmf-survey`, `demo-no-show`, `x-amplify`, `community-reply`, `multiplier`) do not get it. `influencer` makes no offer either and passes the brief itself.
 
 Each play adds its own signal on top: the repo they starred, the event they joined, the cohort they launched in. A reply also gets what the ledger knows about the sender: their research, their angle, any meeting outcome and the gate's verdict.
 
@@ -56,12 +57,33 @@ Config is source material. No field can force a sentence into an email; every pr
 | a problem before offer  | `messageOpening: "problem"`                          |
 | varied openings         | `messageOpening: "mixed"`                            |
 | what members get        | `memberOffer`, quoted whole by `multiplier`          |
+| an influencer's ask     | `influencerAsks`, one per person                     |
 
 `pilotOffer` replaces the plain breakup on the last step of `repo-interest`, `stack-consolidation`, `competitor-switch`, `hiring-signal` and `post-funding`. A play listed in `noOfferPlays` ends on the plain breakup instead (unless it is also in `followUpOfferPlays`), and so does `accelerator-batch`, always.
 
 `memberOffer` is what an organization's members get when it offers your product to them: credits, setup, an extended trial, in your own words, prices and conditions included. Only `multiplier` reads it. The email quotes it whole, the letter proposes it as its offer and its terms, and the model never writes, shortens or extends it: a draft that does not contain the offer verbatim is held (`multiplier:offer-missing`), nothing rewrites the offer into it, and a price or discount the model adds outside the quoted offer is held too. With it empty the play refuses before any paid call. Set it in `config.json` for the workspace or as `memberOffer` on one trigger; the trigger wins. Example, in a founder's words:
 
 > Six weeks of the Pro plan free for every company in the cohort, a 20-minute onboarding call for each, and a shared Slack channel with our engineers until the programme ends. After that, 30% off the first year for any company that stays.
+
+`influencerAsks` holds the two asks the `influencer` play can make of someone whose audience is your buyers, in your own words. `goal`: you carry one goal for their own company or project, and they post about it only if they like the result. `paid`: you ask for their rates and an open slot, naming no price. `influencerAskMode` says which one a row gets: `goal` (the default), `paid`, or `split`, which gives each row one of the two by a stable hash of its dedupe key, so reply rates can be compared per ask. Set both in `config.json`:
+
+```json
+"influencerAsks": {
+  "goal": "We carry one goal for your own company or project, start to finish, and you post about it only if you like the result.",
+  "paid": "What are your rates for a sponsored post, and do you have a slot open in the next two months?"
+},
+"influencerAskMode": "split"
+```
+
+- Every message of the play makes exactly that one ask and stops: the first email, which opens on the topic of one of their recent posts and quotes no more than a few words of it; one follow-up five days later, as a reply in the same thread; nothing after it. That holds whatever the workspace has turned on: the sequence takes no letter (`directMailMotions`), no call step (`calls.cadenceStep`), no LinkedIn continuation (`linkedinContinuation`) and no timing edit (`cadenceOverrides`).
+- A row's channel follows what it carries, whoever queued it: email when the row has one, else X. It moves when an email is added or removed while the row is unsent (the old draft is dropped), and cannot be switched by hand. While the row is being drafted or sent, an edit that would move it is refused whole, so the row never carries an address its channel does not match; make it again a few minutes later. An X row is drafted as a DM of up to 280 characters from the same ask. You send it by hand and record it with Mark sent; it has no follow-up.
+- The ask a draft makes is stored on the queue row's draft (`askKey`) and on the first step of the sequence (`influencerAsk`), and the follow-up repeats the ask the first email made.
+- The play's founder facts are `founderName`, `productOneLiner`, `productBrief` and the ask. It gets no prospect offer and none of `founderCredentials`, `productPortfolio`, `partners` or `founderAdmission`.
+- A draft with a link, a price, a currency amount or the word "free", or one that claims to share their accelerator batch, is held. A number with no currency beside it ("100 per post") is not caught, so read each draft for one. Write the asks without a price or the word "free".
+- The follow-up is sent only as a reply in the first email's thread. When that thread can't be used it is held (`no-thread`), in a preview and in the unattended run, and never goes out as a new email. A first email sent through the Smartlead API leaves no thread to reply in: reply from that mailbox yourself and stop the sequence. Otherwise it sends once the sender that sent the first email is one of the workspace's senders and that person's sender again, over direct SMTP, Gmail or OneShot. Redrafting does not clear the hold.
+- A first touch for someone none of whose recent posts is known is held too (`influencer:no-recent-post`): it has no post to open on. It clears on a redraft once the row carries dated posts (`recentPosts` lines beginning `YYYY-MM-DD: `) or the finder has read dated posts from their feed. Only parsed dates within the past 180 days count for this play; undated and future posts do not enter its prompt.
+- With the ask its mode makes unset (both, under `split`), the play is not ready: it refuses before any paid call and names the key to set. Changing an ask or the mode marks the play's stored drafts and follow-up previews stale.
+- A reply comes to you like any other reply, whatever its intent. The app never agrees terms.
 
 ## The prospect offer
 
@@ -101,7 +123,7 @@ The active offer also gets five angles: reasons it pays back for this firm. The 
 - It reads the row, the person's and the firm's research, their own pages, recent posts and enrichment. A row found on GitHub also gives it the person's profile and their own repositories (`githubEvidence`, up to 3,000 characters), which the judge reads too.
 - How someone was found is what they are looking at, not what they own. A repository they starred, an event they joined or a post they reacted to never becomes their project, and an offer that only restates what your product does is rated weak. With nothing known beyond how they were found (no title, no company, no project of their own, no research), no offer is written and the row says why.
 - With thin research it is written from the role and the kind of firm, and tagged so.
-- Plays whose message is not an offer get none: `discovery-interview`, `pmf-survey`, `demo-no-show`, `x-amplify`, `community-reply`, and `multiplier`, whose offer is `memberOffer` verbatim. The LinkedIn connection note never makes the offer.
+- Plays whose message is not an offer get none: `discovery-interview`, `pmf-survey`, `demo-no-show`, `x-amplify`, `community-reply`, `influencer`, which makes one of `influencerAsks`, and `multiplier`, whose offer is `memberOffer` verbatim. The LinkedIn connection note never makes the offer.
 
 ## Angles
 
@@ -135,4 +157,4 @@ A row whose active offer has angles uses those five in place of the trigger's ed
 - `brief`: at most three sentences and under 70 words, no opening observation, one ask.
 - `split`: each prospect is fixed to one arm. `firstTouchSplit` is the share on `brief`, default 0.5.
 
-A brief draft over the limit gets one tighter redraft, and is held if it is still over. Follow-ups are unchanged. The trigger editor shows results per arm.
+A brief draft over the limit gets one tighter redraft, and is held if it is still over. Follow-ups are unchanged. The trigger editor shows results per arm. The `influencer` play takes no format: its first email always opens on one of the person's recent posts, which `brief` forbids.

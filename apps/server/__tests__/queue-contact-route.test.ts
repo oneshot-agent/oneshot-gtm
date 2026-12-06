@@ -57,6 +57,12 @@ it("does not overwrite a row edited during lookup", async () => {
   expect((await request()).status).toBe(409);
   expect(update).not.toHaveBeenCalled();
 });
+it("says so when the ledger refuses the address under a live send or drain", async () => {
+  update.mockReturnValue("busy");
+  const res = await request();
+  expect(res.status).toBe(409);
+  expect(((await res.json()) as { error: string }).error).toContain("being drafted");
+});
 it("leaves the row untouched on lookup failure", async () => {
   lookup.mockRejectedValue(new Error("No verified email"));
   expect((await request()).status).toBe(422);

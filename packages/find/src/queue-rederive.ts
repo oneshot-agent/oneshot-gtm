@@ -223,14 +223,14 @@ interface RederiveLedger {
     notes: string | null;
     last_draft_json?: string | null;
   } | null;
-  updateQueuePayload(input: { id: number; payload: unknown }): void;
+  updateQueuePayload(input: { id: number; payload: unknown }): "written" | "busy";
   clearQueueDraft(id: number): void;
   setQueueNotes(input: { id: number; notes: string }): void;
 }
 
 export type RederiveOutcome =
   | { ok: true; patch: RederivePatch }
-  | { ok: false; reason: "not-found" | "not-open" | "bad-payload" | "timeout" };
+  | { ok: false; reason: "not-found" | "not-open" | "bad-payload" | "timeout" | "busy" };
 
 /** How long the background re-derivation may take before the row is flagged for a manual run. */
 export const REDERIVE_DEADLINE_MS = 60_000;
@@ -300,7 +300,10 @@ export async function rederiveQueueRow(
     if (JSON.stringify(latest[key]) !== JSON.stringify(payload[key])) continue;
     merged[key] = value;
   }
-  ledger.updateQueuePayload({ id, payload: merged });
+  // A send or drain lease holds the row: nothing was stored, so its draft stays.
+  if (ledger.updateQueuePayload({ id, payload: merged }) === "busy") {
+    return { ok: false, reason: "busy" };
+  }
   if (current.last_draft_json) ledger.clearQueueDraft(id);
   // A manual run after an earlier timeout: drop the "run rederive" note.
   const stale = rederiveFailedNote(id);

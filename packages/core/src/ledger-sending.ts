@@ -65,7 +65,7 @@ export function countEmailSendsSince(
            WHERE call_type = 'email.send' AND sender_identity = ? AND created_at >= ?)
        + (SELECT COUNT(*) FROM outbound_sends
            WHERE kind = 'initial' AND identity_id = ? AND receipt_id IS NULL
-             AND status IN ('uncertain', 'submitted', 'confirmed', 'not_found')
+             AND status IN ('uncertain', 'unresolved', 'submitted', 'confirmed', 'not_found')
              AND datetime(last_attempt_at) >= ?) AS n`,
     )
     .get(identityId, sinceUtcSqlite, identityId, sinceUtcSqlite) as { n: number };

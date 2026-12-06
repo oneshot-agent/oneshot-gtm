@@ -61,6 +61,7 @@ type Row = {
   sent_at: string | null;
   send_started_at: string | null;
   drain_claimed_at: string | null;
+  revision?: number;
 };
 let row: Row | null = null;
 /** Every status/notes write, in order. The reserve/restore dance is the point. */
@@ -74,41 +75,57 @@ const movedTo = (workspace: string, prefix = "") =>
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+  const setQueueStatus = (input: Record<string, unknown>) => {
+    statusCalls.push(input);
+    // Mirror the write so the post-import re-read sees it.
+    if (row && typeof input["status"] === "string") row.status = input["status"];
+    if (row && typeof input["notes"] === "string") row.notes = input["notes"];
+  };
+  const restoreQueueMoveIf = (input: {
+    id: number;
+    reservedNotes: string;
+    status: string;
+    notes: string | null;
+  }) => {
+    // Mirror the ledger's single UPDATE: lands only while the row is still
+    // `rejected` with the reservation note, never puts a sent row back live.
+    const live = input.status === "pending" || input.status === "approved";
+    const landed =
+      !!row &&
+      row.status === "rejected" &&
+      row.notes === input.reservedNotes &&
+      !(live && row.sent_at != null);
+    restoreCalls.push({ ...input, landed });
+    if (landed && row) {
+      row.status = input.status;
+      row.notes = input.notes === "" ? null : input.notes;
+    }
+    return landed;
+  };
   return {
     ...actual,
     getLedger: () => ({
       getQueueRow: () => row,
       findProspectByEmail: () => undefined,
-      setQueueStatus: (input: Record<string, unknown>) => {
-        statusCalls.push(input);
-        // Mirror the write so the post-import re-read sees it.
-        if (row && typeof input["status"] === "string") row.status = input["status"];
-        if (row && typeof input["notes"] === "string") row.notes = input["notes"];
+      setQueueStatus,
+      reserveQueueMove: ({ moveId: _moveId, ...input }: Record<string, unknown>) => {
+        const found = row ? { ...row } : null;
+        setQueueStatus({ ...input, status: "rejected" });
+        return found;
+      },
+      // This file's moves all run in one process: no other move holds the row.
+      settleQueueMove: (input: { restore?: Parameters<typeof restoreQueueMoveIf>[0] }) =>
+        input.restore ? restoreQueueMoveIf(input.restore) : false,
+      // As the ledger does: the approval lands only on the revision it names.
+      approveQueueRowAsReviewed: ({ revision, ...decision }: Record<string, unknown>) => {
+        if (!row || revision !== (row.revision ?? 0)) return "changed";
+        statusCalls.push({ ...decision, status: "approved", decidedBy: "human" });
+        row.status = "approved";
+        return "approved";
       },
       setQueueNotes: (input: Record<string, unknown>) => {
         noteCalls.push(input);
         if (row && typeof input["notes"] === "string") row.notes = input["notes"];
-      },
-      restoreQueueMoveIf: (input: {
-        id: number;
-        reservedNotes: string;
-        status: string;
-        notes: string | null;
-      }) => {
-        // Mirror the ledger's single UPDATE: lands only while the row is still
-        // `rejected` with the reservation note, never puts a sent row back live.
-        const live = input.status === "pending" || input.status === "approved";
-        const landed =
-          !!row &&
-          row.status === "rejected" &&
-          row.notes === input.reservedNotes &&
-          !(live && row.sent_at != null);
-        restoreCalls.push({ ...input, landed });
-        if (landed && row) {
-          row.status = input.status;
-          row.notes = input.notes === "" ? null : input.notes;
-        }
-        return landed;
       },
     }),
   };
@@ -140,9 +157,12 @@ const req = (body: unknown) =>
     body: JSON.stringify(body),
   });
 
-/** A founder's reject/approve click on the row, with no body. */
-const decide = (action: string) =>
-  new Request(`http://127.0.0.1:3030/api/queue/746/${action}`, { method: "POST" });
+/** A founder's reject/approve click on the row: no reason, and for an approve the revision the page read. */
+const decide = (action: string, revision = row?.revision ?? 0) =>
+  new Request(`http://127.0.0.1:3030/api/queue/746/${action}`, {
+    method: "POST",
+    ...(action === "approve" ? { body: JSON.stringify({ revision }) } : {}),
+  });
 
 beforeEach(() => {
   up = true;
@@ -277,6 +297,7 @@ describe("POST /api/queue/:id/move", () => {
   it("reserves the row as rejected before the awaits and restores it when the destination refuses", async () => {
     row!.status = "approved";
     row!.notes = "looks good";
+    row!.revision = 7;
     importReply = {
       status: 409,
       body: { error: "already sent to this person from this workspace (row #9)" },
@@ -300,6 +321,8 @@ describe("POST /api/queue/:id/move", () => {
           decision_reason: null,
         },
         status: "approved",
+        // The revision the approval was captured on: the ledger restores it on no other.
+        revision: 7,
         notes: "looks good",
         landed: true,
       },
@@ -377,10 +400,14 @@ describe("POST /api/queue/:id/move", () => {
       reached();
       return paused;
     });
+    row!.revision = 7;
+    const reviewedRevision = row!.revision;
     const first = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
     await waiting;
     expect((await rejectQueueRoute(decide("reject"), { id: "746" })).status).toBe(200);
-    expect((await approveQueueRoute(decide("approve"), { id: "746" })).status).toBe(200);
+    expect(
+      (await approveQueueRoute(decide("approve", reviewedRevision), { id: "746" })).status,
+    ).toBe(200);
     expect(row!.status).toBe("approved");
     // A second move re-reserves the approved row; its destination refuses.
     importReply = { status: 409, body: { error: "refused" } };

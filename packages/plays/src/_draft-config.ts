@@ -24,6 +24,7 @@ import {
   type Ledger,
 } from "@oneshot-gtm/core";
 import { createHash } from "node:crypto";
+import { INFLUENCER_PLAY, influencerAskModeOf, influencerAsksOf } from "./_influencer-ask.ts";
 import { voiceKey } from "./_lib.ts";
 import { OFFER_PROMPT_VERSION, playMakesOffer, playMakesSequenceOffer } from "./_prospect-offer.ts";
 
@@ -92,7 +93,7 @@ function text(value: unknown): string {
  * admission, credentials, portfolio, partners and cohort, the product
  * one-liner, brief (with approved code answers) and terms, the offer
  * exclusions, whether the play (on a follow-up, its sequence) makes an offer, the member offer for the
- * play that quotes it, the signature settings, and on LinkedIn the
+ * play that quotes it, the asks and their mode for the `influencer` play, the signature settings, and on LinkedIn the
  * workspace's writer and templates. Pure apart from the guidance and
  * code-answer reads (pass `ledger: null` to skip both).
  */
@@ -133,6 +134,10 @@ export function draftConfigKey(
       : "no-offer",
     // The member-offer play quotes the workspace's member offer verbatim.
     playName === "multiplier" ? text(cfg.memberOffer) : "",
+    // Spread, so every other play's stored key stays as it was.
+    ...(playName === INFLUENCER_PLAY
+      ? [`asks:${JSON.stringify([influencerAskModeOf(cfg), influencerAsksOf(cfg)])}`]
+      : []),
     text(cfg.founderName),
     text(cfg.productDomain),
     cfg.mobileSignature === true ? "mobile" : "",

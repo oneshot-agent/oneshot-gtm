@@ -117,6 +117,23 @@ describe("markSentRoute", () => {
     });
   });
 
+  it("records which ask a hand-sent influencer DM made", async () => {
+    row.play_name = "influencer";
+    row.payload_json = JSON.stringify({ name: "Some One", handle: "someone" });
+    row.last_draft_json = JSON.stringify({
+      subject: "X DM → @someone",
+      body: "dm text",
+      flags: [],
+      askKey: "paid",
+    });
+    expect((await markSentRoute(req, { id: "1" })).status).toBe(200);
+    expect(events[0]).toMatchObject({
+      channel: "x",
+      playName: "influencer",
+      metadata: { body: "dm text", influencerAsk: "paid" },
+    });
+  });
+
   it("records the handle the DM was drafted to, even when the row has only a handle", async () => {
     row.payload_json = JSON.stringify({
       name: "Some One",

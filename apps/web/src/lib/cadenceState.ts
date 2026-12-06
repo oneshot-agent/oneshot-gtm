@@ -7,6 +7,7 @@
  */
 import {
   CADENCE_SEND_UNCONFIRMED,
+  CADENCE_SEND_UNRESOLVED,
   LINKEDIN_SEND_PENDING,
   type CadenceEndReason,
   type CadenceHeldElsewhere,
@@ -20,12 +21,15 @@ import { timeAgo } from "./cn.ts";
  * with an unknown outcome waits for the Sent-folder check (Send is refused
  * until then), "outcome pending" while LinkedIn has not finished a send
  * OneShot accepted (the LinkedIn sweep records it; Send checks it again and
- * never sends twice), "send failed" for everything else (Send retries).
+ * never sends twice), "not confirmed" once those checks ran out without an
+ * answer (Send never resends it), "send failed" for everything else (Send
+ * retries).
  */
 export function sendErrorLabel(
   lastSendError: string,
-): "checking sent" | "outcome pending" | "send failed" {
+): "checking sent" | "outcome pending" | "not confirmed" | "send failed" {
   if (lastSendError === CADENCE_SEND_UNCONFIRMED) return "checking sent";
+  if (lastSendError === CADENCE_SEND_UNRESOLVED) return "not confirmed";
   return lastSendError === LINKEDIN_SEND_PENDING ? "outcome pending" : "send failed";
 }
 

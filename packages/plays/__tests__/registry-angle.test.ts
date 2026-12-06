@@ -134,6 +134,13 @@ vi.mock("../src/x-repost-intro.ts", () => ({
     return { drafted: [] };
   },
 }));
+vi.mock("../src/influencer.ts", () => ({
+  influencerPreflight: () => {},
+  runInfluencer: async (opts: { draftAngle?: string; dryRun: boolean }) => {
+    calls.set("runInfluencer", opts);
+    return { drafted: [] };
+  },
+}));
 vi.mock("../src/community-reply.ts", () => ({
   runCommunityReply: async (opts: { draftAngle?: string; dryRun: boolean }) => {
     calls.set("runCommunityReply", opts);

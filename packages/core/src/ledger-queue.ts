@@ -9,7 +9,7 @@ import {
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
-import { OUTREACH_CHANNELS, type OutreachChannel } from "./channels.ts";
+import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import type {
@@ -384,11 +384,44 @@ function queueSelectList(columns: readonly string[] | undefined): string {
 /** How long a drain claim (`drain_claimed_at`) holds a row before it counts as expired. */
 const DRAIN_LEASE_SECONDS = 900;
 
+/** The queue revision as a SQL value: right after `stepRevision`, the one a changed row takes. */
+const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
+/**
+ * The newest revision in use, read from `queue_revision`. An older build's
+ * edit numbers its row past the counter without moving it (migration 43).
+ */
+const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0))";
+
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
   private readonly drafts: DraftVersionStore;
   constructor(private readonly db: Database) {
     this.drafts = new DraftVersionStore(db);
+  }
+
+  /**
+   * Called before a write to a row's channel, payload or draft, which stores
+   * NEXT_REVISION in the same transaction: new content never shows under the
+   * revision an approval of the old content names.
+   */
+  private stepRevision(): void {
+    this.db.prepare(`UPDATE queue_revision SET seq = ${NEWEST_REVISION} + 1 WHERE id = 1`).run();
+  }
+
+  /** `write` under a stepped revision, for a statement not in a transaction yet. */
+  private revising<T>(write: () => T): T {
+    return this.db.transaction(() => {
+      this.stepRevision();
+      return write();
+    })();
+  }
+
+  /** The newest revision any row carries: what a page that reads the queue now has seen. */
+  queueRevision(): number {
+    const row = this.db
+      .query(`SELECT ${NEWEST_REVISION} AS seq FROM queue_revision WHERE id = 1`)
+      .get() as { seq: number } | null;
+    return row?.seq ?? 0;
   }
 
   /**
@@ -485,7 +518,7 @@ export class QueueStore {
      * producers that can't score (manual rows, legacy callers, auto-drops).
      */
     priority?: ProspectPriority | null;
-    /** Outreach channel of the first touch; defaults to email (channels.ts). */
+    /** Outreach channel of the first touch; defaults to email, and is ignored where the payload decides it (`rowChannelFor`). */
     channel?: OutreachChannel;
   }): number | null {
     try {
@@ -503,12 +536,12 @@ export class QueueStore {
             .join("\n")
         : (input.notes ?? null);
       const reviewedAt = status === "pending" ? null : new Date().toISOString();
-      const result = this.db
-        .prepare(
-          `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      const insert = this.db.prepare(
+        `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel, revision)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_REVISION})`,
+      );
+      const result = this.revising(() =>
+        insert.run(
           input.playName,
           JSON.stringify(
             input.payload && typeof input.payload === "object"
@@ -532,8 +565,9 @@ export class QueueStore {
           status === "rejected" ? "auto_reject" : null,
           status === "rejected" ? reviewedAt : null,
           status === "rejected" ? "machine" : null,
-          input.channel ?? "email",
-        );
+          rowChannelFor(input.playName, input.payload) ?? input.channel ?? "email",
+        ),
+      );
       return Number(result.lastInsertRowid);
     } catch (err) {
       // Unique constraint violation = already queued; return null to signal dedupe.
@@ -1024,6 +1058,22 @@ export class QueueStore {
      */
     decisionReason?: DecisionReason | null;
   }): void {
+    if (input.status !== "rejected" || input.decidedBy !== "human")
+      return this.writeQueueStatus(input);
+    this.db
+      .transaction(() => {
+        this.writeQueueStatus(input);
+        // A founder can reject the row without changing its move note in another server.
+        this.db
+          .prepare(
+            "UPDATE queue_moves SET restore_json = NULL WHERE queue_id = ? AND restore_json IS NOT NULL",
+          )
+          .run(input.id);
+      })
+      .immediate();
+  }
+
+  private writeQueueStatus(input: Parameters<QueueStore["setQueueStatus"]>[0]): void {
     const now = new Date().toISOString();
     const decidedBy = input.decidedBy ?? (input.status === "approved" ? "human" : "machine");
     const member = decidedBy === "human" ? (input.member ?? null) : null;
@@ -1067,12 +1117,13 @@ export class QueueStore {
       // off-ICP at send time. The machine verdict is kept under
       // `icpOverride` for audit; the reason says who overrode what. Machine
       // approvals never override.
-      const overrideSql =
-        decidedBy === "human"
-          ? `, payload_json = CASE
-               WHEN json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
-                 OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))
-               THEN json_set(payload_json,
+      // The override moves the revision, as every write to the payload here
+      // does: the ledger takes a payload changed under an unmoved revision for
+      // an older build's, and withdraws the approval. It is written before the
+      // approval, so the approval names the revision that carries it.
+      const overrides = `json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
+                 OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))`;
+      const overrideSql = `UPDATE target_queue SET revision = ${NEXT_REVISION}, payload_json = json_set(payload_json,
                  '$.icpOverride', json_object(
                    'by', 'human', 'at', $now,
                    'verdict', 'reject',
@@ -1080,27 +1131,32 @@ export class QueueStore {
                  '$.icpVerdict', 'pass',
                  '$.icpVerdictReason', 'human override: ' ||
                    COALESCE(CASE WHEN json_extract(payload_json, '$.icpVerdict') = 'reject' THEN json_extract(payload_json, '$.icpVerdictReason') ELSE $storedFitReason END, 'person gate rejected'))
-               ELSE payload_json END`
-          : "";
+             WHERE id = $id AND status != 'sent' AND sent_at IS NULL AND ${overrides}`;
       const result =
         input.status === "approved"
-          ? this.db
-              .prepare(
-                `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
-              )
-              .run({
-                $status: input.status,
-                $now: now,
-                $decision: decision,
-                $decidedBy: decidedBy,
-                $member: member,
-                $id: input.id,
-                ...reasonArg,
-                ...(decidedBy === "human"
-                  ? { $storedFitReason: input.storedFitReason ?? null }
-                  : {}),
-                ...(input.notes ? { $notes: input.notes } : {}),
-              })
+          ? this.revising(() => {
+              if (decidedBy === "human") {
+                this.db.prepare(overrideSql).run({
+                  $now: now,
+                  $id: input.id,
+                  $storedFitReason: input.storedFitReason ?? null,
+                });
+              }
+              return this.db
+                .prepare(
+                  `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approval_write = approval_write + 1, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
+                )
+                .run({
+                  $status: input.status,
+                  $now: now,
+                  $decision: decision,
+                  $decidedBy: decidedBy,
+                  $member: member,
+                  $id: input.id,
+                  ...reasonArg,
+                  ...(input.notes ? { $notes: input.notes } : {}),
+                });
+            })
           : this.db
               .prepare(
                 `UPDATE target_queue SET status = ?, reviewed_at = NULL, send_started_at = NULL ${input.notes !== undefined ? ", notes = ?" : ""} WHERE id = ? AND status != 'sent' AND sent_at IS NULL`,
@@ -1285,13 +1341,22 @@ export class QueueStore {
       /** Only these rows (still pending, still matching the filters). */
       member?: string | null;
       ids?: readonly number[];
+      /** The queue revision the reviewer's page read: rows changed or found since stay pending. */
+      maxRevision?: number;
     } = {},
   ): number {
     if (opts.ids && opts.ids.length === 0) return 0;
     // `sent_at IS NULL` is belt-and-braces alongside `status = 'pending'`:
     // a pending row should never carry a sent_at, but the invariant lives
     // here, not in the caller (#561).
-    const filters = queueListWhere(opts);
+    const listed = queueListWhere(opts);
+    const filters =
+      opts.maxRevision == null
+        ? listed
+        : {
+            where: [...listed.where, "revision <= ?"],
+            args: [...listed.args, opts.maxRevision],
+          };
     const where: string[] = ["status = 'pending'", "sent_at IS NULL", ...filters.where];
     // decided_by='human_bulk': a human sanctioned the batch, but no per-row
     // judgment happened: evaluation code can include or exclude these
@@ -1301,7 +1366,7 @@ export class QueueStore {
       Number(
         this.db
           .prepare(
-            `UPDATE target_queue SET status = 'approved', reviewed_at = ?, decision = 'approve', decided_at = ?, decided_by = 'human_bulk', decided_by_member = ? WHERE ${[...where, ...extra].join(" AND ")}`,
+            `UPDATE target_queue SET status = 'approved', approval_write = approval_write + 1, approved_revision = revision, reviewed_at = ?, decision = 'approve', decided_at = ?, decided_by = 'human_bulk', decided_by_member = ? WHERE ${[...where, ...extra].join(" AND ")}`,
           )
           .run(...([now, now, opts.member ?? null, ...filters.args, ...extraArgs] as never[]))
           .changes,
@@ -1453,7 +1518,7 @@ export class QueueStore {
     this.db.prepare(`UPDATE target_queue SET prospect_id = ? WHERE id = ?`).run(prospectId, id);
   }
 
-  /** Save a generated draft only if no concurrent edit/send changed its inputs. */
+  /** A replacement requested outside the drain needs review of its new text. */
   setQueueDraftIfCurrent(input: {
     id: number;
     member?: string | null;
@@ -1468,9 +1533,12 @@ export class QueueStore {
     const at = new Date().toISOString();
     return this.db
       .transaction((): boolean => {
+        this.stepRevision();
         const saved =
           this.db
-            .prepare(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?
+            .prepare(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, revision = ${NEXT_REVISION},
+        status = CASE WHEN status = 'approved' THEN 'pending' ELSE status END,
+        approved_revision = NULL, reviewed_at = CASE WHEN status = 'approved' THEN NULL ELSE reviewed_at END
       WHERE id = ? AND last_draft_json IS ? AND payload_json = ? AND channel = COALESCE(?, channel)
       AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL`)
             .run(
@@ -1519,6 +1587,8 @@ export class QueueStore {
       /** Fingerprint of the approved learned-guidance set in the prompt (#813); absent when none applied. */
       learningKey?: string | null;
       formatKey?: string | null;
+      /** The `influencer` play only: which configured ask the draft makes. */
+      askKey?: string | null;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };
@@ -1539,8 +1609,11 @@ export class QueueStore {
         const before = this.db
           .query(`SELECT last_draft_json AS j FROM target_queue WHERE id = ?`)
           .get(input.id) as { j: string | null } | null;
+        this.stepRevision();
         this.db
-          .prepare(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`)
+          .prepare(
+            `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, revision = ${NEXT_REVISION} WHERE id = ?`,
+          )
           .run(json, draftedAtIso, input.id);
         this.versionQueueDraft(
           input.id,
@@ -1616,9 +1689,13 @@ export class QueueStore {
    */
   clearQueueDraft(id: number): void {
     this.db.transaction(() => {
+      this.stepRevision();
+      // A row with no draft to drop is unchanged, and keeps its revision.
       this.db
         .prepare(
-          `UPDATE target_queue SET last_draft_json = NULL, last_drafted_at = NULL WHERE id = ?`,
+          `UPDATE target_queue SET last_draft_json = NULL, last_drafted_at = NULL,
+             revision = CASE WHEN last_draft_json IS NULL THEN revision ELSE ${NEXT_REVISION} END
+           WHERE id = ?`,
         )
         .run(id);
       this.drafts.close({ queueId: id }, "discarded", "redraft");
@@ -1644,14 +1721,20 @@ export class QueueStore {
     return this.db
       .transaction((): "changed" | "sent" | "busy" => {
         const current = this.db
-          .query(`SELECT channel, status, sent_at FROM target_queue WHERE id = ?`)
-          .get(id) as { channel: string; status: string; sent_at: string | null } | null;
+          .query(`SELECT play_name, channel, status, sent_at FROM target_queue WHERE id = ?`)
+          .get(id) as {
+          play_name: string;
+          channel: string;
+          status: string;
+          sent_at: string | null;
+        } | null;
         if (!current || current.status === "sent" || current.sent_at) return "sent";
         // Already on this channel: nothing to switch, and its draft stays.
         if (current.channel === channel) return "changed";
+        this.stepRevision();
         const changed = this.db
           .prepare(
-            `UPDATE target_queue SET channel = ?, last_draft_json = NULL, last_drafted_at = NULL
+            `UPDATE target_queue SET channel = ?, last_draft_json = NULL, last_drafted_at = NULL, revision = ${NEXT_REVISION}
              WHERE id = ? AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL
                AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)`,
           )
@@ -1661,6 +1744,10 @@ export class QueueStore {
             .query(`SELECT status, sent_at FROM target_queue WHERE id = ?`)
             .get(id) as { status: string; sent_at: string | null } | null;
           return !row || row.status === "sent" || row.sent_at ? "sent" : "busy";
+        }
+        // Approval of a manual DM cannot authorize a newly generated email.
+        if (current.play_name === "influencer" && current.status === "approved") {
+          this.setQueueStatus({ id, status: "pending" });
         }
         this.drafts.close({ queueId: id }, "discarded", "redraft");
         return "changed";
@@ -1718,14 +1805,56 @@ export class QueueStore {
   }
 
   /**
-   * Overwrite a queue row's `payload_json`. Manual add-prospect flow: the row
-   * is enqueued as a placeholder, then rewritten with the researched dossier
-   * so regenerate re-drafts without paying for research again.
+   * Payload, channel and draft changes share one lock so a refused write
+   * preserves the reviewed content. A live send or drain lease prevents
+   * channel changes. Replacing unsent outreach content withdraws approval
+   * atomically because the drain checks status alone; phone lookup markers
+   * do not change outreach content and preserve approval.
    */
-  updateQueuePayload(input: { id: number; payload: unknown }): void {
-    this.db
-      .prepare(`UPDATE target_queue SET payload_json = ? WHERE id = ?`)
-      .run(JSON.stringify(input.payload), input.id);
+  updateQueuePayload(input: {
+    id: number;
+    payload: unknown;
+    clearDraft?: boolean;
+  }): "written" | "busy" {
+    const json = JSON.stringify(input.payload);
+    return this.db
+      .transaction((): "written" | "busy" => {
+        const row = this.db
+          .query(
+            `SELECT play_name, channel, (last_draft_json IS NOT NULL) AS drafted,
+               (status = 'approved' AND sent_at IS NULL) AS approved,
+               COALESCE(CASE WHEN json_valid(payload_json) AND json_valid(?1)
+                 THEN json_remove(payload_json, '$.phoneLookup') = json_remove(?1, '$.phoneLookup')
+               END, 0) AS same
+             FROM target_queue WHERE id = ?2`,
+          )
+          .get(json, input.id) as {
+          play_name: string;
+          channel: string;
+          drafted: number;
+          approved: number;
+          same: number;
+        } | null;
+        const withdraw =
+          row?.approved === 1 && (!row.same || (input.clearDraft === true && row.drafted === 1));
+        const channel = row ? rowChannelFor(row.play_name, input.payload) : null;
+        if (
+          channel &&
+          channel !== row!.channel &&
+          this.setQueueChannel(input.id, channel) === "busy"
+        ) {
+          return "busy";
+        }
+        if (input.clearDraft) this.clearQueueDraft(input.id);
+        this.stepRevision();
+        this.db
+          .prepare(
+            `UPDATE target_queue SET payload_json = ?, revision = ${NEXT_REVISION}${withdraw ? ", status = 'pending', reviewed_at = NULL" : ""} WHERE id = ?`,
+          )
+          .run(json, input.id);
+        return "written";
+      })
+      .immediate();
   }
 
   /**
@@ -1777,10 +1906,11 @@ export class QueueStore {
         : `json_set(payload_json, '$.phoneLookup', json(?)${phone ? ", '$.phone', ?" : ""})`;
     const values =
       input.lookup === null ? [] : [JSON.stringify(input.lookup), ...(phone ? [phone] : [])];
+    this.stepRevision();
     const changed = this.db
       .prepare(
         `UPDATE target_queue
-            SET payload_json = ${set}
+            SET payload_json = ${set}, revision = ${NEXT_REVISION}
           WHERE id = ?
             AND status IN ('approved', 'sent')
             AND send_started_at IS NULL
@@ -1939,10 +2069,11 @@ export class QueueStore {
     // claimed, so a patch now would store one offer while it sends another.
     const cutoff = new Date(Date.now() - DRAIN_LEASE_SECONDS * 1000).toISOString();
     return this.db.transaction(() => {
+      this.stepRevision();
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?)${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
@@ -2017,6 +2148,12 @@ export class QueueStore {
     >;
     status: QueueStatus;
     notes: string | null;
+    /**
+     * The revision the row carried when the reservation captured it. Its
+     * approval comes back only while the row still carries it; a row changed
+     * while reserved, or captured without one, comes back pending.
+     */
+    revision?: number;
   }): boolean {
     const now = new Date().toISOString();
     const decision =
@@ -2038,23 +2175,141 @@ export class QueueStore {
       input.status === "pending" || input.status === "approved"
         ? " AND status != 'sent' AND sent_at IS NULL"
         : "";
-    const r = this.db
-      .prepare(
-        `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
-      )
-      .run({
-        $status: input.status,
-        $notes: input.notes === "" ? null : input.notes,
-        $id: input.id,
-        $reserved: input.reservedNotes,
-        $member: input.member ?? null,
-        $reviewedAt: previousDecision.reviewed_at,
-        $decision: previousDecision.decision,
-        $decidedAt: previousDecision.decided_at,
-        $decidedBy: previousDecision.decided_by,
-        $decisionReason: previousDecision.decision_reason ?? null,
-      });
+    const r = this.revising(() =>
+      this.db
+        .prepare(
+          `UPDATE target_queue SET status = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN 'pending' ELSE $status END, revision = CASE WHEN $status = 'pending' OR ($status = 'approved' AND revision IS NOT $revision) THEN ${NEXT_REVISION} ELSE revision END, notes = $notes, decided_by_member = $member, send_started_at = NULL, approval_write = approval_write + 1, approved_revision = CASE WHEN $status = 'approved' AND revision IS $revision THEN revision END, reviewed_at = CASE WHEN $status = 'approved' AND revision IS NOT $revision THEN NULL ELSE $reviewedAt END, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved${sentGuard}`,
+        )
+        .run({
+          $revision: input.revision ?? null,
+          $status: input.status,
+          $notes: input.notes === "" ? null : input.notes,
+          $id: input.id,
+          $reserved: input.reservedNotes,
+          $member: input.member ?? null,
+          $reviewedAt: previousDecision.reviewed_at,
+          $decision: previousDecision.decision,
+          $decidedAt: previousDecision.decided_at,
+          $decidedBy: previousDecision.decided_by,
+          $decisionReason: previousDecision.decision_reason ?? null,
+        }),
+    );
     return r.changes === 1;
+  }
+
+  isMoveReservation(row: QueueRow): boolean {
+    if (row.status !== "rejected") return false;
+    // Older writers record just the reservation note.
+    if (/(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? "")) return true;
+    return !!this.db
+      .query(
+        "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('pending', 'imported') LIMIT 1",
+      )
+      .get(row.id);
+  }
+
+  forgetReclaimedImports(id: number): void {
+    this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
+  }
+
+  /**
+   * Reserve a row for a cross-workspace move (`rejected` under the move's
+   * note) and record the move as in flight, in one transaction, where every
+   * server sharing the ledger reads it. Returns the row as the reservation
+   * found it: the state a failed move may restore. An imported move stays
+   * recorded until the founder explicitly approves the reserved source again. Age cannot
+   * establish whether a destination imported before its response was lost.
+   */
+  reserveQueueMove(
+    input: { moveId: string } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
+  ): QueueRow | null {
+    const { moveId, ...reservation } = input;
+    return this.db
+      .transaction((): QueueRow | null => {
+        const found = this.getQueueRow(input.id);
+        this.db
+          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed' AND NOT EXISTS (
+               SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending'
+             )`)
+          .run(input.id);
+        if (!found) return null;
+        const last = this.db
+          .query(`SELECT restore_json, reserved_note FROM queue_moves
+          WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1`)
+          .get(input.id) as { restore_json: string | null; reserved_note: string | null } | null;
+        const original = JSON.stringify({
+          status: found.status,
+          notes: found.notes,
+          revision: found.revision ?? 0,
+          member: found.decided_by_member ?? null,
+          previousDecision: {
+            reviewed_at: found.reviewed_at,
+            decision: found.decision,
+            decided_at: found.decided_at,
+            decided_by: found.decided_by,
+            decision_reason: found.decision_reason,
+          },
+        });
+        const inherited =
+          found.status === "rejected" && last?.reserved_note === found.notes
+            ? last?.restore_json
+            : null;
+        this.db
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note)
+          VALUES (?, ?, 'pending', ?, ?, ?)`)
+          .run(
+            moveId,
+            input.id,
+            new Date().toISOString(),
+            inherited ?? original,
+            input.notes ?? null,
+          );
+        this.writeQueueStatus({ ...reservation, status: "rejected" });
+        return found;
+      })
+      .immediate();
+  }
+
+  /**
+   * Record how a reserved move's hand-over ended. A failed move's `restore`
+   * lands only while no move of the row, in any process, imported it or is
+   * still in flight (its destination may hold the person already), and then
+   * only as `restoreQueueMoveIf` allows. Returns whether the row was restored.
+   */
+  settleQueueMove(input: {
+    moveId: string;
+    id: number;
+    imported: boolean;
+    restore?: Parameters<QueueStore["restoreQueueMoveIf"]>[0];
+  }): boolean {
+    return this.db
+      .transaction((): boolean => {
+        const settled = this.db
+          .prepare(
+            `UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'`,
+          )
+          .run(input.imported ? "imported" : "failed", input.moveId, input.id);
+        if (!settled.changes) return false;
+        if (input.imported || !input.restore) return false;
+        const held = this.db
+          .query(
+            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1`,
+          )
+          .get(input.id);
+        if (held) return false;
+        const last = this.db
+          .query(
+            `SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(input.id) as { restore_json: string | null; reserved_note: string | null } | null;
+        if (!last?.restore_json || !last.reserved_note) return false;
+        return this.restoreQueueMoveIf({
+          ...JSON.parse(last.restore_json),
+          id: input.id,
+          reservedNotes: last.reserved_note,
+        });
+      })
+      .immediate();
   }
 
   /**

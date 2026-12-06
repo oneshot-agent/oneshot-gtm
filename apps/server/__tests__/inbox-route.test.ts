@@ -442,6 +442,40 @@ describe("inbox route — persisted drafts & sent replies", () => {
     expect(listLatestOutcomeRecordedAtByProspectMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["interested", "meeting"])(
+    "keeps an influencer %s reply waiting for the founder",
+    async (intent) => {
+      listInboxMock.mockResolvedValue({ emails: [] });
+      getInboxThreadsMock.mockReturnValue(new Map());
+      listProspectIdsWithRepliesMock.mockReturnValueOnce([7]);
+      listProspectsByIdsMock.mockReturnValueOnce(
+        new Map([[7, { id: 7, name: "Dana", email: "dana@example.com", source: "influencer" }]]),
+      );
+      listInboxRepliesForProspectsMock.mockReturnValueOnce(
+        new Map([
+          [
+            7,
+            [
+              {
+                id: "m1",
+                thread_key: "t1",
+                prospect_id: 7,
+                play_name: "influencer",
+                received_at: "2026-09-07T10:00:00.000Z",
+                intent,
+              },
+            ],
+          ],
+        ]),
+      );
+      const response = await listInboxRoute(new Request("http://localhost/api/inbox"));
+      const out = await response.json();
+      expect(out.conversations).toHaveLength(1);
+      expect(out.conversations[0]).toMatchObject({ playName: "influencer", awaitingReply: true });
+      expect(replyEmailMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("saveDraftRoute persists the draft via upsertInboxDraft", async () => {
     const res = await saveDraftRoute(
       post("/api/inbox/draft", {

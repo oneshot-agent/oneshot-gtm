@@ -151,3 +151,23 @@ Releasing a hold permits a subsequent attempt; it does not itself purchase or se
 If a purchase is confirmed complete but its hold remains (for example, local cleanup failed), verify the domain/address state with `oneshot-gtm domains list` and retain the completed result/receipt locally. Resolve `HOLD_KEY` with a note identifying the completed result; this atomically records the reconciliation and clears the hold. Do not replay the completed purchase. Domain purchases share a hold key across quotes, so clearing a reconciled completed purchase permits a later, separately reviewed address purchase for the same domain.
 
 OneShot replies require a persisted `sendRequestId` for each intended reply. The reply composer supplies it and retains it across edits and retries; both the payment hold and SDK idempotency key use that ID rather than editable message text.
+
+### Required-thread retry keys
+
+A required-thread follow-up stays held when OneShot refuses its reply target. A later retry keeps the local semantic send key, but advances the persisted provider-key generation after a definite refusal. Unknown outcomes keep the generation and exact content that were dispatched. An exact resend whose stored headers conflict with the required thread is held instead of changing those headers.
+
+A required-thread follow-up counts as sent only when its transport is on record accepting it: a row that is `submitted` or `confirmed`, or one that reached `not_found` from `submitted`. A row the confirm sweep settled as `not_found` from an unknown outcome was never shown to be accepted. It is not sent again, and it is not a sent step either: no receipt, no sequence event, no contact touch, and the sequence stays on that step with the note "may have gone out and could not be confirmed" until the founder checks the recipient's thread.
+
+A follow-up that need not thread has no reconciliation from its send row, and a Smartlead API send keeps no row at all. The worker whose transport accepted it therefore records the sent step even when another worker has since replaced its sending claim; only the advance is left to the current claim. The next pass acknowledges the recorded step and moves the sequence on without drafting or sending, so it needs neither a free daily cap nor a sender.
+
+A OneShot follow-up records its reply target with the attempt, and an exact resend replies to that recorded target. A row written before targets were recorded has a `Re:` subject and no target. Nothing on it says which email the first attempt answered, and the target the current attempt carries is not proof of it, so its exact resend is held: no request reaches OneShot, and the row keeps its subject, body and provider key. It is never sent to another thread, or as a new email under another key. A Gmail row from before thread ids were stored keeps the `In-Reply-To` it was written with; its resend takes the current attempt's Gmail thread id only when that attempt answers the same `In-Reply-To`, and otherwise goes out on its stored headers alone. Each of these rules reads the stored subject as the one that went out: a `Re:` subject sent without a thread is stored without the prefix.
+
+Platform contract checked for #1110: `/email/quote` is not behind idempotency middleware, while `/email/send` is (`apps/api-service/src/routes/tools/email.ts` in oneshot-agent/one-shot). Send preparation resolves the reply target before dispatch; its `reply_target_not_found` 404 is a terminal response cached by `middleware/idempotency.ts`, not one of its released statuses. `services/x402-idempotency-store.ts` retains completed responses for 24 hours, matching Redis's 86,400-second window. SDK 0.65.0 supplies the caller's key to send, not quote. A send-stage refusal can therefore replay under the old provider key even after the target becomes available.
+
+Legacy OneShot replies with an unknown outcome and no recorded target enter `unresolved`. Repeated retries leave them held without dispatch or a guessed target. `sends check --since 7d` shows their key and reason. If a local accepted-send receipt identifies the same cadence step, resolve it with:
+
+```sh
+oneshot-gtm sends resolve SEND_KEY --receipt-id RECEIPT_ID
+```
+
+The command validates the receipt's accepted provider result, request ID, sender, recipient, subject, cadence key and attempt time, then links it to the send. Retry the cadence to record its event and advance without sending again. This disposition supports matching cadence receipts; a different receipt, a payment credit, or today's reply target is insufficient. Without that evidence the attempt remains unresolved. The original subject, body and missing target remain unchanged.

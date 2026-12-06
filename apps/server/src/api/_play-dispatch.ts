@@ -17,6 +17,8 @@ export interface DraftedView {
   learningKey?: string | null;
   /** First-touch format arm (see `PlayDraft.formatKey`). */
   formatKey?: string | null;
+  /** The `influencer` play only: which configured ask the draft makes. */
+  askKey?: string | null;
   /** LinkedIn note only: whether its prompt carried an evidence clause (#792). */
   evidenceClause?: boolean;
   /** LinkedIn note only: who wrote it (`LastDraft.writer`). */
@@ -42,6 +44,7 @@ export function toDraftedView(d: {
   /** Fingerprint of the approved learned-guidance set in the prompt (#813); absent when none applied. */
   learningKey?: string | null;
   formatKey?: string | null;
+  askKey?: string | null;
   evidenceClause?: boolean;
   offer?: ProspectOffer;
   offerCandidates?: ProspectOffer[];
@@ -58,6 +61,7 @@ export function toDraftedView(d: {
     ...(d.voiceKey ? { voiceKey: d.voiceKey } : {}),
     ...(d.learningKey ? { learningKey: d.learningKey } : {}),
     ...(d.formatKey ? { formatKey: d.formatKey } : {}),
+    ...(d.askKey ? { askKey: d.askKey } : {}),
     ...(d.evidenceClause !== undefined ? { evidenceClause: d.evidenceClause } : {}),
     ...(d.offer ? { offer: d.offer } : {}),
     ...(d.offerCandidates ? { offerCandidates: d.offerCandidates } : {}),

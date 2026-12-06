@@ -68,6 +68,8 @@ export * from "./sources-sought.ts";
 export * from "./civic-pilot.ts";
 export * from "./design-partner-loi.ts";
 export * from "./new-business.ts";
+export * from "./influencer.ts";
+export * from "./_influencer-ask.ts";
 export * from "./_mail-research.ts";
 export * from "./_mail-letter.ts";
 export * from "./_calendar.ts";

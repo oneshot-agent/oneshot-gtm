@@ -154,7 +154,10 @@ describe("GET /api/queue/:id delivery checks", () => {
 describe("POST /api/queue/:id/approve replied guard", () => {
   async function approve(id: number): Promise<Response> {
     return approveQueueRoute(
-      new Request(`http://localhost/api/queue/${id}/approve`, { method: "POST" }),
+      new Request(`http://localhost/api/queue/${id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ revision: ledger.getQueueRow(id)!.revision }),
+      }),
       { id: String(id) },
     );
   }

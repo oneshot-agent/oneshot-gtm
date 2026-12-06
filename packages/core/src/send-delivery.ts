@@ -12,7 +12,13 @@ import type {
   DeliveryStatus,
   SendDeliveryStore,
 } from "./ledger-delivery.ts";
-import type { OutboundSend, OutboundSendStore, OutboundStatus } from "./ledger-outbound.ts";
+import {
+  legacyOneShotReplyMissingTarget,
+  LEGACY_REPLY_UNRESOLVED,
+  type OutboundSend,
+  type OutboundSendStore,
+  type OutboundStatus,
+} from "./ledger-outbound.ts";
 
 /**
  * Delivery check: for email sends on transports with no idempotency key
@@ -469,6 +475,8 @@ function settleOneShot(
   nowMs: number,
 ): { status: OutboundStatus; error: string } | null {
   if (row.status !== "uncertain") return null;
+  if (legacyOneShotReplyMissingTarget(row))
+    return { status: "unresolved", error: LEGACY_REPLY_UNRESOLVED };
   if (nowMs - Date.parse(row.lastAttemptAt) < UNCERTAIN_SETTLE_MS) return null;
   return row.attempts < ONESHOT_UNCERTAIN_RETRIES
     ? {

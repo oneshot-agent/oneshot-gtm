@@ -56,9 +56,10 @@ function row(
     dedupeKey: `k-${n}`,
     source: "find:test",
   })!;
+  raw().exec("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1");
   raw()
     .query(
-      "UPDATE target_queue SET channel = ?, status = ?, found_at = ?, last_draft_json = ? WHERE id = ?",
+      "UPDATE target_queue SET channel = ?, status = ?, approval_write = approval_write + 1, approved_revision = revision, found_at = ?, last_draft_json = ?, revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?",
     )
     .run(
       opts.channel ?? "email",
@@ -131,7 +132,12 @@ function seedFixtures(): void {
   }
   // A payload that is not JSON never matches a payload test, and never throws.
   const bad = row();
-  raw().query("UPDATE target_queue SET payload_json = '{oops' WHERE id = ?").run(bad);
+  raw().exec("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1");
+  raw()
+    .query(
+      "UPDATE target_queue SET payload_json = '{oops', revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?",
+    )
+    .run(bad);
 }
 
 describe("show filters: SQL and the chips' JS agree", () => {
@@ -354,7 +360,7 @@ describe("Approve pending with a filter on", () => {
     const res = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify({ queueRevision: ledger.queueRevision(), ...body }),
       }),
     );
     return ((await res.json()) as { approved: number }).approved;
@@ -366,7 +372,7 @@ describe("Approve pending with a filter on", () => {
       const res = await approveAllRoute(
         new Request("http://localhost/api/queue/approve-all", {
           method: "POST",
-          body: JSON.stringify(body),
+          body: JSON.stringify({ queueRevision: ledger.queueRevision(), ...body }),
         }),
       );
       expect(res.status).toBe(400);
@@ -485,7 +491,7 @@ describe("role and size filters", () => {
     const res = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify({ role: "operations" }),
+        body: JSON.stringify({ role: "operations", queueRevision: ledger.queueRevision() }),
       }),
     );
     expect(((await res.json()) as { approved: number }).approved).toBe(2);
@@ -495,7 +501,7 @@ describe("role and size filters", () => {
     const bad = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify({ size: "huge" }),
+        body: JSON.stringify({ size: "huge", queueRevision: ledger.queueRevision() }),
       }),
     );
     expect(bad.status).toBe(400);

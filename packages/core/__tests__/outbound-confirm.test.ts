@@ -249,6 +249,33 @@ describe("runOutboundConfirmations", () => {
     expect(ledger.outboundSends.claimReply(reply("reply-b")).verdict).toBe("claimed");
   });
 
+  it("holds a legacy OneShot reply as unresolved without granting another attempt or freeing its capacity", async () => {
+    const identity: EmailIdentity = {
+      id: "oneshot:mira",
+      provider: "oneshot",
+      sendingDomain: "os.example",
+      maxPerDay: null,
+      warmup: null,
+    };
+    const input = {
+      ...claimOf2("legacy-reply", identity),
+      subject: "Re: Hello",
+      now: new Date(T0),
+    };
+    ledger.outboundSends.claim(input);
+    ledger.outboundSends.mark(input.key, "uncertain", { now: new Date(T0) });
+    const r = readers({});
+    await sweep(T0 + UNCERTAIN_SETTLE_MS, r);
+    expect(ledger.outboundSends.get(input.key)).toMatchObject({
+      status: "unresolved",
+      attempts: 1,
+    });
+    expect(ledger.outboundSends.claim(input).verdict).toBe("uncertain");
+    expect(ledger.countEmailSendsSince(identity.id, "2026-10-01 00:00:00")).toBe(1);
+    expect(r.smtp).not.toHaveBeenCalled();
+    expect(r.gmail).not.toHaveBeenCalled();
+  });
+
   it("settles an uncertain OneShot send without reading, then gives up after the retries", async () => {
     const os: EmailIdentity = {
       id: "oneshot:mira@os.example",

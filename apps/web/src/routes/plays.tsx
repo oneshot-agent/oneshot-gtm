@@ -289,7 +289,7 @@ function CadenceEditor({ play: descriptor }: { play: PlayDescriptor }) {
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-3">
         <CadenceTimeline steps={timeline} />
-        {hasFollowups && !editing && (
+        {hasFollowups && !editing && !descriptor.timingFixed && (
           <button
             type="button"
             onClick={() => setEditing(true)}

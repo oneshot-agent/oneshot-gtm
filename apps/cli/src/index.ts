@@ -71,7 +71,7 @@ import {
 import { commandCadenceAdvance, commandCadenceReclassifyAuto } from "./commands/cadence.ts";
 import { commandGmailAuth, commandGmailPlacement } from "./commands/gmail.ts";
 import { commandSmartleadConnect } from "./commands/smartlead.ts";
-import { commandSendsCheck } from "./commands/sends.ts";
+import { commandSendsCheck, commandSendsResolve } from "./commands/sends.ts";
 import {
   commandDomainsList,
   commandDomainsQuote,
@@ -126,6 +126,7 @@ import { commandRederive } from "./commands/rederive.ts";
 import { commandSynthesizeAngles } from "./commands/synthesize-angles.ts";
 import { commandScoreProspects } from "./commands/score-prospects.ts";
 import { commandBackfillFitReason } from "./commands/backfill-fit-reason.ts";
+import { commandAdoptBunRelease } from "./commands/adopt-bun-release.ts";
 import { commandCompactReceipts } from "./commands/compact-receipts.ts";
 import { commandCalibrate } from "./commands/calibrate.ts";
 import {
@@ -183,6 +184,13 @@ program
       commandCompactReceipts(opts);
     }),
   );
+program
+  .command("adopt-bun-release")
+  .description(
+    "With every process stopped, after an upgrade or a Bun change: let this build open the ledger",
+  )
+  .option("--all-stopped", "confirm that nothing uses this workspace's ledger", false)
+  .action(runOrFail((opts: { allStopped: boolean }) => commandAdoptBunRelease(opts)));
 program
   .command("ui")
   .option(
@@ -533,10 +541,10 @@ smartlead
   .description("Store the Smartlead API key and add its mailboxes to the rotation pool")
   .action(runOrFail(commandSmartleadConnect));
 
-// Sends: read-only delivery check against each mailbox's Sent folder.
+// Unknown outcomes need evidence before they can be acknowledged.
 const sends = program
   .command("sends")
-  .description("Check recent sends against their mailbox's Sent folder (read-only)");
+  .description("Check delivery evidence and resolve legacy unknown outcomes");
 sends
   .command("check")
   .description(
@@ -554,6 +562,14 @@ sends
       }),
     ),
   );
+
+sends
+  .command("resolve <key>")
+  .description(
+    "Acknowledge an unresolved legacy OneShot reply using its matching accepted cadence receipt",
+  )
+  .requiredOption("--receipt-id <id>", "local accepted-send receipt")
+  .action(runOrFail(commandSendsResolve));
 
 // Identities: manage the OneShot sender rotation pool (multiple wallet-owned
 // domains + multiple mailboxes per domain). Gmail accounts join via `gmail auth`.

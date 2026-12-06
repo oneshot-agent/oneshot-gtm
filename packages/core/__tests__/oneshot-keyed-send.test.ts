@@ -62,7 +62,7 @@ vi.mock("nodemailer", async (original) => {
 
 const { sendEmail, replyEmail, outboundSendKey, contentSendKey, UncertainSendError } =
   await import("../src/oneshot.ts");
-const { outboundMessageId } = await import("../src/ledger-outbound.ts");
+const { outboundMessageId, STALE_PENDING_MS } = await import("../src/ledger-outbound.ts");
 const { parseMailboxMessage } = await import("../src/mailbox.ts");
 const { currentWorkspaceName } = await import("../src/shared-db.ts");
 const { isSendDeferred } = await import("../src/send-routing.ts");
@@ -326,6 +326,268 @@ describe("sendVia smtp: a follow-up into the first email's thread", () => {
     const mime = await sentMime();
     expect(mime.inReplyTo).toBeUndefined();
     expect(mime.subject).toBe("alpha");
+  });
+});
+
+describe("a follow-up that only goes out in the first email's thread (requireThread)", () => {
+  const INTRO_ID = "<intro-0001@mail.example.com>";
+  const followUp = (thread: { identityId: string; inReplyTo: string }, key: string) => ({
+    to,
+    subject: "Re: alpha pipeline",
+    body: "one more thing",
+    idempotencyKey: key,
+    thread,
+    requireThread: true,
+  });
+  /** Nothing went out, was claimed, or counts as a touch. */
+  function expectNothingSent(key: string): void {
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(key)).toBeNull();
+    expect(
+      getSharedDb()
+        .touchesFor(to)
+        .filter((t) => t.status === "sent"),
+    ).toHaveLength(0);
+  }
+
+  it("direct SMTP from the sender that sent it: threads as before", async () => {
+    const key = keyFor(1);
+    const out = await sendEmail(
+      followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key),
+      ctx,
+    );
+    const raw = (mocks.smtp.sendMail.mock.calls[0]![0] as { raw: Buffer }).raw;
+    expect((await simpleParser(raw)).inReplyTo).toBe(INTRO_ID);
+    expect(out.subject).toBe("Re: alpha pipeline");
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "submitted",
+      inReplyTo: INTRO_ID,
+    });
+  });
+
+  it.each([null, "<other-intro@mail.example.com>"])(
+    "refuses exact resend headers %s that conflict with the required thread",
+    async (inReplyTo) => {
+      const key = keyFor(1);
+      mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+      await expect(
+        sendEmail(
+          {
+            to,
+            subject: "alpha pipeline",
+            body: "b",
+            idempotencyKey: key,
+            ...(inReplyTo ? { thread: { identityId: SMTP_ID.id, inReplyTo } } : {}),
+          },
+          ctx,
+        ),
+      ).rejects.toBeInstanceOf(UncertainSendError);
+      ledger.outboundSends.mark(key, "failed");
+      await expect(
+        sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+      ).rejects.toMatchObject({ name: "ThreadUnavailableError" });
+      expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+      expect(ledger.outboundSends.get(key)).toMatchObject({
+        status: "failed",
+        exactResend: true,
+        inReplyTo,
+      });
+    },
+  );
+
+  it.each(["submitted", "confirmed", "not_found"] as const)(
+    "reconciles %s without a current sender, credentials or thread",
+    async (status) => {
+      const key = keyFor(1);
+      const first = await sendEmail(
+        followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key),
+        ctx,
+      );
+      ledger.outboundSends.mark(key, status);
+      mocks.identities = [];
+      mocks.creds = false;
+      const replay = await sendEmail(
+        { to, subject: "changed", body: "changed", idempotencyKey: key, requireThread: true },
+        ctx,
+      );
+      expect(replay).toMatchObject({ receiptId: first.receiptId, subject: "Re: alpha pipeline" });
+      expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+      expect(ledger.outboundSends.get(key)).toMatchObject({ status, attempts: 1 });
+    },
+  );
+
+  it("recovers an accepted delivery's missing receipt and cross-workspace touch", async () => {
+    const key = keyFor(1);
+    ledger.outboundSends.claim({
+      key,
+      identityId: SMTP_ID.id,
+      transport: "smtp",
+      recipient: to,
+      subject: "Re: alpha pipeline",
+      body: "accepted body",
+      messageId: "<accepted@mail.example>",
+      sentEvidence: true,
+      inReplyTo: INTRO_ID,
+    });
+    ledger.outboundSends.mark(key, "submitted");
+    mocks.identities = [];
+    mocks.creds = false;
+    expect(getSharedDb().touchesFor(to)).toEqual([]);
+    const replay = await sendEmail(
+      { to, subject: "changed", body: "changed", idempotencyKey: key, requireThread: true },
+      ctx,
+    );
+    expect(replay.subject).toBe("Re: alpha pipeline");
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "submitted",
+      receiptId: replay.receiptId,
+      attempts: 1,
+    });
+    expect(getSharedDb().touchesFor(to)).toEqual([
+      expect.objectContaining({ status: "sent", play_name: ctx.playName }),
+    ]);
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+  });
+
+  it("an attempt the sweep gave up on is not replayed as sent: no receipt, no touch, no resend", async () => {
+    const key = keyFor(1);
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(
+      sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown; not resent" });
+    const receipts = ledger.listReceipts({ limit: 100 }).length;
+    // The interrupted attempt keeps its own touch; the refusals add none.
+    const touches = getSharedDb().touchesFor(to);
+    for (const input of [
+      followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key),
+      { to, subject: "changed", body: "changed", idempotencyKey: key, requireThread: true },
+    ]) {
+      await expect(sendEmail(input, ctx)).rejects.toBeInstanceOf(UncertainSendError);
+    }
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.listReceipts({ limit: 100 })).toHaveLength(receipts);
+    expect(getSharedDb().touchesFor(to)).toEqual(touches);
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "not_found",
+      receiptId: null,
+      attempts: 1,
+    });
+  });
+
+  it("keeps an unknown send unknown when its sender and thread disappear", async () => {
+    const key = keyFor(1);
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(
+      sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    mocks.identities = [];
+    await expect(
+      sendEmail({ to, subject: "s", body: "b", idempotencyKey: key, requireThread: true }, ctx),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.outboundSends.get(key)?.status).toBe("uncertain");
+  });
+
+  it("a claim left pending by a dead process becomes uncertain, so the confirm sweep reaches it", async () => {
+    const claimedAt = (key: string, ageMs: number) =>
+      ledger.outboundSends.claim({
+        key,
+        identityId: SMTP_ID.id,
+        transport: "smtp",
+        recipient: to,
+        subject: "Re: alpha pipeline",
+        body: "one more thing",
+        messageId: "<interrupted@mail.example>",
+        sentEvidence: true,
+        inReplyTo: INTRO_ID,
+        now: new Date(Date.now() - ageMs),
+      });
+    const thread = { identityId: SMTP_ID.id, inReplyTo: INTRO_ID };
+    const [stale, fresh] = [keyFor(1), keyFor(2)];
+    claimedAt(stale, STALE_PENDING_MS + 1000);
+    claimedAt(fresh, 1000);
+    for (const key of [stale, fresh]) {
+      await expect(sendEmail(followUp(thread, key), ctx)).rejects.toBeInstanceOf(
+        UncertainSendError,
+      );
+    }
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(stale)).toMatchObject({
+      status: "uncertain",
+      exactResend: true,
+    });
+    expect(
+      ledger.outboundSends.listUnconfirmed({ minAgeMs: 0, limit: 10 }).map((r) => r.key),
+    ).toEqual([stale]);
+    // A live process may still be sending the fresh one.
+    expect(ledger.outboundSends.get(fresh)?.status).toBe("pending");
+    // The sweep finds the interrupted one in Sent: the retry records it, and sends nothing.
+    ledger.outboundSends.mark(stale, "confirmed", { observed: 1 });
+    const replay = await sendEmail(followUp(thread, stale), ctx);
+    expect(replay.subject).toBe("Re: alpha pipeline");
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(stale)).toMatchObject({ status: "confirmed", attempts: 1 });
+  });
+
+  it("the mailbox now sends through the Smartlead API: refused, nothing sent", async () => {
+    mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
+    const key = keyFor(1);
+    await expect(
+      sendEmail(followUp({ identityId: SMTP_ID.id, inReplyTo: INTRO_ID }, key), ctx),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError", gap: "transport" });
+    expectNothingSent(key);
+  });
+
+  it("another sender is routed: refused, nothing sent", async () => {
+    const key = keyFor(1);
+    await expect(
+      sendEmail(
+        followUp({ identityId: "smartlead:beta@mail.example.com", inReplyTo: INTRO_ID }, key),
+        ctx,
+      ),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError", gap: "sender-changed" });
+    expectNothingSent(key);
+  });
+
+  it("the recipient's sender is no longer configured: refused as a thread hold, sent once it is restored", async () => {
+    const key = keyFor(1);
+    const thread = { identityId: SMTP_ID.id, inReplyTo: INTRO_ID };
+    ledger.assignSender(to, SMTP_ID.id);
+    mocks.identities = [{ ...SMTP_ID, id: "smartlead:beta@mail.example.com" }];
+    await expect(sendEmail(followUp(thread, key), ctx)).rejects.toMatchObject({
+      name: "ThreadUnavailableError",
+      gap: "sender-changed",
+    });
+    expectNothingSent(key);
+
+    mocks.identities = [SMTP_ID];
+    await sendEmail(followUp(thread, key), ctx);
+    const raw = (mocks.smtp.sendMail.mock.calls[0]![0] as { raw: Buffer }).raw;
+    expect((await simpleParser(raw)).inReplyTo).toBe(INTRO_ID);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "submitted", attempts: 1 });
+  });
+
+  it("no thread at all: refused, nothing sent", async () => {
+    const key = keyFor(1);
+    await expect(
+      sendEmail({ to, subject: "s", body: "b", idempotencyKey: key, requireThread: true }, ctx),
+    ).rejects.toMatchObject({ name: "ThreadUnavailableError" });
+    expectNothingSent(key);
+  });
+
+  it("the refusal frees the send for when the thread is back", async () => {
+    const key = keyFor(1);
+    const thread = { identityId: SMTP_ID.id, inReplyTo: INTRO_ID };
+    mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
+    await expect(sendEmail(followUp(thread, key), ctx)).rejects.toMatchObject({
+      name: "ThreadUnavailableError",
+    });
+    mocks.identities = [SMTP_ID];
+    await sendEmail(followUp(thread, key), ctx);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "submitted", attempts: 1 });
   });
 });
 

@@ -81,6 +81,18 @@ export function channelAddresses(payload: Record<string, unknown>): OutreachChan
 }
 
 /**
+ * The channel a row of this play is on when what it carries decides it, not
+ * its enqueuer or the founder: an `influencer` row goes by email when it has
+ * one, else as an X DM sent by hand. Null for every other play.
+ */
+export function rowChannelFor(playName: string, payload: unknown): OutreachChannel | null {
+  if (playName !== "influencer") return null;
+  const email =
+    payload && typeof payload === "object" ? (payload as Record<string, unknown>)["email"] : null;
+  return typeof email === "string" && email.trim() !== "" ? "email" : "x";
+}
+
+/**
  * An X handle (without the @) from a handle or an x.com / twitter.com
  * profile URL; null when the value names no profile.
  */
