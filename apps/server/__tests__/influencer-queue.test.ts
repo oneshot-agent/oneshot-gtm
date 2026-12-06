@@ -371,7 +371,11 @@ describe("an approval is bound to the row the reviewer saw", () => {
   });
 
   const approvedEmailRow = (): { id: number; payload: Record<string, unknown> } => {
-    const payload = { name: "Dana Lee", email: `dana${++n}@clinicnotes.example`, handle: "dana_lee" };
+    const payload = {
+      name: "Dana Lee",
+      email: `dana${++n}@clinicnotes.example`,
+      handle: "dana_lee",
+    };
     const id = ledger.enqueueTarget({
       playName: "influencer",
       dedupeKey: `email:${payload.email}`,
