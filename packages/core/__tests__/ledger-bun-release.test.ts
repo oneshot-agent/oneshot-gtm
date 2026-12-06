@@ -109,20 +109,14 @@ it.each(orders)(
     );
     expect(before.status).toBe("approved");
 
-    const ready = join(dir, "ready");
-    const go = join(dir, "go");
-    const older = run(first.bun, olderBuild, dbPath, String(id), ready, go);
-    for (let i = 0; i < 500 && !existsSync(ready); i++) await Bun.sleep(10);
-    expect(existsSync(ready)).toBe(true);
-
-    expect(await run(second?.bun ?? first.bun, second ? opener : otherOpener, dbPath)).toBe(
-      "LedgerBunReleaseError",
-    );
-    expect(mode()).toEqual(recorded);
-    expect(read("SELECT revision, status FROM target_queue WHERE id = ?", id)).toEqual(before);
-
-    writeFileSync(go, "1");
-    expect(await older).toBe("1");
+    const older = await olderBuildEdit(first.bun, id, "1", async () => {
+      expect(await run(second?.bun ?? first.bun, second ? opener : otherOpener, dbPath)).toBe(
+        "LedgerBunReleaseError",
+      );
+      expect(mode()).toEqual(recorded);
+      expect(read("SELECT revision, status FROM target_queue WHERE id = ?", id)).toEqual(before);
+    });
+    expect(older).toBe("1");
     const after = read<{ revision: number; status: string; approved_revision: number | null }>(
       "SELECT revision, status, approved_revision FROM target_queue WHERE id = ?",
       id,
@@ -176,13 +170,25 @@ const snapshot = (): unknown => {
   }
 };
 
-async function olderBuildEdit(bun: string, id: number, tag: string, opened: () => Promise<void>) {
+/** The older build's edit, released and awaited even when `opened` fails, so no child outlives the test. */
+async function olderBuildEdit(
+  bun: string,
+  id: number,
+  tag: string,
+  opened: () => Promise<void>,
+): Promise<string> {
   const ready = join(dir, `ready-${tag}`);
   const go = join(dir, `go-${tag}`);
   const older = run(bun, olderBuild, dbPath, String(id), ready, go);
-  for (let i = 0; i < 500 && !existsSync(ready); i++) await Bun.sleep(10);
-  expect(existsSync(ready)).toBe(true);
-  await opened();
+  try {
+    for (let i = 0; i < 500 && !existsSync(ready); i++) await Bun.sleep(10);
+    expect(existsSync(ready)).toBe(true);
+    await opened();
+  } catch (failure) {
+    writeFileSync(go, "1");
+    await older.catch(() => undefined);
+    throw failure;
+  }
   writeFileSync(go, "1");
   return older;
 }
