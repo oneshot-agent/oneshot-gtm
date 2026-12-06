@@ -1463,19 +1463,19 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     BEGIN
       UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", status = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN 'approved' ELSE 'pending' END,
+            AND m.state IN ('imported', 'pending')) THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN OLD.revision END,
+            AND m.state IN ('imported', 'pending')) THEN OLD.revision END,
           approval_write = OLD.approval_write + 1,
           revision = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN OLD.revision
+            AND m.state IN ('imported', 'pending')) THEN OLD.revision
             ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
               (SELECT MAX(revision) FROM target_queue)) + 1 END,
           reviewed_at = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN NEW.reviewed_at END WHERE id = OLD.id;
+            AND m.state IN ('imported', 'pending')) THEN NEW.reviewed_at END WHERE id = OLD.id;
       SELECT RAISE(IGNORE);
     END",
       "tbl_name": "target_queue",
@@ -1490,19 +1490,19 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     BEGIN
       UPDATE target_queue SET status = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN 'approved' ELSE 'pending' END,
+            AND m.state IN ('imported', 'pending')) THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN OLD.revision END,
+            AND m.state IN ('imported', 'pending')) THEN OLD.revision END,
           approval_write = OLD.approval_write + 1,
           revision = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN OLD.revision
+            AND m.state IN ('imported', 'pending')) THEN OLD.revision
             ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
               (SELECT MAX(revision) FROM target_queue)) + 1 END,
           reviewed_at = CASE WHEN OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND julianday(m.started_at) > julianday('now') - 3600 / 86400.0))) THEN NEW.reviewed_at END WHERE id = OLD.id;
+            AND m.state IN ('imported', 'pending')) THEN NEW.reviewed_at END WHERE id = OLD.id;
     END",
       "tbl_name": "target_queue",
       "type": "trigger",

@@ -1121,7 +1121,8 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // every server sharing the ledger records its moves here. A failed move
       // restores nothing while another move of the row imported it or may
       // still: its destination can hold the person before its process knows.
-      // An older build records none, and its restore comes back pending.
+      // An older build's restore consults the same recorded outcomes. A move
+      // whose response was lost stays unresolved regardless of its age.
       db.exec(`
         CREATE TABLE IF NOT EXISTS queue_moves (
           move_id TEXT PRIMARY KEY,
@@ -1135,23 +1136,11 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         db,
         `OLD.approved_revision IS OLD.revision
           AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND (m.state = 'imported' OR (m.state = 'pending' AND ${liveQueueMove("m")})))`,
+            AND m.state IN ('imported', 'pending'))`,
       );
     },
   },
 ];
-
-/**
- * How long a recorded move may stay in flight. A move awaits a destination's
- * start (150 s) and its import (10 s); a record older than this belongs to a
- * process that stopped mid-move.
- */
-export const QUEUE_MOVE_LEASE_SECONDS = 3600;
-
-/** A `queue_moves` record (aliased `m`) still within its lease. */
-export function liveQueueMove(m: string): string {
-  return `julianday(${m}.started_at) > julianday('now') - ${QUEUE_MOVE_LEASE_SECONDS} / 86400.0`;
-}
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
 

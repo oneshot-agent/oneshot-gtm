@@ -11,7 +11,6 @@ import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
 import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
-import { liveQueueMove } from "./ledger-schema.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import type {
   IcpDecisionExample,
@@ -2195,7 +2194,8 @@ export class QueueStore {
    * note) and record the move as in flight, in one transaction, where every
    * server sharing the ledger reads it. Returns the row as the reservation
    * found it: the state a failed move may restore. A settled move's outcome
-   * is already in that state, so only moves still in flight stay recorded.
+   * is already in that state, so unresolved moves stay recorded. Age cannot
+   * establish whether a destination imported before its response was lost.
    */
   reserveQueueMove(
     input: { moveId: string } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
@@ -2205,10 +2205,7 @@ export class QueueStore {
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
         this.db
-          .prepare(
-            `DELETE FROM queue_moves AS m WHERE m.queue_id = ?
-               AND NOT (m.state = 'pending' AND ${liveQueueMove("m")})`,
-          )
+          .prepare(`DELETE FROM queue_moves WHERE queue_id = ? AND state != 'pending'`)
           .run(input.id);
         this.db
           .prepare(
@@ -2241,8 +2238,7 @@ export class QueueStore {
         if (input.imported || !input.restore) return false;
         const held = this.db
           .query(
-            `SELECT 1 FROM queue_moves m WHERE m.queue_id = ? AND (m.state = 'imported'
-               OR (m.state = 'pending' AND ${liveQueueMove("m")})) LIMIT 1`,
+            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1`,
           )
           .get(input.id);
         return held ? false : this.restoreQueueMoveIf(input.restore);
