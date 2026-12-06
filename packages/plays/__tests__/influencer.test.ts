@@ -273,6 +273,25 @@ describe("a row without an email", () => {
 });
 
 describe("lints", () => {
+  it("holds currency codes with spaced or fractional amounts in email and DM drafts", async () => {
+    for (const amount of ["CHF  500", "USD .50", "EUR ,50", "CHF\t500"]) {
+      for (const target of [withEmail, noEmail]) {
+        const body = `Your reminder thread rang true. Would ${amount} work for a slot?`;
+        calls.replies.push(
+          target === withEmail
+            ? JSON.stringify({ subject: "a slot", body: `Hi Dana,\n\n${body}\n\nFounder` })
+            : body,
+        );
+        const sendsBefore = calls.sends;
+        const { drafted } = await runInfluencer({ dryRun: false, targets: [target] });
+        expect.soft(drafted[0]!.flags, amount).toContain("influencer:currency-amount");
+        expect.soft(drafted[0]!.sent, amount).toBe(false);
+        expect.soft(calls.sends, amount).toBe(sendsBefore);
+      }
+    }
+    expect(influencerMoneyFlags("All 500 teams tried .50 of the sample.")).toEqual([]);
+  });
+
   it("holds qualified won amounts ending in eleven through nineteen", async () => {
     for (const amount of ["eleven", "five hundred thousand and nineteen"]) {
       for (const target of [withEmail, noEmail]) {

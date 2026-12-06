@@ -185,7 +185,7 @@ const NAMED_AMOUNT = new RegExp(
 );
 // After a code an amount is digits or a whole number word: "USD k" is none.
 const CODE_THEN_AMOUNT = new RegExp(
-  `${EDGE_BEFORE}(${CODES})(?:\\s?\\d|[\\s-]+(?:${CARDINALS}|${SCALE_WORDS})${EDGE_AFTER})`,
+  `${EDGE_BEFORE}(${CODES})(?:\\s*(?:\\d|[.,]\\d)|[\\s-]+(?:${CARDINALS}|${SCALE_WORDS})${EDGE_AFTER})`,
   "giu",
 );
 const AMOUNT_THEN_CODE = new RegExp(`${AMOUNT}(${CODES})${EDGE_AFTER}`, "giu");

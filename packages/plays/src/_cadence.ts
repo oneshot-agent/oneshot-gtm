@@ -2523,20 +2523,24 @@ export async function runCadenceStepForProspect(
   }
   if (!built) {
     const next = seq.steps[stepEntryIndex + 1];
-    ledger.advanceCadence({
-      prospectId: opts.prospectId,
-      playName: opts.playName,
-      newStep: nextIndex,
-      nextDueAt: next
-        ? new Date(Date.now() + next.dayOffset * 24 * 3600 * 1000).toISOString()
-        : null,
-    });
-    if (!next) {
-      ledger.setCadenceStatus({
+    if (!opts.dryRun) {
+      ledger.advanceCadence({
         prospectId: opts.prospectId,
         playName: opts.playName,
-        status: "completed",
+        newStep: nextIndex,
+        nextDueAt: next
+          ? new Date(Date.now() + next.dayOffset * 24 * 3600 * 1000).toISOString()
+          : null,
       });
+      if (!next) {
+        ledger.setCadenceStatus({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          status: "completed",
+        });
+      }
+    }
+    if (!next) {
       return {
         action: "completed",
         payload: null,
@@ -2558,6 +2562,17 @@ export async function runCadenceStepForProspect(
   const held = hardBanHold(built);
   if (held.length > 0) {
     return { action: "skipped", payload: null, receiptIds: [], note: `held: ${held.join(", ")}` };
+  }
+
+  // A dry advance reports the proposed step without consuming the live cadence,
+  // including when a usable builder result would otherwise reach final advancement.
+  if (opts.dryRun) {
+    return {
+      action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",
+      payload: built,
+      receiptIds: [],
+      note: step.label ?? `step ${nextIndex}`,
+    };
   }
 
   const receiptIds: number[] = [];

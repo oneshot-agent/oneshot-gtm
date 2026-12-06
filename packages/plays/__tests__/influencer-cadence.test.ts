@@ -167,6 +167,26 @@ beforeEach(() => {
 afterEach(() => ledger.close());
 
 describe("the influencer sequence", () => {
+  it.each(["missing record", "removed ask", "usable ask"] as const)(
+    "a dry advance preserves the live cadence with a %s",
+    async (scenario) => {
+      workspace = mailbox("smtp");
+      const id = sentIntro(scenario === "missing record" ? null : "paid");
+      due(id);
+      if (scenario === "removed ask") asks = { goal: GOAL };
+      const before = ledger.getCadence(id, PLAY);
+      await advanceCadence({ dryRun: true });
+      expect(ledger.getCadence(id, PLAY)).toEqual(before);
+      expect(sends).toEqual([]);
+      expect(ledger.hasSentSequenceEvent(id, PLAY, 1)).toBe(false);
+      if (scenario === "removed ask") {
+        asks = { goal: GOAL, paid: PAID };
+        expect((await advanceCadence()).stepsExecuted).toBe(1);
+        expect(sends).toHaveLength(1);
+      }
+    },
+  );
+
   it("is one email follow-up after 5 days that a reply stops, and nothing after it", () => {
     const seq = defaultSequence(PLAY)!;
     expect(seq.steps.map((s) => [s.channel, s.dayOffset, s.breakOnReply])).toEqual([
