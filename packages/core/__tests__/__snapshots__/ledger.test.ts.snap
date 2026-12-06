@@ -1347,9 +1347,9 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "name": "queue_approval_revision",
       "sql": "CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
         WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
-          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT (NEW.status = 'approved' AND OLD.status = 'rejected'
+          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT COALESCE(NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
-        AND OLD.notes LIKE '%moved to % #%' AND NEW.notes IS NOT OLD.notes)
+        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes, 0)
         BEGIN
           SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
         END",
@@ -1360,7 +1360,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "name": "queue_approval_withdrawn",
       "sql": "CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
         WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
-          AND NOT (OLD.status = 'approved' AND NEW.status = 'rejected' AND NEW.notes LIKE '%moved to % #%')
+          AND NOT COALESCE(OLD.status = 'approved' AND NEW.status = 'rejected' AND COALESCE(NEW.notes LIKE '%moved to % #%', 0), 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
         END",
@@ -1413,7 +1413,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TRIGGER queue_move_restore BEFORE UPDATE OF status ON target_queue
     WHEN (NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
-        AND OLD.notes LIKE '%moved to % #%' AND NEW.notes IS NOT OLD.notes) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
+        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
     BEGIN
       UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", status = CASE WHEN OLD.approved_revision IS OLD.revision THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN OLD.approved_revision IS OLD.revision THEN OLD.revision END,
@@ -1432,7 +1432,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TRIGGER queue_move_restore_direct AFTER UPDATE OF status ON target_queue
     WHEN (NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
-        AND OLD.notes LIKE '%moved to % #%' AND NEW.notes IS NOT OLD.notes) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
+        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
     BEGIN
       UPDATE target_queue SET status = CASE WHEN OLD.approved_revision IS OLD.revision THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN OLD.approved_revision IS OLD.revision THEN OLD.revision END,

@@ -297,6 +297,26 @@ describe("Ledger.restoreQueueMoveIf", () => {
       expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
     });
 
+    it("refuses that build's approve with a note of a rejected row that has none", () => {
+      const id = ledger.enqueueTarget({
+        playName: "show-hn",
+        payload: { name: "Ada", email: "ada@example.com" },
+        dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
+        source: "find:show-hn",
+      })!;
+      ledger.setQueueStatus({ id, status: "approved" });
+      ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human" });
+      expect(ledger.getQueueRow(id)).toMatchObject({ notes: null, approved_revision: null });
+      withLegacy((raw) =>
+        expect(() =>
+          raw
+            .query(legacyApprove.replace(" WHERE", ", notes = $notes WHERE"))
+            .run({ ...decided("approved", null), $notes: "second look", $id: id }),
+        ).toThrow(/approval requires the reviewed row revision/),
+      );
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: null });
+    });
+
     it("still refuses that build's approve of the reserved row", () => {
       const before = reservedByLegacy();
       withLegacy((raw) =>

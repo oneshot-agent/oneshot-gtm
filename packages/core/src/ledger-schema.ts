@@ -1050,7 +1050,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // revision. The reservation keeps the approved revision, so that restore
       // lands only on content the approval covered: a changed row, or one any
       // other status write touched meanwhile, comes back pending.
-      const reserved = (row: "OLD" | "NEW"): string => `${row}.notes LIKE '%moved to % #%'`;
+      // Each exclusion below is COALESCEd: a NULL (a row with no note) must
+      // read as "not a reservation", or it would switch the guard off.
+      const reserved = (row: "OLD" | "NEW"): string =>
+        `COALESCE(${row}.notes LIKE '%moved to % #%', 0)`;
       const restore = `NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
         AND ${reserved("OLD")} AND NEW.notes IS NOT OLD.notes`;
@@ -1059,14 +1062,14 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         DROP TRIGGER IF EXISTS queue_approval_withdrawn;
         CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
         WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
-          AND NOT (OLD.status = 'approved' AND NEW.status = 'rejected' AND ${reserved("NEW")})
+          AND NOT COALESCE(OLD.status = 'approved' AND NEW.status = 'rejected' AND ${reserved("NEW")}, 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
         END;
         DROP TRIGGER IF EXISTS queue_approval_revision;
         CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
         WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
-          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT (${restore})
+          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT COALESCE(${restore}, 0)
         BEGIN
           SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
         END;
