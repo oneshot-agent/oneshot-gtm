@@ -370,6 +370,72 @@ describe("an approval is bound to the row the reviewer saw", () => {
     expect((await approve(id, { revision: seen(id) })).status).toBe(200);
   });
 
+  const approvedEmailRow = (): { id: number; payload: Record<string, unknown> } => {
+    const payload = { name: "Dana Lee", email: `dana${++n}@clinicnotes.example`, handle: "dana_lee" };
+    const id = ledger.enqueueTarget({
+      playName: "influencer",
+      dedupeKey: `email:${payload.email}`,
+      source: "manual",
+      payload,
+    })!;
+    ledger.setQueueDraft({ id, draft });
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", status: "approved" });
+    return { id, payload };
+  };
+  const notDrainable = (id: number): void => {
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      reviewed_at: null,
+      approved_revision: null,
+    });
+    expect(ledger.dequeueApproved({ playName: "influencer" })).toEqual([]);
+  };
+
+  it("an approved row whose address a contact lookup replaces on the same channel is not drained under the old approval", async () => {
+    const { id } = approvedEmailRow();
+    resolveContact.mockResolvedValue({ email: "dana.lee@clinicnotes.example" });
+    const res = await resolveQueueContactRoute(post(`${id}/resolve-contact`), { id: String(id) });
+    expect(res.status).toBe(200);
+    expect(ledger.getQueueRow(id)!.channel).toBe("email");
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({
+      email: "dana.lee@clinicnotes.example",
+    });
+    notDrainable(id);
+  });
+
+  it("a payload rewrite that changes only the phone lookup keeps the approval", () => {
+    const { id, payload } = approvedEmailRow();
+    const lookup = { status: "none", at: new Date().toISOString() };
+    expect(ledger.updateQueuePayload({ id, payload: { ...payload, phoneLookup: lookup } })).toBe(
+      "written",
+    );
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved" });
+    expect(ledger.getQueueRow(id)!.reviewed_at).not.toBeNull();
+  });
+
+  it("an import that replaces an approved row's payload on the same channel withdraws the approval in that write", async () => {
+    const { id, payload } = approvedEmailRow();
+    // The server stops after the payload write, before the route's status write.
+    vi.spyOn(ledger, "setQueueStatus").mockImplementation(() => {
+      throw new Error("server stopped");
+    });
+    await expect(
+      importQueueRowRoute(
+        post("import", {
+          playName: "influencer",
+          dedupeKey: `email:${payload.email}`,
+          source: "manual",
+          payload: { ...payload, name: "Dana R. Lee" },
+          movedFrom: { workspace: "beta", queueId: 9 },
+        }),
+      ),
+    ).rejects.toThrow("server stopped");
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", last_draft_json: null });
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ name: "Dana R. Lee" });
+    notDrainable(id);
+  });
+
   it("approve-all leaves rows changed or found after the page was read, and refuses a page that names no revision", async () => {
     const [moved, kept] = [xRow(), xRow()];
     const list = async (): Promise<unknown> =>

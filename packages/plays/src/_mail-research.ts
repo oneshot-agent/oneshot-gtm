@@ -216,13 +216,11 @@ export async function collectQueueBusinessAddress(
     const freshPayload = JSON.parse(fresh.payload_json);
     // A manual correction made during research takes precedence over the result.
     if (!known && extractBusinessAddress(freshPayload)) return result.costUsd;
-    ledger.updateQueuePayload({
+    // Enrichment, not a replacement: an approved row keeps its approval.
+    ledger.patchLiveQueuePayload({
       id: queueId,
-      payload: {
-        ...freshPayload,
-        businessAddress: result.address,
-        businessAddressSource: result.source,
-      },
+      patch: { businessAddress: result.address, businessAddressSource: result.source },
+      expectPayloadJson: fresh.payload_json,
     });
     if (fresh.prospect_id && !ledger.getMailAddress(`prospect:${fresh.prospect_id}`))
       ledger.setMailAddress(`prospect:${fresh.prospect_id}`, result.address, result.source);

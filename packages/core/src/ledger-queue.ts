@@ -1798,17 +1798,37 @@ export class QueueStore {
    * stored): payload and channel never disagree on an unsent row.
    * `clearDraft` drops the stored draft under the same write lock, so a
    * refused write keeps the draft it would have replaced.
+   * An approved unsent row whose details or draft this replaces returns to
+   * pending in the same write: the drain reads status alone, so an approval
+   * must never outlive the content it covered. A phone lookup's own marker
+   * is not outreach content and keeps the approval.
    */
   updateQueuePayload(input: {
     id: number;
     payload: unknown;
     clearDraft?: boolean;
   }): "written" | "busy" {
+    const json = JSON.stringify(input.payload);
     return this.db
       .transaction((): "written" | "busy" => {
         const row = this.db
-          .query(`SELECT play_name, channel FROM target_queue WHERE id = ?`)
-          .get(input.id) as { play_name: string; channel: string } | null;
+          .query(
+            `SELECT play_name, channel, (last_draft_json IS NOT NULL) AS drafted,
+               (status = 'approved' AND sent_at IS NULL) AS approved,
+               COALESCE(CASE WHEN json_valid(payload_json) AND json_valid(?1)
+                 THEN json_remove(payload_json, '$.phoneLookup') = json_remove(?1, '$.phoneLookup')
+               END, 0) AS same
+             FROM target_queue WHERE id = ?2`,
+          )
+          .get(json, input.id) as {
+          play_name: string;
+          channel: string;
+          drafted: number;
+          approved: number;
+          same: number;
+        } | null;
+        const withdraw =
+          row?.approved === 1 && (!row.same || (input.clearDraft === true && row.drafted === 1));
         const channel = row ? rowChannelFor(row.play_name, input.payload) : null;
         if (
           channel &&
@@ -1821,9 +1841,9 @@ export class QueueStore {
         this.stepRevision();
         this.db
           .prepare(
-            `UPDATE target_queue SET payload_json = ?, revision = ${NEXT_REVISION} WHERE id = ?`,
+            `UPDATE target_queue SET payload_json = ?, revision = ${NEXT_REVISION}${withdraw ? ", status = 'pending', reviewed_at = NULL" : ""} WHERE id = ?`,
           )
-          .run(JSON.stringify(input.payload), input.id);
+          .run(json, input.id);
         return "written";
       })
       .immediate();

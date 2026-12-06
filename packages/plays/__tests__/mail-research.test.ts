@@ -157,6 +157,19 @@ describe("automatic business address collection", () => {
       businessAddressSource: "manual",
     });
   });
+  it("adds a researched address to an approved row without withdrawing its approval", async () => {
+    const id = ledger.enqueueTarget({
+      playName: "motion",
+      payload: { name: "Jane", email: "jane@acme.test" },
+      dedupeKey: "jane",
+      source: "CSV",
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    await collectQueueBusinessAddress(id);
+    const row = ledger.getQueueRow(id)!;
+    expect(row.status).toBe("approved");
+    expect(JSON.parse(row.payload_json).businessAddress).toMatchObject(address);
+  });
   it("buys no address for a play whose sequence takes no letter, even with one configured", async () => {
     const queue = (playName: string) =>
       ledger.enqueueTarget({
