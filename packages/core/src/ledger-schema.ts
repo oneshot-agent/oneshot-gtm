@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 
 /**
  * Ledger schema and migrations over a raw Database handle. Ledger.migrate calls
@@ -1009,7 +1009,113 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 46,
+    name: "queue-legacy-write-count",
+    up: (db) => {
+      addColumnIfMissing(db, "queue_revision", "direct_count", "INTEGER NOT NULL DEFAULT 0");
+      const head = `MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue))`;
+      installLegacyRewrite(db, {
+        name: "queue_legacy_write",
+        of: "channel, payload_json, last_draft_json",
+        when: `NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))`,
+        kept: ["revision", "status", "approved_revision"],
+        set: `revision = ${head} + 1,
+          status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+            THEN 'pending' ELSE NEW.status END,
+          approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+            THEN NEW.approved_revision END`,
+      });
+      installLegacyRewrite(db, {
+        name: "queue_pending_revision",
+        of: "status",
+        when: "NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision",
+        kept: ["revision", "approved_revision"],
+        set: `approved_revision = NULL, revision = ${head} + 1`,
+      });
+    },
+  },
 ];
+
+/** Whether the build that last opened the ledger counts a statement's changes without its triggers' writes. */
+const directCount = (is: "=" | "!="): string =>
+  `COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) ${is} 0`;
+
+/**
+ * A write an older build makes without this build's columns, finished by a
+ * trigger so that build still reads the one change it takes as stored. Bun
+ * through 1.3 adds a trigger's writes to a statement's change count and later
+ * releases leave them out, so each shape reports one change on one of them:
+ * the first makes the whole write and skips the statement's own, the
+ * `_direct` one lets the statement's write land and amends it.
+ */
+function installLegacyRewrite(
+  db: Database,
+  rewrite: { name: string; of: string; when: string; kept: string[]; set: string },
+): void {
+  const kept = new Set(["id", ...rewrite.kept]);
+  const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
+    .filter((c) => !kept.has(c.name))
+    .map((c) => `"${c.name}" = NEW."${c.name}"`)
+    .join(", ");
+  db.exec(`
+    DROP TRIGGER IF EXISTS ${rewrite.name};
+    CREATE TRIGGER ${rewrite.name} BEFORE UPDATE OF ${rewrite.of} ON target_queue
+    WHEN (${rewrite.when}) AND ${directCount("=")}
+    BEGIN
+      UPDATE target_queue SET ${copied}, ${rewrite.set} WHERE id = OLD.id;
+      SELECT RAISE(IGNORE);
+    END;
+    DROP TRIGGER IF EXISTS ${rewrite.name}_direct;
+    CREATE TRIGGER ${rewrite.name}_direct AFTER UPDATE OF ${rewrite.of} ON target_queue
+    WHEN (${rewrite.when}) AND ${directCount("!=")}
+    BEGIN
+      UPDATE target_queue SET ${rewrite.set} WHERE id = OLD.id;
+    END;
+  `);
+}
+
+let triggerWritesCounted: boolean | undefined;
+
+/** Whether this runtime's change count for a statement includes rows its triggers wrote. */
+export function countsTriggerWrites(): boolean {
+  if (triggerWritesCounted === undefined) {
+    const probe = new Database(":memory:");
+    try {
+      probe.exec(`
+        CREATE TABLE written (n INTEGER);
+        CREATE TABLE echoed (n INTEGER);
+        INSERT INTO written VALUES (0);
+        CREATE TRIGGER echo AFTER UPDATE ON written BEGIN INSERT INTO echoed VALUES (NEW.n); END;
+      `);
+      triggerWritesCounted = probe.query("UPDATE written SET n = 1").run().changes > 1;
+    } finally {
+      probe.close();
+    }
+  }
+  return triggerWritesCounted;
+}
+
+/**
+ * Select the legacy-write trigger shape that reports one change on this
+ * runtime. An older build sharing the ledger is counted correctly while it
+ * runs on a Bun release that counts the same way.
+ */
+export function matchLegacyWriteCount(db: Database, counted = countsTriggerWrites()): void {
+  const direct = counted ? 0 : 1;
+  const stored = db.query("SELECT direct_count FROM queue_revision WHERE id = 1").get() as {
+    direct_count: number;
+  } | null;
+  if (stored && stored.direct_count !== direct) {
+    db.prepare("UPDATE queue_revision SET direct_count = ? WHERE id = 1").run(direct);
+  }
+}
 
 /**
  * Migration 13: carry the #750 ICP proposals into the unified store so the

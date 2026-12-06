@@ -1146,7 +1146,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TABLE queue_revision (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           seq INTEGER NOT NULL
-        )",
+        , direct_count INTEGER NOT NULL DEFAULT 0)",
       "tbl_name": "queue_revision",
       "type": "table",
     },
@@ -1366,38 +1366,65 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     },
     {
       "name": "queue_legacy_write",
-      "sql": "CREATE TRIGGER queue_legacy_write
-        BEFORE UPDATE OF channel, payload_json, last_draft_json ON target_queue
-        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+      "sql": "CREATE TRIGGER queue_legacy_write BEFORE UPDATE OF channel, payload_json, last_draft_json ON target_queue
+    WHEN (NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
           AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
             OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
               CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
                 THEN json_remove(NEW.payload_json, '$.phoneLookup')
-                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
-        BEGIN
-          UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "reviewed_at" = NEW."reviewed_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
+    BEGIN
+      UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "reviewed_at" = NEW."reviewed_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", "approval_write" = NEW."approval_write", revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
         (SELECT MAX(revision) FROM target_queue)) + 1,
-            status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
-              THEN 'pending' ELSE NEW.status END,
-            approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
-              THEN NEW.approved_revision END
-          WHERE id = OLD.id;
-          SELECT RAISE(IGNORE);
-        END",
+          status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+            THEN 'pending' ELSE NEW.status END,
+          approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+            THEN NEW.approved_revision END WHERE id = OLD.id;
+      SELECT RAISE(IGNORE);
+    END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_legacy_write_direct",
+      "sql": "CREATE TRIGGER queue_legacy_write_direct AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+    WHEN (NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
+    BEGIN
+      UPDATE target_queue SET revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue)) + 1,
+          status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+            THEN 'pending' ELSE NEW.status END,
+          approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+            THEN NEW.approved_revision END WHERE id = OLD.id;
+    END",
       "tbl_name": "target_queue",
       "type": "trigger",
     },
     {
       "name": "queue_pending_revision",
       "sql": "CREATE TRIGGER queue_pending_revision BEFORE UPDATE OF status ON target_queue
-        WHEN NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision
-        BEGIN
-          UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "status" = NEW."status", "found_at" = NEW."found_at", "reviewed_at" = NEW."reviewed_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", "approval_write" = NEW."approval_write", approved_revision = NULL,
-            revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
-              (SELECT MAX(revision) FROM target_queue)) + 1
-          WHERE id = OLD.id;
-          SELECT RAISE(IGNORE);
-        END",
+    WHEN (NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
+    BEGIN
+      UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "status" = NEW."status", "found_at" = NEW."found_at", "reviewed_at" = NEW."reviewed_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", "approval_write" = NEW."approval_write", approved_revision = NULL, revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue)) + 1 WHERE id = OLD.id;
+      SELECT RAISE(IGNORE);
+    END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_pending_revision_direct",
+      "sql": "CREATE TRIGGER queue_pending_revision_direct AFTER UPDATE OF status ON target_queue
+    WHEN (NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
+    BEGIN
+      UPDATE target_queue SET approved_revision = NULL, revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue)) + 1 WHERE id = OLD.id;
+    END",
       "tbl_name": "target_queue",
       "type": "trigger",
     },

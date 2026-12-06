@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
-import { LEDGER_MIGRATIONS } from "../src/ledger-schema.ts";
+import {
+  countsTriggerWrites,
+  LEDGER_MIGRATIONS,
+  matchLegacyWriteCount,
+} from "../src/ledger-schema.ts";
 
 // A queue row's revision is what an approval is bound to. It moves on every
 // write to what a reviewer reads of the row (channel, payload, draft), never
@@ -252,7 +256,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
+      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
     );
     raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     raw.close();
@@ -307,7 +311,7 @@ describe("an approval that names a revision", () => {
     ledger.close();
     const raw = new Database(dbPath);
     raw.exec(
-      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);
@@ -457,6 +461,47 @@ describe("an approved row an older build rewrites", () => {
     },
   );
 
+  // Bun through 1.3 reports a statement's changes with its triggers' writes,
+  // later releases the statement's own. SQLite keeps both counts, so each
+  // trigger shape is held to the count it serves on whichever runtime runs this.
+  it.each([
+    ["with its triggers' writes", true],
+    ["without them", false],
+  ])("reports one change for each edit to a runtime that counts %s", (_how, counted) => {
+    const legacyPending = `UPDATE target_queue SET status = 'pending', notes = NULL WHERE id = ? AND status = 'rejected'`;
+    const restore: LegacyWrite = ["restore", (raw, id) => raw.query(legacyPending).run(id)];
+    for (const [what, write] of [...legacyEdits, legacyChannel, restore]) {
+      const { id } = approved();
+      if (what === "restore") ledger.setQueueStatus({ id, status: "rejected" });
+      const page = ledger.queueRevision();
+      const reported = withLegacy((raw) => {
+        matchLegacyWriteCount(raw, counted);
+        const total = (): number =>
+          (raw.query("SELECT total_changes() AS n").get() as { n: number }).n;
+        const before = total();
+        write(raw, id);
+        const own = (raw.query("SELECT changes() AS n").get() as { n: number }).n;
+        return counted ? total() - before : own;
+      });
+      expect([what, reported]).toEqual([what, 1]);
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", approved_revision: null });
+      expect(revision(id)).toBeGreaterThan(page);
+      expect(legacyDrained()).not.toContain(id);
+    }
+  });
+
+  it("selects the trigger shape for its own runtime each time it opens the ledger", () => {
+    const stored = (): unknown =>
+      withLegacy((raw) => raw.query("SELECT direct_count FROM queue_revision").get());
+    const own = { direct_count: countsTriggerWrites() ? 0 : 1 };
+    expect(stored()).toEqual(own);
+    ledger.close();
+    withLegacy((raw) => matchLegacyWriteCount(raw, !countsTriggerWrites()));
+    expect(stored()).not.toEqual(own);
+    ledger = new Ledger(dbPath);
+    expect(stored()).toEqual(own);
+  });
+
   it("stores both legacy phone lookup writes with the success count its worker requires", () => {
     const { id, read } = approved();
     const before = ledger.getQueueRow(id)!;
@@ -539,7 +584,7 @@ describe("an approved row an older build rewrites", () => {
     ledger.close();
     withLegacy((raw) => {
       raw.exec(
-        "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
+        "DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
       );
       raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     });
@@ -684,12 +729,12 @@ describe("an approved row an older build rewrites", () => {
       );
     withLegacy((raw) => {
       raw.exec(
-        "DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete",
+        "DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete",
       );
       step(raw, 39);
     });
-    // The counting trigger: three changes reported for one stored write.
-    expect(mark()).toBe(3);
+    // The counting trigger: three changes for one stored write, where triggers' writes count.
+    expect(mark()).toBe(countsTriggerWrites() ? 3 : 1);
     withLegacy((raw) => {
       step(raw, 42);
       raw.exec("PRAGMA user_version = 42");

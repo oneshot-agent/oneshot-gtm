@@ -216,7 +216,7 @@ import {
   setRunSentEmails as runSetRunSentEmails,
   sweepStaleRuns as runSweepStaleRuns,
 } from "./ledger-runs.ts";
-import { runLedgerMigrations } from "./ledger-schema.ts";
+import { matchLegacyWriteCount, runLedgerMigrations } from "./ledger-schema.ts";
 import {
   applyTriggerConfigs as trgApplyTriggerConfigs,
   clearTriggerClaim as trgClearTriggerClaim,
@@ -558,6 +558,7 @@ export class Ledger {
     // Schema construction and migrations live in ledger-schema.ts. They run
     // only when this file's user_version is behind (see LEDGER_MIGRATIONS).
     runLedgerMigrations(this.db);
+    matchLegacyWriteCount(this.db);
   }
 
   /**
