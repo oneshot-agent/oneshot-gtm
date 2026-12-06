@@ -269,6 +269,29 @@ describe("Ledger.restoreQueueMoveIf", () => {
       }
     });
 
+    it("retains a successful import across another reservation while the first move is pending", () => {
+      const id = approvedRow();
+      const first = ledger.reserveQueueMove({
+        moveId: "first",
+        id,
+        notes: "moved to beta #12345678",
+      })!;
+      ledger.reserveQueueMove({ moveId: "second", id, notes: "moved to alpha #23456789" });
+      ledger.settleQueueMove({ moveId: "second", id, imported: true });
+      const latest = "moved to gamma #34567890";
+      ledger.reserveQueueMove({ moveId: "third", id, notes: latest });
+      ledger.settleQueueMove({ moveId: "third", id, imported: false });
+      expect(
+        ledger.settleQueueMove({
+          moveId: "first",
+          id,
+          imported: false,
+          restore: restoreOf(first, latest),
+        }),
+      ).toBe(false);
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+    });
+
     it("an old unresolved move keeps its hold across later reservations and a restarted server", () => {
       const id = approvedRow();
       const other = new Ledger(dbPath);

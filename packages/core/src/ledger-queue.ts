@@ -2197,7 +2197,9 @@ export class QueueStore {
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
         this.db
-          .prepare(`DELETE FROM queue_moves WHERE queue_id = ? AND state != 'pending'`)
+          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND NOT EXISTS (
+               SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending'
+             )`)
           .run(input.id);
         this.db
           .prepare(
