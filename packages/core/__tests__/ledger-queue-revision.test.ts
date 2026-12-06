@@ -38,6 +38,29 @@ const enqueue = (payload: Record<string, unknown> = {}, playName = "show-hn"): n
     source: "test",
   })!;
 const revision = (id: number): number => ledger.getQueueRow(id)!.revision!;
+
+const APPROVAL_COLUMNS = ["approved_revision", "approval_write"];
+const queueColumns = (raw?: Database): string[] => {
+  const db = raw ?? new Database(dbPath);
+  try {
+    return (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    );
+  } finally {
+    if (!raw) db.close();
+  }
+};
+/**
+ * Take a ledger back to before approvals stored a revision: the triggers and
+ * columns the later migrations add are gone, so reopening it has to create
+ * them, not find them left over from the current schema.
+ */
+const beforeApprovalGuards = (raw: Database): void => {
+  raw.exec(
+    "DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct; DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write",
+  );
+  for (const column of APPROVAL_COLUMNS) expect(queueColumns(raw)).not.toContain(column);
+};
 const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
 
 describe("a queue row's revision", () => {
@@ -255,12 +278,12 @@ describe("an approval that names a revision", () => {
     const id = enqueue();
     ledger.close();
     const raw = new Database(dbPath);
-    raw.exec(
-      "DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct; DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
-    );
+    beforeApprovalGuards(raw);
+    raw.exec("PRAGMA user_version = 40");
     raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     raw.close();
     ledger = new Ledger(dbPath);
+    expect(queueColumns()).toEqual(expect.arrayContaining(APPROVAL_COLUMNS));
     expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
     ledger.setQueueStatus({ id, status: "pending" });
     expect(ledger.approveAllPending({ maxRevision: ledger.queueRevision() })).toBe(1);
@@ -310,11 +333,13 @@ describe("an approval that names a revision", () => {
     const id = enqueue();
     ledger.close();
     const raw = new Database(dbPath);
+    beforeApprovalGuards(raw);
     raw.exec(
-      "DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct; DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     ledger = new Ledger(dbPath);
+    expect(queueColumns()).toEqual(expect.arrayContaining(APPROVAL_COLUMNS));
     expect(revision(id)).toBe(0);
     expect(ledger.queueRevision()).toBe(0);
     ledger.setQueueDraft({ id, draft });
@@ -583,12 +608,12 @@ describe("an approved row an older build rewrites", () => {
     const id = enqueue();
     ledger.close();
     withLegacy((raw) => {
-      raw.exec(
-        "DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct; DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write; PRAGMA user_version = 40",
-      );
+      beforeApprovalGuards(raw);
+      raw.exec("PRAGMA user_version = 40");
       raw.query("UPDATE target_queue SET status = 'approved' WHERE id = ?").run(id);
     });
     ledger = new Ledger(dbPath);
+    expect(queueColumns()).toEqual(expect.arrayContaining(APPROVAL_COLUMNS));
     expect(legacyDrained()).toEqual([id]);
     withLegacy((raw) => expect(raw.query(legacyDraft).run(replacement, "now", id).changes).toBe(1));
     expect(ledger.getQueueRow(id)).toMatchObject({
