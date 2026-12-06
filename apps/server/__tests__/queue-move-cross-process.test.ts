@@ -195,6 +195,16 @@ describe("overlapping moves of one row from two server processes", () => {
     60_000,
   );
 
+  it("keeps the source reservation when the import response is inconclusive", async () => {
+    const id = approvedRow();
+    const move = spawnServer(id);
+    await until(() => imports.length === 1, "the destination import");
+    imports[0]!.reply(500);
+    expect(await move.status).toBe(500);
+    expect(ledger.getQueueRow(id)?.status).toBe("rejected");
+    expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+  }, 60_000);
+
   it("a move that fails alone, in one process, restores the approval it reserved", async () => {
     const id = approvedRow();
     const before = ledger.getQueueRow(id)!;

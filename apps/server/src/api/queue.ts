@@ -1655,7 +1655,7 @@ export async function moveQueueRowRoute(
   // while the row still carries the note this reservation wrote (#983).
   const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
   const moveId = randomUUID();
-  let settled = false;
+  let canRestore = true;
   // A move is a routing decision, never a fit judgment about the person.
   // The snapshot a failed move restores is the row as this reservation found
   // it, not as read above: another process may have moved it in between.
@@ -1707,6 +1707,8 @@ export async function moveQueueRowRoute(
     };
     let imported: ImportQueueRowResult;
     try {
+      // Once dispatched, an absent acknowledgement can mean the destination already committed.
+      canRestore = false;
       const res = await fetch(`http://127.0.0.1:${dest.port}/api/queue/import`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1716,16 +1718,22 @@ export async function moveQueueRowRoute(
       const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
         error?: string;
       };
-      if (!res.ok || typeof out.queueId !== "number") {
+      if (
+        !res.ok ||
+        typeof out?.queueId !== "number" ||
+        !Number.isSafeInteger(out.queueId) ||
+        out.queueId <= 0
+      ) {
+        canRestore = (res.status === 400 || res.status === 409) && typeof out?.error === "string";
         return jsonResponse(
-          { error: `${workspace}: ${out.error ?? `import failed (${res.status})`}` },
+          { error: `${workspace}: ${out?.error ?? `import failed (${res.status})`}` },
           res.status >= 400 && res.status < 600 ? res.status : 502,
           req,
         );
       }
       moves.imported = true;
       ledger.settleQueueMove({ moveId, id, imported: true });
-      settled = true;
+
       imported = { queueId: out.queueId, reused: out.reused === true };
     } catch (err) {
       return jsonResponse(
@@ -1756,7 +1764,7 @@ export async function moveQueueRowRoute(
   } finally {
     const last = --moves.pending === 0;
     if (last) activeQueueMoves.delete(id);
-    if (!settled) {
+    if (canRestore) {
       ledger.settleQueueMove({
         moveId,
         id,
