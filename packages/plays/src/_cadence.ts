@@ -2523,7 +2523,7 @@ export async function runCadenceStepForProspect(
   }
   if (!built) {
     const next = seq.steps[stepEntryIndex + 1];
-    if (!opts.dryRun) {
+    const advanceWithoutSend = () => {
       ledger.advanceCadence({
         prospectId: opts.prospectId,
         playName: opts.playName,
@@ -2539,6 +2539,13 @@ export async function runCadenceStepForProspect(
           status: "completed",
         });
       }
+    };
+    if (!opts.dryRun) {
+      if (step.channel === "email") {
+        if (!withEmailStepClaim(opts, emailClaim, advanceWithoutSend)) {
+          return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+        }
+      } else advanceWithoutSend();
     }
     if (!next) {
       return {

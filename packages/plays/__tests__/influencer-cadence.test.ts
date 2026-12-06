@@ -167,6 +167,39 @@ beforeEach(() => {
 afterEach(() => ledger.close());
 
 describe("the influencer sequence", () => {
+  it("a missing-ask builder completes the cadence while it still owns the step", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro(null);
+    due(id);
+    const pass = await advanceCadence();
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "completed", current_step: 1 });
+    expect(pass.completed).toBe(1);
+    expect(sends).toEqual([]);
+  });
+
+  it("a missing-ask builder cannot complete a cadence after a reply stops it", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro(null);
+    due(id);
+    const step = defaultSequence(PLAY)!.steps[0]!;
+    const build = step.builder;
+    const hook = vi.spyOn(step, "builder").mockImplementation(async (ctx) => {
+      const payload = await build(ctx);
+      expect(payload).toBeNull();
+      ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "replied" });
+      return payload;
+    });
+    try {
+      const pass = await advanceCadence();
+      expect(hook).toHaveBeenCalledOnce();
+      expect(ledger.getCadence(id, PLAY)).toMatchObject({ status: "replied", current_step: 0 });
+      expect(pass.completed).toBe(0);
+      expect(sends).toEqual([]);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
   it.each(["missing record", "removed ask", "usable ask"] as const)(
     "a dry advance preserves the live cadence with a %s",
     async (scenario) => {
