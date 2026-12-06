@@ -32,6 +32,16 @@ afterEach(() => {
   }
 });
 
+/** The decision columns an older build's reject or approve statement binds. */
+const decided = (status: string, member: string | null) => ({
+  $status: status,
+  $now: "2026-12-06T10:00:00.000Z",
+  $decision: status === "approved" ? "approve" : "reject",
+  $decidedBy: "human",
+  $member: member,
+  $decisionReason: status === "approved" ? null : "other",
+});
+
 function reserved(notes: string | null, status: "pending" | "approved" = "pending"): number {
   const id = ledger.enqueueTarget({
     playName: "show-hn",
@@ -176,14 +186,6 @@ describe("Ledger.restoreQueueMoveIf", () => {
     const legacyReserve = `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, decision_reason = $decisionReason, notes = $notes WHERE id = $id`;
     const legacyRestore = `UPDATE target_queue SET status = $status, notes = $notes, decided_by_member = $member, send_started_at = NULL, reviewed_at = $reviewedAt, decision = $decision, decided_at = $decidedAt, decided_by = $decidedBy, decision_reason = $decisionReason WHERE id = $id AND status = 'rejected' AND notes = $reserved AND status != 'sent' AND sent_at IS NULL`;
     const legacyApprove = `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, decision_reason = $decisionReason WHERE id = $id AND status != 'sent' AND sent_at IS NULL`;
-    const decided = (status: string, member: string | null) => ({
-      $status: status,
-      $now: "2026-12-06T10:00:00.000Z",
-      $decision: status === "approved" ? "approve" : "reject",
-      $decidedBy: "human",
-      $member: member,
-      $decisionReason: status === "approved" ? null : "other",
-    });
     const withLegacy = <T>(use: (raw: Database) => T): T => {
       const raw = new Database(dbPath);
       try {
