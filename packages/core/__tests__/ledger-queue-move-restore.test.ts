@@ -247,8 +247,16 @@ describe("Ledger.restoreQueueMoveIf", () => {
 
         other.reserveQueueMove({ moveId: "imported", id, notes: "moved to alpha #2b3c4d5e" });
         other.settleQueueMove({ moveId: "imported", id, imported: true });
-        // The founder approves the row again and moves it once more.
-        ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
+        const row = ledger.getQueueRow(id)!;
+        expect(ledger.approveQueueRowAsReviewed({ id, revision: row.revision! })).toBe("changed");
+        // The founder reads the reservation and approves the source again.
+        expect(
+          ledger.approveQueueRowAsReviewed({
+            id,
+            revision: row.revision!,
+            reviewedReservation: row.notes,
+          }),
+        ).toBe("approved");
         const again = ledger.reserveQueueMove({
           moveId: "later",
           id,
@@ -480,6 +488,28 @@ describe("Ledger.restoreQueueMoveIf", () => {
         } finally {
           other.close();
         }
+        withLegacy((raw) =>
+          raw
+            .query(legacyReserve)
+            .run({ ...decided("rejected", "mia@example.com"), $notes: NOTE, $id: id }),
+        );
+        const laterNote = "moved to gamma #aa55bb77";
+        const reserved = ledger.reserveQueueMove({ moveId: "later", id, notes: laterNote })!;
+        expect(
+          ledger.settleQueueMove({
+            moveId: "later",
+            id,
+            imported: false,
+            restore: {
+              id,
+              reservedNotes: laterNote,
+              status: reserved.status,
+              notes: reserved.notes,
+              revision: reserved.revision,
+            },
+          }),
+        ).toBe(false);
+        // Even if an older writer puts its reservation note back, its subsequent restore stays held.
         withLegacy((raw) =>
           raw
             .query(legacyReserve)

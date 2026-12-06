@@ -2738,15 +2738,34 @@ export class Ledger {
   approveQueueRowAsReviewed(input: {
     id: number;
     revision: number;
+    reviewedReservation?: string | null;
     member?: string | null;
     decisionReason?: DecisionReason | null;
   }): "approved" | "changed" {
-    const { revision, ...decision } = input;
+    const { revision, reviewedReservation, ...decision } = input;
     return this.db
       .transaction((): "approved" | "changed" => {
         const row = this.queue.getQueueRow(input.id);
         if (!row || (row.revision ?? 0) !== revision) return "changed";
-        this.setQueueStatus({ ...decision, status: "approved", decidedBy: "human" });
+        const held = this.db
+          .query(
+            "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('pending', 'imported') LIMIT 1",
+          )
+          .get(input.id);
+        const moved =
+          row.status === "rejected" &&
+          (held || /(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? ""));
+        if (moved && (reviewedReservation === undefined || reviewedReservation !== row.notes))
+          return "changed";
+        this.setQueueStatus({
+          ...decision,
+          status: "approved",
+          decidedBy: "human",
+        });
+        if (moved)
+          this.db
+            .prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'")
+            .run(input.id);
         return "approved";
       })
       .immediate();

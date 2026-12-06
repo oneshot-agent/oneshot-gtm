@@ -347,12 +347,30 @@ export function mergeRowMeta(
   return next ?? prev;
 }
 
+export interface ReviewedQueueRow {
+  revision?: number;
+  reviewedReservation?: string | null;
+}
+
 export function reviewedQueueSelection(
-  previous: ReadonlyMap<number, number | undefined>,
+  previous: ReadonlyMap<number, ReviewedQueueRow | undefined>,
   selected: ReadonlySet<number>,
-  visible: ReadonlyArray<{ id: number; revision?: number }>,
-): Map<number, number | undefined> {
-  const revisions = new Map(visible.map((row) => [row.id, row.revision]));
+  visible: ReadonlyArray<{
+    id: number;
+    revision?: number;
+    status?: string;
+    notes?: string | null;
+  }>,
+): Map<number, ReviewedQueueRow | undefined> {
+  const revisions = new Map(
+    visible.map((row) => [
+      row.id,
+      {
+        revision: row.revision,
+        reviewedReservation: row.status === "rejected" ? (row.notes ?? null) : undefined,
+      },
+    ]),
+  );
   return new Map(
     [...selected].map((id) => [id, previous.has(id) ? previous.get(id) : revisions.get(id)]),
   );

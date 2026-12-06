@@ -402,15 +402,17 @@ describe("queue.tsx fixed-props render fixture", () => {
 
 it("retains the selected revision across filters and refetches until reselected", () => {
   const first = reviewedQueueSelection(new Map(), new Set([1]), [{ id: 1, revision: 7 }]);
-  const hidden = reviewedQueueSelection(first, new Set([1, 2]), [{ id: 2, revision: 9 }]);
+  const hidden = reviewedQueueSelection(first, new Set([1, 2]), [
+    { id: 2, revision: 9, status: "rejected", notes: "moved to alpha #abcd" },
+  ]);
   expect([...hidden]).toEqual([
-    [1, 7],
-    [2, 9],
+    [1, { revision: 7 }],
+    [2, { revision: 9, reviewedReservation: "moved to alpha #abcd" }],
   ]);
   const refreshed = reviewedQueueSelection(hidden, new Set([1, 2]), [{ id: 1, revision: 10 }]);
-  expect(refreshed.get(1)).toBe(7);
+  expect(refreshed.get(1)?.revision).toBe(7);
   const deselected = reviewedQueueSelection(refreshed, new Set([2]), []);
   expect(
-    reviewedQueueSelection(deselected, new Set([1, 2]), [{ id: 1, revision: 10 }]).get(1),
+    reviewedQueueSelection(deselected, new Set([1, 2]), [{ id: 1, revision: 10 }]).get(1)?.revision,
   ).toBe(10);
 });

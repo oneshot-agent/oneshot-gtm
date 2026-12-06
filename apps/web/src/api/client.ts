@@ -770,9 +770,15 @@ export const api = {
   // single-row approve; absent on a bulk pass, which judges nothing.
   // `revision` is the row's as the page read it (`QueueRowView.revision`): the
   // server refuses the approval when the row has changed since, or names none.
-  approveQueue: (id: number, revision: number | undefined, reason?: DecisionReason) =>
+  approveQueue: (
+    id: number,
+    revision: number | undefined,
+    reason?: DecisionReason,
+    reviewedReservation?: string | null,
+  ) =>
     postJson<{ ok: boolean }>(`/queue/${id}/approve`, {
       ...(revision === undefined ? {} : { revision }),
+      ...(reviewedReservation === undefined ? {} : { reviewedReservation }),
       ...(reason ? { reason } : {}),
     }),
   // `reason` undefined → the row's note is left alone; a string: including

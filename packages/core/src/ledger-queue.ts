@@ -2201,8 +2201,8 @@ export class QueueStore {
    * Reserve a row for a cross-workspace move (`rejected` under the move's
    * note) and record the move as in flight, in one transaction, where every
    * server sharing the ledger reads it. Returns the row as the reservation
-   * found it: the state a failed move may restore. A settled move's outcome
-   * is already in that state, so unresolved moves stay recorded. Age cannot
+   * found it: the state a failed move may restore. An imported move stays
+   * recorded until the founder explicitly approves the reserved source again. Age cannot
    * establish whether a destination imported before its response was lost.
    */
   reserveQueueMove(
@@ -2213,7 +2213,7 @@ export class QueueStore {
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
         this.db
-          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND NOT EXISTS (
+          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed' AND NOT EXISTS (
                SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending'
              )`)
           .run(input.id);

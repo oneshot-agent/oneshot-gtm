@@ -1317,9 +1317,20 @@ export async function approveQueueRoute(
       req,
     );
   }
+  const reservation =
+    body && typeof body === "object" && "reviewedReservation" in body
+      ? body.reviewedReservation
+      : undefined;
+  if (reservation !== undefined && reservation !== null && typeof reservation !== "string")
+    return jsonResponse(
+      { error: "reviewedReservation must match the note on the rejected row" },
+      400,
+      req,
+    );
   const outcome = ledger.approveQueueRowAsReviewed({
     id,
     revision: seen,
+    reviewedReservation: reservation,
     member: currentMember(req)?.email ?? null,
     ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
   });
