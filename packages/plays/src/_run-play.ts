@@ -778,7 +778,16 @@ function recordIntroQueueRow(input: {
           delete payload["offer"];
           delete payload["offerCandidates"];
         }
-        ledger.updateQueuePayload({ id, payload: { ...payload, email, ...offerFields } });
+        // Refused whole while a send or drain lease holds the row. The intro
+        // already went out, so the row is still recorded sent, or a drain
+        // could reach this person again; its holder's payload stays.
+        const written = ledger.updateQueuePayload({
+          id,
+          payload: { ...payload, email, ...offerFields },
+        });
+        if (written === "busy") {
+          logEvent("intro.queue-row.payload-busy", { play: input.playName, queueId: id }, "warn");
+        }
       }
     }
     if (!sent) {
