@@ -218,11 +218,10 @@ import {
   sweepStaleRuns as runSweepStaleRuns,
 } from "./ledger-runs.ts";
 import {
+  adoptLegacyWriteCount,
   assertLegacyWriteCount,
-  countsTriggerWrites,
   LEDGER_MIGRATIONS,
   LedgerBunReleaseError,
-  recordLegacyWriteCount,
   refuseUnrecordedLedger,
   runLedgerMigrations,
 } from "./ledger-schema.ts";
@@ -387,10 +386,7 @@ export function adoptLedgerBunRelease(
   if (!existsSync(path)) return null;
   const db = openLedgerDatabase(path);
   try {
-    const recorded = recordLegacyWriteCount(db);
-    // A ledger without a record gets this runtime's from the migration that adds it.
-    runLedgerMigrations(db);
-    return recorded ?? { from: null, to: countsTriggerWrites() };
+    return adoptLegacyWriteCount(db);
   } finally {
     db.close();
   }

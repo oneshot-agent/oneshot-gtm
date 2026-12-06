@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import {
+  adoptLegacyWriteCount,
+  countsTriggerWrites,
   LEDGER_MIGRATIONS,
   LEDGER_SCHEMA_VERSION,
   runLedgerMigrations,
@@ -92,6 +94,28 @@ describe("runLedgerMigrations", () => {
     withRaw((db) => db.exec("ALTER TABLE prospects DROP COLUMN angle_json"));
     new Ledger(dbPath).close();
     expect(withRaw((db) => columns(db, "prospects"))).not.toContain("angle_json");
+  });
+
+  it("keeps the recorded Bun release when the adoption's migration fails", () => {
+    const other = { direct_count: countsTriggerWrites() ? 1 : 0 };
+    withRaw((db) => {
+      runLedgerMigrations(db);
+      db.query("UPDATE queue_revision SET direct_count = ?").run(other.direct_count);
+    });
+    const failing: LedgerMigration = {
+      version: LEDGER_SCHEMA_VERSION + 1,
+      name: "interrupted",
+      up: () => {
+        throw new Error("interrupted");
+      },
+    };
+    expect(() =>
+      withRaw((db) => adoptLegacyWriteCount(db, [...LEDGER_MIGRATIONS, failing])),
+    ).toThrow("interrupted");
+    expect(withRaw((db) => db.query("SELECT direct_count FROM queue_revision").get())).toEqual(
+      other,
+    );
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
   });
 
   it("migrates literal unresolved outcomes to holds older workers understand", () => {

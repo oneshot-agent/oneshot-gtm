@@ -1609,24 +1609,57 @@ export function runLedgerMigrations(
   migrations: ReadonlyArray<LedgerMigration> = LEDGER_MIGRATIONS,
   check?: (db: Database, current: number) => void,
 ): void {
+  if (userVersion(db) >= migrations[migrations.length - 1]!.version) return;
+  immediately(db, () => migrateHeld(db, migrations, check));
+}
+
+/** The missing steps and the new user_version, for a caller holding the write lock. */
+function migrateHeld(
+  db: Database,
+  migrations: ReadonlyArray<LedgerMigration>,
+  check?: (db: Database, current: number) => void,
+): void {
   const latest = migrations[migrations.length - 1]!.version;
-  if (userVersion(db) >= latest) return;
+  const current = userVersion(db);
+  if (current >= latest) return;
+  check?.(db, current);
+  for (const step of migrations) {
+    if (step.version > current) step.up(db);
+  }
+  // PRAGMA values can't be bound; `latest` is a number from our own list.
+  db.exec(`PRAGMA user_version = ${Math.trunc(latest)}`);
+}
+
+function immediately<T>(db: Database, body: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
-    const current = userVersion(db);
-    if (current < latest) {
-      check?.(db, current);
-      for (const step of migrations) {
-        if (step.version > current) step.up(db);
-      }
-      // PRAGMA values can't be bound; `latest` is a number from our own list.
-      db.exec(`PRAGMA user_version = ${Math.trunc(latest)}`);
-    }
+    const out = body();
     db.exec("COMMIT");
+    return out;
   } catch (err) {
     rollbackQuietly(db);
     throw err;
   }
+}
+
+/**
+ * Record this runtime's change counting and bring the ledger to the latest
+ * schema in one transaction: a failed or interrupted upgrade leaves the
+ * recorded release as it was, so the former runtime still opens the ledger.
+ * Only for a ledger no other process has open. `from` is null for a ledger
+ * that recorded none. `migrations` is for tests.
+ */
+export function adoptLegacyWriteCount(
+  db: Database,
+  migrations: ReadonlyArray<LedgerMigration> = LEDGER_MIGRATIONS,
+): { from: boolean | null; to: boolean } {
+  const counted = countsTriggerWrites();
+  return immediately(db, () => {
+    const from = recordedCount(db);
+    if (from !== null && from !== counted) setDirectCount(db, counted);
+    migrateHeld(db, migrations);
+    return { from, to: counted };
+  });
 }
 
 /**
