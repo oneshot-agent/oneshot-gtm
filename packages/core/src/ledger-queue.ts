@@ -1101,16 +1101,13 @@ export class QueueStore {
       // off-ICP at send time. The machine verdict is kept under
       // `icpOverride` for audit; the reason says who overrode what. Machine
       // approvals never override.
-      // The override moves the revision in its own statement, as every write
-      // to the payload here does: the ledger takes a payload changed under an
-      // unmoved revision for an older build's, and withdraws the approval.
+      // The override moves the revision, as every write to the payload here
+      // does: the ledger takes a payload changed under an unmoved revision for
+      // an older build's, and withdraws the approval. It is written before the
+      // approval, so the approval names the revision that carries it.
       const overrides = `json_valid(payload_json) AND (json_extract(payload_json, '$.icpVerdict') = 'reject'
                  OR (COALESCE(json_extract(payload_json, '$.icpVerdict'), '') NOT IN ('pass', 'reject', 'unclear') AND $storedFitReason IS NOT NULL))`;
-      const overrideSql =
-        decidedBy === "human"
-          ? `, revision = CASE WHEN ${overrides} THEN ${NEXT_REVISION} ELSE revision END, payload_json = CASE
-               WHEN ${overrides}
-               THEN json_set(payload_json,
+      const overrideSql = `UPDATE target_queue SET revision = ${NEXT_REVISION}, payload_json = json_set(payload_json,
                  '$.icpOverride', json_object(
                    'by', 'human', 'at', $now,
                    'verdict', 'reject',
@@ -1118,14 +1115,20 @@ export class QueueStore {
                  '$.icpVerdict', 'pass',
                  '$.icpVerdictReason', 'human override: ' ||
                    COALESCE(CASE WHEN json_extract(payload_json, '$.icpVerdict') = 'reject' THEN json_extract(payload_json, '$.icpVerdictReason') ELSE $storedFitReason END, 'person gate rejected'))
-               ELSE payload_json END`
-          : "";
+             WHERE id = $id AND status != 'sent' AND sent_at IS NULL AND ${overrides}`;
       const result =
         input.status === "approved"
-          ? this.revising(() =>
-              this.db
+          ? this.revising(() => {
+              if (decidedBy === "human") {
+                this.db.prepare(overrideSql).run({
+                  $now: now,
+                  $id: input.id,
+                  $storedFitReason: input.storedFitReason ?? null,
+                });
+              }
+              return this.db
                 .prepare(
-                  `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approval_write = approval_write + 1, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""}${overrideSql} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
+                  `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL, approval_write = approval_write + 1, approved_revision = revision${reasonSql}${input.notes ? ", notes = $notes" : ""} WHERE id = $id AND status != 'sent' AND sent_at IS NULL`,
                 )
                 .run({
                   $status: input.status,
@@ -1135,12 +1138,9 @@ export class QueueStore {
                   $member: member,
                   $id: input.id,
                   ...reasonArg,
-                  ...(decidedBy === "human"
-                    ? { $storedFitReason: input.storedFitReason ?? null }
-                    : {}),
                   ...(input.notes ? { $notes: input.notes } : {}),
-                }),
-            )
+                });
+            })
           : this.db
               .prepare(
                 `UPDATE target_queue SET status = ?, reviewed_at = NULL, send_started_at = NULL ${input.notes !== undefined ? ", notes = ?" : ""} WHERE id = ? AND status != 'sent' AND sent_at IS NULL`,

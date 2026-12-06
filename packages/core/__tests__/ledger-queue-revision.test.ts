@@ -858,8 +858,12 @@ describe("an approved row this build writes", () => {
     });
     const at = revision(id);
     expect(ledger.approveQueueRowAsReviewed({ id, revision: at })).toBe("approved");
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", approved_revision: at });
     expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ icpVerdict: "pass" });
     expect(revision(id)).toBeGreaterThan(at);
+    // The approval covers the override it wrote, not only the revision submitted.
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "approved",
+      approved_revision: revision(id),
+    });
   });
 });

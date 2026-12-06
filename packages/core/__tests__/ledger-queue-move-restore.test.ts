@@ -195,10 +195,10 @@ describe("Ledger.restoreQueueMoveIf", () => {
       }
     };
     /** An approved row an older build has reserved, as it was before the reservation. */
-    const reservedByLegacy = () => {
+    const reservedByLegacy = (fit: Record<string, unknown> = {}) => {
       const id = ledger.enqueueTarget({
         playName: "show-hn",
-        payload: { name: "Ada", email: "ada@example.com" },
+        payload: { name: "Ada", email: "ada@example.com", ...fit },
         dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
         source: "find:show-hn",
       })!;
@@ -217,7 +217,7 @@ describe("Ledger.restoreQueueMoveIf", () => {
       expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
       return before;
     };
-    const restore = (raw: Database, before: ReturnType<typeof reservedByLegacy>) =>
+    const restore = (raw: Database, before: ReturnType<typeof reservedByLegacy>, reserved = NOTE) =>
       raw.query(legacyRestore).run({
         $status: "approved",
         $notes: before.notes,
@@ -228,8 +228,17 @@ describe("Ledger.restoreQueueMoveIf", () => {
         $decidedBy: before.decided_by ?? null,
         $decisionReason: before.decision_reason ?? null,
         $id: before.id,
-        $reserved: NOTE,
+        $reserved: reserved,
       });
+    const expectRestored = (before: ReturnType<typeof reservedByLegacy>) => {
+      expect(ledger.getQueueRow(before.id)).toMatchObject({
+        status: "approved",
+        revision: before.revision,
+        approved_revision: before.revision,
+        reviewed_at: before.reviewed_at,
+      });
+      expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([before.id]);
+    };
 
     it.each([
       ["with its triggers' writes", true],
@@ -257,6 +266,13 @@ describe("Ledger.restoreQueueMoveIf", () => {
         decided_by_member: "owner@example.com",
       });
       expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([before.id]);
+    });
+
+    it("restores an approval that overrode the person gate", () => {
+      const before = reservedByLegacy({ icpVerdict: "reject", icpVerdictReason: "role" });
+      expect(JSON.parse(before.payload_json)).toMatchObject({ icpVerdict: "pass" });
+      expect(withLegacy((raw) => restore(raw, before).changes)).toBe(1);
+      expectRestored(before);
     });
 
     it.each([
