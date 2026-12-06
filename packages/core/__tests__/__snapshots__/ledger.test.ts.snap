@@ -1154,7 +1154,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           queue_id INTEGER NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'failed')),
           started_at TEXT NOT NULL
-        )",
+        , restore_json TEXT, reserved_note TEXT)",
       "tbl_name": "queue_moves",
       "type": "table",
     },

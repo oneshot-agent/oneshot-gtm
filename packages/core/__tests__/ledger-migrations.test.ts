@@ -157,6 +157,8 @@ describe("runLedgerMigrations", () => {
       "queue_id",
       "state",
       "started_at",
+      "restore_json",
+      "reserved_note",
     ]);
   });
 

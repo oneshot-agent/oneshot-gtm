@@ -195,6 +195,39 @@ describe("overlapping moves of one row from two server processes", () => {
     60_000,
   );
 
+  it.each([0, 1])(
+    "restores the original approval when both imports refuse, with process %i refusing first",
+    async (firstReply) => {
+      const id = approvedRow();
+      const before = ledger.getQueueRow(id)!;
+      const servers = [spawnServer(id)];
+      await until(() => imports.length === 1, "the first import");
+      servers.push(spawnServer(id));
+      await until(() => imports.length === 2, "the second import");
+      for (const index of [firstReply, 1 - firstReply]) {
+        imports[index]!.reply(409);
+        expect(await servers[index]!.status).toBe(409);
+        if (index === firstReply) expect(ledger.getQueueRow(id)?.status).toBe("rejected");
+      }
+      expect(ledger.getQueueRow(id)).toMatchObject({
+        status: "approved",
+        notes: before.notes,
+        approved_revision: before.revision,
+      });
+    },
+    60_000,
+  );
+
+  it("preserves a founder's rejection from another server while a move awaits its reply", async () => {
+    const id = approvedRow();
+    const move = spawnServer(id);
+    await until(() => imports.length === 1, "the destination import");
+    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human" });
+    imports[0]!.reply(409);
+    expect(await move.status).toBe(409);
+    expect(ledger.getQueueRow(id)?.status).toBe("rejected");
+  }, 60_000);
+
   it("keeps the source reservation when the import response is inconclusive", async () => {
     const id = approvedRow();
     const move = spawnServer(id);

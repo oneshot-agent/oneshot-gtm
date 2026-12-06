@@ -1058,6 +1058,22 @@ export class QueueStore {
      */
     decisionReason?: DecisionReason | null;
   }): void {
+    if (input.status !== "rejected" || input.decidedBy !== "human")
+      return this.writeQueueStatus(input);
+    this.db
+      .transaction(() => {
+        this.writeQueueStatus(input);
+        // A founder can reject the row without changing its move note in another server.
+        this.db
+          .prepare(
+            "UPDATE queue_moves SET restore_json = NULL WHERE queue_id = ? AND restore_json IS NOT NULL",
+          )
+          .run(input.id);
+      })
+      .immediate();
+  }
+
+  private writeQueueStatus(input: Parameters<QueueStore["setQueueStatus"]>[0]): void {
     const now = new Date().toISOString();
     const decidedBy = input.decidedBy ?? (input.status === "approved" ? "human" : "machine");
     const member = decidedBy === "human" ? (input.member ?? null) : null;
@@ -2201,12 +2217,39 @@ export class QueueStore {
                SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending'
              )`)
           .run(input.id);
+        if (!found) return null;
+        const last = this.db
+          .query(`SELECT restore_json, reserved_note FROM queue_moves
+          WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1`)
+          .get(input.id) as { restore_json: string | null; reserved_note: string | null } | null;
+        const original = JSON.stringify({
+          status: found.status,
+          notes: found.notes,
+          revision: found.revision ?? 0,
+          member: found.decided_by_member ?? null,
+          previousDecision: {
+            reviewed_at: found.reviewed_at,
+            decision: found.decision,
+            decided_at: found.decided_at,
+            decided_by: found.decided_by,
+            decision_reason: found.decision_reason,
+          },
+        });
+        const inherited =
+          found.status === "rejected" && last?.reserved_note === found.notes
+            ? last?.restore_json
+            : null;
         this.db
-          .prepare(
-            `INSERT INTO queue_moves (move_id, queue_id, state, started_at) VALUES (?, ?, 'pending', ?)`,
-          )
-          .run(moveId, input.id, new Date().toISOString());
-        this.setQueueStatus({ ...reservation, status: "rejected" });
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note)
+          VALUES (?, ?, 'pending', ?, ?, ?)`)
+          .run(
+            moveId,
+            input.id,
+            new Date().toISOString(),
+            inherited ?? original,
+            input.notes ?? null,
+          );
+        this.writeQueueStatus({ ...reservation, status: "rejected" });
         return found;
       })
       .immediate();
@@ -2226,16 +2269,30 @@ export class QueueStore {
   }): boolean {
     return this.db
       .transaction((): boolean => {
-        this.db
-          .prepare(`UPDATE queue_moves SET state = ? WHERE move_id = ?`)
-          .run(input.imported ? "imported" : "failed", input.moveId);
+        const settled = this.db
+          .prepare(
+            `UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'`,
+          )
+          .run(input.imported ? "imported" : "failed", input.moveId, input.id);
+        if (!settled.changes) return false;
         if (input.imported || !input.restore) return false;
         const held = this.db
           .query(
             `SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1`,
           )
           .get(input.id);
-        return held ? false : this.restoreQueueMoveIf(input.restore);
+        if (held) return false;
+        const last = this.db
+          .query(
+            `SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(input.id) as { restore_json: string | null; reserved_note: string | null } | null;
+        if (!last?.restore_json || !last.reserved_note) return false;
+        return this.restoreQueueMoveIf({
+          ...JSON.parse(last.restore_json),
+          id: input.id,
+          reservedNotes: last.reserved_note,
+        });
       })
       .immediate();
   }

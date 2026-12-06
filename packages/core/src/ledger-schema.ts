@@ -1127,6 +1127,20 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         );
         CREATE INDEX IF NOT EXISTS idx_queue_moves_queue ON queue_moves(queue_id);
       `);
+      installMoveRestore(
+        db,
+        `OLD.approved_revision IS OLD.revision
+          AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
+            AND m.state IN ('imported', 'pending'))`,
+      );
+    },
+  },
+  {
+    version: 50,
+    name: "queue-move-restore-snapshot",
+    up: (db) => {
+      addColumnIfMissing(db, "queue_moves", "restore_json", "TEXT");
+      addColumnIfMissing(db, "queue_moves", "reserved_note", "TEXT");
       const held = `EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
         AND m.state IN ('imported', 'pending'))`;
       installMoveRestore(
