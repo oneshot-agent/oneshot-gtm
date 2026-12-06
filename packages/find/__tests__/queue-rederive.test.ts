@@ -259,12 +259,15 @@ const makeLedger = (row: Row | null) => {
     payloads: [] as unknown[],
     cleared: [] as number[],
     notes: [] as string[],
+    busy: false,
   };
   const ledger = {
     getQueueRow: () => state.row,
-    updateQueuePayload: ({ payload }: { id: number; payload: unknown }) => {
+    updateQueuePayload: ({ payload }: { id: number; payload: unknown }): "written" | "busy" => {
+      if (state.busy) return "busy";
       state.payloads.push(payload);
       if (state.row) state.row = { ...state.row, payload_json: JSON.stringify(payload) };
+      return "written";
     },
     clearQueueDraft: (id: number) => {
       state.cleared.push(id);
@@ -293,6 +296,15 @@ describe("rederiveQueueRow", () => {
     yourEdgeSource: "generated-on-move" as const,
     fitReason: "fit",
   };
+
+  it("reports a row a send holds as busy and keeps its draft", async () => {
+    const { ledger, state } = makeLedger({ ...baseRow });
+    state.busy = true;
+    const out = await rederiveQueueRow(ledger, 10, { derive: async () => patch });
+    expect(out).toEqual({ ok: false, reason: "busy" });
+    expect(state.payloads).toEqual([]);
+    expect(state.cleared).toEqual([]);
+  });
 
   it("merges onto the current payload and clears a draft written before the edge", async () => {
     const { ledger, state } = makeLedger({ ...baseRow });
