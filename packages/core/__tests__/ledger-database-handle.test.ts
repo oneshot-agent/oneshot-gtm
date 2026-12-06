@@ -34,7 +34,23 @@ afterEach(() => {
  * Startup readiness is separate from the lock duration under test, and every
  * path, including a failed startup or assertion, terminates and joins the child.
  */
+class LockHolderExitedBeforeReady extends Error {}
+
 async function holdWriteLock() {
+  const deadline = performance.now() + 10_000;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await startLockHolder(deadline);
+    } catch (error) {
+      // Parallel suite runs have observed a zero exit before this fixture
+      // acquires its lock. Retry only that precondition, at most three starts
+      // within one readiness deadline; never retry the database assertions.
+      if (!(error instanceof LockHolderExitedBeforeReady) || attempt === 2) throw error;
+    }
+  }
+}
+
+async function startLockHolder(deadline: number) {
   const marker = `${dbPath}.locked`;
   const release = `${dbPath}.release`;
   const child = Bun.spawn(
@@ -70,8 +86,9 @@ async function holdWriteLock() {
   try {
     // Full-suite process startup can exceed two seconds under load. This is a
     // readiness bound, not a change to the database's busy timeout.
-    const deadline = performance.now() + 10_000;
     while (!existsSync(marker)) {
+      if (child.exitCode === 0 && !child.signalCode)
+        throw new LockHolderExitedBeforeReady("lock holder exited 0 before readiness");
       if (child.exitCode !== null)
         throw new Error(`lock holder exited ${child.exitCode} before readiness`);
       if (performance.now() >= deadline)
