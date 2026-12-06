@@ -275,6 +275,28 @@ describe("Ledger.restoreQueueMoveIf", () => {
       expectRestored(before);
     });
 
+    it("restores the approval after a second overlapping move fails too", () => {
+      const before = reservedByLegacy();
+      const second = "looks good · moved to beta #5e6f7a8b";
+      withLegacy((raw) => {
+        raw
+          .query(legacyReserve)
+          .run({ ...decided("rejected", "mia@example.com"), $notes: second, $id: before.id });
+        expect(restore(raw, before, second).changes).toBe(1);
+      });
+      expectRestored(before);
+    });
+
+    it("returns a reserved row a person rejected meanwhile to pending", () => {
+      const before = reservedByLegacy();
+      ledger.setQueueStatus({ id: before.id, status: "rejected", decidedBy: "human" });
+      expect(withLegacy((raw) => restore(raw, before).changes)).toBe(1);
+      expect(ledger.getQueueRow(before.id)).toMatchObject({
+        status: "pending",
+        approved_revision: null,
+      });
+    });
+
     it.each([
       [
         "an older build rewrote",

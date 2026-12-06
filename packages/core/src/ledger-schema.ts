@@ -1061,11 +1061,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         AND NEW.approval_write IS OLD.approval_write
         AND COALESCE(OLD.notes ${moveNote}, 0) AND NEW.notes IS NOT OLD.notes`;
       const covered = "OLD.approved_revision IS OLD.revision";
+      // A later overlapping move re-reserves the row under its own note, and
+      // its failure restores the approval the first reservation kept.
+      const reservation = `NEW.status = 'rejected' AND COALESCE(NEW.notes ${moveNote}, 0)
+        AND (OLD.status = 'approved' OR (OLD.status = 'rejected'
+          AND COALESCE(OLD.notes ${moveNote}, 0) AND NEW.notes IS NOT OLD.notes))`;
       db.exec(`
         DROP TRIGGER IF EXISTS queue_approval_withdrawn;
         CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
         WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
-          AND NOT COALESCE(OLD.status = 'approved' AND NEW.status = 'rejected' AND COALESCE(NEW.notes ${moveNote}, 0), 0)
+          AND NOT COALESCE(${reservation}, 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
         END;

@@ -1360,7 +1360,9 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "name": "queue_approval_withdrawn",
       "sql": "CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
         WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
-          AND NOT COALESCE(OLD.status = 'approved' AND NEW.status = 'rejected' AND COALESCE(NEW.notes LIKE '%moved to % #%', 0), 0)
+          AND NOT COALESCE(NEW.status = 'rejected' AND COALESCE(NEW.notes LIKE '%moved to % #%', 0)
+        AND (OLD.status = 'approved' OR (OLD.status = 'rejected'
+          AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes)), 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
         END",
