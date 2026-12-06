@@ -1097,7 +1097,7 @@ const directCount = (is: "=" | "!="): string =>
 /**
  * A write an older build makes without this build's columns, finished by a
  * trigger so that build still reads the one change it takes as stored. Bun
- * through 1.3 adds a trigger's writes to a statement's change count and later
+ * through 1.4.3 adds a trigger's writes to a statement's change count and later
  * releases leave them out, so each shape reports one change on one of them:
  * the first makes the whole write and skips the statement's own, the
  * `_direct` one lets the statement's write land and amends it.

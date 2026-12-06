@@ -486,7 +486,7 @@ describe("an approved row an older build rewrites", () => {
     },
   );
 
-  // Bun through 1.3 reports a statement's changes with its triggers' writes,
+  // Bun through 1.4.3 reports a statement's changes with its triggers' writes,
   // later releases the statement's own. SQLite keeps both counts, so each
   // trigger shape is held to the count it serves on whichever runtime runs this.
   it.each([
