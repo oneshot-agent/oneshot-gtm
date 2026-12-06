@@ -238,9 +238,12 @@ function RunPage() {
         }
       }
       await hydrateFromQueue();
+      const review = resolved > 0 ? " Review updated contacts in Queue before sending." : "";
       if (resolved < missingContactIds.length)
-        fail(`Resolved ${resolved} of ${missingContactIds.length} missing emails. ${lastError}`);
-      else toast.success(`Resolved ${resolved} missing emails`);
+        fail(
+          `Resolved ${resolved} of ${missingContactIds.length} missing emails. ${lastError}${review}`,
+        );
+      else toast.success(`Resolved ${resolved} missing emails.${review}`);
     } finally {
       setResolvingContacts(false);
     }
