@@ -42,6 +42,10 @@ function columns(db: Database, table: string): string[] {
   );
 }
 
+function triggers(db: Database): unknown[] {
+  return db.query("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
+}
+
 function withRaw<T>(fn: (db: Database) => T): T {
   const db = new Database(dbPath);
   try {
@@ -116,6 +120,22 @@ describe("runLedgerMigrations", () => {
       other,
     );
     expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+  });
+
+  it("adopting a ledger at the last released version installs a fresh ledger's triggers", () => {
+    new Ledger(dbPath).close();
+    const fresh = withRaw(triggers);
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
+    withRaw((db) =>
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version <= 36),
+      ),
+    );
+    adoptLedgerBunRelease(dbPath);
+    new Ledger(dbPath).close();
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw(triggers)).toEqual(fresh);
   });
 
   it("migrates literal unresolved outcomes to holds older workers understand", () => {
