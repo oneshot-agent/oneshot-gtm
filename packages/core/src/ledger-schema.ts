@@ -1127,12 +1127,38 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         );
         CREATE INDEX IF NOT EXISTS idx_queue_moves_queue ON queue_moves(queue_id);
       `);
+      const held = `EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
+        AND m.state IN ('imported', 'pending'))`;
       installMoveRestore(
         db,
-        `OLD.approved_revision IS OLD.revision
-          AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-            AND m.state IN ('imported', 'pending'))`,
+        "OLD.approved_revision IS OLD.revision",
+        `(${MOVE_RESTORE}) AND NOT ${held}`,
       );
+      // A stale move restore must leave an imported or unresolved row outside freshly reviewed batches.
+      const preserve = [
+        "status",
+        "notes",
+        "decision",
+        "reviewed_at",
+        "decided_at",
+        "decided_by",
+        "decided_by_member",
+        "decision_reason",
+        "send_started_at",
+        "approval_write",
+        "revision",
+      ];
+      installLegacyRewrite(db, {
+        name: "queue_move_held",
+        of: "status",
+        when: `OLD.status = 'rejected' AND NEW.status IN ('approved','pending') AND NEW.approval_write IS OLD.approval_write
+          AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes AND ${held}`,
+        kept: [...preserve, "approved_revision"],
+        set: [
+          ...preserve.map((column) => `${column} = OLD.${column}`),
+          "approved_revision = NULL",
+        ].join(", "),
+      });
     },
   },
 ];
@@ -1145,11 +1171,11 @@ const MOVE_RESTORE = `NEW.status = 'approved' AND OLD.status = 'rejected'
         AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes`;
 
 /** Completes that restore: approved again only where `covered` holds, else pending. */
-function installMoveRestore(db: Database, covered: string): void {
+function installMoveRestore(db: Database, covered: string, when = MOVE_RESTORE): void {
   installLegacyRewrite(db, {
     name: "queue_move_restore",
     of: "status",
-    when: MOVE_RESTORE,
+    when,
     kept: ["revision", "status", "approved_revision", "approval_write", "reviewed_at"],
     set: `status = CASE WHEN ${covered} THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN ${covered} THEN OLD.revision END,

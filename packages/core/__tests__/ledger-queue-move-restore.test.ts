@@ -450,7 +450,7 @@ describe("Ledger.restoreQueueMoveIf", () => {
     });
 
     it.each(["imported", "unresolved after two hours"])(
-      "returns the row pending when a current build's move is %s",
+      "keeps the row out of pending batches when a current build's move is %s",
       (outcome) => {
         const id = ledger.enqueueTarget({
           playName: "show-hn",
@@ -487,9 +487,12 @@ describe("Ledger.restoreQueueMoveIf", () => {
         );
         expect(withLegacy((raw) => restore(raw, before).changes)).toBe(1);
         expect(ledger.getQueueRow(before.id)).toMatchObject({
-          status: "pending",
-          approved_revision: null,
+          status: "rejected",
+          notes: NOTE,
         });
+        expect(ledger.approveAllPending({ maxRevision: ledger.getQueueRow(id)!.revision! })).toBe(
+          0,
+        );
         expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
       },
     );
