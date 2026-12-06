@@ -1052,16 +1052,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // other status write touched meanwhile, comes back pending.
       // Each exclusion below is COALESCEd: a NULL (a row with no note) must
       // read as "not a reservation", or it would switch the guard off.
-      const reserved = "COALESCE(OLD.notes LIKE '%moved to % #%', 0)";
+      const moveNote = "LIKE '%moved to % #%'";
       const restore = `NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
-        AND ${reserved} AND NEW.notes IS NOT OLD.notes`;
+        AND COALESCE(OLD.notes ${moveNote}, 0) AND NEW.notes IS NOT OLD.notes`;
       const covered = "OLD.approved_revision IS OLD.revision";
       db.exec(`
         DROP TRIGGER IF EXISTS queue_approval_withdrawn;
         CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
         WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
-          AND NOT COALESCE(OLD.status = 'approved' AND NEW.status = 'rejected' AND ${reserved.replace("OLD", "NEW")}, 0)
+          AND NOT COALESCE(OLD.status = 'approved' AND NEW.status = 'rejected' AND COALESCE(NEW.notes ${moveNote}, 0), 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
         END;
