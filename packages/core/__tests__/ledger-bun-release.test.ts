@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Database } from "bun:sqlite";
+
+// An older build cannot see which Bun release a ledger's legacy-write triggers
+// were chosen for, so an opener on a release that counts changes the other way
+// must fail before it writes, while an older build already open keeps its
+// truthful one-change count. ONESHOT_GTM_ALT_BUN names a Bun binary that counts
+// the other way (1.4.4+ against 1.3.x) to run each side on its own runtime.
+
+const LEDGER = new URL("../src/ledger.ts", import.meta.url).pathname;
+const SCHEMA = new URL("../src/ledger-schema.ts", import.meta.url).pathname;
+const ALT_BUN = process.env["ONESHOT_GTM_ALT_BUN"];
+
+let dir: string;
+let dbPath: string;
+beforeEach(() => {
+  dir = join(
+    tmpdir(),
+    `oneshot-gtm-bun-release-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  dbPath = join(dir, "ledger.sqlite");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+async function run(bun: string, code: string, ...args: string[]): Promise<string> {
+  const child = Bun.spawn([bun, "-e", code, ...args], {
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = await new Response(child.stdout).text();
+  const err = await new Response(child.stderr).text();
+  expect(await child.exited, err).toBe(0);
+  return out.trim();
+}
+
+const setUp = `import { Ledger } from ${JSON.stringify(LEDGER)};
+  require("node:fs").mkdirSync(require("node:path").dirname(process.argv[1]), { recursive: true });
+  const ledger = new Ledger(process.argv[1]);
+  const id = ledger.enqueueTarget({ playName: "show-hn", payload: { name: "Ada", email: "ada@x.example" }, dedupeKey: "k", source: "test" });
+  ledger.setQueueDraft({ id, draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true } });
+  ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id).revision, member: "a@x.example" });
+  ledger.close();
+  console.log(id);`;
+
+// The statement an older build saves a draft with; it takes one change for "saved".
+const olderBuild = `const { Database } = require("bun:sqlite");
+  const fs = require("node:fs");
+  const [path, id, ready, go] = process.argv.slice(1);
+  const db = new Database(path);
+  db.query("SELECT COUNT(*) FROM target_queue").get();
+  fs.writeFileSync(ready, "1");
+  while (!fs.existsSync(go)) Bun.sleepSync(10);
+  const draft = JSON.stringify({ subject: "s", body: "replacement", flags: [], sent: false, receiptIds: [], dryRun: true });
+  console.log(db.query("UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?").run(draft, "now", Number(id)).changes);
+  db.close();`;
+
+const opener = `import { Ledger } from ${JSON.stringify(LEDGER)};
+  try { new Ledger(process.argv[1]).close(); console.log("opened"); } catch (e) { console.log(e.name); }`;
+
+// For a single-runtime run: the check this opener would make on the other runtime.
+const otherOpener = `import { Database } from "bun:sqlite";
+  import { assertLegacyWriteCount, countsTriggerWrites } from ${JSON.stringify(SCHEMA)};
+  const db = new Database(process.argv[1]);
+  try { assertLegacyWriteCount(db, !countsTriggerWrites()); console.log("opened"); } catch (e) { console.log(e.name); } finally { db.close(); }`;
+
+const adopt = `import { adoptLedgerBunRelease } from ${JSON.stringify(LEDGER)};
+  console.log(JSON.stringify(adoptLedgerBunRelease(process.argv[1])));`;
+
+const read = <T>(sql: string, ...args: number[]): T => {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db.query(sql).get(...args) as T;
+  } finally {
+    db.close();
+  }
+};
+
+type Side = { label: string; bun: string };
+const here: Side = { label: `Bun ${Bun.version}`, bun: process.execPath };
+const alt: Side | null = ALT_BUN ? { label: "the other Bun", bun: ALT_BUN } : null;
+const orders: Array<[string, Side, Side | null]> = [
+  [`${here.label} open, an opener counting the other way`, here, null],
+  ...(alt
+    ? ([
+        [`${here.label} open, the other Bun opening`, here, alt],
+        [`the other Bun open, ${here.label} opening`, alt, here],
+      ] as Array<[string, Side, Side | null]>)
+    : []),
+];
+
+it.each(orders)(
+  "%s: the opener fails before it writes and the open older build counts one change",
+  async (_order, first, second) => {
+    const id = Number(await run(first.bun, setUp, dbPath));
+    const mode = (): { direct_count: number } => read("SELECT direct_count FROM queue_revision");
+    const recorded = mode();
+    const before = read<{ revision: number; status: string }>(
+      "SELECT revision, status FROM target_queue WHERE id = ?",
+      id,
+    );
+    expect(before.status).toBe("approved");
+
+    const ready = join(dir, "ready");
+    const go = join(dir, "go");
+    const older = run(first.bun, olderBuild, dbPath, String(id), ready, go);
+    for (let i = 0; i < 500 && !existsSync(ready); i++) await Bun.sleep(10);
+    expect(existsSync(ready)).toBe(true);
+
+    expect(await run(second?.bun ?? first.bun, second ? opener : otherOpener, dbPath)).toBe(
+      "LedgerBunReleaseError",
+    );
+    expect(mode()).toEqual(recorded);
+    expect(read("SELECT revision, status FROM target_queue WHERE id = ?", id)).toEqual(before);
+
+    writeFileSync(go, "1");
+    expect(await older).toBe("1");
+    const after = read<{ revision: number; status: string; approved_revision: number | null }>(
+      "SELECT revision, status, approved_revision FROM target_queue WHERE id = ?",
+      id,
+    );
+    expect(after).toMatchObject({ status: "pending", approved_revision: null });
+    expect(after.revision).toBeGreaterThan(before.revision);
+    expect(mode()).toEqual(recorded);
+
+    if (!second) return;
+    // With the older build stopped, the explicit transition lets the other runtime in.
+    expect(JSON.parse(await run(second.bun, adopt, dbPath))).toEqual({
+      from: recorded.direct_count === 0,
+      to: recorded.direct_count !== 0,
+    });
+    expect(mode()).not.toEqual(recorded);
+    expect(await run(second.bun, opener, dbPath)).toBe("opened");
+  },
+  30_000,
+);

@@ -1014,6 +1014,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     name: "queue-legacy-write-count",
     up: (db) => {
       addColumnIfMissing(db, "queue_revision", "direct_count", "INTEGER NOT NULL DEFAULT 0");
+      setDirectCount(db, countsTriggerWrites());
       const head = `MAX((SELECT seq FROM queue_revision WHERE id = 1),
         (SELECT MAX(revision) FROM target_queue))`;
       installLegacyRewrite(db, {
@@ -1090,7 +1091,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
   },
 ];
 
-/** Whether the build that last opened the ledger counts a statement's changes without its triggers' writes. */
+/** Whether the ledger's recorded runtime counts a statement's changes without its triggers' writes. */
 const directCount = (is: "=" | "!="): string =>
   `COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) ${is} 0`;
 
@@ -1149,19 +1150,63 @@ export function countsTriggerWrites(): boolean {
   return triggerWritesCounted;
 }
 
-/**
- * Select the legacy-write trigger shape that reports one change on this
- * runtime. An older build sharing the ledger is counted correctly while it
- * runs on a Bun release that counts the same way.
- */
-export function matchLegacyWriteCount(db: Database, counted = countsTriggerWrites()): void {
-  const direct = counted ? 0 : 1;
-  const stored = db.query("SELECT direct_count FROM queue_revision WHERE id = 1").get() as {
+const setDirectCount = (db: Database, counted: boolean): void => {
+  db.prepare("UPDATE queue_revision SET direct_count = ? WHERE id = 1").run(counted ? 0 : 1);
+};
+
+/** Whether the ledger's legacy writes are counted with their triggers' writes; null before migration 46. */
+function recordedCount(db: Database): boolean | null {
+  const columns = db.query("PRAGMA table_info(queue_revision)").all() as Array<{ name: string }>;
+  if (!columns.some((c) => c.name === "direct_count")) return null;
+  const row = db.query("SELECT direct_count FROM queue_revision WHERE id = 1").get() as {
     direct_count: number;
   } | null;
-  if (stored && stored.direct_count !== direct) {
-    db.prepare("UPDATE queue_revision SET direct_count = ? WHERE id = 1").run(direct);
-  }
+  return row ? row.direct_count === 0 : null;
+}
+
+const counting = (counted: boolean): string =>
+  counted
+    ? "with the writes its triggers make (Bun through 1.4.3)"
+    : "without the writes its triggers make (Bun 1.4.4 and later)";
+
+/** A ledger whose recorded change counting is not this runtime's. */
+export class LedgerBunReleaseError extends Error {
+  override name = "LedgerBunReleaseError";
+}
+
+/**
+ * Refuse a ledger whose legacy-write shape was chosen for a runtime that
+ * counts changes differently. An older build sharing the ledger cannot see
+ * this check, so the shape never follows whichever process opened last.
+ */
+export function assertLegacyWriteCount(db: Database, counted = countsTriggerWrites()): void {
+  const recorded = recordedCount(db);
+  if (recorded === null || recorded === counted) return;
+  throw new LedgerBunReleaseError(
+    `This ledger is set up for a Bun release that counts a statement's changes ${counting(recorded)}; ` +
+      `Bun ${Bun.version} counts them ${counting(counted)}, so an older oneshot-gtm build sharing the ledger would misreport its edits. Nothing was changed. ` +
+      "Run every oneshot-gtm build that uses this workspace on one Bun release. To move the workspace to this release, stop every process using it " +
+      "(the dashboard, CLI runs and any older build), then run `oneshot-gtm adopt-bun-release --all-stopped`.",
+  );
+}
+
+/**
+ * Record this runtime's change counting in a ledger. Only for a ledger no
+ * other process has open: an older build already running keeps counting the
+ * way its release does.
+ */
+export function recordLegacyWriteCount(
+  db: Database,
+  counted = countsTriggerWrites(),
+): { from: boolean; to: boolean } | null {
+  return db
+    .transaction(() => {
+      const from = recordedCount(db);
+      if (from === null) return null;
+      if (from !== counted) setDirectCount(db, counted);
+      return { from, to: counted };
+    })
+    .immediate();
 }
 
 /**

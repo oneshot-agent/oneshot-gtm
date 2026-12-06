@@ -126,6 +126,7 @@ import { commandRederive } from "./commands/rederive.ts";
 import { commandSynthesizeAngles } from "./commands/synthesize-angles.ts";
 import { commandScoreProspects } from "./commands/score-prospects.ts";
 import { commandBackfillFitReason } from "./commands/backfill-fit-reason.ts";
+import { commandAdoptBunRelease } from "./commands/adopt-bun-release.ts";
 import { commandCompactReceipts } from "./commands/compact-receipts.ts";
 import { commandCalibrate } from "./commands/calibrate.ts";
 import {
@@ -183,6 +184,11 @@ program
       commandCompactReceipts(opts);
     }),
   );
+program
+  .command("adopt-bun-release")
+  .description("After changing Bun release with every process stopped: let it open the ledger")
+  .option("--all-stopped", "confirm that nothing uses this workspace's ledger", false)
+  .action(runOrFail((opts: { allStopped: boolean }) => commandAdoptBunRelease(opts)));
 program
   .command("ui")
   .option(

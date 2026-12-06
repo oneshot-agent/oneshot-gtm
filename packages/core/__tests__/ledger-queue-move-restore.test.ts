@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
-import { matchLegacyWriteCount } from "../src/ledger-schema.ts";
+import { recordLegacyWriteCount } from "../src/ledger-schema.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
 // one compare-and-set UPDATE keyed on the note its reservation wrote. A row a
@@ -237,7 +237,7 @@ describe("Ledger.restoreQueueMoveIf", () => {
     ])("restores the approval it reserved as one change, counted %s", (_how, counted) => {
       const before = reservedByLegacy();
       const reported = withLegacy((raw) => {
-        matchLegacyWriteCount(raw, counted);
+        recordLegacyWriteCount(raw, counted);
         const total = (): number =>
           (raw.query("SELECT total_changes() AS n").get() as { n: number }).n;
         const start = total();

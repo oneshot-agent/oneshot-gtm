@@ -5,6 +5,7 @@ import { extractBusinessAddress } from "./mail-address.ts";
 import type { DirectMailDraft, PostalAddress } from "./direct-mail.ts";
 import { Database } from "bun:sqlite";
 
+import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { demoMode } from "./demo.ts";
 import { openStateDatabase } from "./sqlite-open.ts";
@@ -216,7 +217,12 @@ import {
   setRunSentEmails as runSetRunSentEmails,
   sweepStaleRuns as runSweepStaleRuns,
 } from "./ledger-runs.ts";
-import { matchLegacyWriteCount, runLedgerMigrations } from "./ledger-schema.ts";
+import {
+  assertLegacyWriteCount,
+  LedgerBunReleaseError,
+  recordLegacyWriteCount,
+  runLedgerMigrations,
+} from "./ledger-schema.ts";
 import {
   applyTriggerConfigs as trgApplyTriggerConfigs,
   clearTriggerClaim as trgClearTriggerClaim,
@@ -362,6 +368,25 @@ export function openLedgerDatabase(path: string, opts: { readonly?: boolean } = 
   const db = new Database(path, { readonly: true });
   applyReadonlyBusyTimeout(db, LEDGER_BUSY_TIMEOUT_MS);
   return db;
+}
+
+export { LedgerBunReleaseError } from "./ledger-schema.ts";
+
+/**
+ * Record this Bun release's change counting in a ledger, so the current build
+ * opens it again after a Bun upgrade. Every process using the ledger must be
+ * stopped first. Null for a ledger the current build has not yet migrated.
+ */
+export function adoptLedgerBunRelease(
+  path: string = DEFAULT_DB_PATH,
+): { from: boolean; to: boolean } | null {
+  if (!existsSync(path)) return null;
+  const db = openLedgerDatabase(path);
+  try {
+    return recordLegacyWriteCount(db);
+  } finally {
+    db.close();
+  }
 }
 
 export class Ledger {
@@ -557,8 +582,15 @@ export class Ledger {
   private migrate(): void {
     // Schema construction and migrations live in ledger-schema.ts. They run
     // only when this file's user_version is behind (see LEDGER_MIGRATIONS).
-    runLedgerMigrations(this.db);
-    matchLegacyWriteCount(this.db);
+    try {
+      // Checked again after: another runtime may have migrated it meanwhile.
+      assertLegacyWriteCount(this.db);
+      runLedgerMigrations(this.db);
+      assertLegacyWriteCount(this.db);
+    } catch (err) {
+      if (err instanceof LedgerBunReleaseError) this.db.close();
+      throw err;
+    }
   }
 
   /**

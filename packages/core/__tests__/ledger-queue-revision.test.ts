@@ -7,7 +7,8 @@ import { Ledger } from "../src/ledger.ts";
 import {
   countsTriggerWrites,
   LEDGER_MIGRATIONS,
-  matchLegacyWriteCount,
+  LedgerBunReleaseError,
+  recordLegacyWriteCount,
 } from "../src/ledger-schema.ts";
 
 // A queue row's revision is what an approval is bound to. It moves on every
@@ -500,7 +501,7 @@ describe("an approved row an older build rewrites", () => {
       if (what === "restore") ledger.setQueueStatus({ id, status: "rejected" });
       const page = ledger.queueRevision();
       const reported = withLegacy((raw) => {
-        matchLegacyWriteCount(raw, counted);
+        recordLegacyWriteCount(raw, counted);
         const total = (): number =>
           (raw.query("SELECT total_changes() AS n").get() as { n: number }).n;
         const before = total();
@@ -515,14 +516,28 @@ describe("an approved row an older build rewrites", () => {
     }
   });
 
-  it("selects the trigger shape for its own runtime each time it opens the ledger", () => {
+  it("keeps the trigger shape it recorded when a runtime that counts the other way opens it", () => {
     const stored = (): unknown =>
-      withLegacy((raw) => raw.query("SELECT direct_count FROM queue_revision").get());
-    const own = { direct_count: countsTriggerWrites() ? 0 : 1 };
+      withLegacy((raw) => raw.query("SELECT direct_count, seq FROM queue_revision").get());
+    const row = (id: number): unknown =>
+      withLegacy((raw) =>
+        raw.query("SELECT revision, status FROM target_queue WHERE id = ?").get(id),
+      );
+    const { id, read } = approved();
+    const own = { direct_count: countsTriggerWrites() ? 0 : 1, seq: ledger.queueRevision() };
     expect(stored()).toEqual(own);
     ledger.close();
-    withLegacy((raw) => matchLegacyWriteCount(raw, !countsTriggerWrites()));
-    expect(stored()).not.toEqual(own);
+    // As a ledger another Bun release set up: this runtime's opener leaves it as it is.
+    withLegacy((raw) => recordLegacyWriteCount(raw, !countsTriggerWrites()));
+    const other = { ...own, direct_count: 1 - own.direct_count };
+    expect(() => new Ledger(dbPath)).toThrow(LedgerBunReleaseError);
+    expect(stored()).toEqual(other);
+    expect(row(id)).toEqual({ revision: read, status: "approved" });
+    // Only the explicit transition, run with nothing else open, moves it.
+    expect(withLegacy((raw) => recordLegacyWriteCount(raw))).toEqual({
+      from: !countsTriggerWrites(),
+      to: countsTriggerWrites(),
+    });
     ledger = new Ledger(dbPath);
     expect(stored()).toEqual(own);
   });
