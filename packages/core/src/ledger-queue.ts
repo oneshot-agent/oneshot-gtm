@@ -2197,6 +2197,21 @@ export class QueueStore {
     return r.changes === 1;
   }
 
+  isMoveReservation(row: QueueRow): boolean {
+    if (row.status !== "rejected") return false;
+    // Older writers record just the reservation note.
+    if (/(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? "")) return true;
+    return !!this.db
+      .query(
+        "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('pending', 'imported') LIMIT 1",
+      )
+      .get(row.id);
+  }
+
+  forgetReclaimedImports(id: number): void {
+    this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
+  }
+
   /**
    * Reserve a row for a cross-workspace move (`rejected` under the move's
    * note) and record the move as in flight, in one transaction, where every

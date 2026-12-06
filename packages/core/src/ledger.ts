@@ -2747,14 +2747,7 @@ export class Ledger {
       .transaction((): "approved" | "changed" => {
         const row = this.queue.getQueueRow(input.id);
         if (!row || (row.revision ?? 0) !== revision) return "changed";
-        const held = this.db
-          .query(
-            "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('pending', 'imported') LIMIT 1",
-          )
-          .get(input.id);
-        const moved =
-          row.status === "rejected" &&
-          (held || /(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? ""));
+        const moved = this.queue.isMoveReservation(row);
         if (moved && (reviewedReservation === undefined || reviewedReservation !== row.notes))
           return "changed";
         this.setQueueStatus({
@@ -2762,10 +2755,7 @@ export class Ledger {
           status: "approved",
           decidedBy: "human",
         });
-        if (moved)
-          this.db
-            .prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'")
-            .run(input.id);
+        if (moved) this.queue.forgetReclaimedImports(input.id);
         return "approved";
       })
       .immediate();

@@ -317,12 +317,26 @@ it("a failed overlapping move preserves the intervening approver's decision", as
       })
       .mockResolvedValueOnce(Response.json({ error: "refused" }, { status: 409 })),
   );
+  const staleRevision = seen(id);
   const first = queue.moveQueueRowRoute(req({ workspace: "other" }), params(id));
   await waiting;
   expect(
     (
       await queue.approveQueueRoute(
-        req({ reason: "fit", revision: seen(id) }, "/api/queue", owner),
+        req({ reason: "fit", revision: staleRevision }, "/api/queue", owner),
+        params(id),
+      )
+    ).status,
+  ).toBe(409);
+  const reservation = ledger.getQueueRow(id)!;
+  expect(
+    (
+      await queue.approveQueueRoute(
+        req(
+          { reason: "fit", revision: reservation.revision, reviewedReservation: reservation.notes },
+          "/api/queue",
+          owner,
+        ),
         params(id),
       )
     ).status,
