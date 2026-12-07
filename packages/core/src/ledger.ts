@@ -2701,8 +2701,8 @@ export class Ledger {
     return this.queue.claimQueueSendingMarker(input);
   }
 
-  clearQueueSendingMarker(id: number): void {
-    this.queue.clearQueueSendingMarker(id);
+  clearQueueSendingMarker(id: number, startedAtIso?: string): void {
+    this.queue.clearQueueSendingMarker(id, startedAtIso);
   }
 
   /** @see ledger-queue.ts#QueueStore.sweepStaleQueueSends */
@@ -3167,6 +3167,11 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.reserveQueueMove */
   reserveQueueMove(input: Parameters<QueueStore["reserveQueueMove"]>[0]): QueueRow | null {
     return this.queue.reserveQueueMove(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.markQueueMoveReturned */
+  markQueueMoveReturned(input: { id: number; moveId: string }): boolean {
+    return this.queue.markQueueMoveReturned(input);
   }
 
   /** @see ledger-queue.ts#QueueStore.reconcileQueueMoves */

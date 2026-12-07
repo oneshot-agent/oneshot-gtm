@@ -418,8 +418,26 @@ describe("an approval is bound to the row the reviewer saw", () => {
     expect(ledger.getQueueRow(id)!.reviewed_at).not.toBeNull();
   });
 
-  it("an import that replaces an approved row's payload on the same channel withdraws the approval in that write", async () => {
+  it("an import that replaces an approved row's payload on the same channel withdraws the approval", async () => {
     const { id, payload } = approvedEmailRow();
+    const res = await importQueueRowRoute(
+      post("import", {
+        playName: "influencer",
+        dedupeKey: `email:${payload.email}`,
+        source: "manual",
+        payload: { ...payload, name: "Dana R. Lee" },
+        movedFrom: { workspace: "beta", queueId: 9 },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", last_draft_json: null });
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ name: "Dana R. Lee" });
+    notDrainable(id);
+  });
+
+  it("an import stopped before its status write leaves the approved row as it was, payload and all", async () => {
+    const { id, payload } = approvedEmailRow();
+    const before = ledger.getQueueRow(id)!;
     // The server stops after the payload write, before the route's status write.
     vi.spyOn(ledger, "setQueueStatus").mockImplementation(() => {
       throw new Error("server stopped");
@@ -435,9 +453,8 @@ describe("an approval is bound to the row the reviewer saw", () => {
         }),
       ),
     ).rejects.toThrow("server stopped");
-    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", last_draft_json: null });
-    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ name: "Dana R. Lee" });
-    notDrainable(id);
+    vi.mocked(ledger.setQueueStatus).mockRestore();
+    expect(ledger.getQueueRow(id)).toEqual(before);
   });
 
   it("approve-all leaves rows changed or found after the page was read, and refuses a page that names no revision", async () => {

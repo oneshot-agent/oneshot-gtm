@@ -29,6 +29,8 @@ export interface MovedFrom {
   workspace: string;
   queueId: number;
   at: string;
+  /** The source's move, so moving the row back can tell it which one returned. */
+  moveId?: string;
 }
 
 /** A copy of `payload` without the workspace-specific keys; null when it is not an object. */

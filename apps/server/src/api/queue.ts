@@ -1467,6 +1467,9 @@ async function offerImportedRow(queueId: number): Promise<void> {
   }
 }
 
+/** An import whose sender's `commitBy` passed before it could commit. */
+class LateImport extends Error {}
+
 /**
  * POST /api/queue/import. The destination side of a move. Another workspace's
  * server on this machine hands over a row; only loopback callers get here
@@ -1512,7 +1515,10 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
     workspace: body.movedFrom.workspace,
     queueId: body.movedFrom.queueId,
     at: new Date().toISOString(),
+    ...(typeof body.movedFrom.moveId === "string" ? { moveId: body.movedFrom.moveId } : {}),
   };
+  // Where the sender's row came from: this workspace's own move, when it is being moved back.
+  const returning = portable["movedFrom"] as Partial<MovedFrom> | undefined;
   const payload = { ...portable, movedFrom };
   const thread = communityThread(payload);
   if (playName === "community-reply" && !thread)
@@ -1520,14 +1526,36 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   const notes = `moved from ${movedFrom.workspace}`;
   const ledger = getLedger();
   const dedupeKey = body.dedupeKey.trim();
-  const inserted = ledger.enqueueTarget({
-    playName,
-    payload,
-    dedupeKey,
-    source: body.source,
-    ...(thread ? { channel: thread.platform } : {}),
-    notes,
-  });
+  // Checked under the write lock, just before the commit: the sender gives up
+  // only after `commitBy`, so once it has, no write of this import can land.
+  const commitBy = typeof body.commitBy === "number" ? body.commitBy : null;
+  const inTime = (): void => {
+    if (commitBy !== null && Date.now() > commitBy) throw new LateImport();
+  };
+  const late = (): Response =>
+    jsonResponse(
+      { error: "the move's sender stopped waiting for this import; nothing was written" },
+      409,
+      req,
+    );
+  let inserted: number | null;
+  try {
+    inserted = ledger.transaction(() => {
+      const id = ledger.enqueueTarget({
+        playName,
+        payload,
+        dedupeKey,
+        source: body.source,
+        ...(thread ? { channel: thread.platform } : {}),
+        notes,
+      });
+      if (id != null) inTime();
+      return id;
+    });
+  } catch (err) {
+    if (err instanceof LateImport) return late();
+    throw err;
+  }
   if (inserted != null) {
     startImportRederive(inserted);
     const out: ImportQueueRowResult = { queueId: inserted, reused: false };
@@ -1544,22 +1572,41 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
       req,
     );
   }
-  // Draft first, status last: a draft written here against an older
-  // payload/edge must not be sendable verbatim, and if the process dies
-  // between these writes the row is left rejected with no draft (harmless)
-  // rather than pending with a stale one that a later approval could send.
+  // Draft, then status, in one transaction: a draft written here against an
+  // older payload/edge must not be sendable verbatim.
   // A row whose channel follows its payload cannot change it under a live
   // drain lease, and the payload is refused with it. The lease is read and the
   // draft dropped under one write lock, so a drain that claims the row after
   // `existing` was read still leaves a refused import's row exactly as it was.
-  if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy") {
+  // The row coming back from the workspace one of this row's own moves handed
+  // it to ends that move first, so its late acknowledgement rejects nothing.
+  let reopened: "written" | "busy";
+  try {
+    reopened = ledger.transaction(() => {
+      if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy")
+        return "busy";
+      if (
+        returning?.workspace === currentWorkspaceName() &&
+        returning.queueId === existing.id &&
+        typeof returning.moveId === "string"
+      ) {
+        ledger.markQueueMoveReturned({ id: existing.id, moveId: returning.moveId });
+      }
+      ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
+      inTime();
+      return "written";
+    });
+  } catch (err) {
+    if (err instanceof LateImport) return late();
+    throw err;
+  }
+  if (reopened === "busy") {
     return jsonResponse(
       { error: `row #${existing.id} is being drafted right now; try again in a few minutes` },
       409,
       req,
     );
   }
-  ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
   startImportRederive(existing.id);
   const out: ImportQueueRowResult = { queueId: existing.id, reused: true };
   return jsonResponse(out, 200, req);
@@ -1594,6 +1641,15 @@ const activeQueueMoves = new Map<
     };
   }
 >();
+
+/**
+ * How long a move waits for the destination's answer, and how long the
+ * destination may take to commit. The gap is margin: a destination of this
+ * build that commits at all commits well before the move stops waiting, so a
+ * move reported as unanswered and then reconciled gains no late import from it.
+ */
+const IMPORT_WAIT_MS = 10_000;
+const IMPORT_COMMIT_MS = 5_000;
 
 /**
  * POST /api/queue/:id/move {workspace}: hand this row to another workspace.
@@ -1657,15 +1713,21 @@ export async function moveQueueRowRoute(
   // A move is a routing decision, never a fit judgment about the person.
   // The snapshot a failed move restores is the row as this reservation found
   // it, not as read above: another process may have moved it in between.
-  const found =
-    ledger.reserveQueueMove({
-      moveId,
-      id,
-      decidedBy: "human",
-      member: currentMember(req)?.email ?? null,
-      decisionReason: "other",
-      notes: note,
-    }) ?? row;
+  const found = ledger.reserveQueueMove({
+    moveId,
+    id,
+    decidedBy: "human",
+    member: currentMember(req)?.email ?? null,
+    decisionReason: "other",
+    notes: note,
+  });
+  if (!found) {
+    return jsonResponse(
+      { error: `row #${id} is being sent or drained right now, or is gone; reload it` },
+      409,
+      req,
+    );
+  }
   const moves = activeQueueMoves.get(id) ?? {
     pending: 0,
     imported: false,
@@ -1700,8 +1762,9 @@ export async function moveQueueRowRoute(
       dedupeKey: row.dedupe_key,
       source: row.source ?? "manual",
       payload: portable,
-      movedFrom: { workspace: currentWorkspaceName(), queueId: row.id },
+      movedFrom: { workspace: currentWorkspaceName(), queueId: row.id, moveId },
       toWorkspace: workspace,
+      commitBy: Date.now() + IMPORT_COMMIT_MS,
     };
     let imported: ImportQueueRowResult;
     try {
@@ -1711,7 +1774,7 @@ export async function moveQueueRowRoute(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(request),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(IMPORT_WAIT_MS),
       });
       const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
         error?: string;

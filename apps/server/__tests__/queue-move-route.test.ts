@@ -243,9 +243,15 @@ describe("POST /api/queue/:id/move", () => {
     expect(sent["playName"]).toBe("accelerator-batch");
     expect(sent["dedupeKey"]).toBe("acc:ada@example.com");
     expect(sent["source"]).toBe("find:accelerator-batch:yc-w26");
-    expect(sent["movedFrom"]).toEqual({ workspace: "default", queueId: 746 });
+    expect(sent["movedFrom"]).toEqual({
+      workspace: "default",
+      queueId: 746,
+      moveId: expect.any(String),
+    });
     // The destination checks this against its own name before it writes.
     expect(sent["toWorkspace"]).toBe("alpha");
+    // And commits nothing once the move may have stopped waiting for it.
+    expect(sent["commitBy"]).toBeGreaterThan(Date.now());
     const payload = sent["payload"] as Record<string, unknown>;
     expect(payload).toEqual({ name: "Ada", email: "ada@example.com", cohort: "yc-w26" });
     expect(statusCalls).toEqual([

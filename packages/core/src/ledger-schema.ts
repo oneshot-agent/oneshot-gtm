@@ -1165,23 +1165,42 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // still record its outcome. `owner` names the reserving process, the one
       // that can still report it. The hold on the source row is a trigger so
       // that it also follows a build that only records the outcome.
+      // `returned_at`: the destination moved the row this move imported back
+      // here, so the move is over and its late acknowledgement takes nothing.
       addColumnIfMissing(db, "queue_moves", "reconciled_at", "TEXT");
       addColumnIfMissing(db, "queue_moves", "owner", "TEXT");
-      installMoveHold(
-        db,
-        "(m.state = 'imported' OR (m.state = 'pending' AND m.reconciled_at IS NULL))",
-      );
+      addColumnIfMissing(db, "queue_moves", "returned_at", "TEXT");
+      const unreported = "m.state = 'pending' AND m.reconciled_at IS NULL";
+      installMoveHold(db, `(m.state = 'imported' OR (${unreported}))`);
       const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
       const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+      // Any build's approval that writes its own audit (`approval_write`) is
+      // refused while a move of the row is unreported: the destination may
+      // hold the person already. A restore without one is `queue_move_held`'s.
+      // An import recorded on a row another move's reservation already
+      // rejected moves the note to the move that took the person; a person's
+      // own rejection reason stays.
       db.exec(`
-        CREATE TRIGGER IF NOT EXISTS queue_move_imported AFTER UPDATE OF state ON queue_moves
-        WHEN NEW.state = 'imported' AND OLD.state != 'imported'
+        DROP TRIGGER IF EXISTS queue_move_unreported_approval;
+        CREATE TRIGGER queue_move_unreported_approval BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND OLD.status != 'approved'
+          AND NEW.approval_write IS NOT OLD.approval_write
+          AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ${unreported})
+        BEGIN
+          SELECT RAISE(ABORT, 'approval waits for the row''s workspace move to report');
+        END;
+        DROP TRIGGER IF EXISTS queue_move_imported;
+        CREATE TRIGGER queue_move_imported AFTER UPDATE OF state ON queue_moves
+        WHEN NEW.state = 'imported' AND OLD.state != 'imported' AND NEW.returned_at IS NULL
         BEGIN
           UPDATE target_queue SET status = 'rejected', reviewed_at = ${now}, decision = 'reject',
             decided_at = ${now}, decided_by = 'human', decided_by_member = NULL,
             send_started_at = NULL, decision_reason = 'other',
             notes = COALESCE(NULLIF(NEW.reserved_note, ''), notes)
           WHERE ${unsent} AND status != 'rejected';
+          UPDATE target_queue SET notes = NEW.reserved_note
+          WHERE ${unsent} AND status = 'rejected' AND NULLIF(NEW.reserved_note, '') IS NOT NULL
+            AND COALESCE(notes ${MOVE_NOTE}, 0) AND notes IS NOT NEW.reserved_note;
           UPDATE queue_revision
           SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
           WHERE id = 1 AND NEW.reconciled_at IS NOT NULL;

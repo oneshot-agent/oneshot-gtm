@@ -387,7 +387,7 @@ it("a move whose answer was lost refuses approval until a person reconciles the 
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", decided_by_member: owner });
 });
 it.each(["imports", "refuses"] as const)(
-  "an older build's unreported move is reconciled only on a person's word that its servers stopped, and still lands when its destination %s",
+  "an older build's unreported move is reconciled only on a person's word that its servers stopped, and its late outcome when its destination %s approves nothing",
   async (outcome) => {
     const id = row();
     ledger.setQueueStatus({ id, status: "approved", member: owner });
@@ -431,17 +431,13 @@ it.each(["imports", "refuses"] as const)(
         .run(outcome === "imports" ? "imported" : "failed", `legacy-${id}`, id);
       expect(settled.changes).toBeGreaterThan(0);
       if (outcome === "refuses") {
+        // Reconciling dropped what the reservation found: that build's restore has nothing to put back.
         const last = raw
           .query("SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ?")
-          .get(id) as { restore_json: string; reserved_note: string };
-        expect(
-          ledger.restoreQueueMoveIf({
-            ...JSON.parse(last.restore_json),
-            id,
-            reservedNotes: last.reserved_note,
-          }),
-        ).toBe(true);
-        expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: before.notes });
+          .get(id) as { restore_json: string | null; reserved_note: string };
+        expect(last.restore_json).toBeNull();
+        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+        expect((await approve()).status).toBe(200);
         return;
       }
       // The approval made meanwhile is taken back, and its request no longer approves.
