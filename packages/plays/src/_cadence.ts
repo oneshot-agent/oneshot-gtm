@@ -3594,9 +3594,13 @@ async function dispatchStepImpl(input: {
       : conversation
         ? "reply"
         : "message";
+    // A send under this key that may have gone out stays with the connection
+    // it went to; only a key never sent may use another connection of the
+    // invite's member.
+    const dispatched = pending ? null : ledger.linkedInSendAttempts.dispatchSender(idempotencyKey);
     const sender = pending
       ? { workspace: pending.accountWorkspace, accountId: pending.accountId }
-      : (conversation ?? linkedInFollowUpSenderFor(input.prospectId, input.playName));
+      : (conversation ?? dispatched ?? linkedInFollowUpSenderFor(input.prospectId, input.playName));
     if (!sender) return { receiptIds, skipReason: "no LinkedIn account connected" };
     const linkedIn = input.linkedIn;
     const call = (op: LinkedInOperation) => linkedIn(sender.workspace, op);
@@ -3631,6 +3635,7 @@ async function dispatchStepImpl(input: {
           }),
         );
     }
+    if (!pending) ledger.linkedInSendAttempts.noteDispatch(idempotencyKey, sender);
     let sent: unknown;
     try {
       // OneShot paces messages per account: a send in a batch can wait

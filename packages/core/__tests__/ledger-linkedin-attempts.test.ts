@@ -88,3 +88,27 @@ describe("LinkedInSendAttemptStore", () => {
     );
   });
 });
+
+describe("dispatch sender", () => {
+  const OLD = { workspace: "gtm", accountId: "acct-old" };
+  const NEW = { workspace: "sdk", accountId: "acct-new" };
+
+  it("is the connection a send under the current key went to, kept across the same key", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    expect(attempts.dispatchSender(BASE)).toBeNull();
+    attempts.noteDispatch(BASE, OLD);
+    expect(attempts.dispatchSender(BASE)).toEqual(OLD);
+    // Recording a dispatch never moves the key.
+    expect(attempts.key(BASE)).toBe(BASE);
+  });
+
+  it("is released once a proven failure moves the key, and recorded again for the new key", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    attempts.noteDispatch(BASE, OLD);
+    attempts.noteFailed(BASE, failed("internal_error"));
+    expect(attempts.dispatchSender(`${BASE}:r1`)).toBeNull();
+    attempts.noteDispatch(`${BASE}:r1`, NEW);
+    expect(attempts.dispatchSender(`${BASE}:r1`)).toEqual(NEW);
+    expect(attempts.key(BASE)).toBe(`${BASE}:r1`);
+  });
+});
