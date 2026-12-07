@@ -36,7 +36,7 @@ import type { FinderResult, RunOpts } from "./_types.ts";
 
 const PLAY_NAME = "x-reposters";
 /** The three plays this finder routes to: one shared dedupe-key namespace. */
-const ROUTED_PLAYS = ["x-repost-intro", "x-amplify", "x-amplify-dm"] as const;
+const ROUTED_PLAYS = ["x-repost-intro", "x-amplify", "x-amplify-dm", "influencer"] as const;
 
 export interface XRepostersFinderOpts extends RunOpts {
   seeds: XSeed[];
@@ -306,9 +306,13 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
     const c = pick.candidate;
     const handle = c.user.username.toLowerCase();
     const dedupeKey = `${PLAY_NAME}:${handle}`;
-    // One shared key namespace across the three routed plays, so the same
-    // human can't be enqueued twice under different lanes.
-    if (ROUTED_PLAYS.some((p) => ledger.isQueueDuplicate(p, dedupeKey))) {
+    if (
+      ROUTED_PLAYS.some(
+        (p) =>
+          ledger.isQueueDuplicate(p, dedupeKey) ||
+          ledger.isQueueDuplicate(p, `audience-influencers:${handle}`),
+      )
+    ) {
       result.droppedDuplicate++;
       return;
     }

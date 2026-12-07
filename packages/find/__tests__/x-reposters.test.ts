@@ -33,6 +33,7 @@ let cachedHarvest: {
 let stageAAction: "proceed" | "reject" | "defer" = "proceed";
 let stageBVerdict: "pass" | "reject" | "unclear" | "transient" = "pass";
 let dupHandles = new Set<string>();
+let audienceDuplicatePlay: string | null = null;
 /** handle → email deepResearchPerson finds; absent → no email in the dossier. */
 let emailsByHandle: Record<string, string> = {};
 /** handles whose deepResearchPerson call throws ("Could not find data…"). */
@@ -186,8 +187,9 @@ vi.mock("@oneshot-gtm/core", async () => {
       };
     },
     getLedger: () => ({
-      isQueueDuplicate: (_play: string, dedupeKey: string) =>
-        [...dupHandles].some((h) => dedupeKey.endsWith(`:${h}`)),
+      isQueueDuplicate: (play: string, dedupeKey: string) =>
+        [...dupHandles].some((h) => dedupeKey.endsWith(`:${h}`)) ||
+        (play === audienceDuplicatePlay && dedupeKey === "audience-influencers:taken"),
       enqueueTarget: (row: EnqueuedRow) => {
         enqueued.push(row);
         return enqueued.length;
@@ -205,6 +207,7 @@ const { runXRepostersFinder } = await import("../src/x-reposters.ts");
 const SEEDS = [{ handle: "iamdevloper", edge: "his audience ships CLIs for fun" }];
 
 beforeEach(() => {
+  audienceDuplicatePlay = null;
   enqueued.length = 0;
   persisted.length = 0;
   researchCalls.length = 0;
@@ -456,6 +459,17 @@ describe("runXRepostersFinder — gates and bookkeeping", () => {
     expect(out.droppedDuplicate).toBe(1);
     expect(researchCalls).toHaveLength(0);
     expect(enqueued).toHaveLength(0);
+  });
+
+  it("dedupes a prior audience finder row across routed plays with a lowercase handle", async () => {
+    harvestCandidates = [amplifierCandidate("Taken")];
+    for (const play of ["influencer", "x-repost-intro", "x-amplify", "x-amplify-dm"]) {
+      audienceDuplicatePlay = play;
+      const out = await runXRepostersFinder({ dryRun: false, seeds: SEEDS });
+      expect(out.droppedDuplicate).toBe(1);
+      expect(researchCalls).toHaveLength(0);
+      expect(enqueued).toHaveLength(0);
+    }
   });
 
   it("dry-run counts lane-cleared picks but never researches or enqueues", async () => {
