@@ -35,8 +35,8 @@ import { persistRoleRejection, qualifyPreSpend } from "./_qualify.ts";
 import type { FinderResult, RunOpts } from "./_types.ts";
 
 const PLAY_NAME = "x-reposters";
-/** The three plays this finder routes to: one shared dedupe-key namespace. */
-const ROUTED_PLAYS = ["x-repost-intro", "x-amplify", "x-amplify-dm", "influencer"] as const;
+/** Both finders can discover the same person. */
+const DEDUPE_PLAYS = ["x-repost-intro", "x-amplify", "x-amplify-dm", "influencer"] as const;
 
 export interface XRepostersFinderOpts extends RunOpts {
   seeds: XSeed[];
@@ -307,7 +307,7 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
     const handle = c.user.username.toLowerCase();
     const dedupeKey = `${PLAY_NAME}:${handle}`;
     if (
-      ROUTED_PLAYS.some(
+      DEDUPE_PLAYS.some(
         (p) =>
           ledger.isQueueDuplicate(p, dedupeKey) ||
           ledger.isQueueDuplicate(p, `audience-influencers:${handle}`),
