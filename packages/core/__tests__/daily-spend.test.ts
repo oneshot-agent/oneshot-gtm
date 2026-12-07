@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../src/ledger.ts";
+import { estimateHeldPayment, PaymentHeldError, resolvePaymentHold } from "../src/payment-holds.ts";
+import { getSharedDb } from "../src/shared-db.ts";
 import type { OneShotConfig } from "../src/types.ts";
 
 /**
@@ -255,6 +257,35 @@ describe("dailySpendStatus / tryReserveDailySpend — midnight-boundary behavior
     held.release();
     expect(dailySpendStatus(afterMidnight)).toMatchObject({ reservedUsd: 0, spentUsd: 0.07 });
     expect(tryReserveDailySpend(4.93, afterMidnight).granted).toBe(true);
+  });
+
+  it("counts an unresolved paid call against its own workspace until the hold is resolved", () => {
+    mockCfg = { dailySpendCeilingUsd: 5 };
+    const shared = getSharedDb();
+    const held = (key: string) => {
+      shared.claimPayment(key, "wallet", "personFollowers", key);
+      return new PaymentHeldError(key, undefined, { executionUncertain: true });
+    };
+    try {
+      estimateHeldPayment(held("uncertain"), 0.04);
+      // Nothing was sent for a local refusal, and another workspace has its own ceiling.
+      estimateHeldPayment(new PaymentHeldError("uncertain", undefined, { localRefusal: true }), 9);
+      shared.estimatePaymentHold(held("elsewhere").holdKey, "other-workspace", 3);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
+      expect(tryReserveDailySpend(5).granted).toBe(false);
+      const fits = tryReserveDailySpend(4.96);
+      expect(fits.granted).toBe(true);
+      if (fits.granted) fits.release();
+
+      const tomorrow = new Date(Date.now() + 24 * 3600 * 1000);
+      expect(dailySpendStatus(tomorrow).reservedUsd).toBe(0);
+
+      resolvePaymentHold("uncertain", "provider reported no charge");
+      expect(dailySpendStatus().reservedUsd).toBe(0);
+      expect(tryReserveDailySpend(5).granted).toBe(true);
+    } finally {
+      for (const key of ["uncertain", "elsewhere"]) shared.releasePayment(key, key);
+    }
   });
 
   it("yesterday's stale reservation is excluded from today's reservedUsd window", () => {

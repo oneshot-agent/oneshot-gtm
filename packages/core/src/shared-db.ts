@@ -124,6 +124,10 @@ export interface PaymentHold {
   execution_uncertain: number;
   settlement_id: string | null;
   created_at: string;
+  /** Whose daily ceiling the unresolved call counts against, with its estimate. */
+  workspace: string | null;
+  amount_usd: number | null;
+  estimated_at: string | null;
 }
 
 /** `owner` or `member`. Both see every workspace; the role says who runs the install. */
@@ -256,6 +260,26 @@ export class SharedDb {
 
   paymentHolds(): PaymentHold[] {
     return this.db.query<PaymentHold, []>("SELECT * FROM payment_holds ORDER BY created_at").all();
+  }
+
+  /** What a held call may have cost, kept on the hold so it leaves with the resolution. */
+  estimatePaymentHold(key: string, workspace: string, amountUsd: number): boolean {
+    return (
+      this.db.run(
+        "UPDATE payment_holds SET workspace=?, amount_usd=?, estimated_at=CURRENT_TIMESTAMP WHERE key=?",
+        [workspace, amountUsd, key],
+      ).changes === 1
+    );
+  }
+
+  /** Estimated cost of a workspace's paid calls left unresolved since `sinceIso`. */
+  heldPaymentUsd(workspace: string, sinceIso: string): number {
+    const row = this.db
+      .query<{ total: number }, [string, string]>(
+        "SELECT COALESCE(SUM(amount_usd), 0) AS total FROM payment_holds WHERE workspace=? AND estimated_at >= ?",
+      )
+      .get(workspace, sinceIso);
+    return row?.total ?? 0;
   }
 
   releasePayment(key: string, claimToken: string): boolean {
@@ -445,6 +469,9 @@ export class SharedDb {
         ["request_id", "TEXT"],
         ["idempotency_key", "TEXT"],
         ["execution_uncertain", "INTEGER NOT NULL DEFAULT 0"],
+        ["workspace", "TEXT"],
+        ["amount_usd", "REAL"],
+        ["estimated_at", "TEXT"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);

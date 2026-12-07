@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Ledger, loadConfig, saveConfig } from "@oneshot-gtm/core";
+import {
+  getSharedDb,
+  Ledger,
+  loadConfig,
+  PaymentHeldError,
+  resolvePaymentHold,
+  saveConfig,
+} from "@oneshot-gtm/core";
 import { withFinderChannels } from "../src/_channels-context.ts";
 import { influencerPosts } from "../../plays/src/_influencer-ask.ts";
 
@@ -26,7 +33,7 @@ vi.mock("@oneshot-gtm/intel", async () => ({
 const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
 const { runTriggerNow, runDueTriggers, fireTriggerNow, TRIGGERS } =
   await import("../src/registry.ts");
-const { tryReserveDailySpend: realReserve } =
+const { tryReserveDailySpend: realReserve, dailySpendStatus } =
   await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
 const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
@@ -455,6 +462,37 @@ describe("audience influencers", () => {
       costUsd: 0.04,
       dropsByReason: { "following failed": 1 },
     });
+  });
+
+  it("keeps an unresolved purchase in the day's spend until its hold is resolved", async () => {
+    const shared = getSharedDb();
+    const held = (name: string, localRefusal = false) => {
+      shared.claimPayment(name, "wallet", "personFollowers", name);
+      return new PaymentHeldError(name, undefined, { executionUncertain: true, localRefusal });
+    };
+    try {
+      following
+        .mockRejectedValueOnce(held("following-uncertain"))
+        .mockRejectedValueOnce(held("following-refused", true));
+      const result = await run(opts);
+      expect(result.dropsByReason).toEqual({ "following failed": 2, "min buyers": 1 });
+      // Only the call that reached the provider may have been charged.
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.04);
+
+      posts.mockImplementation(async (_input, _ctx, o) => {
+        throw o?.cacheOnly ? new Error("not cached") : held("posts-uncertain");
+      });
+      const spendReservation = { isActive: () => true, hold: () => {} };
+      const read = await run({ ...opts, minBuyers: 1, spendReservation });
+      expect(read.dropsByReason).toEqual({ "newsfeed failed": 1 });
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.11);
+
+      resolvePaymentHold("following-uncertain", "provider reported no charge");
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+    } finally {
+      for (const name of ["following-uncertain", "following-refused", "posts-uncertain"])
+        shared.releasePayment(name, name);
+    }
   });
 
   it("reserves the resolved finder budget for both Run now and watch", async () => {

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { getSharedDb } from "./shared-db.ts";
+import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
 import { logEvent } from "./events.ts";
 
 export function isSettlementAmbiguous(err: unknown): boolean {
@@ -187,6 +187,32 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
       };
     },
   });
+}
+
+/**
+ * A paid call whose outcome is unknown may have been charged, with no receipt
+ * to show for it. Its estimate goes on the hold, so the daily ceiling counts
+ * it until the hold is resolved. A local refusal sent nothing and adds nothing.
+ */
+export function estimateHeldPayment(err: unknown, estimateUsd: number): void {
+  if (!isSettlementAmbiguous(err) || isLocalPaymentRefusal(err)) return;
+  const key = (err as { holdKey?: unknown }).holdKey;
+  if (typeof key !== "string" || !key) return;
+  try {
+    getSharedDb().estimatePaymentHold(key, currentWorkspaceName(), Math.max(0, estimateUsd));
+  } catch {
+    logEvent("payment.hold_estimate_failed", { key }, "warn");
+  }
+}
+
+/** This workspace's estimated unresolved paid calls since `sinceIso`. */
+export function heldPaymentUsd(sinceIso: string): number {
+  try {
+    return getSharedDb().heldPaymentUsd(currentWorkspaceName(), sinceIso);
+  } catch {
+    // Paid calls claim their hold in this same file, so none can start while it is unreadable.
+    return 0;
+  }
 }
 
 export function listPaymentHolds() {

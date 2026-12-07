@@ -2397,10 +2397,13 @@ export class Ledger {
     reservationsSinceIso?: string;
     ceilingUsd: number;
     amountUsd: number;
+    /** Paid calls since `sinceIso` that may have been charged without a receipt. */
+    unresolvedUsd?: (sinceIso: string) => number;
   }): number | null {
     return spendReserveSpendIfUnderCeiling(this.db, {
       ...opts,
-      postedSpendUsd: (sinceIso) => this.totalSpendUsd({ sinceIso }),
+      postedSpendUsd: (sinceIso) =>
+        this.totalSpendUsd({ sinceIso }) + (opts.unresolvedUsd?.(sinceIso) ?? 0),
     });
   }
 

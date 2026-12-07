@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.ts";
 import { getLedger } from "./ledger.ts";
+import { heldPaymentUsd } from "./payment-holds.ts";
 import { toSqliteUtc } from "./time.ts";
 import { todayStartSqliteUtc } from "./send-routing.ts";
 
@@ -27,6 +28,9 @@ import { todayStartSqliteUtc } from "./send-routing.ts";
  *
  * Posted receipts reset at local midnight. An unexpired reservation still
  * covers calls that may post receipts today, even when admitted yesterday.
+ * A paid call that ended with its outcome unknown has no receipt and outlives
+ * its run's reservation: its estimate counts as reserved until the payment
+ * hold is resolved (`estimateHeldPayment`).
  */
 
 /**
@@ -72,7 +76,7 @@ export interface DailySpendStatus {
   ceilingUsd: number | null;
   /** Sum of posted receipts since local midnight. */
   spentUsd: number;
-  /** Sum of unexpired reservations still held. */
+  /** Unexpired reservations still held, plus today's paid calls whose outcome is unresolved. */
   reservedUsd: number;
   /** spentUsd + reservedUsd: what the ceiling is actually compared against. */
   effectiveUsd: number;
@@ -92,7 +96,8 @@ export function dailySpendStatus(now = new Date()): DailySpendStatus {
   const sinceIso = todayStartSqliteUtc(now);
   const ledger = getLedger();
   const spentUsd = ledger.totalSpendUsd({ sinceIso });
-  const reservedUsd = ledger.reservedSpendUsd(activeReservationsSince(now));
+  const reservedUsd =
+    ledger.reservedSpendUsd(activeReservationsSince(now)) + heldPaymentUsd(sinceIso);
   const effectiveUsd = spentUsd + reservedUsd;
   const remainingUsd = ceilingUsd == null ? null : Math.max(0, ceilingUsd - effectiveUsd);
   return {
@@ -160,6 +165,7 @@ export function tryReserveDailySpend(
           reservationsSinceIso: activeReservationsSince(now),
           ceilingUsd,
           amountUsd,
+          unresolvedUsd: heldPaymentUsd,
         });
 
   const status = dailySpendStatus(now);

@@ -1,6 +1,7 @@
 import {
   dailySpendStatus,
   demoMode,
+  estimateHeldPayment,
   triggerConfigForSource,
   getLedger,
   hasCached,
@@ -247,7 +248,11 @@ export async function safePersonNewsfeed(
       }
       try {
         const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
-        opts.reservation?.hold(live);
+        if (opts.reservation) {
+          opts.reservation.hold(live);
+          // On the call itself: the deadline below can abandon it before its outcome is known.
+          void live.catch((err: unknown) => estimateHeldPayment(err, NEWSFEED_COST_ESTIMATE_USD));
+        }
         hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);
