@@ -597,6 +597,44 @@ describe("Ledger.restoreQueueMoveIf", () => {
         expect(reviewed(ledger, id)).toBe("approved");
       },
     );
+
+    it("leaves a move still inside its hand-over unreconciled, so its server, of any build, can report", () => {
+      const id = approvedRow();
+      const note = "moved to beta #0a0b0c0d";
+      const other = new Ledger(dbPath);
+      const raw = new Database(dbPath);
+      try {
+        other.reserveQueueMove({ moveId: "stopped", id, notes: "moved to alpha #1a2b3c4d" });
+        other.reserveQueueMove({ moveId: "live", id, notes: note });
+        raw
+          .query("UPDATE queue_moves SET started_at = ? WHERE move_id = 'stopped'")
+          .run(new Date(Date.now() - 181_000).toISOString());
+        const reconcile = () =>
+          ledger.reconcileQueueMoves({ id, reviewedReservation: note, handoverMs: 180_000 });
+        expect(reconcile()).toBe("moving");
+        expect(
+          raw.query("SELECT state, restore_json IS NULL AS bare FROM queue_moves").all(),
+        ).toEqual([
+          { state: "pending", bare: 0 },
+          { state: "pending", bare: 0 },
+        ]);
+
+        // The merge-base build's settlement: it records an outcome on a pending move only.
+        const legacySettle = raw.query(
+          "UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'",
+        );
+        expect(legacySettle.run("imported", "live", id).changes).toBe(1);
+        // Only the move past its hand-over is left to the person.
+        expect(reconcile()).toBe(1);
+        expect(
+          ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! }),
+        ).toBe("changed");
+        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+      } finally {
+        raw.close();
+        other.close();
+      }
+    });
   });
 
   // The merge-base build's own statements: its reservation, the restore its

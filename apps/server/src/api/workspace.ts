@@ -356,7 +356,7 @@ export function resolveOtherWorkspace(
  * by SQLite's 5s busy timeout (boot-cleanup.ts). Allow 20s more for startup
  * and HTTP binding before a queue move gives up on the destination.
  */
-const LAUNCH_WAIT_MS = 150_000;
+export const LAUNCH_WAIT_MS = 150_000;
 const LAUNCH_POLL_MS = 500;
 
 /**

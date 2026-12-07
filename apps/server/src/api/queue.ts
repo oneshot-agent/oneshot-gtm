@@ -61,7 +61,7 @@ import {
   scheduleNewsfeedOnApproval,
   type MovedFrom,
 } from "@oneshot-gtm/find";
-import { ensureWorkspaceRunning, resolveOtherWorkspace } from "./workspace.ts";
+import { ensureWorkspaceRunning, LAUNCH_WAIT_MS, resolveOtherWorkspace } from "./workspace.ts";
 import { schedulePhoneOnApproval } from "./queue-phone.ts";
 import {
   MANUAL_PLAYS,
@@ -1595,6 +1595,11 @@ const activeQueueMoves = new Map<
   }
 >();
 
+const IMPORT_TIMEOUT_MS = 10_000;
+// How long after its reservation a hand-over can still report: the
+// destination's launch wait, then its import, with slack for a busy server.
+const MOVE_HANDOVER_MS = LAUNCH_WAIT_MS + IMPORT_TIMEOUT_MS + 20_000;
+
 /**
  * POST /api/queue/:id/move {workspace}: hand this row to another workspace.
  * The destination is started if it is not running, the row is imported
@@ -1711,7 +1716,7 @@ export async function moveQueueRowRoute(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(request),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(IMPORT_TIMEOUT_MS),
       });
       const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
         error?: string;
@@ -1805,7 +1810,20 @@ export async function reconcileQueueMoveRoute(
   }
   const ledger = getLedger();
   if (!ledger.getQueueRow(id)) return jsonResponse({ error: `row #${id} not found` }, 404, req);
-  const reconciled = ledger.reconcileQueueMoves({ id, reviewedReservation: reviewed });
+  const reconciled = ledger.reconcileQueueMoves({
+    id,
+    reviewedReservation: reviewed,
+    handoverMs: MOVE_HANDOVER_MS,
+  });
+  if (reconciled === "moving") {
+    return jsonResponse(
+      {
+        error: `a move of row #${id} started less than ${MOVE_HANDOVER_MS / 60_000} minutes ago and may still report; try again after that`,
+      },
+      409,
+      req,
+    );
+  }
   if (reconciled === "changed") {
     return jsonResponse(
       { error: `row #${id} no longer carries that note; reload and read it again` },

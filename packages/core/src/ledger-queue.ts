@@ -2232,15 +2232,26 @@ export class QueueStore {
    * (`reviewedReservation`; a later move writes its own) and approves
    * nothing. Their import may still land, so they stay recorded past later
    * reservations, minus the snapshot a restore reads. Returns how many settled.
+   * A move younger than `handoverMs` may still report, from another server or
+   * an older build's, which cannot once settled here: that answers `moving`.
    */
   reconcileQueueMoves(input: {
     id: number;
     reviewedReservation: string | null;
-  }): number | "changed" {
+    handoverMs?: number;
+  }): number | "changed" | "moving" {
     return this.db
-      .transaction((): number | "changed" => {
+      .transaction((): number | "changed" | "moving" => {
         const row = this.getQueueRow(input.id);
         if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
+        const live =
+          input.handoverMs &&
+          this.db
+            .query(
+              "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state = 'pending' AND started_at > ? LIMIT 1",
+            )
+            .get(input.id, new Date(Date.now() - input.handoverMs).toISOString());
+        if (live) return "moving";
         return this.db
           .prepare(
             "UPDATE queue_moves SET state = 'failed', reconciled_at = ?, restore_json = NULL WHERE queue_id = ? AND state = 'pending'",

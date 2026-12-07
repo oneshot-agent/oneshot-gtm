@@ -375,6 +375,13 @@ it("a move whose answer was lost refuses approval until a person reconciles the 
   expect((await reconcile({})).status).toBe(400);
   expect((await reconcile({ reviewedReservation: "moved to other #00000000" })).status).toBe(409);
   expect((await approve(reviewed)).status).toBe(409);
+  // The move may still be mid-handover on another server sharing the ledger.
+  const early = await reconcile(reviewed);
+  expect(early.status).toBe(409);
+  expect(((await early.json()) as { error: string }).error).toMatch(/less than 3 minutes ago/);
+  expect((await approve(reviewed)).status).toBe(409);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 181_000);
   const reconciled = await reconcile(reviewed);
   expect(reconciled.status).toBe(200);
   expect(await reconciled.json()).toEqual({ ok: true, reconciled: 1 });
