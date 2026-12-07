@@ -236,6 +236,34 @@ describe("audience influencers", () => {
     expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual([accepted, replied]);
   });
 
+  it("buys following lists only for human or legacy replies when engagedOnly is enabled", async () => {
+    const kinds = ["auto", "unsubscribe", "auto_permanent", "human", null] as const;
+    const ids = kinds.map((kind) => {
+      const handle = kind ?? "legacy";
+      const id = buyer(handle);
+      ledger.recordInboxReply({
+        id: `reply-${handle}`,
+        threadKey: `reply-${handle}`,
+        prospectId: id,
+        fromEmail: `${handle}@example.com`,
+        body: "Reply",
+        receivedAt: new Date().toISOString(),
+        kind,
+      });
+      return id;
+    });
+
+    const result = await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).toEqual([
+      "https://x.com/human",
+      "https://x.com/legacy",
+    ]);
+    expect(result.buyersRead).toBe(2);
+    expect(payloads()[0].buyers).toBe(2);
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(ids.slice(3));
+    expect(ledger.listAudienceBuyers(false).map((p) => p.id)).toEqual(expect.arrayContaining(ids));
+  });
+
   it("rejects stale, invalid and future post dates; only enriches the top limit", async () => {
     following.mockResolvedValue(feed([user("first"), user("second")]));
     posts.mockResolvedValue({

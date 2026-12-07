@@ -498,7 +498,8 @@ export class ProspectStore {
       SELECT p.* FROM prospects p
       WHERE p.icp_verdict = 'pass'
         AND (? = 0
-          OR EXISTS (SELECT 1 FROM inbox_replies r WHERE r.prospect_id = p.id)
+          OR EXISTS (SELECT 1 FROM inbox_replies r WHERE r.prospect_id = p.id
+                       AND COALESCE(r.kind, 'human') = 'human')
           OR EXISTS (SELECT 1 FROM channel_events e
                      WHERE e.prospect_id = p.id AND e.event_type = 'reply')
           OR EXISTS (SELECT 1 FROM sequence_events e
