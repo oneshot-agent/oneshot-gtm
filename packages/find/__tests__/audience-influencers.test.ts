@@ -26,8 +26,13 @@ vi.mock("@oneshot-gtm/intel", async () => ({
 const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
 const { runTriggerNow, runDueTriggers, fireTriggerNow, TRIGGERS } =
   await import("../src/registry.ts");
-const { tryReserveDailySpend: realReserve } =
-  await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+const {
+  tryReserveDailySpend: realReserve,
+  dailySpendStatus,
+  protectPayments,
+  listPaymentHolds,
+  resolvePaymentHold,
+} = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
 const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
 const user = (username: string, extra = {}) => ({
@@ -519,6 +524,42 @@ describe("audience influencers", () => {
       expect(watched.result).toMatchObject({ enqueued: 1 });
       expect(payloads().map((p) => p.handle)).toEqual(["first", "second"]);
     } finally {
+      saveConfig(config);
+    }
+  });
+
+  it("keeps an uncertain following purchase against the ceiling after the trigger finishes", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });
+    const provider = vi.fn().mockRejectedValue(
+      Object.assign(new Error("unknown settlement"), {
+        name: "SettlementAmbiguousError",
+        settlementId: "following-settlement",
+      }),
+    );
+    const agent = protectPayments({ personFollowers: provider }, "test-wallet");
+    following.mockImplementation((input) => agent.personFollowers(input));
+    reserve.mockImplementation((amount: number) => realReserve(amount));
+    ledger.upsertTrigger({
+      name: "audience-influencers",
+      enabled: true,
+      configJson: JSON.stringify({ maxCostUsd: 0.04 }),
+    });
+    try {
+      expect((await runTriggerNow("audience-influencers")).fired).toBe(true);
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: 0,
+        reservedUsd: 0.04,
+        effectiveUsd: 0.04,
+      });
+      const second = realReserve(0.04);
+      if (second.granted) second.release();
+      expect(second.granted).toBe(false);
+      resolvePaymentHold(listPaymentHolds()[0]!.key, "Confirmed no charge");
+      expect(dailySpendStatus().effectiveUsd).toBe(0);
+    } finally {
+      for (const hold of listPaymentHolds()) resolvePaymentHold(hold.key, "Test cleanup");
       saveConfig(config);
     }
   });

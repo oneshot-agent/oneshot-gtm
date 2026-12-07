@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../src/ledger.ts";
+import { getSharedDb, currentWorkspaceName, SharedDb, sharedDbPath } from "../src/shared-db.ts";
+import { protectPayments, listPaymentHolds, resolvePaymentHold } from "../src/payment-holds.ts";
 import type { OneShotConfig } from "../src/types.ts";
 
 /**
@@ -80,6 +82,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const hold of listPaymentHolds()) getSharedDb().releasePayment(hold.key, hold.claim_token);
+  vi.unstubAllEnvs();
   ledger.close();
   for (const suffix of ["", "-wal", "-shm"]) {
     try {
@@ -124,6 +128,93 @@ describe("dailySpendStatus — aggregation", () => {
     mockCfg = { dailySpendCeilingUsd: 5 };
     recordSpend(8);
     expect(dailySpendStatus().remainingUsd).toBe(0);
+  });
+});
+
+describe("unsettled lookup spend", () => {
+  it.each([
+    ["personFollowers", 0.04, "research.following"],
+    ["personPosts", 0.07, "research.newsfeed"],
+  ] as const)(
+    "keeps %s counted after a run ends until a receipt posts",
+    async (method, cost, callType) => {
+      mockCfg = { dailySpendCeilingUsd: cost };
+      const run = tryReserveDailySpend(cost);
+      expect(run.granted).toBe(true);
+      const call = vi.fn().mockRejectedValue(
+        Object.assign(new Error("polling timed out"), {
+          name: "JobTimeoutError",
+          jobId: "held-lookup",
+        }),
+      );
+      const agent = protectPayments({ [method]: call }, "test-wallet");
+      await expect(
+        agent[method]!({ social_media_url: "https://x.com/buyer" }),
+      ).rejects.toMatchObject({ name: "PaymentHeldError" });
+      if (run.granted) run.release();
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: 0,
+        reservedUsd: cost,
+        effectiveUsd: cost,
+      });
+      expect(tryReserveDailySpend(0.01).granted).toBe(false);
+
+      const otherConnection = new Ledger(dbPath);
+      expect(
+        otherConnection.reserveSpendIfUnderCeiling({
+          sinceIso: hoursAgoSqlite(24),
+          ceilingUsd: cost,
+          amountUsd: 0.01,
+        }),
+      ).toBeNull();
+      otherConnection.close();
+      const shared = new SharedDb(sharedDbPath());
+      expect(shared.paymentHolds()).toHaveLength(1);
+      shared.close();
+      const later = new Date(Date.now() + 2 * 86400000);
+      expect(tryReserveDailySpend(0.01, later).granted).toBe(false);
+      expect(dailySpendStatus(later).reservedUsd).toBe(cost);
+
+      ledger.recordReceipt({
+        playName: "test",
+        callType,
+        costUsd: cost / 2,
+        oneshotRequestId: "held-lookup",
+      });
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: cost / 2,
+        reservedUsd: 0,
+        effectiveUsd: cost / 2,
+      });
+      resolvePaymentHold(listPaymentHolds()[0]!.key, "Receipt reconciled");
+      expect(dailySpendStatus().effectiveUsd).toBe(cost / 2);
+      expect(tryReserveDailySpend(0.01).granted).toBe(true);
+    },
+  );
+
+  it("releases an ambiguous charge only with its hold, in the workspace that bought it", async () => {
+    mockCfg = { dailySpendCeilingUsd: 0.04 };
+    const workspace = currentWorkspaceName();
+    const agent = protectPayments(
+      {
+        personFollowers: vi.fn().mockRejectedValue(
+          Object.assign(new Error("unknown settlement"), {
+            name: "SettlementAmbiguousError",
+            settlementId: "held-settlement",
+          }),
+        ),
+      },
+      "test-wallet",
+    );
+    await expect(agent.personFollowers()).rejects.toMatchObject({ name: "PaymentHeldError" });
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+    vi.stubEnv("ONESHOT_GTM_WORKSPACE", "other-workspace");
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+    vi.stubEnv("ONESHOT_GTM_WORKSPACE", workspace);
+    expect(tryReserveDailySpend(0.01).granted).toBe(false);
+    resolvePaymentHold(listPaymentHolds()[0]!.key, "Confirmed no charge");
+    expect(dailySpendStatus().effectiveUsd).toBe(0);
+    expect(tryReserveDailySpend(0.04).granted).toBe(true);
   });
 });
 
