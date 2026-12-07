@@ -254,9 +254,7 @@ export async function safePersonNewsfeed(
         const buy = () =>
           (purchase = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined));
         // Around the call itself: the deadline below can abandon it before its outcome is known.
-        const live = opts.liability
-          ? withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy)
-          : buy();
+        const live = opts.liability ? withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy) : buy();
         // The reservation goes when the purchase settles; its hold, if kept, right after.
         opts.reservation?.hold(purchase);
         hold(purchase);

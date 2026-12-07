@@ -427,19 +427,18 @@ describe("a purchase with no known outcome", () => {
     const release = () => elsewhere.run("DELETE FROM spend_reservations");
     let purchase!: Promise<unknown>;
     let refusal: unknown;
-    vi.spyOn(SharedDb.prototype, "unresolvedPaymentUsd").mockImplementationOnce(function (
-      this: SharedDb,
-      workspace,
-    ) {
-      purchase = otherRunEnds(() => {
-        try {
-          release();
-        } catch (err) {
-          refusal = err;
-        }
-      });
-      return read.call(this, workspace);
-    });
+    vi.spyOn(SharedDb.prototype, "unresolvedPaymentUsd").mockImplementationOnce(
+      function (this: SharedDb, workspace) {
+        purchase = otherRunEnds(() => {
+          try {
+            release();
+          } catch (err) {
+            refusal = err;
+          }
+        });
+        return read.call(this, workspace);
+      },
+    );
     try {
       // The reservation still stands, so the admission counts it: $1 of the $5.
       const refused = tryReserveDailySpend(4.01);
