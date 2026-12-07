@@ -1141,38 +1141,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     up: (db) => {
       addColumnIfMissing(db, "queue_moves", "restore_json", "TEXT");
       addColumnIfMissing(db, "queue_moves", "reserved_note", "TEXT");
-      const held = `EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
-        AND m.state IN ('imported', 'pending'))`;
-      installMoveRestore(
-        db,
-        "OLD.approved_revision IS OLD.revision",
-        `(${MOVE_RESTORE}) AND NOT ${held}`,
-      );
-      // A stale move restore must leave an imported or unresolved row outside freshly reviewed batches.
-      const preserve = [
-        "status",
-        "notes",
-        "decision",
-        "reviewed_at",
-        "decided_at",
-        "decided_by",
-        "decided_by_member",
-        "decision_reason",
-        "send_started_at",
-        "approval_write",
-        "revision",
-      ];
-      installLegacyRewrite(db, {
-        name: "queue_move_held",
-        of: "status",
-        when: `OLD.status = 'rejected' AND NEW.status IN ('approved','pending') AND NEW.approval_write IS OLD.approval_write
-          AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes AND ${held}`,
-        kept: [...preserve, "approved_revision"],
-        set: [
-          ...preserve.map((column) => `${column} = OLD.${column}`),
-          "approved_revision = NULL",
-        ].join(", "),
-      });
+      installMoveHold(db, "m.state IN ('imported', 'pending')");
     },
   },
   {
@@ -1180,14 +1149,32 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     name: "queue-move-reconciled",
     up: (db) => {
       // A person's word that a move is over cannot rule out its import landing
-      // later, so that move stays recorded through every build's cleanup of
-      // failed moves: the late import needs the record to hold the source.
+      // later, so reconciling leaves the move pending: every build's mover can
+      // still record its outcome. `owner` names the reserving process, the one
+      // that can still report it. The hold on the source row is a trigger so
+      // that it also follows a build that only records the outcome.
       addColumnIfMissing(db, "queue_moves", "reconciled_at", "TEXT");
+      addColumnIfMissing(db, "queue_moves", "owner", "TEXT");
+      installMoveHold(
+        db,
+        "(m.state = 'imported' OR (m.state = 'pending' AND m.reconciled_at IS NULL))",
+      );
+      const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
+      const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
       db.exec(`
-        CREATE TRIGGER IF NOT EXISTS queue_move_reconciled_kept BEFORE DELETE ON queue_moves
-        WHEN OLD.state = 'failed' AND OLD.reconciled_at IS NOT NULL
+        CREATE TRIGGER IF NOT EXISTS queue_move_imported AFTER UPDATE OF state ON queue_moves
+        WHEN NEW.state = 'imported' AND OLD.state != 'imported'
         BEGIN
-          SELECT RAISE(IGNORE);
+          UPDATE target_queue SET status = 'rejected', reviewed_at = ${now}, decision = 'reject',
+            decided_at = ${now}, decided_by = 'human', decided_by_member = NULL,
+            send_started_at = NULL, decision_reason = 'other',
+            notes = COALESCE(NULLIF(NEW.reserved_note, ''), notes)
+          WHERE ${unsent} AND status != 'rejected';
+          UPDATE queue_revision
+          SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
+          WHERE id = 1 AND NEW.reconciled_at IS NOT NULL;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+          WHERE ${unsent} AND NEW.reconciled_at IS NOT NULL;
         END;
       `);
     },
@@ -1215,6 +1202,41 @@ function installMoveRestore(db: Database, covered: string, when = MOVE_RESTORE):
             ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
               (SELECT MAX(revision) FROM target_queue)) + 1 END,
           reviewed_at = CASE WHEN ${covered} THEN NEW.reviewed_at END`,
+  });
+}
+
+/** Keeps a row that a move matching `moves` holds out of an older build's restore. */
+function installMoveHold(db: Database, moves: string): void {
+  const held = `EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ${moves})`;
+  installMoveRestore(
+    db,
+    "OLD.approved_revision IS OLD.revision",
+    `(${MOVE_RESTORE}) AND NOT ${held}`,
+  );
+  // A stale move restore must leave an imported or unresolved row outside freshly reviewed batches.
+  const preserve = [
+    "status",
+    "notes",
+    "decision",
+    "reviewed_at",
+    "decided_at",
+    "decided_by",
+    "decided_by_member",
+    "decision_reason",
+    "send_started_at",
+    "approval_write",
+    "revision",
+  ];
+  installLegacyRewrite(db, {
+    name: "queue_move_held",
+    of: "status",
+    when: `OLD.status = 'rejected' AND NEW.status IN ('approved','pending') AND NEW.approval_write IS OLD.approval_write
+          AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes AND ${held}`,
+    kept: [...preserve, "approved_revision"],
+    set: [
+      ...preserve.map((column) => `${column} = OLD.${column}`),
+      "approved_revision = NULL",
+    ].join(", "),
   });
 }
 

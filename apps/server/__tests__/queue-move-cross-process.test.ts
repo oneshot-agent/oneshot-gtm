@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Database } from "bun:sqlite";
 import { Ledger } from "@oneshot-gtm/core";
 
 // Two server processes on one workspace ledger move the same approved row.
@@ -43,6 +44,29 @@ const server = `import { getLedger } from "@oneshot-gtm/core";
   console.log(res.status);
   process.exit(0);`;
 
+// A person on another server process of the workspace: reconciles the row's
+// moves, and where that is refused, approves it from as fresh a read as a page has.
+const reviewer = `import { getLedger } from "@oneshot-gtm/core";
+  import { approveQueueRoute, reconcileQueueMoveRoute } from ${JSON.stringify(QUEUE_ROUTE)};
+  const [id] = process.argv.slice(1);
+  const row = getLedger().getQueueRow(Number(id));
+  const post = (path, body) =>
+    new Request("http://127.0.0.1:3030/api/queue/" + id + path, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  const read = { revision: row.revision, reviewedReservation: row.notes };
+  const reconciled = await reconcileQueueMoveRoute(post("/move/reconcile", read), { id });
+  const approved = reconciled.ok ? null : await approveQueueRoute(post("/approve", read), { id });
+  console.log(
+    JSON.stringify({
+      reconcile: reconciled.status,
+      error: (await reconciled.json()).error,
+      approve: approved?.status,
+    }),
+  );
+  process.exit(0);`;
+
 let dir: string;
 let ledger: Ledger;
 let destination: ReturnType<typeof Bun.serve>;
@@ -62,31 +86,41 @@ function until(check: () => boolean, what: string): Promise<void> {
   });
 }
 
-function spawnServer(id: number, pause?: { ready: string; go: string }) {
-  const child = Bun.spawn(
-    [process.execPath, "-e", server, String(id), ...(pause ? [pause.ready, pause.go] : [])],
-    {
-      env: {
-        ...process.env,
-        ONESHOT_GTM_HOME: join(dir, "default"),
-        ONESHOT_GTM_WORKSPACES: dir,
-        ONESHOT_GTM_WORKSPACE: "default",
-        PORT: "3030",
-      },
-      stdout: "pipe",
-      stderr: "pipe",
+function spawnScript(script: string, args: string[]) {
+  const child = Bun.spawn([process.execPath, "-e", script, ...args], {
+    env: {
+      ...process.env,
+      ONESHOT_GTM_HOME: join(dir, "default"),
+      ONESHOT_GTM_WORKSPACES: dir,
+      ONESHOT_GTM_WORKSPACE: "default",
+      PORT: "3030",
     },
-  );
-  const status = (async () => {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const printed = (async () => {
     const out = await new Response(child.stdout).text();
     const err = await new Response(child.stderr).text();
     expect(await child.exited, err).toBe(0);
-    return Number(out.trim().split("\n").at(-1));
+    return out.trim().split("\n").at(-1)!;
   })();
+  const status = printed.then(Number);
   // Teardown may kill a paused child before the test reaches its status assertion.
   void status.catch(() => {});
   children.push({ child, status });
-  return { child, status };
+  return { child, status, printed };
+}
+
+function spawnServer(id: number, pause?: { ready: string; go: string }) {
+  return spawnScript(server, [String(id), ...(pause ? [pause.ready, pause.go] : [])]);
+}
+
+async function review(id: number) {
+  return JSON.parse(await spawnScript(reviewer, [String(id)]).printed) as {
+    reconcile: number;
+    error?: string;
+    approve?: number;
+  };
 }
 
 beforeEach(() => {
@@ -285,5 +319,87 @@ describe("overlapping moves of one row from two server processes", () => {
     imports[1]!.reply(409);
     expect(await again.status).toBe(409);
     expect(ledger.getQueueRow(id)!.status).toBe("approved");
+  }, 60_000);
+});
+
+describe("reconciling a move another server process reserved", () => {
+  /** The row's move records, read and aged as another connection to the ledger would. */
+  const moveRecords = (id: number, startedAt?: string) => {
+    const raw = new Database(join(dir, "default", "ledger.sqlite"));
+    try {
+      if (startedAt) raw.query("UPDATE queue_moves SET started_at = ?").run(startedAt);
+      return raw
+        .query(
+          "SELECT state, restore_json IS NOT NULL AS snapshot, reconciled_at IS NOT NULL AS reconciled FROM queue_moves WHERE queue_id = ?",
+        )
+        .all(id);
+    } finally {
+      raw.close();
+    }
+  };
+
+  it.each(["imports", "refuses"] as const)(
+    "is refused while that server still awaits its destination, however long, and the destination then %s",
+    async (outcome) => {
+      const id = approvedRow();
+      const before = ledger.getQueueRow(id)!;
+      const move = spawnServer(id);
+      await until(() => imports.length === 1, "the destination import");
+      const held = ledger.getQueueRow(id)!;
+      // Held far past any hand-over's usual length: age says nothing about the mover.
+      moveRecords(id, new Date(Date.now() - 86_400_000).toISOString());
+
+      const refused = await review(id);
+      expect(refused).toMatchObject({ reconcile: 409, approve: 409 });
+      expect(refused.error).toMatch(/still running/);
+      expect(
+        ledger.reconcileQueueMoves({
+          id,
+          reviewedReservation: held.notes,
+          ownMovesEnded: true,
+          olderBuildStopped: true,
+        }),
+      ).toBe("moving");
+      expect(moveRecords(id)).toEqual([{ state: "pending", snapshot: 1, reconciled: 0 }]);
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+
+      imports[0]!.reply(outcome === "imports" ? 201 : 409);
+      expect(await move.status).toBe(outcome === "imports" ? 200 : 409);
+      if (outcome === "imports") {
+        expect(moveRecords(id)).toMatchObject([{ state: "imported" }]);
+        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+        expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+      } else {
+        expect(ledger.getQueueRow(id)).toMatchObject({
+          status: "approved",
+          notes: before.notes,
+          approved_revision: before.revision,
+        });
+      }
+    },
+    60_000,
+  );
+
+  it("is accepted once that server has stopped with its import unanswered, whatever the move's age", async () => {
+    const id = approvedRow();
+    const move = spawnServer(id);
+    await until(() => imports.length === 1, "the destination import");
+    const held = ledger.getQueueRow(id)!;
+    move.child.kill("SIGKILL");
+    await move.child.exited;
+    // The destination answers a connection nobody reads any more.
+    imports[0]!.reply(500);
+
+    expect(await review(id)).toMatchObject({ reconcile: 200 });
+    // Reconciling approves nothing; the reviewed approval that follows does.
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+    expect(
+      ledger.approveQueueRowAsReviewed({
+        id,
+        revision: held.revision!,
+        reviewedReservation: held.notes,
+      }),
+    ).toBe("approved");
   }, 60_000);
 });

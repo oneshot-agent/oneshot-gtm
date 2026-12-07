@@ -160,6 +160,7 @@ describe("runLedgerMigrations", () => {
       "restore_json",
       "reserved_note",
       "reconciled_at",
+      "owner",
     ]);
   });
 

@@ -1,5 +1,6 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -391,6 +392,25 @@ const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
  * edit numbers its row past the counter without moving it (migration 43).
  */
 const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0))";
+
+/** A move no outcome is recorded for and no person has reconciled. */
+const UNREPORTED = "state = 'pending' AND reconciled_at IS NULL";
+
+/** This process as a move's owner. The token tells it from an earlier holder of its pid. */
+const MOVE_OWNER = `${process.pid}:${randomUUID()}`;
+
+/** Whether the process that reserved a move has ended: only then can it never report. */
+function moverEnded(owner: string): boolean {
+  const pid = Number(owner.split(":")[0]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return owner !== MOVE_OWNER;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
 
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
@@ -1361,7 +1381,7 @@ export class QueueStore {
     const where: string[] = [
       "status = 'pending'",
       "sent_at IS NULL",
-      "NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.state = 'pending')",
+      `NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND ${UNREPORTED})`,
       ...filters.where,
     ];
     // decided_by='human_bulk': a human sanctioned the batch, but no per-row
@@ -2209,7 +2229,7 @@ export class QueueStore {
     if (/(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? "")) return true;
     return !!this.db
       .query(
-        "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('pending', 'imported') LIMIT 1",
+        `SELECT 1 FROM queue_moves WHERE queue_id = ? AND (state = 'imported' OR (${UNREPORTED})) LIMIT 1`,
       )
       .get(row.id);
   }
@@ -2218,10 +2238,10 @@ export class QueueStore {
     this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
   }
 
-  /** Whether a move of the row, from any server, has not reported how its hand-over ended. */
+  /** Whether a move of the row, from any server, has neither reported how its hand-over ended nor been reconciled. */
   hasPendingMove(id: number): boolean {
     return !!this.db
-      .query("SELECT 1 FROM queue_moves WHERE queue_id = ? AND state = 'pending' LIMIT 1")
+      .query(`SELECT 1 FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} LIMIT 1`)
       .get(id);
   }
 
@@ -2229,33 +2249,35 @@ export class QueueStore {
    * A person's statement that the row's unreported moves are over and no
    * destination holds it: the one way out for a move whose server stopped or
    * lost its answer. It counts only while the row carries the note they read
-   * (`reviewedReservation`; a later move writes its own) and approves
-   * nothing. Their import may still land, so they stay recorded past later
-   * reservations, minus the snapshot a restore reads. Returns how many settled.
-   * A move younger than `handoverMs` may still report, from another server or
-   * an older build's, which cannot once settled here: that answers `moving`.
+   * (`reviewedReservation`; a later move writes its own) and approves nothing.
+   * Age proves nothing about a move, so `moving` refuses while the process that
+   * reserved one still runs; this process's own count as over only on
+   * `ownMovesEnded`. `unowned` refuses a move an older build reserved, which
+   * names no process, unless `olderBuildStopped` says its servers are gone.
+   * A reconciled move stays pending, snapshot included, so a mover that was
+   * running after all still records its outcome. Returns how many it marked.
    */
   reconcileQueueMoves(input: {
     id: number;
     reviewedReservation: string | null;
-    handoverMs?: number;
-  }): number | "changed" | "moving" {
+    ownMovesEnded?: boolean;
+    olderBuildStopped?: boolean;
+  }): number | "changed" | "moving" | "unowned" {
     return this.db
-      .transaction((): number | "changed" | "moving" => {
+      .transaction((): number | "changed" | "moving" | "unowned" => {
         const row = this.getQueueRow(input.id);
         if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
-        const live =
-          input.handoverMs &&
+        const owners = (
           this.db
-            .query(
-              "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state = 'pending' AND started_at > ? LIMIT 1",
-            )
-            .get(input.id, new Date(Date.now() - input.handoverMs).toISOString());
-        if (live) return "moving";
+            .query(`SELECT owner FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED}`)
+            .all(input.id) as Array<{ owner: string | null }>
+        ).map((move) => move.owner);
+        const running = (owner: string | null): boolean =>
+          owner !== null && !(owner === MOVE_OWNER ? input.ownMovesEnded : moverEnded(owner));
+        if (owners.some(running)) return "moving";
+        if (!input.olderBuildStopped && owners.includes(null)) return "unowned";
         return this.db
-          .prepare(
-            "UPDATE queue_moves SET state = 'failed', reconciled_at = ?, restore_json = NULL WHERE queue_id = ? AND state = 'pending'",
-          )
+          .prepare(`UPDATE queue_moves SET reconciled_at = ? WHERE queue_id = ? AND ${UNREPORTED}`)
           .run(new Date().toISOString(), input.id).changes;
       })
       .immediate();
@@ -2277,16 +2299,19 @@ export class QueueStore {
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
         this.db
-          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed'
-             AND reconciled_at IS NULL AND NOT EXISTS (
-               SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending'
+          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed' AND NOT EXISTS (
+               SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND ${UNREPORTED}
              )`)
           .run(input.id);
         if (!found) return null;
         const last = this.db
-          .query(`SELECT restore_json, reserved_note FROM queue_moves
+          .query(`SELECT restore_json, reserved_note, reconciled_at FROM queue_moves
           WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1`)
-          .get(input.id) as { restore_json: string | null; reserved_note: string | null } | null;
+          .get(input.id) as {
+          restore_json: string | null;
+          reserved_note: string | null;
+          reconciled_at: string | null;
+        } | null;
         const original = JSON.stringify({
           status: found.status,
           notes: found.notes,
@@ -2300,19 +2325,22 @@ export class QueueStore {
             decision_reason: found.decision_reason,
           },
         });
+        // Reconciling approves nothing: what a reconciled move would restore is its own to
+        // restore, never a later move's.
         const inherited =
-          found.status === "rejected" && last?.reserved_note === found.notes
+          found.status === "rejected" && !last?.reconciled_at && last?.reserved_note === found.notes
             ? last?.restore_json
             : null;
         this.db
-          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note)
-          VALUES (?, ?, 'pending', ?, ?, ?)`)
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, owner)
+          VALUES (?, ?, 'pending', ?, ?, ?, ?)`)
           .run(
             moveId,
             input.id,
             new Date().toISOString(),
             inherited ?? original,
             input.notes ?? null,
+            MOVE_OWNER,
           );
         this.writeQueueStatus({ ...reservation, status: "rejected" });
         return found;
@@ -2323,9 +2351,10 @@ export class QueueStore {
   /**
    * Record how a reserved move's hand-over ended. A failed move's `restore`
    * lands only while no move of the row, in any process, imported it or is
-   * still in flight (its destination may hold the person already), and then
-   * only as `restoreQueueMoveIf` allows. An imported move puts an unsent row
-   * that left its reservation back under it. Returns whether the row was restored.
+   * still unreported (its destination may hold the person already), and then
+   * only as `restoreQueueMoveIf` allows. An imported move's hold on the source
+   * row is the ledger's (`queue_move_imported`), whichever build records it.
+   * Returns whether the row was restored.
    */
   settleQueueMove(input: {
     moveId: string;
@@ -2335,46 +2364,16 @@ export class QueueStore {
   }): boolean {
     return this.db
       .transaction((): boolean => {
-        // An import can land after a person reconciled its move as over.
         const settled = this.db
           .prepare(
-            `UPDATE queue_moves SET state = ?1 WHERE move_id = ?2 AND queue_id = ?3
-               AND (state = 'pending' OR (?1 = 'imported' AND state = 'failed'))
-             RETURNING reserved_note, reconciled_at`,
+            `UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'`,
           )
-          .get(input.imported ? "imported" : "failed", input.moveId, input.id) as {
-          reserved_note: string | null;
-          reconciled_at: string | null;
-        } | null;
-        if (!settled) return false;
-        if (input.imported) {
-          const row = this.getQueueRow(input.id);
-          if (!row || row.status === "sent" || row.sent_at) return false;
-          // The destination holds the person now: a source row that left its reservation
-          // must not stay reviewable or sendable here, nor expired, where approving skips the note.
-          if (row.status !== "rejected") {
-            this.writeQueueStatus({
-              id: input.id,
-              status: "rejected",
-              decidedBy: "human",
-              decisionReason: "other",
-              ...(settled.reserved_note ? { notes: settled.reserved_note } : {}),
-            });
-          }
-          // An approval read after the reconciliation names this revision and
-          // can name this note: it must not outlive the import it predates.
-          if (settled.reconciled_at) {
-            this.stepRevision();
-            this.db
-              .prepare(`UPDATE target_queue SET revision = ${NEXT_REVISION} WHERE id = ?`)
-              .run(input.id);
-          }
-          return false;
-        }
-        if (!input.restore) return false;
+          .run(input.imported ? "imported" : "failed", input.moveId, input.id);
+        if (!settled.changes) return false;
+        if (input.imported || !input.restore) return false;
         const held = this.db
           .query(
-            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1`,
+            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND (state = 'imported' OR (${UNREPORTED})) LIMIT 1`,
           )
           .get(input.id);
         if (held) return false;

@@ -375,13 +375,8 @@ it("a move whose answer was lost refuses approval until a person reconciles the 
   expect((await reconcile({})).status).toBe(400);
   expect((await reconcile({ reviewedReservation: "moved to other #00000000" })).status).toBe(409);
   expect((await approve(reviewed)).status).toBe(409);
-  // The move may still be mid-handover on another server sharing the ledger.
-  const early = await reconcile(reviewed);
-  expect(early.status).toBe(409);
-  expect(((await early.json()) as { error: string }).error).toMatch(/less than 3 minutes ago/);
-  expect((await approve(reviewed)).status).toBe(409);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(Date.now() + 181_000);
+  expect((await reconcile({ ...reviewed, olderBuildStopped: "yes" })).status).toBe(400);
+  // This server's own hand-over has ended, so no wait is asked of the person.
   const reconciled = await reconcile(reviewed);
   expect(reconciled.status).toBe(200);
   expect(await reconciled.json()).toEqual({ ok: true, reconciled: 1 });
@@ -391,6 +386,74 @@ it("a move whose answer was lost refuses approval until a person reconciles the 
   expect((await approve(reviewed)).status).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", decided_by_member: owner });
 });
+it.each(["imports", "refuses"] as const)(
+  "an older build's unreported move is reconciled only on a person's word that its servers stopped, and still lands when its destination %s",
+  async (outcome) => {
+    const id = row();
+    ledger.setQueueStatus({ id, status: "approved", member: owner });
+    const before = ledger.getQueueRow(id)!;
+    const note = "moved to other #0a0b0c0d";
+    // The merge-base build's reservation, a day old: its record names no owner.
+    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: note });
+    const raw = new Database(join(configDir(), "ledger.sqlite"));
+    try {
+      raw
+        .query(
+          "INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note) VALUES (?, ?, 'pending', ?, ?, ?)",
+        )
+        .run(
+          `legacy-${id}`,
+          id,
+          new Date(Date.now() - 86_400_000).toISOString(),
+          JSON.stringify({ status: "approved", notes: before.notes, revision: before.revision }),
+          note,
+        );
+      const reviewed = { revision: seen(id), reviewedReservation: note };
+      const approve = () => queue.approveQueueRoute(req(reviewed, "/api/queue", owner), params(id));
+      const reconcile = (body: unknown) =>
+        queue.reconcileQueueMoveRoute(req(body, "/api/queue", owner), params(id));
+
+      const unchecked = await reconcile(reviewed);
+      expect(unchecked.status).toBe(409);
+      expect(((await unchecked.json()) as { error: string }).error).toMatch(/older build/);
+      expect((await approve()).status).toBe(409);
+      expect(read("SELECT state, reconciled_at FROM queue_moves WHERE queue_id = ?", id)).toEqual([
+        { state: "pending", reconciled_at: null },
+      ]);
+
+      expect((await reconcile({ ...reviewed, olderBuildStopped: true })).status).toBe(200);
+      if (outcome === "imports") expect((await approve()).status).toBe(200);
+      // That build's settlement: it records an outcome on a pending move only.
+      const settled = raw
+        .query(
+          "UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'",
+        )
+        .run(outcome === "imports" ? "imported" : "failed", `legacy-${id}`, id);
+      expect(settled.changes).toBeGreaterThan(0);
+      if (outcome === "refuses") {
+        const last = raw
+          .query("SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ?")
+          .get(id) as { restore_json: string; reserved_note: string };
+        expect(
+          ledger.restoreQueueMoveIf({
+            ...JSON.parse(last.restore_json),
+            id,
+            reservedNotes: last.reserved_note,
+          }),
+        ).toBe(true);
+        expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: before.notes });
+        return;
+      }
+      // The approval made meanwhile is taken back, and its request no longer approves.
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+      expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).not.toContain(id);
+      expect((await approve()).status).toBe(409);
+      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+    } finally {
+      raw.close();
+    }
+  },
+);
 it("an imported move leaves the source to an explicit reviewed approval", async () => {
   const id = row();
   ledger.setQueueStatus({ id, status: "approved", member: owner });

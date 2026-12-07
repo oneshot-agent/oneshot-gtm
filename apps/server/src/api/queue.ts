@@ -61,7 +61,7 @@ import {
   scheduleNewsfeedOnApproval,
   type MovedFrom,
 } from "@oneshot-gtm/find";
-import { ensureWorkspaceRunning, LAUNCH_WAIT_MS, resolveOtherWorkspace } from "./workspace.ts";
+import { ensureWorkspaceRunning, resolveOtherWorkspace } from "./workspace.ts";
 import { schedulePhoneOnApproval } from "./queue-phone.ts";
 import {
   MANUAL_PLAYS,
@@ -1595,11 +1595,6 @@ const activeQueueMoves = new Map<
   }
 >();
 
-const IMPORT_TIMEOUT_MS = 10_000;
-// How long after its reservation a hand-over can still report: the
-// destination's launch wait, then its import, with slack for a busy server.
-const MOVE_HANDOVER_MS = LAUNCH_WAIT_MS + IMPORT_TIMEOUT_MS + 20_000;
-
 /**
  * POST /api/queue/:id/move {workspace}: hand this row to another workspace.
  * The destination is started if it is not running, the row is imported
@@ -1716,7 +1711,7 @@ export async function moveQueueRowRoute(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(request),
-        signal: AbortSignal.timeout(IMPORT_TIMEOUT_MS),
+        signal: AbortSignal.timeout(10_000),
       });
       const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
         error?: string;
@@ -1781,8 +1776,9 @@ export async function moveQueueRowRoute(
 }
 
 /**
- * POST /api/queue/:id/move/reconcile {reviewedReservation}: a person's word
- * that the row's unreported moves are over and no workspace imported it. The
+ * POST /api/queue/:id/move/reconcile {reviewedReservation, olderBuildStopped?}:
+ * a person's word that the row's unreported moves are over and no workspace
+ * imported it. Refused while the server that started one still runs. The
  * row's status stays; approving it is a separate, reviewed step.
  */
 export async function reconcileQueueMoveRoute(
@@ -1791,16 +1787,25 @@ export async function reconcileQueueMoveRoute(
 ): Promise<Response> {
   const id = Number.parseInt(params["id"] ?? "", 10);
   if (!Number.isFinite(id)) return jsonResponse({ error: "bad id" }, 400, req);
-  let reviewed: unknown;
+  let body: { reviewedReservation?: unknown; olderBuildStopped?: unknown } = {};
   try {
-    reviewed = ((await req.json()) as { reviewedReservation?: unknown } | null)
-      ?.reviewedReservation;
+    body = ((await req.json()) as typeof body | null) ?? {};
   } catch {
     // fall through to the guard
   }
   // The note the person read, or null for a row that carried none.
-  if (typeof reviewed !== "string" && reviewed !== null)
-    return jsonResponse({ error: "body must be {reviewedReservation: string | null}" }, 400, req);
+  const reviewed = body.reviewedReservation;
+  const olderBuildStopped = body.olderBuildStopped;
+  if (
+    (typeof reviewed !== "string" && reviewed !== null) ||
+    (olderBuildStopped !== undefined && typeof olderBuildStopped !== "boolean")
+  ) {
+    return jsonResponse(
+      { error: "body must be {reviewedReservation: string | null, olderBuildStopped?: boolean}" },
+      400,
+      req,
+    );
+  }
   if (activeQueueMoves.has(id)) {
     return jsonResponse(
       { error: `row #${id} is being moved right now; try again when the move ends` },
@@ -1810,15 +1815,26 @@ export async function reconcileQueueMoveRoute(
   }
   const ledger = getLedger();
   if (!ledger.getQueueRow(id)) return jsonResponse({ error: `row #${id} not found` }, 404, req);
+  // No hand-over of the row is in flight here, checked above with nothing awaited since.
   const reconciled = ledger.reconcileQueueMoves({
     id,
     reviewedReservation: reviewed,
-    handoverMs: MOVE_HANDOVER_MS,
+    ownMovesEnded: true,
+    olderBuildStopped: olderBuildStopped === true,
   });
   if (reconciled === "moving") {
     return jsonResponse(
       {
-        error: `a move of row #${id} started less than ${MOVE_HANDOVER_MS / 60_000} minutes ago and may still report; try again after that`,
+        error: `another server of this workspace started a move of row #${id} and is still running, so the move may yet report; reconcile it on that server, or after that server has stopped`,
+      },
+      409,
+      req,
+    );
+  }
+  if (reconciled === "unowned") {
+    return jsonResponse(
+      {
+        error: `an older build's server started a move of row #${id} and recorded no process to check; stop every older-build server of this workspace, then send {reviewedReservation, olderBuildStopped: true}`,
       },
       409,
       req,
