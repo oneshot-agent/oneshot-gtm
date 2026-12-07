@@ -98,11 +98,14 @@ export function dailySpendStatus(now = new Date()): DailySpendStatus {
   const ceilingUsd = loadConfig().dailySpendCeilingUsd;
   const sinceIso = todayStartSqliteUtc(now);
   const ledger = getLedger();
-  const spentUsd = ledger.totalSpendUsd({ sinceIso });
+  // Read in the order a run moves a cost along (reservation, hold, receipt):
+  // one that moves mid-read is counted twice, never missed.
+  const heldUsd = ledger.reservedSpendUsd(activeReservationsSince(now));
   const unresolvedUsd = unresolvedPaymentUsd();
+  const spentUsd = ledger.totalSpendUsd({ sinceIso });
   // An unknown liability is never assumed zero: against a ceiling, nothing more is spent until it reads.
   const unreadable = ceilingUsd != null && unresolvedUsd == null;
-  const reservedUsd = ledger.reservedSpendUsd(activeReservationsSince(now)) + (unresolvedUsd ?? 0);
+  const reservedUsd = heldUsd + (unresolvedUsd ?? 0);
   const effectiveUsd = spentUsd + reservedUsd;
   const remainingUsd =
     ceilingUsd == null ? null : unreadable ? 0 : Math.max(0, ceilingUsd - effectiveUsd);
@@ -166,19 +169,16 @@ export function tryReserveDailySpend(
 
   // With no ceiling, there is no reservation race. Reserve
   // directly so `reservedUsd` still reports accurately, same as before.
-  const unresolvedUsd = ceilingUsd == null ? 0 : unresolvedPaymentUsd();
   const id =
     ceilingUsd == null
       ? ledger.reserveSpend(amountUsd)
-      : unresolvedUsd == null
-        ? null
-        : ledger.reserveSpendIfUnderCeiling({
-            sinceIso: todayStartSqliteUtc(now),
-            reservationsSinceIso: activeReservationsSince(now),
-            ceilingUsd,
-            amountUsd,
-            unresolvedUsd,
-          });
+      : ledger.reserveSpendIfUnderCeiling({
+          sinceIso: todayStartSqliteUtc(now),
+          reservationsSinceIso: activeReservationsSince(now),
+          ceilingUsd,
+          amountUsd,
+          unresolvedUsd: unresolvedPaymentUsd,
+        });
 
   const status = dailySpendStatus(now);
   if (id == null) {

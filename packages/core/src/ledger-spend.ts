@@ -76,12 +76,21 @@ export function reserveSpendIfUnderCeiling(
     ceilingUsd: number;
     amountUsd: number;
     postedSpendUsd: (sinceIso: string) => number;
+    /**
+     * Paid calls with no receipt, read under the lock: a run claims its call
+     * before it releases its reservation, so one or the other is seen. Null
+     * (unreadable) refuses.
+     */
+    unresolvedUsd?: () => number | null;
   },
 ): number | null {
   const txn = db.transaction((): number | null => {
+    const unresolvedUsd = opts.unresolvedUsd ? opts.unresolvedUsd() : 0;
+    if (unresolvedUsd == null) return null;
     const effectiveUsd =
       opts.postedSpendUsd(opts.sinceIso) +
-      reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso);
+      reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso) +
+      unresolvedUsd;
     // Compare in integer cents: receipts are REALs and three $0.10 calls
     // sum to 0.30000000000000004, which would read as over a $0.30 ceiling.
     if (cents(effectiveUsd) + cents(opts.amountUsd) > cents(opts.ceilingUsd)) return null;

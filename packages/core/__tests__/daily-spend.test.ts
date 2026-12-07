@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -391,6 +392,78 @@ describe("a purchase with no known outcome", () => {
     await expect(buy("d")).rejects.toThrow("bad input");
     expect(listPaymentHolds()).toHaveLength(1);
     expect(dailySpendStatus().reservedUsd).toBe(0.04);
+  });
+
+  /** Another process's admitted run: its purchase is claimed, then lost, and the run ends. */
+  const otherRunEnds = (release: () => void) => {
+    outcome = () => Promise.reject(lost());
+    const purchase = buy("race");
+    release();
+    return purchase;
+  };
+
+  it("is counted when its run ends between an admission's start and its lock", async () => {
+    const other = tryReserveDailySpend(1);
+    if (!other.granted) throw new Error("not admitted");
+    const admit = ledger.reserveSpendIfUnderCeiling.bind(ledger);
+    let purchase!: Promise<unknown>;
+    vi.spyOn(ledger, "reserveSpendIfUnderCeiling").mockImplementationOnce((asked) => {
+      purchase = otherRunEnds(other.release);
+      return admit(asked);
+    });
+    const refused = tryReserveDailySpend(5);
+    await expect(purchase).rejects.toMatchObject({ name: "PaymentHeldError" });
+    expect(refused.granted).toBe(false);
+    expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
+    expect(tryReserveDailySpend(4.96).granted).toBe(true);
+  });
+
+  it("is read under the admission lock, which its run's release waits behind", async () => {
+    const other = tryReserveDailySpend(1);
+    if (!other.granted) throw new Error("not admitted");
+    // The other process's own connection: it fails at once where it would wait.
+    const elsewhere = new Database(dbPath);
+    const read = SharedDb.prototype.unresolvedPaymentUsd;
+    const release = () => elsewhere.run("DELETE FROM spend_reservations");
+    let purchase!: Promise<unknown>;
+    let refusal: unknown;
+    vi.spyOn(SharedDb.prototype, "unresolvedPaymentUsd").mockImplementationOnce(function (
+      this: SharedDb,
+      workspace,
+    ) {
+      purchase = otherRunEnds(() => {
+        try {
+          release();
+        } catch (err) {
+          refusal = err;
+        }
+      });
+      return read.call(this, workspace);
+    });
+    try {
+      // The reservation still stands, so the admission counts it: $1 of the $5.
+      const refused = tryReserveDailySpend(4.01);
+      await expect(purchase).rejects.toMatchObject({ name: "PaymentHeldError" });
+      expect(refused.granted).toBe(false);
+      expect(String(refusal)).toContain("locked");
+      release();
+      expect(dailySpendStatus().reservedUsd).toBe(0.04);
+    } finally {
+      elsewhere.close();
+    }
+  });
+
+  it("is counted by a status read its run ends in the middle of", async () => {
+    const other = tryReserveDailySpend(1);
+    if (!other.granted) throw new Error("not admitted");
+    const reserved = ledger.reservedSpendUsd.bind(ledger);
+    let purchase!: Promise<unknown>;
+    vi.spyOn(ledger, "reservedSpendUsd").mockImplementationOnce((since) => {
+      purchase = otherRunEnds(other.release);
+      return reserved(since);
+    });
+    expect(dailySpendStatus()).toMatchObject({ reservedUsd: 0.04, remainingUsd: 4.96 });
+    await expect(purchase).rejects.toMatchObject({ name: "PaymentHeldError" });
   });
 
   it("is never dropped when the shared database fails", async () => {
