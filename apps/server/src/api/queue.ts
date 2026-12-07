@@ -1700,13 +1700,10 @@ async function reportingLedger(port: number): Promise<string | null> {
 }
 
 /**
- * Ask the destinations of the row's unreported moves how each ended, and
- * settle the ones that answer: `imported` holds the source, `refused`
- * restores it. Asking is final for the destination (an import not yet landed
- * never will), so a move younger than its own wait is left to its mover. Only
- * the ledger the move went to is believed: any other answering under the
- * workspace's name, or none, leaves the move unreported. Returns how many of
- * the row's moves are still unreported.
+ * Ask the destinations of the row's unreported moves how each ended and settle
+ * on the answers. Asking is final (an import not landed yet never will), so a
+ * move younger than its own wait is left to its mover. Only the ledger a move
+ * went to is believed. Returns how many of the row's moves are still unreported.
  */
 export async function settleQueueMoves(id: number): Promise<number> {
   const ledger = getLedger();
