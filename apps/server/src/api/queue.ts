@@ -2085,7 +2085,8 @@ export async function approveAllRoute(req: Request): Promise<Response> {
     scheduleNewsfeedOnApproval(pendingIds);
     schedulePhoneOnApproval(pendingIds);
   }
-  // Rows of the batch left pending: changed or found after the page was read.
+  // Rows of the batch left pending: changed or found after the page was read,
+  // or held by a move that has not reported.
   return jsonResponse({ approved: n, changed: Math.max(0, pendingIds.length - n) }, 200, req);
 }
 
