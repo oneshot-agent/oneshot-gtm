@@ -247,6 +247,22 @@ describe("unsettled lookup spend", () => {
 });
 
 describe("tryReserveDailySpend — blocked-path reporting", () => {
+  it.each([null, 1])(
+    "does not orphan a reservation when shared status fails (ceiling %s)",
+    (ceiling) => {
+      mockCfg = { dailySpendCeilingUsd: ceiling };
+      const read = vi.spyOn(getSharedDb(), "paymentHolds").mockImplementation(() => {
+        throw new Error("shared database unavailable");
+      });
+      try {
+        expect(() => tryReserveDailySpend(0.04)).toThrow("shared database unavailable");
+      } finally {
+        read.mockRestore();
+      }
+      expect(dailySpendStatus().reservedUsd).toBe(0);
+    },
+  );
+
   it("grants a reservation and releases cleanly under the ceiling", () => {
     mockCfg = { dailySpendCeilingUsd: 10 };
     const outcome = tryReserveDailySpend(4);

@@ -197,7 +197,15 @@ function reserveTriggerSpend(
     spec.name === "audience-influencers"
       ? audienceInfluencersMaxCost(config["maxCostUsd"])
       : estimatedTriggerSpendUsd(config);
-  const reserved = tryReserveDailySpend(estimate);
+  let reserved;
+  try {
+    reserved = tryReserveDailySpend(estimate);
+  } catch (error) {
+    return {
+      granted: false,
+      reason: `daily spend admission unavailable: ${(error as Error).message ?? "unknown error"}`,
+    };
+  }
   if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
 
   // Serialized newsfeed purchases never overlap. The last purchase can outlive the finder.

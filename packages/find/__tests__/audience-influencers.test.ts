@@ -32,6 +32,7 @@ const {
   protectPayments,
   listPaymentHolds,
   resolvePaymentHold,
+  getSharedDb,
 } = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
 const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
@@ -431,6 +432,46 @@ describe("audience influencers", () => {
       dropsByReason: { "following failed": 1 },
     });
   });
+
+  it.each(["now", "watch"])(
+    "clears the trigger claim after shared spend status fails from %s",
+    async (source) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: null });
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify({ maxCostUsd: 0.04 }),
+      });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      const read = vi.spyOn(getSharedDb(), "paymentHolds").mockImplementation(() => {
+        throw new Error("shared database unavailable");
+      });
+      try {
+        const out =
+          source === "now"
+            ? await runTriggerNow(name)
+            : (await runDueTriggers()).find((r) => r.name === name)!;
+        expect(out.fired).toBe(false);
+        expect(JSON.parse(ledger.getTrigger(name)!.last_run_summary!).error).toContain(
+          "shared database unavailable",
+        );
+        expect(ledger.getTrigger(name)!.running_started_at).toBeNull();
+        expect(ledger.getTrigger(name)!.last_polled_at).toBeNull();
+        expect(following).not.toHaveBeenCalled();
+        read.mockRestore();
+        expect(dailySpendStatus().reservedUsd).toBe(0);
+        expect((await runTriggerNow(name)).fired).toBe(true);
+      } finally {
+        read.mockRestore();
+        saveConfig(config);
+      }
+    },
+  );
 
   it("reserves the resolved finder budget for both Run now and watch", async () => {
     for (const spec of TRIGGERS) {

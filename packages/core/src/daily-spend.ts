@@ -157,7 +157,14 @@ export function tryReserveDailySpend(
           amountUsd,
         });
 
-  const status = dailySpendStatus(now);
+  let status: DailySpendStatus;
+  try {
+    status = dailySpendStatus(now);
+  } catch (error) {
+    // The caller has no release handle until status and admission both succeed.
+    if (id != null) ledger.releaseSpendReservation(id);
+    throw error;
+  }
   if (id == null) {
     return { granted: false, reason: spendCeilingReason(status), status };
   }
