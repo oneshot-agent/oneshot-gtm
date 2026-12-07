@@ -67,6 +67,51 @@ const reviewer = `import { getLedger } from "@oneshot-gtm/core";
   );
   process.exit(0);`;
 
+// A merge-base build's server mid-move, in that build's own statements: its
+// reservation names no owner, and its settlement writes pending moves only.
+// It holds its destination's answer until `go` names it.
+const legacyMover = `import { getLedger } from "@oneshot-gtm/core";
+  import { Database } from "bun:sqlite";
+  const fs = require("node:fs");
+  const [id, note, file, ready, go] = process.argv.slice(1);
+  const ledger = getLedger();
+  const found = ledger.getQueueRow(Number(id));
+  ledger.setQueueStatus({ id: found.id, status: "rejected", decidedBy: "human", notes: note });
+  const raw = new Database(file);
+  raw
+    .query("INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note) VALUES ('legacy', ?, 'pending', ?, ?, ?)")
+    .run(
+      found.id,
+      new Date(Date.now() - 86_400_000).toISOString(),
+      JSON.stringify({ status: found.status, notes: found.notes, revision: found.revision }),
+      note,
+    );
+  fs.writeFileSync(ready, "1");
+  const deadline = Date.now() + 30_000;
+  while (!fs.existsSync(go)) {
+    if (Date.now() >= deadline) throw new Error("legacy mover release timed out");
+    Bun.sleepSync(10);
+  }
+  const state = fs.readFileSync(go, "utf8");
+  raw
+    .query("UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'")
+    .run(state, "legacy", found.id);
+  const held = raw
+    .query("SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1")
+    .get(found.id);
+  if (state === "failed" && !held) {
+    const last = raw
+      .query("SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1")
+      .get(found.id);
+    ledger.restoreQueueMoveIf({
+      ...JSON.parse(last.restore_json),
+      id: found.id,
+      reservedNotes: last.reserved_note,
+    });
+  }
+  console.log(0);
+  process.exit(0);`;
+
 let dir: string;
 let ledger: Ledger;
 let destination: ReturnType<typeof Bun.serve>;
@@ -377,6 +422,42 @@ describe("reconciling a move another server process reserved", () => {
           approved_revision: before.revision,
         });
       }
+    },
+    60_000,
+  );
+
+  it.each(["imports", "refuses"] as const)(
+    "is refused for a held merge-base server's move, which names no process, and its destination then %s",
+    async (outcome) => {
+      const id = approvedRow();
+      const before = ledger.getQueueRow(id)!;
+      const note = "moved to alpha #0a0b0c0d";
+      const pause = { ready: join(dir, "ready"), go: join(dir, "go") };
+      const mover = spawnScript(legacyMover, [
+        String(id),
+        note,
+        join(dir, "default", "ledger.sqlite"),
+        pause.ready,
+        pause.go,
+      ]);
+      await until(() => existsSync(pause.ready), "the older server's reservation");
+
+      const refused = await review(id);
+      expect(refused).toMatchObject({ reconcile: 409, approve: 409 });
+      expect(refused.error).toMatch(/older build/);
+      expect(moveRecords(id)).toEqual([{ state: "pending", snapshot: 1, reconciled: 0 }]);
+      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+
+      writeFileSync(pause.go, outcome === "imports" ? "imported" : "failed");
+      expect(await mover.status).toBe(0);
+      expect(ledger.getQueueRow(id)).toMatchObject(
+        outcome === "imports"
+          ? { status: "rejected", notes: note }
+          : { status: "approved", notes: before.notes, approved_revision: before.revision },
+      );
+      expect(moveRecords(id)).toMatchObject([
+        { state: outcome === "imports" ? "imported" : "failed" },
+      ]);
     },
     60_000,
   );
