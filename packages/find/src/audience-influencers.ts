@@ -149,12 +149,16 @@ function option(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+export function audienceInfluencersMaxCost(value: unknown): number {
+  return option(value, 10);
+}
+
 export async function runAudienceInfluencersFinder(
   opts: AudienceInfluencersOpts,
 ): Promise<AudienceInfluencersResult> {
   const ledger = getLedger();
   const limit = Math.floor(option(opts.limit, 25));
-  const maxCost = option(opts.maxCostUsd, 10);
+  const maxCost = audienceInfluencersMaxCost(opts.maxCostUsd);
   const minBuyers = Math.max(1, Math.floor(option(opts.minBuyers, 3)));
   const minFollowers = option(opts.minFollowers, 5_000);
   const maxFollowers = option(opts.maxFollowers, 150_000);

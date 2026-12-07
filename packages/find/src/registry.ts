@@ -1,4 +1,5 @@
 import {
+  audienceInfluencersMaxCost,
   runAudienceInfluencersFinder,
   type AudienceInfluencersOpts,
 } from "./audience-influencers.ts";
@@ -1641,7 +1642,9 @@ export function storedTriggerConfig(
     logEvent("trigger.config.corrupt", { name: spec.name }, "warn");
     return spec.defaultConfig;
   }
-  return parsed;
+  return spec.name === "audience-influencers"
+    ? { ...parsed, maxCostUsd: audienceInfluencersMaxCost(parsed["maxCostUsd"]) }
+    : parsed;
 }
 
 /**

@@ -9,6 +9,7 @@ const following = vi.fn(),
   email = vi.fn(),
   model = vi.fn();
 const deepResearch = vi.fn();
+const reserve = vi.fn();
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   getLedger: () => ledger,
@@ -16,13 +17,14 @@ vi.mock("@oneshot-gtm/core", async () => ({
   personNewsfeed: (...args: unknown[]) => posts(...args),
   findEmail: (...args: unknown[]) => email(...args),
   deepResearchPerson: (...args: unknown[]) => deepResearch(...args),
+  tryReserveDailySpend: (...args: unknown[]) => reserve(...args),
 }));
 vi.mock("@oneshot-gtm/intel", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
   completeWithReceipt: (...args: unknown[]) => model(...args),
 }));
 const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
-const { runTriggerNow, TRIGGERS } = await import("../src/registry.ts");
+const { runTriggerNow, runDueTriggers, TRIGGERS } = await import("../src/registry.ts");
 const opts = { dryRun: false };
 const user = (username: string, extra = {}) => ({
   username,
@@ -51,6 +53,7 @@ const payloads = () => queued().map((r) => JSON.parse(r.payload_json));
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   vi.resetAllMocks();
+  reserve.mockReturnValue({ granted: true, release: () => {} });
   for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
   following.mockResolvedValue(feed([user("writer")]));
   posts.mockResolvedValue({
@@ -380,6 +383,35 @@ describe("audience influencers", () => {
       costUsd: 0.04,
       dropsByReason: { "following failed": 1 },
     });
+  });
+
+  it("reserves the resolved finder budget for both Run now and watch", async () => {
+    for (const spec of TRIGGERS) {
+      ledger.upsertTrigger({ name: spec.name, enabled: false });
+    }
+    const name = "audience-influencers";
+    for (const maxCostUsd of [undefined, null, -1, "invalid", 0.04]) {
+      const expected = maxCostUsd === 0.04 ? 0.04 : 10;
+      ledger.upsertTrigger({ name, enabled: true, configJson: JSON.stringify({ maxCostUsd }) });
+      reserve.mockImplementation((amount) => ({
+        granted: amount <= 1,
+        reason: "daily ceiling",
+        release: () => {},
+      }));
+      for (const trigger of [
+        () => runTriggerNow(name),
+        async () => (await runDueTriggers()).find((r) => r.name === name)!,
+      ]) {
+        reserve.mockClear();
+        following.mockClear();
+        const out = await trigger();
+        expect(reserve).toHaveBeenCalledWith(expected);
+        expect(out.fired).toBe(expected <= 1);
+        expect(following).toHaveBeenCalledTimes(expected <= 1 ? 1 : 0);
+        if (out.fired) expect(out.result?.costUsd).toBeCloseTo(expected);
+        ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      }
+    }
   });
 
   it("is opt-in and persists the finder summary without prospect deep research", async () => {
