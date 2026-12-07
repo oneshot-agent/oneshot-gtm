@@ -192,7 +192,6 @@ function reserveTriggerSpend(
   | { granted: true; release: () => void; newsfeed?: NewsfeedReservation }
   | { granted: false; reason: string } {
   if (isSpendFreeRun(spec, config)) return { granted: true, release: () => {} };
-  const day = new Date().toDateString();
   const reserved = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
   if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
 
@@ -201,7 +200,6 @@ function reserveTriggerSpend(
   return {
     granted: true,
     newsfeed: {
-      day,
       hold: (live) => {
         lastPurchase = live;
       },

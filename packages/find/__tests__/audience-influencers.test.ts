@@ -543,26 +543,6 @@ describe("audience influencers", () => {
     }
   });
 
-  it("requires new budget when a cache miss reaches the provider after local midnight", async () => {
-    vi.useFakeTimers({ now: new Date(2026, 11, 7, 23, 59, 59) });
-    try {
-      reserve
-        .mockReturnValueOnce({ granted: true, release: () => {} })
-        .mockReturnValueOnce({ granted: false, reason: "new day at ceiling" });
-      posts.mockImplementation((_input, _ctx, options) => {
-        expect(options?.cacheOnly).toBe(true);
-        vi.setSystemTime(new Date(2026, 11, 8, 0, 0, 1));
-        throw new Error("not cached");
-      });
-      const out = await runTriggerNow("audience-influencers");
-      expect(out.result?.halted).toBe("newsfeed spend-ceiling");
-      expect(reserve).toHaveBeenLastCalledWith(0.07);
-      expect(posts).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("runs a saved dry run without reserving budget, even at the ceiling", async () => {
     const config = loadConfig();
     saveConfig({ ...config, dailySpendCeilingUsd: 10 });

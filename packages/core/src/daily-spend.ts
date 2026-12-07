@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.ts";
 import { getLedger } from "./ledger.ts";
+import { toSqliteUtc } from "./time.ts";
 import { todayStartSqliteUtc } from "./send-routing.ts";
 
 /**
@@ -24,10 +25,8 @@ import { todayStartSqliteUtc } from "./send-routing.ts";
  *                    already reflected in `receipts` by then, so releasing
  *                    promptly never double-counts.
  *
- * Both figures are windowed from local midnight (`todayStartSqliteUtc`,
- * the same boundary `send-routing.ts` uses for per-identity daily caps), so
- * this guardrail and the per-identity send caps agree about when a new day
- * starts and reset together.
+ * Posted receipts reset at local midnight. An unexpired reservation still
+ * covers calls that may post receipts today, even when admitted yesterday.
  */
 
 /**
@@ -73,7 +72,7 @@ export interface DailySpendStatus {
   ceilingUsd: number | null;
   /** Sum of posted receipts since local midnight. */
   spentUsd: number;
-  /** Sum of currently-held reservations since local midnight. */
+  /** Sum of unexpired reservations still held. */
   reservedUsd: number;
   /** spentUsd + reservedUsd: what the ceiling is actually compared against. */
   effectiveUsd: number;
@@ -83,13 +82,17 @@ export interface DailySpendStatus {
   ceilingReached: boolean;
 }
 
+function activeReservationsSince(now: Date): string {
+  return toSqliteUtc(new Date(now.getTime() - SPEND_RESERVATION_STALE_MS));
+}
+
 /** Current daily spend status. Pure read. Never mutates reservations. */
 export function dailySpendStatus(now = new Date()): DailySpendStatus {
   const ceilingUsd = loadConfig().dailySpendCeilingUsd;
   const sinceIso = todayStartSqliteUtc(now);
   const ledger = getLedger();
   const spentUsd = ledger.totalSpendUsd({ sinceIso });
-  const reservedUsd = ledger.reservedSpendUsd(sinceIso);
+  const reservedUsd = ledger.reservedSpendUsd(activeReservationsSince(now));
   const effectiveUsd = spentUsd + reservedUsd;
   const remainingUsd = ceilingUsd == null ? null : Math.max(0, ceilingUsd - effectiveUsd);
   return {
@@ -154,6 +157,7 @@ export function tryReserveDailySpend(
       ? ledger.reserveSpend(amountUsd)
       : ledger.reserveSpendIfUnderCeiling({
           sinceIso: todayStartSqliteUtc(now),
+          reservationsSinceIso: activeReservationsSince(now),
           ceilingUsd,
           amountUsd,
         });

@@ -1,6 +1,5 @@
 import {
   dailySpendStatus,
-  tryReserveDailySpend,
   demoMode,
   triggerConfigForSource,
   getLedger,
@@ -170,7 +169,6 @@ export function _resetNewsfeed(): void {
 }
 
 export interface NewsfeedReservation {
-  day: string;
   hold(live: Promise<unknown>): void;
 }
 
@@ -244,17 +242,8 @@ export async function safePersonNewsfeed(
   return serialized(async (hold) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        // A retry or a turn in the serialized queue can start on a different budget day.
-        const renewed =
-          opts.reservation && opts.reservation.day !== new Date().toDateString()
-            ? tryReserveDailySpend(NEWSFEED_COST_ESTIMATE_USD)
-            : null;
-        if (renewed && !renewed.granted) {
-          return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
-        }
-        const buy = () => personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
-        const live = renewed ? Promise.resolve().then(buy).finally(renewed.release) : buy();
-        if (!renewed) opts.reservation?.hold(live);
+        const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
+        opts.reservation?.hold(live);
         hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);

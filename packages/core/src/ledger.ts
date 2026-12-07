@@ -2394,6 +2394,7 @@ export class Ledger {
    */
   reserveSpendIfUnderCeiling(opts: {
     sinceIso: string;
+    reservationsSinceIso?: string;
     ceilingUsd: number;
     amountUsd: number;
   }): number | null {
