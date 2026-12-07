@@ -124,10 +124,9 @@ export interface PaymentHold {
   execution_uncertain: number;
   settlement_id: string | null;
   created_at: string;
-  /** Whose daily ceiling the unresolved call counts against, with its estimate. */
+  /** Whose daily ceiling the call counts against until its outcome is known, with its estimate. */
   workspace: string | null;
   amount_usd: number | null;
-  estimated_at: string | null;
 }
 
 /** `owner` or `member`. Both see every workspace; the role says who runs the install. */
@@ -226,11 +225,18 @@ export class SharedDb {
     SharedPeople.ensureSchema(this.db);
   }
 
-  claimPayment(key: string, wallet: string, method: string, claimToken: string): boolean {
+  /** `owed` lands with the claim: a call is never dispatched without its liability on record. */
+  claimPayment(
+    key: string,
+    wallet: string,
+    method: string,
+    claimToken: string,
+    owed?: { workspace: string; amountUsd: number },
+  ): boolean {
     return (
       this.db.run(
-        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token) VALUES(?,?,?,?)",
-        [key, wallet, method, claimToken],
+        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd) VALUES(?,?,?,?,?,?)",
+        [key, wallet, method, claimToken, owed?.workspace ?? null, owed?.amountUsd ?? null],
       ).changes === 1
     );
   }
@@ -262,23 +268,13 @@ export class SharedDb {
     return this.db.query<PaymentHold, []>("SELECT * FROM payment_holds ORDER BY created_at").all();
   }
 
-  /** What a held call may have cost, kept on the hold so it leaves with the resolution. */
-  estimatePaymentHold(key: string, workspace: string, amountUsd: number): boolean {
-    return (
-      this.db.run(
-        "UPDATE payment_holds SET workspace=?, amount_usd=?, estimated_at=CURRENT_TIMESTAMP WHERE key=?",
-        [workspace, amountUsd, key],
-      ).changes === 1
-    );
-  }
-
-  /** Estimated cost of a workspace's paid calls left unresolved since `sinceIso`. */
-  heldPaymentUsd(workspace: string, sinceIso: string): number {
+  /** Estimated cost of a workspace's paid calls with no known outcome, whatever their age. */
+  unresolvedPaymentUsd(workspace: string): number {
     const row = this.db
-      .query<{ total: number }, [string, string]>(
-        "SELECT COALESCE(SUM(amount_usd), 0) AS total FROM payment_holds WHERE workspace=? AND estimated_at >= ?",
+      .query<{ total: number }, [string]>(
+        "SELECT COALESCE(SUM(amount_usd), 0) AS total FROM payment_holds WHERE workspace=?",
       )
-      .get(workspace, sinceIso);
+      .get(workspace);
     return row?.total ?? 0;
   }
 
@@ -471,7 +467,6 @@ export class SharedDb {
         ["execution_uncertain", "INTEGER NOT NULL DEFAULT 0"],
         ["workspace", "TEXT"],
         ["amount_usd", "REAL"],
-        ["estimated_at", "TEXT"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);

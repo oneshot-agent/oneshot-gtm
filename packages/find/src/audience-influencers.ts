@@ -1,9 +1,9 @@
 import {
   canonicalXProfileUrl,
-  estimateHeldPayment,
   findEmail,
   getLedger,
   personFollowers,
+  withPaymentLiability,
   xHandleFrom,
   type ProspectRecord,
 } from "@oneshot-gtm/core";
@@ -208,14 +208,8 @@ export async function runAudienceInfluencersFinder(
   ) => {
     // Failed calls can still be billed; retain the reservation when no receipt returns.
     result.costUsd += estimate;
-    let out: T;
-    try {
-      out = await fn();
-    } catch (err) {
-      // The run total ends with the run; an unresolved purchase must keep counting after it.
-      estimateHeldPayment(err, estimate);
-      throw err;
-    }
+    // The run total ends with the run; a purchase with no known outcome must outlive it.
+    const out = await withPaymentLiability(estimate, fn);
     result.costUsd += option(cost(out), estimate) - estimate;
     return out;
   };

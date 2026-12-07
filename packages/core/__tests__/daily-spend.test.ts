@@ -3,8 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../src/ledger.ts";
-import { estimateHeldPayment, PaymentHeldError, resolvePaymentHold } from "../src/payment-holds.ts";
-import { getSharedDb } from "../src/shared-db.ts";
+import {
+  listPaymentHolds,
+  protectPayments,
+  resolvePaymentHold,
+  withPaymentLiability,
+} from "../src/payment-holds.ts";
+import { currentWorkspaceName, getSharedDb, SharedDb } from "../src/shared-db.ts";
 import type { OneShotConfig } from "../src/types.ts";
 
 /**
@@ -259,35 +264,6 @@ describe("dailySpendStatus / tryReserveDailySpend — midnight-boundary behavior
     expect(tryReserveDailySpend(4.93, afterMidnight).granted).toBe(true);
   });
 
-  it("counts an unresolved paid call against its own workspace until the hold is resolved", () => {
-    mockCfg = { dailySpendCeilingUsd: 5 };
-    const shared = getSharedDb();
-    const held = (key: string) => {
-      shared.claimPayment(key, "wallet", "personFollowers", key);
-      return new PaymentHeldError(key, undefined, { executionUncertain: true });
-    };
-    try {
-      estimateHeldPayment(held("uncertain"), 0.04);
-      // Nothing was sent for a local refusal, and another workspace has its own ceiling.
-      estimateHeldPayment(new PaymentHeldError("uncertain", undefined, { localRefusal: true }), 9);
-      shared.estimatePaymentHold(held("elsewhere").holdKey, "other-workspace", 3);
-      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
-      expect(tryReserveDailySpend(5).granted).toBe(false);
-      const fits = tryReserveDailySpend(4.96);
-      expect(fits.granted).toBe(true);
-      if (fits.granted) fits.release();
-
-      const tomorrow = new Date(Date.now() + 24 * 3600 * 1000);
-      expect(dailySpendStatus(tomorrow).reservedUsd).toBe(0);
-
-      resolvePaymentHold("uncertain", "provider reported no charge");
-      expect(dailySpendStatus().reservedUsd).toBe(0);
-      expect(tryReserveDailySpend(5).granted).toBe(true);
-    } finally {
-      for (const key of ["uncertain", "elsewhere"]) shared.releasePayment(key, key);
-    }
-  });
-
   it("yesterday's stale reservation is excluded from today's reservedUsd window", () => {
     mockCfg = { dailySpendCeilingUsd: 5 };
     const outcome = tryReserveDailySpend(4);
@@ -303,6 +279,145 @@ describe("dailySpendStatus / tryReserveDailySpend — midnight-boundary behavior
     recordSpend(5, hoursAgoSqlite(25)); // yesterday's spend reached the ceiling
     const outcome = tryReserveDailySpend(1); // today's first automated call
     expect(outcome.granted).toBe(true); // fresh day, fresh budget
+  });
+});
+
+describe("a purchase with no known outcome", () => {
+  const DAY_MS = 24 * 3600 * 1000;
+  const lost = () => Object.assign(new Error("socket hang up"), { name: "FetchError" });
+  let sent = 0;
+  let outcome: () => Promise<unknown>;
+  // The production guard over a stand-in provider, on the real shared database.
+  const agent = protectPayments(
+    {
+      personFollowers: (_input: { url: string }) => {
+        sent++;
+        return outcome();
+      },
+    },
+    "0xWallet",
+  );
+  /** A purchase as a finder makes it: `posted` stands for the receipt write after the call. */
+  const buy = (url: string, posted: () => void = () => {}) =>
+    withPaymentLiability(0.04, async () => {
+      const out = await agent.personFollowers({ url });
+      posted();
+      return out;
+    });
+  const clearHolds = () => {
+    for (const hold of listPaymentHolds()) getSharedDb().releasePayment(hold.key, hold.claim_token);
+  };
+
+  beforeEach(() => {
+    clearHolds();
+    mockCfg = { dailySpendCeilingUsd: 5 };
+    sent = 0;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env["ONESHOT_GTM_WORKSPACE"];
+    clearHolds();
+  });
+
+  it("refuses unrelated work on later days until the hold is resolved", async () => {
+    const run = tryReserveDailySpend(1);
+    outcome = () => Promise.reject(lost());
+    await expect(buy("a")).rejects.toMatchObject({ name: "PaymentHeldError" });
+    // The run ends and its reservation with it: the purchase stays counted.
+    if (run.granted) run.release();
+    expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
+
+    // Asked again, the same purchase is refused unsent and counts once.
+    await expect(buy("a")).rejects.toMatchObject({ localPaymentRefusal: true });
+    expect(sent).toBe(1);
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+
+    for (const later of [new Date(Date.now() + DAY_MS), new Date(Date.now() + 30 * DAY_MS)]) {
+      expect(dailySpendStatus(later)).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
+      const refused = tryReserveDailySpend(5, later);
+      expect(refused.granted).toBe(false);
+      if (!refused.granted) expect(refused.reason).toContain("$0.04/$5.00");
+      const fits = tryReserveDailySpend(4.96, later);
+      expect(fits.granted).toBe(true);
+      if (fits.granted) fits.release();
+    }
+
+    // Another workspace has its own ceiling.
+    process.env["ONESHOT_GTM_WORKSPACE"] = "elsewhere";
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+    delete process.env["ONESHOT_GTM_WORKSPACE"];
+
+    const tomorrow = new Date(Date.now() + DAY_MS);
+    resolvePaymentHold(listPaymentHolds()[0]!.key, "provider reported no charge");
+    expect(dailySpendStatus(tomorrow).reservedUsd).toBe(0);
+    expect(tryReserveDailySpend(5, tomorrow).granted).toBe(true);
+  });
+
+  it("is on record before the provider is called and until the receipt posts", async () => {
+    let answer!: (value: unknown) => void;
+    outcome = () => new Promise((resolve) => (answer = resolve));
+    const pending = buy("b", () => {
+      // The provider answered; a crash here would otherwise lose the charge.
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
+      recordSpend(0.03);
+    });
+    expect(sent).toBe(1);
+    // What a process started after this one died mid-call reads.
+    const restarted = new SharedDb();
+    expect(restarted.unresolvedPaymentUsd(currentWorkspaceName())).toBe(0.04);
+    restarted.close();
+    expect(tryReserveDailySpend(5).granted).toBe(false);
+
+    answer({ cost: 0.03 });
+    await pending;
+    expect(listPaymentHolds()).toEqual([]);
+    expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.03, reservedUsd: 0 });
+  });
+
+  it("stays counted when the receipt cannot be posted, and not when the provider refused", async () => {
+    outcome = () => Promise.resolve({ cost: 0.04 });
+    const unposted = buy("c", () => {
+      throw new Error("ledger write failed");
+    });
+    await expect(unposted).rejects.toThrow("ledger write failed");
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+
+    outcome = () => Promise.reject(Object.assign(new Error("bad input"), { name: "ValidationError" }));
+    await expect(buy("d")).rejects.toThrow("bad input");
+    expect(listPaymentHolds()).toHaveLength(1);
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+  });
+
+  it("is never dropped when the shared database fails", async () => {
+    const broken = () => {
+      throw new Error("disk I/O error");
+    };
+    // No record of the liability, no call.
+    vi.spyOn(SharedDb.prototype, "claimPayment").mockImplementationOnce(broken);
+    outcome = () => Promise.reject(lost());
+    await expect(buy("e")).rejects.toThrow("disk I/O error");
+    expect(sent).toBe(0);
+
+    // The claim already carries the estimate when marking it uncertain fails.
+    vi.spyOn(SharedDb.prototype, "holdPayment").mockImplementationOnce(broken);
+    await expect(buy("e")).rejects.toThrow("disk I/O error");
+    expect(sent).toBe(1);
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+
+    // Unreadable is not zero: nothing is admitted against a ceiling.
+    vi.spyOn(SharedDb.prototype, "unresolvedPaymentUsd").mockImplementation(broken);
+    expect(tryReserveDailySpend(0.01)).toMatchObject({
+      granted: false,
+      reason: "daily spend ceiling reached (unresolved payments could not be read)",
+    });
+    expect(dailySpendStatus()).toMatchObject({
+      ceilingReached: true,
+      remainingUsd: 0,
+      reservedUsd: 0,
+    });
+    mockCfg = { dailySpendCeilingUsd: null };
+    expect(dailySpendStatus().ceilingReached).toBe(false);
+    expect(tryReserveDailySpend(1).granted).toBe(true);
   });
 });
 

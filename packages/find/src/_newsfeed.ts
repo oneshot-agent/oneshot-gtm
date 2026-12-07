@@ -1,7 +1,6 @@
 import {
   dailySpendStatus,
   demoMode,
-  estimateHeldPayment,
   triggerConfigForSource,
   getLedger,
   hasCached,
@@ -14,6 +13,7 @@ import {
   rateLimitRetryAfterS,
   readPersonHalf,
   withDeadline,
+  withPaymentLiability,
   newsfeedPostsFrom,
   newsfeedSeedUrl,
   getCachedNewsfeed as readCachedNewsfeed,
@@ -247,12 +247,12 @@ export async function safePersonNewsfeed(
         return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
       }
       try {
-        const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
-        if (opts.reservation) {
-          opts.reservation.hold(live);
-          // On the call itself: the deadline below can abandon it before its outcome is known.
-          void live.catch((err: unknown) => estimateHeldPayment(err, NEWSFEED_COST_ESTIMATE_USD));
-        }
+        const buy = () => personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
+        // Around the call itself: the deadline below can abandon it before its outcome is known.
+        const live = opts.reservation
+          ? withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy)
+          : buy();
+        opts.reservation?.hold(live);
         hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);

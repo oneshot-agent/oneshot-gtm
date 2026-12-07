@@ -109,6 +109,51 @@ const operation = new AsyncLocalStorage<string>();
 export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
   return operation.run(key, run);
 }
+
+interface Liability {
+  workspace: string;
+  amountUsd: number;
+  /** Holds of calls that returned, kept until the run that posts their receipts returns too. */
+  settled: Array<() => void>;
+  closed: boolean;
+}
+const liability = new AsyncLocalStorage<Liability>();
+
+/**
+ * Paid calls made by `run` carry `estimateUsd` on their hold from the claim,
+ * before dispatch, so the daily ceiling counts it through a failure or a
+ * crash. A returned call's hold goes only when `run` returns, with its receipt
+ * posted; a refusal the provider confirms drops it at once. Any other end
+ * leaves it counted until `resolvePaymentHold`.
+ */
+export async function withPaymentLiability<T>(
+  estimateUsd: number,
+  run: () => Promise<T>,
+): Promise<T> {
+  const owed: Liability = {
+    workspace: currentWorkspaceName(),
+    amountUsd: Number.isFinite(estimateUsd) && estimateUsd > 0 ? estimateUsd : 0,
+    settled: [],
+    closed: false,
+  };
+  try {
+    const out = await liability.run(owed, run);
+    for (const release of owed.settled.splice(0)) release();
+    return out;
+  } finally {
+    owed.closed = true;
+  }
+}
+
+/** This workspace's paid calls with no known outcome, at their estimates. Null when unreadable. */
+export function unresolvedPaymentUsd(): number | null {
+  try {
+    return getSharedDb().unresolvedPaymentUsd(currentWorkspaceName());
+  } catch {
+    return null;
+  }
+}
+
 const guarded = new Set([
   "email",
   "voice",
@@ -153,7 +198,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           .digest("hex");
         const db = getSharedDb();
         const claimToken = randomUUID();
-        if (!db.claimPayment(key, wallet.toLowerCase(), prop, claimToken)) {
+        const owed = liability.getStore();
+        if (!db.claimPayment(key, wallet.toLowerCase(), prop, claimToken, owed)) {
           const hold = db.paymentHolds().find((h) => h.key === key);
           throw new PaymentHeldError(key, hold?.settlement_id ?? undefined, {
             requestId: hold?.request_id ?? undefined,
@@ -178,41 +224,19 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         }
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
-        try {
-          db.releasePayment(key, claimToken);
-        } catch {
-          logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
-        }
+        const release = () => {
+          try {
+            db.releasePayment(key, claimToken);
+          } catch {
+            logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
+          }
+        };
+        if (owed && !owed.closed) owed.settled.push(release);
+        else release();
         return out;
       };
     },
   });
-}
-
-/**
- * A paid call whose outcome is unknown may have been charged, with no receipt
- * to show for it. Its estimate goes on the hold, so the daily ceiling counts
- * it until the hold is resolved. A local refusal sent nothing and adds nothing.
- */
-export function estimateHeldPayment(err: unknown, estimateUsd: number): void {
-  if (!isSettlementAmbiguous(err) || isLocalPaymentRefusal(err)) return;
-  const key = (err as { holdKey?: unknown }).holdKey;
-  if (typeof key !== "string" || !key) return;
-  try {
-    getSharedDb().estimatePaymentHold(key, currentWorkspaceName(), Math.max(0, estimateUsd));
-  } catch {
-    logEvent("payment.hold_estimate_failed", { key }, "warn");
-  }
-}
-
-/** This workspace's estimated unresolved paid calls since `sinceIso`. */
-export function heldPaymentUsd(sinceIso: string): number {
-  try {
-    return getSharedDb().heldPaymentUsd(currentWorkspaceName(), sinceIso);
-  } catch {
-    // Paid calls claim their hold in this same file, so none can start while it is unreadable.
-    return 0;
-  }
 }
 
 export function listPaymentHolds() {
