@@ -51,6 +51,8 @@ import { researchNewQueueRows } from "./_product-research.ts";
 import { researchNewQueueRowPeople } from "./_person-research.ts";
 import { offerNewQueueRows } from "./queue-offer.ts";
 
+import type { NewsfeedReservation } from "./_newsfeed.ts";
+
 export interface TriggerSpec {
   name: string;
   defaultIntervalMs: number;
@@ -72,13 +74,17 @@ export interface TriggerSpec {
   readiness?: (
     config: Record<string, unknown>,
   ) => { ready: true } | { ready: false; reason: string };
-  run: (config: Record<string, unknown>) => Promise<FinderResult>;
+  run: (
+    config: Record<string, unknown>,
+    reservation?: NewsfeedReservation,
+  ) => Promise<FinderResult>;
 }
 
 /** Run a finder, then attach product context to only the pending rows it created. */
 export async function runFinderWithProductResearch(
   spec: TriggerSpec,
   config: Record<string, unknown>,
+  reservation?: NewsfeedReservation,
 ): Promise<FinderResult> {
   const ledger = getLedger();
   const afterId = ledger.latestQueueId();
@@ -86,7 +92,7 @@ export async function runFinderWithProductResearch(
   const channels =
     parseChannels(config["channels"]) ??
     (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
-  const result = await withFinderChannels(channels, () => spec.run(config));
+  const result = await withFinderChannels(channels, () => spec.run(config, reservation));
   // Influencers need audience/post evidence, not the prospect product/research pipeline.
   if (spec.name === "audience-influencers") return result;
   await researchNewQueueRows({
@@ -182,9 +188,29 @@ function isSpendFreeRun(spec: TriggerSpec, config: Record<string, unknown>): boo
 function reserveTriggerSpend(
   spec: TriggerSpec,
   config: Record<string, unknown>,
-): { granted: true; release: () => void } | { granted: false; reason: string } {
+):
+  | { granted: true; release: () => void; newsfeed?: NewsfeedReservation }
+  | { granted: false; reason: string } {
   if (isSpendFreeRun(spec, config)) return { granted: true, release: () => {} };
-  return tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+  const day = new Date().toDateString();
+  const reserved = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+  if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
+
+  // Serialized newsfeed purchases never overlap. The last purchase can outlive the finder.
+  let lastPurchase: Promise<unknown> | undefined;
+  return {
+    granted: true,
+    newsfeed: {
+      day,
+      hold: (live) => {
+        lastPurchase = live;
+      },
+    },
+    release: () => {
+      if (lastPurchase) void lastPurchase.then(reserved.release, reserved.release);
+      else reserved.release();
+    },
+  };
 }
 
 export function estimatedTriggerSpendUsd(config: Record<string, unknown>): number {
@@ -1267,13 +1293,11 @@ export const TRIGGERS: TriggerSpec[] = [
     },
     configBrief:
       "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts without original post text in the last 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM. The trigger or workspace channel list is applied before any paid call: without email no lookup or email row, with x listed before email every row is an X DM, without x a candidate with no email is dropped. With neither list set, X fallback is enabled. dryRun: true spends and queues nothing. Off by default.",
-    run: (cfg) =>
-      // A saved dryRun is a preview: no paid call and no queue row. Every
-      // live run here holds a daily-spend reservation of maxCostUsd.
+    run: (cfg, reservation) =>
       runAudienceInfluencersFinder({
-        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun" | "spendReserved">),
+        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun" | "newsfeedReservation">),
         dryRun: cfg["dryRun"] === true,
-        spendReserved: true,
+        newsfeedReservation: reservation,
       }),
   },
   {
@@ -1818,7 +1842,7 @@ export async function runTriggerNow(
   const scope = newPlatformScope();
   try {
     const result = await inPlatformScope(scope, () =>
-      runFinderWithProductResearch(spec, runConfig),
+      runFinderWithProductResearch(spec, runConfig, reservation.newsfeed),
     );
     const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs);
     recordRunDone(name, result, startedAt, Date.now() - startedAt);
@@ -1988,7 +2012,7 @@ export async function runDueTriggers(
     const scope = newPlatformScope();
     try {
       const result = await inPlatformScope(scope, () =>
-        runFinderWithProductResearch(spec, runConfig),
+        runFinderWithProductResearch(spec, runConfig, reservation.newsfeed),
       );
       const durationMs = Date.now() - startedAt;
       const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs);

@@ -518,6 +518,51 @@ describe("audience influencers", () => {
     }
   });
 
+  it("holds the trigger reservation past the post deadline until billing settles", async () => {
+    vi.useFakeTimers();
+    const released = vi.fn();
+    const live = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    try {
+      reserve.mockReturnValue({ granted: true, release: released });
+      posts.mockImplementation((_input, _ctx, options) => {
+        if (options?.cacheOnly) throw new Error("not cached");
+        started.resolve();
+        return live.promise;
+      });
+      const done = runTriggerNow("audience-influencers");
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect((await done).fired).toBe(true);
+      expect(released).not.toHaveBeenCalled();
+      live.reject(new Error("provider settled"));
+      await Promise.resolve();
+      expect(released).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("requires new budget when a cache miss reaches the provider after local midnight", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 7, 23, 59, 59) });
+    try {
+      reserve
+        .mockReturnValueOnce({ granted: true, release: () => {} })
+        .mockReturnValueOnce({ granted: false, reason: "new day at ceiling" });
+      posts.mockImplementation((_input, _ctx, options) => {
+        expect(options?.cacheOnly).toBe(true);
+        vi.setSystemTime(new Date(2026, 11, 8, 0, 0, 1));
+        throw new Error("not cached");
+      });
+      const out = await runTriggerNow("audience-influencers");
+      expect(out.result?.halted).toBe("newsfeed spend-ceiling");
+      expect(reserve).toHaveBeenLastCalledWith(0.07);
+      expect(posts).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("runs a saved dry run without reserving budget, even at the ceiling", async () => {
     const config = loadConfig();
     saveConfig({ ...config, dailySpendCeilingUsd: 10 });

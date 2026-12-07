@@ -1,5 +1,6 @@
 import {
   dailySpendStatus,
+  tryReserveDailySpend,
   demoMode,
   triggerConfigForSource,
   getLedger,
@@ -168,6 +169,11 @@ export function _resetNewsfeed(): void {
   openedAt = null;
 }
 
+export interface NewsfeedReservation {
+  day: string;
+  hold(live: Promise<unknown>): void;
+}
+
 export type NewsfeedOutcome =
   | { status: "captured"; feed: CapturedNewsfeed; costUsd: number; cached: boolean }
   | {
@@ -181,7 +187,7 @@ export type NewsfeedOutcome =
  * personNewsfeed that never throws, serializes and cannot hang. The paid
  * cache under the wrapper answers a capture bought in the last 14 days, in
  * any workspace. `cacheOnly` answers from it or not at all: it never calls.
- * `fresh` buys again even when a capture is cached. `spendReserved` is for a
+ * `fresh` buys again even when a capture is cached. `reservation` is for a
  * caller whose daily-spend reservation already covers this call (bounded by
  * `remainingUsd`): the day's ceiling counts that reservation, so checking it
  * again would refuse the very spend it admitted.
@@ -193,7 +199,7 @@ export async function safePersonNewsfeed(
     cacheOnly?: boolean;
     remainingUsd?: number;
     fresh?: boolean;
-    spendReserved?: boolean;
+    reservation?: NewsfeedReservation;
   } = {},
 ): Promise<NewsfeedOutcome> {
   const canonical = newsfeedSeedUrl([url]);
@@ -227,7 +233,7 @@ export async function safePersonNewsfeed(
     return { status: "skipped", reason: "cost-cap", costUsd: 0 };
   }
   try {
-    if (!opts.spendReserved && dailySpendStatus().ceilingReached) {
+    if (!opts.reservation && dailySpendStatus().ceilingReached) {
       return { status: "skipped", reason: "spend-ceiling", costUsd: 0 };
     }
   } catch {
@@ -238,7 +244,17 @@ export async function safePersonNewsfeed(
   return serialized(async (hold) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
+        // A retry or a turn in the serialized queue can start on a different budget day.
+        const renewed =
+          opts.reservation && opts.reservation.day !== new Date().toDateString()
+            ? tryReserveDailySpend(NEWSFEED_COST_ESTIMATE_USD)
+            : null;
+        if (renewed && !renewed.granted) {
+          return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+        }
+        const buy = () => personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
+        const live = renewed ? Promise.resolve().then(buy).finally(renewed.release) : buy();
+        if (!renewed) opts.reservation?.hold(live);
         hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);

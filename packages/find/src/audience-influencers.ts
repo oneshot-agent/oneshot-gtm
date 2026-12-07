@@ -9,7 +9,11 @@ import {
 import { completeWithReceipt, loadPrompt } from "@oneshot-gtm/intel";
 import { finderChannelList } from "./_channels-context.ts";
 import { isDudDomain } from "./_findemail-prescreen.ts";
-import { NEWSFEED_COST_ESTIMATE_USD, safePersonNewsfeed } from "./_newsfeed.ts";
+import {
+  NEWSFEED_COST_ESTIMATE_USD,
+  safePersonNewsfeed,
+  type NewsfeedReservation,
+} from "./_newsfeed.ts";
 import { dropReason } from "./_x-score.ts";
 import type { XUser } from "./_x-types.ts";
 import type { FinderResult, RunOpts } from "./_types.ts";
@@ -25,11 +29,7 @@ export interface AudienceInfluencersOpts extends RunOpts {
   minBuyers?: number;
   minFollowers?: number;
   maxFollowers?: number;
-  /**
-   * The caller holds a daily-spend reservation covering `maxCostUsd` (the
-   * registry's trigger runs do), so paid reads skip the day's ceiling check.
-   */
-  spendReserved?: boolean;
+  newsfeedReservation?: NewsfeedReservation;
 }
 
 export interface AudienceInfluencersResult extends FinderResult {
@@ -325,7 +325,7 @@ export async function runAudienceInfluencersFinder(
     if (!budget(NEWSFEED_COST_ESTIMATE_USD)) break;
     const feed = await safePersonNewsfeed(`https://x.com/${handle}`, CONTEXT, {
       remainingUsd: maxCost - result.costUsd,
-      ...(opts.spendReserved ? { spendReserved: true } : {}),
+      ...(opts.newsfeedReservation ? { reservation: opts.newsfeedReservation } : {}),
     });
     if (feed.status === "skipped") {
       drop(`newsfeed ${feed.reason}`);
