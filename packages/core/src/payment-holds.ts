@@ -123,6 +123,11 @@ const lookupSpendEstimates: Readonly<Record<string, number>> = {
   personFollowers: 0.04,
   personPosts: 0.07,
 };
+// Carry the pre-dispatch claim to the workspace receipt even if shared-DB cleanup fails.
+const receiptClaims = new WeakMap<object, string>();
+export function paymentReceiptClaim(result: unknown): string | undefined {
+  return result && typeof result === "object" ? receiptClaims.get(result) : undefined;
+}
 const guarded = new Set([
   "email",
   "voice",
@@ -207,6 +212,7 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           db.releasePayment(key, claimToken);
           throw err;
         }
+        if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
         try {

@@ -93,6 +93,30 @@ describe("runLedgerMigrations", () => {
     withRaw((db) => LEDGER_MIGRATIONS.find((m) => m.version === 37)!.up(db));
   });
 
+  it("adds payment claim correlation without changing existing receipts", () => {
+    withRaw((db) => {
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version < 52),
+      );
+      db.prepare("INSERT INTO receipts(play_name, call_type, cost_usd) VALUES(?, ?, ?)").run(
+        "test",
+        "research.following",
+        0.02,
+      );
+      runLedgerMigrations(db);
+      expect(db.query("SELECT cost_usd, payment_claim_token FROM receipts").get()).toEqual({
+        cost_usd: 0.02,
+        payment_claim_token: null,
+      });
+      LEDGER_MIGRATIONS.find((m) => m.version === 52)!.up(db);
+      expect(db.query("SELECT COUNT(*) AS n FROM receipts").get()).toEqual({ n: 1 });
+      expect(
+        db.query("SELECT name FROM sqlite_master WHERE name = 'idx_receipts_payment_claim'").get(),
+      ).not.toBeNull();
+    });
+  });
+
   it("does not re-run migrations on a ledger that is up to date", () => {
     new Ledger(dbPath).close();
     withRaw((db) => db.exec("ALTER TABLE prospects DROP COLUMN angle_json"));
