@@ -1,6 +1,7 @@
 import { getAgent, buildAuditOpts } from "./oneshot.ts";
 import { demoMode } from "./demo.ts";
 import { getLedger } from "./ledger.ts";
+import { linkedInNotSubmitted } from "./linkedin-error.ts";
 import { withLegacyLinkedInNames } from "./linkedin-fields.ts";
 import type {
   LinkedInConversationsOptions,
@@ -192,9 +193,9 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     case "reply": {
       const account = await agent.getLinkedInAccount(operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("reply"))
-        throw new Error("Reconnect this LinkedIn account with permission to reply");
+        throw linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
       if (!operation.text.trim() || operation.text.length > 4000)
-        throw new Error("LinkedIn replies must contain 1–4000 characters");
+        throw linkedInNotSubmitted("LinkedIn replies must contain 1–4000 characters");
       // The SDK convenience method adds a timeout field rejected by the API.
       const result = await agent.tool("linkedin/reply", {
         account_id: operation.accountId,
@@ -210,9 +211,9 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     case "message": {
       const account = await agent.getLinkedInAccount(operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("reply"))
-        throw new Error("Reconnect this LinkedIn account with permission to reply");
+        throw linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
       if (!operation.text.trim() || operation.text.length > 4000)
-        throw new Error("LinkedIn messages must contain 1–4000 characters");
+        throw linkedInNotSubmitted("LinkedIn messages must contain 1–4000 characters");
       // The SDK's linkedinMessage, linkedinInvite and linkedinWithdrawInvitation
       // put their polling `timeout` in the body, which these routes' strict
       // schemas reject (an upstream SDK issue). wait:false returns the job at
@@ -265,7 +266,9 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     case "invite": {
       const account = await agent.getLinkedInAccount(operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("invite"))
-        throw new Error("Reconnect this LinkedIn account with permission to send invitations");
+        throw linkedInNotSubmitted(
+          "Reconnect this LinkedIn account with permission to send invitations",
+        );
       // Without the SDK's `timeout`, and not waited on, as for "message".
       const result = await agent.tool("linkedin/invite", {
         account_id: operation.accountId,
