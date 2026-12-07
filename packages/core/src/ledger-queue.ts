@@ -2336,10 +2336,11 @@ export class QueueStore {
         } | null;
         if (!settled) return false;
         if (input.imported) {
-          // The destination holds the person now: a source row that left its
-          // reservation meanwhile must not stay reviewable or sendable here.
           const row = this.getQueueRow(input.id);
-          if (row && !row.sent_at && (row.status === "approved" || row.status === "pending")) {
+          if (!row || row.status === "sent" || row.sent_at) return false;
+          // The destination holds the person now: a source row that left its reservation
+          // must not stay reviewable or sendable here, nor expired, where approving skips the note.
+          if (row.status !== "rejected") {
             this.writeQueueStatus({
               id: input.id,
               status: "rejected",

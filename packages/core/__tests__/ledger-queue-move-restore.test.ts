@@ -559,6 +559,24 @@ describe("Ledger.restoreQueueMoveIf", () => {
       ledger.settleQueueMove({ moveId: "lost", id, imported: true });
       expect(ledger.getQueueRow(id)!.status).toBe("sent");
     });
+
+    it("an import that lands takes an expired source row back under the move's note", () => {
+      const id = approvedRow();
+      const note = "moved to beta #0a0b0c0d";
+      ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
+      ledger.reconcileQueueMoves({ id, reviewedReservation: note });
+      // Reopened for review, then expired before the import reported.
+      ledger.setQueueStatus({ id, status: "pending", notes: "reopened" });
+      expect(ledger.expirePendingOlderThan(-1)).toBe(1);
+      expect(ledger.getQueueRow(id)!.status).toBe("expired");
+
+      ledger.settleQueueMove({ moveId: "lost", id, imported: true });
+      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+      // Approving it again takes the note read, as for any imported move.
+      expect(
+        ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! }),
+      ).toBe("changed");
+    });
   });
 
   // The merge-base build's own statements: its reservation, the restore its
