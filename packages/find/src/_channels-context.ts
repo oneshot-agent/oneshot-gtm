@@ -26,10 +26,8 @@ export function withFinderChannels<T>(channels: OutreachChannel[] | null, fn: ()
 }
 
 export function finderChannels(fallback: OutreachChannel[] = ["email"]): OutreachChannel[] {
+  const active = context.getStore();
+  if (active) return active;
   const configured = loadConfig().channels;
-  return (
-    context.getStore() ??
-    parseChannels(configured) ??
-    (Array.isArray(configured) ? ["email"] : fallback)
-  );
+  return parseChannels(configured) ?? (Array.isArray(configured) ? ["email"] : fallback);
 }
