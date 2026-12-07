@@ -136,6 +136,7 @@ beforeEach(() => {
   vi.mocked(tryReserveDailySpendMock).mockReset();
   vi.mocked(tryReserveDailySpendMock).mockReturnValue({
     granted: true,
+    id: 1,
     expiresAtMs: Date.now() + 60_000,
     status: {} as never,
     release: () => {},
@@ -447,6 +448,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       })
       .mockReturnValueOnce({
         granted: true,
+        id: 1,
         expiresAtMs: Date.now() + 60_000,
         status: {} as never,
         release: () => {},
