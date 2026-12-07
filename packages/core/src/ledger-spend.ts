@@ -31,11 +31,12 @@ export function releaseSpendReservation(db: Database, id: number): void {
 
 /** Unexpired run reservations plus unsettled payment holds, which never expire. */
 export function reservedSpendUsd(db: Database, sinceIso: string): number {
-  const row = db
-    .query(
-      `SELECT COALESCE(SUM(amount_usd), 0) AS total FROM spend_reservations WHERE created_at >= ?`,
+  const reservations = db
+    .query<{ id: number; amount_usd: number }, [string]>(
+      "SELECT id, amount_usd FROM spend_reservations WHERE created_at >= ?",
     )
-    .get(sinceIso) as { total: number } | null;
+    .all(sinceIso);
+  const coverage = new Map(reservations.map((row) => [row.id, row.amount_usd]));
   const workspace = currentWorkspaceName();
   const posted = db.query(
     "SELECT 1 FROM receipts WHERE oneshot_request_id = ? AND cost_usd IS NOT NULL",
@@ -46,9 +47,16 @@ export function reservedSpendUsd(db: Database, sinceIso: string): number {
       if (hold.workspace !== workspace || hold.amount_usd <= 0) return sum;
       // Settlement replaces the estimate even if the retry-prevention hold remains.
       if (hold.request_id && posted.get(hold.request_id)) return sum;
-      return sum + hold.amount_usd;
+      // Only this purchase's live reservation can cover it; excess liability still counts.
+      const covered = Math.min(hold.amount_usd, coverage.get(hold.spend_reservation_id ?? -1) ?? 0);
+      if (hold.spend_reservation_id != null)
+        coverage.set(
+          hold.spend_reservation_id,
+          (coverage.get(hold.spend_reservation_id) ?? 0) - covered,
+        );
+      return sum + hold.amount_usd - covered;
     }, 0);
-  return (row?.total ?? 0) + heldUsd;
+  return reservations.reduce((sum, row) => sum + row.amount_usd, 0) + heldUsd;
 }
 
 /**

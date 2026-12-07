@@ -113,7 +113,13 @@ export function spendCeilingReason(status: DailySpendStatus): string {
 }
 
 export type SpendReservationOutcome =
-  | { granted: true; expiresAtMs: number; release: () => void; status: DailySpendStatus }
+  | {
+      granted: true;
+      id: number;
+      expiresAtMs: number;
+      release: () => void;
+      status: DailySpendStatus;
+    }
   | { granted: false; reason: string; status: DailySpendStatus };
 
 /**
@@ -171,6 +177,7 @@ export function tryReserveDailySpend(
   let released = false;
   return {
     granted: true,
+    id,
     expiresAtMs: Math.floor(now.getTime() / 1000) * 1000 + SPEND_RESERVATION_STALE_MS,
     status,
     release: () => {

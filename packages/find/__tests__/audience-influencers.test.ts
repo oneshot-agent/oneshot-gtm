@@ -569,6 +569,70 @@ describe("audience influencers", () => {
     }
   });
 
+  it.each(["now", "watch"])(
+    "counts covered purchases once during a live run from %s",
+    async (source) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 10.01 });
+      const observations: { method: string; reservedUsd: number; admitted: boolean }[] = [];
+      const observe = (method: string) => {
+        const reservedUsd = dailySpendStatus().reservedUsd;
+        const other = realReserve(0.01);
+        observations.push({ method, reservedUsd, admitted: other.granted });
+        if (other.granted) other.release();
+      };
+      const provider = protectPayments(
+        {
+          personFollowers: async () => {
+            observe("following");
+            return feed([user("writer")]);
+          },
+          personPosts: async () => {
+            observe("posts");
+            return {
+              result: {
+                result: [
+                  { content: "Typed APIs", posted_at: new Date(Date.now() - 1000).toISOString() },
+                ],
+                cost: 0.07,
+              },
+            };
+          },
+        },
+        "test-wallet",
+      );
+      following.mockImplementation(() => provider.personFollowers());
+      posts.mockImplementation((_input, _ctx, options) => {
+        if (options?.cacheOnly) throw new Error("not cached");
+        return provider.personPosts();
+      });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      ledger.upsertTrigger({ name, enabled: true, configJson: JSON.stringify({ maxCostUsd: 10 }) });
+      try {
+        const out =
+          source === "now"
+            ? await runTriggerNow(name)
+            : (await runDueTriggers()).find((r) => r.name === name)!;
+        expect(observations).toEqual([
+          ...Array.from({ length: 3 }, () => ({
+            method: "following",
+            reservedUsd: 10,
+            admitted: true,
+          })),
+          { method: "posts", reservedUsd: 10, admitted: true },
+        ]);
+        expect(out.result?.enqueued).toBe(1);
+        expect(dailySpendStatus().reservedUsd).toBe(0);
+      } finally {
+        saveConfig(config);
+      }
+    },
+  );
+
   it("keeps an uncertain following purchase against the ceiling after the trigger finishes", async () => {
     const config = loadConfig();
     saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });

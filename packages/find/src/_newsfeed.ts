@@ -169,6 +169,7 @@ export function _resetNewsfeed(): void {
 }
 
 export interface FinderSpendReservation {
+  paymentReservationId?: number;
   isActive(): boolean;
   hold(live: Promise<unknown>): void;
 }

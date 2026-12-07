@@ -118,6 +118,7 @@ export interface PaymentHold {
   key: string;
   workspace: string | null;
   amount_usd: number;
+  spend_reservation_id: number | null;
   wallet: string;
   method: string;
   claim_token: string;
@@ -229,12 +230,20 @@ export class SharedDb {
     wallet: string,
     method: string,
     claimToken: string,
-    spend?: { workspace: string; amountUsd: number },
+    spend?: { workspace: string; amountUsd: number; reservationId?: number },
   ): boolean {
     return (
       this.db.run(
-        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd) VALUES(?,?,?,?,?,?)",
-        [key, wallet, method, claimToken, spend?.workspace ?? null, spend?.amountUsd ?? 0],
+        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id) VALUES(?,?,?,?,?,?,?)",
+        [
+          key,
+          wallet,
+          method,
+          claimToken,
+          spend?.workspace ?? null,
+          spend?.amountUsd ?? 0,
+          spend?.reservationId ?? null,
+        ],
       ).changes === 1
     );
   }
@@ -455,6 +464,7 @@ export class SharedDb {
         ["execution_uncertain", "INTEGER NOT NULL DEFAULT 0"],
         ["workspace", "TEXT"],
         ["amount_usd", "REAL NOT NULL DEFAULT 0"],
+        ["spend_reservation_id", "INTEGER"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);

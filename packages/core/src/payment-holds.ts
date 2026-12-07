@@ -109,6 +109,16 @@ const operation = new AsyncLocalStorage<string>();
 export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
   return operation.run(key, run);
 }
+const spendReservation = new AsyncLocalStorage<{ id: number; workspace: string } | undefined>();
+export function withPaymentSpendReservation<T>(
+  id: number | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return spendReservation.run(
+    id == null ? undefined : { id, workspace: currentWorkspaceName() },
+    run,
+  );
+}
 const lookupSpendEstimates: Readonly<Record<string, number>> = {
   personFollowers: 0.04,
   personPosts: 0.07,
@@ -158,13 +168,21 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         const db = getSharedDb();
         const claimToken = randomUUID();
         const amountUsd = lookupSpendEstimates[prop];
+        const workspace = currentWorkspaceName();
+        const reservation = spendReservation.getStore();
         if (
           !db.claimPayment(
             key,
             wallet.toLowerCase(),
             prop,
             claimToken,
-            amountUsd == null ? undefined : { workspace: currentWorkspaceName(), amountUsd },
+            amountUsd == null
+              ? undefined
+              : {
+                  workspace,
+                  amountUsd,
+                  reservationId: reservation?.workspace === workspace ? reservation.id : undefined,
+                },
           )
         ) {
           const hold = db.paymentHolds().find((h) => h.key === key);
