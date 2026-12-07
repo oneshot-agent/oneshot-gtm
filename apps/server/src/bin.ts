@@ -65,6 +65,7 @@ if (cache.__oneshotGtmServer) {
   });
   process.stdout.write(`\n  oneshot-gtm dashboard: http://127.0.0.1:${port}  (reloaded)\n\n`);
 } else {
+  const bootStartedAt = Date.now();
   // Cold boot only (hot reload preserves the event loop, so in-flight runs
   // continue): sweep trigger rows left marked running by a dead process.
   // `maxAgeMs: 0` is intentional and important: at cold boot any non-null
@@ -130,7 +131,7 @@ if (cache.__oneshotGtmServer) {
   // Mirror of the cadence sweep for `target_queue.send_started_at`; drafts
   // survive for retry. The scheduler runs it again once this boot's
   // predecessor's markers are old enough to tell from a live sender's.
-  sweepQueueSends();
+  sweepQueueSends(bootStartedAt);
 
   // Cold-boot recovery for `claimInboxReplyForTriage` (round-2 correction,
   // #558): a process death mid-triage leaves `intent = '__triage_pending__'`
@@ -199,7 +200,7 @@ if (cache.__oneshotGtmServer) {
   // the server (triggers can still be run manually via /queue Run).
   let scheduler: SchedulerHandle | null = null;
   try {
-    scheduler = startScheduler();
+    scheduler = startScheduler(bootStartedAt);
     cache.__oneshotGtmScheduler = scheduler;
   } catch (err) {
     logEvent(

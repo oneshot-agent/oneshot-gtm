@@ -2713,7 +2713,7 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.sweepStaleQueueSends */
-  sweepStaleQueueSends(input: { now: Date; maxAgeMs: number }): Array<{
+  sweepStaleQueueSends(input: { now: Date; maxAgeMs: number; markedBeforeMs?: number }): Array<{
     id: number;
     startedAt: string;
     ageMs: number;

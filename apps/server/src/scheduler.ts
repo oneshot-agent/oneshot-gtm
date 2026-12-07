@@ -117,7 +117,7 @@ const CALL_SWEEP_DEADLINE_MS = 2 * 60_000;
 /** Untriaged-reply retry: a bounded batch every 15 min, so a reply that keeps failing can't cost a paid call per tick. */
 const REPLY_INTENT_RETRY_INTERVAL_MS = 15 * 60_000;
 
-export function startScheduler(): SchedulerHandle {
+export function startScheduler(bootStartedAt = Date.now()): SchedulerHandle {
   // Demo mode idles: firing triggers would hit placeholder credentials and
   // overwrite the seeded last_run_summary / last_polled_at values.
   if (demoMode()) {
@@ -132,7 +132,8 @@ export function startScheduler(): SchedulerHandle {
   // by now the previous process's have aged past that.
   let sendSweepTimer = setTimeout(runSendSweep, QUEUE_SEND_SWEEP_AGE_MS + 1000);
   function runSendSweep(): void {
-    if (!sweepQueueSends()) sendSweepTimer = setTimeout(runSendSweep, ERROR_BACKOFF_MS);
+    if (!sweepQueueSends(bootStartedAt))
+      sendSweepTimer = setTimeout(runSendSweep, ERROR_BACKOFF_MS);
   }
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;

@@ -1095,6 +1095,21 @@ describe("Ledger queue sending marker", () => {
     expect(ledger.getQueueRow(id)?.send_started_at).toBeNull();
   });
 
+  it("keeps claims made or refreshed since boot even when cleanup retries much later", () => {
+    const id = enqueue();
+    const boot = Date.now();
+    const marker = new Date(boot).toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: marker });
+    expect(
+      ledger.sweepStaleQueueSends({
+        now: new Date(boot + 600_000),
+        maxAgeMs: 120_000,
+        markedBeforeMs: boot,
+      }),
+    ).toEqual([]);
+    expect(ledger.getQueueRow(id)?.send_started_at).toBe(marker);
+  });
+
   it("sweep with maxAgeMs > 0 leaves fresh markers untouched", () => {
     const id = enqueue();
     ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() });

@@ -1374,7 +1374,7 @@ export class QueueStore {
    * the marker only); otherwise the send was stranded (clear the marker,
    * draft is still on the row for retry).
    */
-  sweepStaleQueueSends(input: { now: Date; maxAgeMs: number }): Array<{
+  sweepStaleQueueSends(input: { now: Date; maxAgeMs: number; markedBeforeMs?: number }): Array<{
     id: number;
     startedAt: string;
     ageMs: number;
@@ -1398,6 +1398,7 @@ export class QueueStore {
     );
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
+      if (input.markedBeforeMs !== undefined && startedMs >= input.markedBeforeMs) continue;
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
       if (clear.run(row.id, row.send_started_at).changes === 0) continue;

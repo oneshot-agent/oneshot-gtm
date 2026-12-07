@@ -7,10 +7,11 @@ import { getLedger, logEvent, SENDING_MARKER_REFRESH_MS } from "@oneshot-gtm/cor
  */
 export const QUEUE_SEND_SWEEP_AGE_MS = 2 * SENDING_MARKER_REFRESH_MS;
 /** Clear queue-send markers no live sender holds, logging each send a restart stranded. */
-export function sweepQueueSends(): boolean {
+export function sweepQueueSends(bootStartedAt: number): boolean {
   try {
     const swept = getLedger().sweepStaleQueueSends({
       now: new Date(),
+      markedBeforeMs: bootStartedAt,
       maxAgeMs: QUEUE_SEND_SWEEP_AGE_MS,
     });
     for (const s of swept) {
