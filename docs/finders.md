@@ -16,6 +16,7 @@ Each finder is a trigger with its own schedule and spend cap. All of them start 
 | `github-stars`            | recent stargazers of repos you watch, each tagged competitor or adjacent (needs `GITHUB_TOKEN`)  |
 | `luma-events`             | hosts and featured guests of upcoming Luma events that match your topics                         |
 | `x-reposters`             | people who repost or quote X accounts you watch (needs X API keys)                               |
+| `audience-influencers`    | X accounts followed by your workspace buyers → influencer email or manual X DM                   |
 | `local-business`          | main-street businesses by title, industry, location and size                                     |
 | `local-registry`          | newly licensed businesses from public registries: business licences, NPPES, FMCSA                |
 | `gov-solicitation`        | SAM.gov Sources Sought and Presolicitation notices by NAICS code                                 |
@@ -65,6 +66,29 @@ On the default `b2b` engine, `industries` must be LinkedIn's industry names, suc
 With `play: "design-partner-loi"` and `jobTitles`, the local engine looks those titles up at each business's domain, two titles per search, and falls back to the domain-only contact when no one with a matching title is found or reachable.
 
 A finder you keep rejecting pauses itself. When fewer than 10% of its reviewed rows were approved over 30 days, with at least 100 reviewed, scheduled runs skip it. `find watch --ignore-approval-rate` runs it anyway.
+
+## Audience influencers
+
+`audience-influencers` is off by default. It reads X handles from ICP-pass workspace prospects' source profiles and dossiers, then buys each buyer's following list through the OneShot SDK. Following lists are cached for 14 days; repeat reads from that cache are free. `buyers.engagedOnly: true` restricts buyers to people who replied (email or LinkedIn) or accepted a LinkedIn invitation; an opt-out reply never counts, including a LinkedIn one not yet labelled. `buyers.max` caps the number of distinct buyer handles read, in prospect order.
+
+```json
+{
+  "buyers": { "icp": "pass", "engagedOnly": false, "max": 150 },
+  "minBuyers": 3,
+  "minFollowers": 5000,
+  "maxFollowers": 150000,
+  "limit": 25,
+  "maxCostUsd": 10
+}
+```
+
+The finder counts distinct buyers following each account, excludes buyers themselves and either finder's existing `x-reposters:<handle>` / `audience-influencers:<handle>` queue keys (including sent rows), and drops accounts outside the inclusive follower band, protected accounts, bots, follow-farms and empty bios. A small name-and-bio LLM check excludes organisations. Accounts rank by buyer count, then followers. The top `limit` individual accounts get recent-post reads; those with no dated original post text in the last 60 days are dropped, without filling their slots from lower ranks.
+
+The channels are settled before anything is bought: the trigger's `channels` list, else the workspace's, else email with the X fallback. Email comes from the bio first, then a name and bio-link/company-domain lookup. No email means a manual X DM draft in the `influencer` play. A list without `email` never looks up or queues an email; one listing `x` before `email` queues every account as an X DM without a lookup. A list without `x` drops a candidate with no bio email and no domain before its posts are read, and one whose lookup finds nothing after. A list with neither, including an empty one, runs nothing. Its workspace ask must be configured before drafting. Payloads contain only the buyer count, never buyer identities, plus followers and recent original post text as topic evidence. This finder bypasses generic prospect research: it never buys an X dossier. `dryRun: true`, in the trigger config or passed directly, performs no paid calls and queues nothing; it holds no daily-spend reservation and runs even when the ceiling is reached.
+
+Post reads share the newsfeed path every other finder uses: a cached capture first, one call at a time, a rate limit waits and retries, and after repeated platform failures the breaker pauses reads and the run stops. A trigger run already reserved `maxCostUsd` against the daily ceiling, so its post reads are bounded by that cap rather than refused by their own reservation. `x-reposters` also skips handles under either key, and checks again right before it writes a row.
+
+`lastRunSummary` includes `buyersRead`, `accountsCounted`, `dropsByReason`, `enqueued` and `costUsd`. Before each paid step, the run checks its estimated price against `maxCostUsd`; receipts replace estimates when available, while failed calls retain their estimate. Reaching the cap stops further spend and preserves counts and rows already queued. Following reads are estimated at $0.04 per buyer, post reads at $0.07, account classification at $0.002 and email lookup at $0.005. Provider price changes can make actual charges differ from these estimates.
 
 ## The gates
 

@@ -168,6 +168,11 @@ export function _resetNewsfeed(): void {
   openedAt = null;
 }
 
+export interface FinderSpendReservation {
+  isActive(): boolean;
+  hold(live: Promise<unknown>): void;
+}
+
 export type NewsfeedOutcome =
   | { status: "captured"; feed: CapturedNewsfeed; costUsd: number; cached: boolean }
   | {
@@ -181,12 +186,20 @@ export type NewsfeedOutcome =
  * personNewsfeed that never throws, serializes and cannot hang. The paid
  * cache under the wrapper answers a capture bought in the last 14 days, in
  * any workspace. `cacheOnly` answers from it or not at all: it never calls.
- * `fresh` buys again even when a capture is cached.
+ * `fresh` buys again even when a capture is cached. `reservation` is for a
+ * caller whose daily-spend reservation already covers this call (bounded by
+ * `remainingUsd`): the day's ceiling counts that reservation, so checking it
+ * again would refuse the very spend it admitted.
  */
 export async function safePersonNewsfeed(
   url: string,
   ctx: CallContext,
-  opts: { cacheOnly?: boolean; remainingUsd?: number; fresh?: boolean } = {},
+  opts: {
+    cacheOnly?: boolean;
+    remainingUsd?: number;
+    fresh?: boolean;
+    reservation?: FinderSpendReservation;
+  } = {},
 ): Promise<NewsfeedOutcome> {
   const canonical = newsfeedSeedUrl([url]);
   if (!canonical) return { status: "skipped", reason: "no-profile", costUsd: 0 };
@@ -219,7 +232,7 @@ export async function safePersonNewsfeed(
     return { status: "skipped", reason: "cost-cap", costUsd: 0 };
   }
   try {
-    if (dailySpendStatus().ceilingReached) {
+    if (!opts.reservation && dailySpendStatus().ceilingReached) {
       return { status: "skipped", reason: "spend-ceiling", costUsd: 0 };
     }
   } catch {
@@ -229,8 +242,12 @@ export async function safePersonNewsfeed(
 
   return serialized(async (hold) => {
     for (let attempt = 0; ; attempt++) {
+      if (opts.reservation && !opts.reservation.isActive()) {
+        return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+      }
       try {
         const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
+        opts.reservation?.hold(live);
         hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);

@@ -124,6 +124,8 @@ export const PLAY_DESCRIPTIONS: Record<string, PlayDescription> = {
     produces: "A manual message draft; Mark sent records your confirmed activity.",
   },
   influencer: {
+    finder:
+      "The opt-in [`audience-influencers` finder](./finders.md#audience-influencers) queues people your workspace buyers follow on X, with follower counts, dated posts and an email or X handle.",
     whenToUse:
       "Someone with an audience among your buyers could try the product and post about it.",
     actions:

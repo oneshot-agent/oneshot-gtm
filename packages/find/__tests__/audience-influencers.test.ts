@@ -1,0 +1,786 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Ledger, loadConfig, saveConfig } from "@oneshot-gtm/core";
+import { withFinderChannels } from "../src/_channels-context.ts";
+import { influencerPosts } from "../../plays/src/_influencer-ask.ts";
+
+let ledger: Ledger;
+const following = vi.fn(),
+  posts = vi.fn(),
+  email = vi.fn(),
+  model = vi.fn();
+const deepResearch = vi.fn();
+const reserve = vi.fn();
+vi.mock("@oneshot-gtm/core", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
+  getLedger: () => ledger,
+  personFollowers: (...args: unknown[]) => following(...args),
+  personNewsfeed: (...args: unknown[]) => posts(...args),
+  findEmail: (...args: unknown[]) => email(...args),
+  deepResearchPerson: (...args: unknown[]) => deepResearch(...args),
+  tryReserveDailySpend: (...args: unknown[]) => reserve(...args),
+}));
+vi.mock("@oneshot-gtm/intel", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
+  completeWithReceipt: (...args: unknown[]) => model(...args),
+}));
+const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
+const { runTriggerNow, runDueTriggers, fireTriggerNow, TRIGGERS } =
+  await import("../src/registry.ts");
+const { tryReserveDailySpend: realReserve } =
+  await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
+const opts = { dryRun: false };
+const user = (username: string, extra = {}) => ({
+  username,
+  name: `Writer ${username}`,
+  description: "I write about software",
+  followers_count: 6000,
+  friends_count: 500,
+  statuses_count: 100,
+  ...extra,
+});
+const feed = (following: unknown[], cost = 0.04) => ({
+  result: { status: "completed", result: { following }, cost },
+});
+function buyer(handle: string, extra = {}) {
+  const id = ledger.upsertProspect({
+    name: `Buyer ${handle}`,
+    email: `${handle}@example.com`,
+    source_profile_url: `https://x.com/${handle}`,
+    ...extra,
+  });
+  ledger.setProspectIcpVerdict(id, "pass", "buyer");
+  return id;
+}
+const queued = () => ledger.listPendingQueueAfterId(0).filter((r) => r.play_name === "influencer");
+const payloads = () => queued().map((r) => JSON.parse(r.payload_json));
+beforeEach(() => {
+  ledger = new Ledger(":memory:");
+  vi.resetAllMocks();
+  _resetNewsfeed();
+  reserve.mockReturnValue({ granted: true, expiresAtMs: Date.now() + 60_000, release: () => {} });
+  for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
+  following.mockResolvedValue(feed([user("writer")]));
+  posts.mockResolvedValue({
+    result: {
+      result: [{ content: "Typed APIs for small teams", posted_at: new Date().toISOString() }],
+      cost: 0.07,
+    },
+  });
+  email.mockResolvedValue({ result: { email: null, cost: 0.005 } });
+  model.mockResolvedValue({ content: "NO", costUsd: 0.002 });
+});
+afterEach(() => {
+  ledger.close();
+});
+
+describe("audience influencers", () => {
+  it("ranks distinct buyers before followers and filters the inclusive follower band", async () => {
+    const common = [
+      user("buyerone"),
+      user("small", { followers_count: 4999 }),
+      user("large", { followers_count: 150001 }),
+      user("writer"),
+      user("writer"),
+    ];
+    const tie = [
+      user("upper", { followers_count: 150000 }),
+      user("lower", { followers_count: 5000 }),
+    ];
+    following
+      .mockResolvedValueOnce(feed([...common, ...tie, user("solo")]))
+      .mockResolvedValueOnce(feed([...common, ...tie]))
+      .mockResolvedValueOnce(feed(common));
+    const result = await run({ ...opts, minBuyers: 2 });
+    expect(
+      payloads()
+        .toSorted((a, b) => a.handle.localeCompare(b.handle))
+        .map((p) => [p.handle, p.buyers]),
+    ).toEqual([
+      ["lower", 2],
+      ["upper", 2],
+      ["writer", 3],
+    ]);
+    expect(posts.mock.calls.map(([i]) => i.socialMediaUrl)).toEqual([
+      "https://x.com/writer",
+      "https://x.com/upper",
+      "https://x.com/lower",
+    ]);
+    expect(result).toMatchObject({
+      buyersRead: 3,
+      accountsCounted: 7,
+      enqueued: 3,
+      dropsByReason: { buyer: 1, "follower band": 2, "min buyers": 1 },
+    });
+  });
+
+  it("dedupes both namespaces across plays and preserves contacted rows", async () => {
+    const id = ledger.enqueueTarget({
+      playName: "x-amplify-dm",
+      source: "find:x-reposters",
+      dedupeKey: "x-reposters:writer",
+      payload: { handle: "writer" },
+    })!;
+    ledger.setQueueStatus({ id, status: "sent" });
+    ledger.enqueueTarget({
+      playName: "influencer",
+      source: "find:audience-influencers",
+      dedupeKey: "audience-influencers:other",
+      payload: { handle: "other" },
+    });
+    following.mockResolvedValue(feed([user("writer"), user("other")]));
+    expect((await run(opts)).droppedDuplicate).toBe(2);
+    expect(model).not.toHaveBeenCalled();
+    expect(posts).not.toHaveBeenCalled();
+  });
+
+  it("uses the organisation verdict and hard drops before buying posts", async () => {
+    following.mockResolvedValue(
+      feed([
+        user("brand"),
+        user("person"),
+        user("bot", { isAutomated: true }),
+        user("private", { protected: true }),
+        user("empty", { description: " " }),
+        user("farm", { friends_count: 60000 }),
+      ]),
+    );
+    model.mockImplementation(async ({ messages }) => ({
+      content: messages[1].content.includes("brand") ? "YES" : "NO",
+      costUsd: 0.002,
+    }));
+    const result = await run(opts);
+    expect(result.dropsByReason).toMatchObject({
+      organisation: 1,
+      "flagged automated by the provider": 1,
+      "protected account": 1,
+      "no bio": 1,
+      "follows 10.0x more than follow back": 1,
+    });
+    expect(payloads().map((p) => p.handle)).toEqual(["person"]);
+    expect(posts).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a bio email first, then name/domain lookup, then queues a manual X DM", async () => {
+    following.mockResolvedValue(
+      feed([
+        user("bio", { description: "Contact bio@example.com", website: "https://bio.example" }),
+        user("lookup", { website: "https://author.example/about" }),
+        user("none", { company_domain: "company.example" }),
+      ]),
+    );
+    email.mockImplementation(async (input) => ({
+      result: {
+        email: input.companyDomain === "author.example" ? "author@author.example" : null,
+        cost: 0.005,
+      },
+    }));
+    await run(opts);
+    expect(email.mock.calls.map(([input]) => input)).toEqual([
+      { fullName: "Writer lookup", companyDomain: "author.example" },
+      { fullName: "Writer none", companyDomain: "company.example" },
+    ]);
+    expect(queued().find((r) => r.dedupe_key.endsWith(":bio"))?.channel).toBe("email");
+    expect(queued().find((r) => r.dedupe_key.endsWith(":none"))?.channel).toBe("x");
+    expect(payloads().find((p) => p.handle === "bio").email).toBe("bio@example.com");
+    expect(deepResearch).not.toHaveBeenCalled();
+  });
+
+  it("honors trigger and workspace X restrictions while retaining the unset fallback", async () => {
+    following.mockResolvedValue(
+      feed([user("writer"), user("contact", { description: "contact@example.com" })]),
+    );
+    expect((await withFinderChannels(["email"], () => run(opts))).enqueued).toBe(1);
+    expect(queued().map((r) => r.channel)).toEqual(["email"]);
+    const config = loadConfig();
+    saveConfig({ ...config, channels: ["email"] });
+    try {
+      expect((await run(opts)).enqueued).toBe(0);
+      saveConfig({ ...config, channels: [] });
+      expect((await run(opts)).enqueued).toBe(0);
+      ledger.upsertTrigger({
+        name: "audience-influencers",
+        enabled: true,
+        configJson: JSON.stringify({ channels: [] }),
+      });
+      expect((await runTriggerNow("audience-influencers")).result?.enqueued).toBe(0);
+      expect((await withFinderChannels(["email", "x"], () => run(opts))).enqueued).toBe(1);
+      expect(queued().find((r) => r.dedupe_key === "audience-influencers:writer")?.channel).toBe(
+        "x",
+      );
+    } finally {
+      saveConfig(config);
+    }
+  });
+
+  it("stops at the cost cap and retains queued partial results", async () => {
+    following.mockResolvedValue(feed([user("first"), user("second")]));
+    const result = await run({ ...opts, maxCostUsd: 0.194 });
+    expect(result.halted).toContain("max-cost cap");
+    expect(result.costUsd).toBeCloseTo(0.194);
+    expect(result.enqueued).toBe(1);
+    expect(payloads()[0].handle).toBe("first");
+    expect(posts).toHaveBeenCalledTimes(1);
+    expect((await run({ ...opts, maxCostUsd: 0 })).costUsd).toBe(0);
+  });
+
+  it("does not leak buyer names, handles or addresses into payloads or summaries", async () => {
+    const result = await run(opts);
+    expect(influencerPosts(payloads()[0])).toHaveLength(1);
+    const stored = JSON.stringify({ payloads: payloads(), result });
+    for (const handle of ["buyerone", "buyertwo", "buyerthree"])
+      expect(stored).not.toContain(handle);
+    expect(payloads()[0]).toMatchObject({
+      buyers: 3,
+      followers: 6000,
+      recentPosts: [`${new Date().toISOString().slice(0, 10)}: Typed APIs for small teams`],
+    });
+  });
+
+  it("selects ICP-pass buyers with replies or accepted invites and extracts dossier handles", async () => {
+    const accepted = buyer("accepted", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({
+        person: { social_profiles: [{ url: "https://twitter.com/accepted" }] },
+      }),
+    });
+    ledger.recordSequenceEvent({
+      prospectId: accepted,
+      playName: "profile-intro",
+      stepIndex: 0,
+      channel: "linkedin",
+      status: "sent",
+      metadata: { acceptedAt: new Date().toISOString() },
+    });
+    const replied = buyer("replied");
+    ledger.recordInboxReply({
+      id: "reply",
+      threadKey: "reply",
+      body: "Thanks",
+      fromEmail: "replied@example.com",
+      prospectId: replied,
+      receivedAt: new Date().toISOString(),
+    });
+    const rejected = buyer("rejected");
+    ledger.setProspectIcpVerdict(rejected, "reject", "not a buyer");
+    await run({ ...opts, buyers: { engagedOnly: true, max: 1 }, minBuyers: 1 });
+    expect(following).toHaveBeenCalledTimes(1);
+    expect(following.mock.calls[0]?.[0]).toEqual({
+      socialMediaUrl: "https://x.com/accepted",
+      type: "following",
+    });
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual([accepted, replied]);
+  });
+
+  it("ignores dossier post URLs when resolving a buyer's own X profile", async () => {
+    buyer("profile", {
+      source_profile_url: "https://linkedin.com/in/profile",
+      dossier_json: JSON.stringify({
+        person: {
+          articles: [{ url: "https://x.com/other/status/123" }],
+          social_profiles: [{ url: "https://twitter.com/Profile" }],
+        },
+      }),
+    });
+    buyer("postonly", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({
+        person: { articles: ["https://twitter.com/other/status/456"] },
+      }),
+    });
+    buyer("source", {
+      dossier_json: JSON.stringify({ person: { twitter: "different" } }),
+    });
+    await run(opts);
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).toEqual([
+      "https://x.com/buyerone",
+      "https://x.com/buyertwo",
+      "https://x.com/buyerthree",
+      "https://x.com/profile",
+      "https://x.com/source",
+    ]);
+  });
+
+  it("buys following lists only for human or legacy replies when engagedOnly is enabled", async () => {
+    const kinds = ["auto", "unsubscribe", "auto_permanent", "human", null] as const;
+    const ids = kinds.map((kind) => {
+      const handle = kind ?? "legacy";
+      const id = buyer(handle);
+      ledger.recordInboxReply({
+        id: `reply-${handle}`,
+        threadKey: `reply-${handle}`,
+        prospectId: id,
+        fromEmail: `${handle}@example.com`,
+        body: "Reply",
+        receivedAt: new Date().toISOString(),
+        kind,
+      });
+      return id;
+    });
+
+    const result = await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).toEqual([
+      "https://x.com/human",
+      "https://x.com/legacy",
+    ]);
+    expect(result.buyersRead).toBe(2);
+    expect(payloads()[0].buyers).toBe(2);
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(ids.slice(3));
+    expect(ledger.listAudienceBuyers(false).map((p) => p.id)).toEqual(expect.arrayContaining(ids));
+  });
+
+  it("excludes unsubscribe intents while retaining legacy replies and accepted invites", async () => {
+    const expected: number[] = [];
+    for (const channel of ["email", "linkedin"] as const) {
+      for (const intent of ["unsubscribe", "interested", null]) {
+        const handle = `${channel}${intent === null ? "legacy" : intent === "unsubscribe" ? "optout" : "reply"}`;
+        const id = buyer(handle);
+        if (intent !== "unsubscribe") expected.push(id);
+        if (channel === "email") {
+          ledger.recordInboxReply({
+            id: handle,
+            threadKey: handle,
+            prospectId: id,
+            fromEmail: `${handle}@example.com`,
+            body: "Reply",
+            receivedAt: new Date().toISOString(),
+            kind: "human",
+          });
+          ledger.setInboxReplyIntent(handle, intent, null);
+        } else {
+          ledger.recordLinkedInReply({
+            prospectId: id,
+            source: "test",
+            externalEventId: handle,
+            occurredAt: new Date().toISOString(),
+            intent,
+          });
+        }
+      }
+    }
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(expected);
+    const accepted = buyer("emailoptout");
+    ledger.recordSequenceEvent({
+      prospectId: accepted,
+      playName: "profile-intro",
+      stepIndex: 0,
+      channel: "linkedin",
+      status: "sent",
+      metadata: { acceptedAt: new Date().toISOString() },
+    });
+    expected.push(accepted);
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(
+      expected.toSorted((a, b) => a - b),
+    );
+    const result = await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
+    expect(result.buyersRead).toBe(5);
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).not.toContain(
+      "https://x.com/linkedinoptout",
+    );
+  });
+
+  it("rejects stale, invalid and future post dates; only enriches the top limit", async () => {
+    following.mockResolvedValue(feed([user("first"), user("second")]));
+    posts.mockResolvedValue({
+      result: {
+        cost: 0.07,
+        result: [
+          { content: "Old", posted_at: new Date(Date.now() - 61 * 86400000).toISOString() },
+          { content: "Invalid", posted_at: "bad date" },
+          { content: "Future", posted_at: new Date(Date.now() + 86400000).toISOString() },
+        ],
+      },
+    });
+    expect((await run({ ...opts, limit: 1 })).dropsByReason.inactive).toBe(1);
+    expect(posts).toHaveBeenCalledTimes(1);
+    expect(queued()).toHaveLength(0);
+  });
+
+  it("requires recent original text before queuing or looking up email", async () => {
+    following.mockResolvedValue(feed([user("writer", { website: "https://writer.example" })]));
+    const result = [
+      { content: "RT @other: Someone else's post", posted_at: new Date().toISOString() },
+      { content: "  ", posted_at: new Date().toISOString() },
+    ];
+    posts.mockResolvedValue({ result: { cost: 0.07, result } });
+    expect((await run(opts)).dropsByReason.inactive).toBe(1);
+    expect(queued()).toHaveLength(0);
+    expect(email).not.toHaveBeenCalled();
+    result.push({ content: "My own post", posted_at: new Date().toISOString() });
+    expect((await run(opts)).enqueued).toBe(1);
+    expect(payloads()[0].recentPosts).toEqual([
+      `${new Date().toISOString().slice(0, 10)}: My own post`,
+    ]);
+  });
+
+  it("keeps failed classification retryable and charges failed paid calls conservatively", async () => {
+    model.mockRejectedValueOnce(new Error("unavailable"));
+    expect((await run(opts)).dropsByReason["classification failed"]).toBe(1);
+    expect(queued()).toHaveLength(0);
+    expect((await run(opts)).enqueued).toBe(1);
+    following.mockRejectedValue(new Error("unavailable"));
+    const result = await run({ ...opts, maxCostUsd: 0.04 });
+    expect(result).toMatchObject({
+      buyersRead: 0,
+      costUsd: 0.04,
+      dropsByReason: { "following failed": 1 },
+    });
+  });
+
+  it("reserves the resolved finder budget for both Run now and watch", async () => {
+    for (const spec of TRIGGERS) {
+      ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+    }
+    const name = "audience-influencers";
+    for (const maxCostUsd of [undefined, null, -1, "invalid", 0.04]) {
+      const expected = maxCostUsd === 0.04 ? 0.04 : 10;
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify({ maxCostUsd, maxSpendPerRun: -9 }),
+      });
+      reserve.mockImplementation((amount) => ({
+        granted: amount <= 1,
+        expiresAtMs: Date.now() + 60_000,
+        reason: "daily ceiling",
+        release: () => {},
+      }));
+      for (const trigger of [
+        () => runTriggerNow(name),
+        async () => (await runDueTriggers()).find((r) => r.name === name)!,
+      ]) {
+        reserve.mockClear();
+        following.mockClear();
+        const out = await trigger();
+        expect(reserve).toHaveBeenCalledWith(expected);
+        expect(out.fired).toBe(expected <= 1);
+        expect(following).toHaveBeenCalledTimes(expected <= 1 ? 1 : 0);
+        if (out.fired) expect(out.result?.costUsd).toBeCloseTo(expected);
+        ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      }
+    }
+  });
+
+  it("is opt-in and persists the finder summary without prospect deep research", async () => {
+    const spec = TRIGGERS.find((t) => t.name === "audience-influencers")!;
+    expect(spec.enabledByDefault).toBe(false);
+    expect(spec.defaultConfig).toEqual({
+      buyers: { icp: "pass", engagedOnly: false, max: 150 },
+      minBuyers: 3,
+      minFollowers: 5000,
+      maxFollowers: 150000,
+      limit: 25,
+      maxCostUsd: 10,
+    });
+    ledger.upsertTrigger({
+      name: spec.name,
+      enabled: true,
+      configJson: JSON.stringify(spec.defaultConfig),
+    });
+    await runTriggerNow(spec.name);
+    expect(JSON.parse(ledger.getTrigger(spec.name)!.last_run_summary!)).toMatchObject({
+      buyersRead: 3,
+      accountsCounted: 1,
+      enqueued: 1,
+      costUsd: expect.any(Number),
+      dropsByReason: {},
+    });
+    expect(deepResearch).not.toHaveBeenCalled();
+  });
+  it("lets a live run spend inside its own reservation, from Run now and from watch", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 10 });
+    try {
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      const live = posts.getMockImplementation()!;
+      // Cache misses, so every post read is a live call under the ceiling check.
+      posts.mockImplementation(async (input, ctx, o) => {
+        if (o?.cacheOnly) throw new Error("not cached");
+        return live(input, ctx, o);
+      });
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      const spec = TRIGGERS.find((t) => t.name === name)!;
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify(spec.defaultConfig),
+      });
+      following.mockResolvedValue(feed([user("first")]));
+      const now = await runTriggerNow(name);
+      expect(reserve).toHaveBeenCalledWith(10);
+      expect(now.result).toMatchObject({ enqueued: 1 });
+      expect(now.result?.halted).toBeUndefined();
+      ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      following.mockResolvedValue(feed([user("second")]));
+      const watched = (await runDueTriggers()).find((r) => r.name === name)!;
+      expect(watched.result).toMatchObject({ enqueued: 1 });
+      expect(payloads().map((p) => p.handle)).toEqual(["first", "second"]);
+    } finally {
+      saveConfig(config);
+    }
+  });
+
+  it("a replaced trigger cannot start another purchase or clear its successor", async () => {
+    const name = "audience-influencers";
+    const next = new Date(Date.now() + 4 * 3_600_000 + 1).toISOString();
+    following.mockImplementation(() => {
+      expect(ledger.markTriggerRunning(name, next, next)).toBe(true);
+      return feed([user("writer")]);
+    });
+    const result = await runTriggerNow(name);
+    expect(result.result?.halted).toBe("spend reservation expired");
+    expect(following).toHaveBeenCalledTimes(1);
+    expect(ledger.getTrigger(name)?.running_started_at).toBe(next);
+  });
+
+  it("stops starting paid work once the trigger hold expires", async () => {
+    vi.useFakeTimers();
+    try {
+      const expiresAtMs = Date.now() + 60_000;
+      reserve.mockReturnValue({ granted: true, expiresAtMs, release: () => {} });
+      following.mockImplementation(() => {
+        vi.setSystemTime(expiresAtMs);
+        return feed([user("writer")]);
+      });
+      const result = await runTriggerNow("audience-influencers");
+      expect(result.result?.halted).toBe("spend reservation expired");
+      expect(following).toHaveBeenCalledTimes(1);
+      expect(model).not.toHaveBeenCalled();
+      expect(posts).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks expiry again after a cache miss, just before buying posts", async () => {
+    vi.useFakeTimers();
+    try {
+      const expiresAtMs = Date.now() + 60_000;
+      reserve.mockReturnValue({ granted: true, expiresAtMs, release: () => {} });
+      posts.mockImplementation((_input, _ctx, options) => {
+        expect(options?.cacheOnly).toBe(true);
+        vi.setSystemTime(expiresAtMs);
+        throw new Error("not cached");
+      });
+      const result = await runTriggerNow("audience-influencers");
+      expect(result.result?.halted).toBe("newsfeed spend-ceiling");
+      expect(posts).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds the trigger reservation past the post deadline until billing settles", async () => {
+    vi.useFakeTimers();
+    const released = vi.fn();
+    const live = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    try {
+      reserve.mockReturnValue({
+        granted: true,
+        expiresAtMs: Date.now() + 60_000,
+        release: released,
+      });
+      posts.mockImplementation((_input, _ctx, options) => {
+        if (options?.cacheOnly) throw new Error("not cached");
+        started.resolve();
+        return live.promise;
+      });
+      const done = runTriggerNow("audience-influencers");
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect((await done).fired).toBe(true);
+      expect(released).not.toHaveBeenCalled();
+      live.reject(new Error("provider settled"));
+      await Promise.resolve();
+      expect(released).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs a saved dry run without reserving budget, even at the ceiling", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 10 });
+    const held = realReserve(10);
+    try {
+      expect(held.granted).toBe(true);
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      ledger.upsertTrigger({ name, enabled: true, configJson: JSON.stringify({ dryRun: true }) });
+      expect(() => fireTriggerNow(name)).not.toThrow();
+      await vi.waitFor(() => expect(ledger.getTrigger(name)?.running_started_at).toBeNull());
+      ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      expect((await runTriggerNow(name)).fired).toBe(true);
+      ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      expect((await runDueTriggers()).find((r) => r.name === name)?.fired).toBe(true);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(following).not.toHaveBeenCalled();
+      expect(queued()).toHaveLength(0);
+    } finally {
+      if (held.granted) held.release();
+      saveConfig(config);
+    }
+  });
+
+  it("treats an empty workspace channel list as no channel for a fresh candidate", async () => {
+    following.mockResolvedValue(feed([user("fresh", { description: "Mail fresh@example.com" })]));
+    const config = loadConfig();
+    saveConfig({ ...config, channels: [] });
+    try {
+      const result = await run(opts);
+      expect(result).toMatchObject({ enqueued: 0, costUsd: 0, halted: "no email or x channel" });
+      expect(following).not.toHaveBeenCalled();
+      expect(model).not.toHaveBeenCalled();
+      expect(queued()).toHaveLength(0);
+    } finally {
+      saveConfig(config);
+    }
+  });
+
+  it("honours a saved dryRun on the registered trigger: no paid call, no row", async () => {
+    ledger.upsertTrigger({
+      name: "audience-influencers",
+      enabled: true,
+      configJson: JSON.stringify({ dryRun: true }),
+    });
+    const out = await runTriggerNow("audience-influencers");
+    expect(out.result).toMatchObject({ buyersRead: 0, enqueued: 0, costUsd: 0 });
+    expect(following).not.toHaveBeenCalled();
+    expect(queued()).toHaveLength(0);
+  });
+
+  it("reads posts through the shared newsfeed path: cache first, 429 waits and retries", async () => {
+    _setNewsfeedSleep(async () => {});
+    const live = posts.getMockImplementation();
+    posts
+      .mockRejectedValueOnce(new Error("not cached"))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("rate limited"), {
+          statusCode: 429,
+          responseBody: JSON.stringify({ retry_after: 1 }),
+        }),
+      )
+      .mockImplementation(live!);
+    expect((await run(opts)).enqueued).toBe(1);
+    expect(posts.mock.calls.map(([, , o]) => o)).toEqual([
+      { cacheOnly: true },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("stops buying posts once the shared newsfeed breaker opens", async () => {
+    following.mockResolvedValue(feed(["a", "b", "c", "d", "e"].map((h) => user(h))));
+    posts.mockRejectedValue(new Error("tool execution failed"));
+    const result = await run(opts);
+    // Three transient failures open the breaker; the fourth candidate never calls.
+    expect(result.dropsByReason).toMatchObject({
+      "newsfeed failed": 3,
+      "newsfeed circuit-open": 1,
+    });
+    expect(result.halted).toBe("newsfeed circuit-open");
+    expect(posts.mock.calls.filter(([, , o]) => o?.cacheOnly !== true)).toHaveLength(3);
+  });
+
+  it("resolves channels before paid enrichment and queues only on an allowed channel", async () => {
+    following.mockResolvedValue(
+      feed([
+        user("bio", { description: "Write to bio@example.com" }),
+        user("lookup", { website: "https://lookup.example" }),
+        user("none"),
+      ]),
+    );
+    email.mockResolvedValue({ result: { email: "found@lookup.example", cost: 0.005 } });
+    // Email only: the no-route candidate is dropped before classification or posts.
+    let result = await withFinderChannels(["email"], () => run(opts));
+    expect(result.dropsByReason["no email route"]).toBe(1);
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(posts.mock.calls.map(([i]) => i.socialMediaUrl)).not.toContain("https://x.com/none");
+    expect(queued().map((r) => [r.dedupe_key, r.channel])).toEqual([
+      ["audience-influencers:bio", "email"],
+      ["audience-influencers:lookup", "email"],
+    ]);
+    // X only, or X listed first: no email lookup and no email in the payload.
+    for (const channels of [["x"], ["x", "email"]] as const) {
+      ledger.close();
+      ledger = new Ledger(":memory:");
+      for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
+      email.mockClear();
+      result = await withFinderChannels([...channels], () => run(opts));
+      expect(email).not.toHaveBeenCalled();
+      expect(result.enqueued).toBe(3);
+      expect(queued().every((r) => r.channel === "x")).toBe(true);
+      expect(payloads().some((p) => "email" in p)).toBe(false);
+    }
+    // Neither email nor X: nothing is bought at all.
+    following.mockClear();
+    result = await withFinderChannels(["linkedin"], () => run(opts));
+    expect(result).toMatchObject({ enqueued: 0, costUsd: 0, halted: "no email or x channel" });
+    expect(following).not.toHaveBeenCalled();
+  });
+
+  it("drops a candidate whose email lookup finds nothing when X is excluded", async () => {
+    following.mockResolvedValue(feed([user("lookup", { website: "https://lookup.example" })]));
+    let result = await withFinderChannels(["email"], () => run(opts));
+    expect(email).toHaveBeenCalledTimes(1);
+    expect(result.dropsByReason).toEqual({ "no email found": 1 });
+    expect(queued()).toHaveLength(0);
+    // A failed lookup is counted once, and only when X cannot carry the row.
+    email.mockRejectedValue(new Error("unavailable"));
+    result = await withFinderChannels(["email"], () => run(opts));
+    expect(result.dropsByReason).toEqual({ "email lookup failed": 1 });
+    result = await run(opts);
+    expect(result).toMatchObject({ enqueued: 1, dropsByReason: {} });
+    expect(queued()[0]?.channel).toBe("x");
+  });
+
+  it("accepts uppercase-scheme dossier profile URLs and still rejects post URLs", async () => {
+    buyer("upper", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({
+        person: {
+          articles: [{ url: "HTTPS://x.com/other/status/1" }],
+          social_profiles: [{ url: "HTTPS://X.com/Upper" }],
+        },
+      }),
+    });
+    buyer("postonly", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({ person: { articles: ["HTTP://twitter.com/other/status/2"] } }),
+    });
+    await run(opts);
+    const urls = following.mock.calls.map(([input]) => input.socialMediaUrl);
+    expect(urls).toContain("https://x.com/upper");
+    expect(urls).not.toContain("https://x.com/other");
+    expect(urls).not.toContain("https://x.com/postonly");
+  });
+
+  it("never counts an unlabelled LinkedIn opt-out as engagement", async () => {
+    const replies = {
+      optout: "Please remove me from your list",
+      engaged: "Sounds interesting, tell me more",
+    };
+    const ids = Object.entries(replies).map(([handle, body]) => {
+      const id = buyer(handle);
+      ledger.recordLinkedInReply({
+        prospectId: id,
+        source: "oneshot-linkedin",
+        externalEventId: handle,
+        occurredAt: new Date().toISOString(),
+        body,
+      });
+      return id;
+    });
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual([ids[1]]);
+    await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).toEqual([
+      "https://x.com/engaged",
+    ]);
+  });
+});

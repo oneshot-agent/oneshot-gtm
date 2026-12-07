@@ -33,6 +33,7 @@ export * from "./packs.ts";
 export * from "./drain.ts";
 export * from "./luma.ts";
 export * from "./x-reposters.ts";
+export * from "./audience-influencers.ts";
 export * from "./_x-types.ts";
 export * from "./_x-engine.ts";
 export * from "./_x-cost.ts";

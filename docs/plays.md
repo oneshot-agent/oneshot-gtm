@@ -136,6 +136,8 @@ Email follow-ups go out as replies under the first email: same thread, subject "
 
 ## influencer
 
+The opt-in [`audience-influencers` finder](./finders.md#audience-influencers) queues people your workspace buyers follow on X, with follower counts, dated posts and an email or X handle.
+
 - **When to use it:** Someone with an audience among your buyers could try the product and post about it.
 - **What it does:** Opens on one of their recent posts and makes one ask from your config: an email with one follow-up in the same thread, or an X DM you send by hand when no email is known.
 - **What you need:** Their name and an email or X handle, a recent post of theirs to open on (without one the draft is held), plus the ask in `influencerAsks`. The draft is told to name no price and is held on a currency amount, but a bare number ("100 per post") passes the checks: read each draft for one.

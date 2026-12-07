@@ -16,7 +16,7 @@ Email follow-ups go out as replies under the first email: same thread, subject "
 ${Object.entries(PLAY_DESCRIPTIONS)
   .map(
     ([name, d]) =>
-      `## ${name}\n\n- **When to use it:** ${d.whenToUse}\n- **What it does:** ${d.actions}\n- **What you need:** ${d.requires}\n- **What it produces:** ${d.produces}\n`,
+      `## ${name}\n\n${d.finder ? `${d.finder}\n\n` : ""}- **When to use it:** ${d.whenToUse}\n- **What it does:** ${d.actions}\n- **What you need:** ${d.requires}\n- **What it produces:** ${d.produces}\n`,
   )
   .join("\n")}`;
 if (process.argv.includes("--check")) {

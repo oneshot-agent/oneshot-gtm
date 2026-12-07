@@ -26,7 +26,17 @@ function ambiguous() {
 }
 
 describe("payment settlement holds", () => {
-  it.each(["email", "personFind", "buyDomain", "voice", "sms", "browser", "build"])(
+  const methods = [
+    "email",
+    "personFind",
+    "personFollowers",
+    "buyDomain",
+    "voice",
+    "sms",
+    "browser",
+    "build",
+  ];
+  it.each(methods)(
     "holds %s across agent recreation and a second database connection",
     async (method) => {
       const call = vi.fn().mockRejectedValue(ambiguous());

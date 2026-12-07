@@ -89,6 +89,7 @@ describe("TRIGGERS registry", () => {
     const names = TRIGGERS.map((t) => t.name).toSorted();
     expect(names).toEqual([
       "accelerator-batch",
+      "audience-influencers",
       "breakup-revive",
       "civic-agenda",
       "community-buyer-threads",

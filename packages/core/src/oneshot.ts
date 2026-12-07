@@ -1933,6 +1933,34 @@ export async function personNewsfeed(
   });
 }
 
+export interface PersonFollowersInput {
+  socialMediaUrl: string;
+  type: "following";
+}
+
+export async function personFollowers(
+  input: PersonFollowersInput,
+  ctx: CallContext,
+  cache?: PaidCacheOptions,
+) {
+  return withPaidCache("research.following", input, cache, async () => {
+    const agent = await getAgent();
+    const result = await agent.personFollowers({
+      social_media_url: input.socialMediaUrl,
+      type: input.type,
+      ...buildAuditOpts(ctx, "research.following"),
+    });
+    const receiptId = recordCallReceipt({
+      ctx,
+      callType: "research.following",
+      signedReceipt: result,
+      costUsd: result.cost,
+      oneshotRequestId: result.request_id,
+    });
+    return { result, receiptId };
+  });
+}
+
 export interface FindEmailInput {
   /** Pass either fullName, OR firstName + lastName. companyDomain is required. */
   fullName?: string;

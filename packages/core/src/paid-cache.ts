@@ -141,6 +141,11 @@ export const PAID_LOOKUPS = {
     failureTtlMs: PAID_FAILURE_TTL_MS,
     identity: (i) => ({ url: personUrl(i["socialMediaUrl"]) }),
   },
+  "research.following": {
+    ttlMs: 14 * DAY,
+    failureTtlMs: PAID_FAILURE_TTL_MS,
+    identity: (i) => ({ url: personUrl(i["socialMediaUrl"]), type: i["type"] }),
+  },
   "email.find": {
     ttlMs: 30 * DAY,
     failureTtlMs: PAID_FAILURE_TTL_MS,
