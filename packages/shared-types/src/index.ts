@@ -526,6 +526,7 @@ export interface HomeMetrics {
 }
 
 export interface PlayDescription {
+  finder?: string;
   whenToUse: string;
   actions: string;
   requires: string;
