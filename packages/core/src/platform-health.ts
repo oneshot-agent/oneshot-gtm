@@ -358,6 +358,7 @@ const LOOKUPS = new Set([
   "personEmailStatus",
   "personDossier",
   "personPosts",
+  "personFollowers",
   "companyFind",
   "companyProfile",
   "research",

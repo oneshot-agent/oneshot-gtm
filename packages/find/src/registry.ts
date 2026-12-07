@@ -1,3 +1,8 @@
+import {
+  audienceInfluencersMaxCost,
+  runAudienceInfluencersFinder,
+  type AudienceInfluencersOpts,
+} from "./audience-influencers.ts";
 import { runCommunityBuyerThreadsFinder } from "./community-buyer-threads.ts";
 import { isCommunityPlatform } from "@oneshot-gtm/core";
 import {
@@ -46,6 +51,8 @@ import { researchNewQueueRows } from "./_product-research.ts";
 import { researchNewQueueRowPeople } from "./_person-research.ts";
 import { offerNewQueueRows } from "./queue-offer.ts";
 
+import type { FinderSpendReservation } from "./_newsfeed.ts";
+
 export interface TriggerSpec {
   name: string;
   defaultIntervalMs: number;
@@ -67,20 +74,27 @@ export interface TriggerSpec {
   readiness?: (
     config: Record<string, unknown>,
   ) => { ready: true } | { ready: false; reason: string };
-  run: (config: Record<string, unknown>) => Promise<FinderResult>;
+  run: (
+    config: Record<string, unknown>,
+    reservation?: FinderSpendReservation,
+  ) => Promise<FinderResult>;
 }
 
 /** Run a finder, then attach product context to only the pending rows it created. */
 export async function runFinderWithProductResearch(
   spec: TriggerSpec,
   config: Record<string, unknown>,
+  reservation?: FinderSpendReservation,
 ): Promise<FinderResult> {
   const ledger = getLedger();
   const afterId = ledger.latestQueueId();
   // The trigger's channel order, seen by the shared contact step for this run.
-  const result = await withFinderChannels(parseChannels(config["channels"]), () =>
-    spec.run(config),
-  );
+  const channels =
+    parseChannels(config["channels"]) ??
+    (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
+  const result = await withFinderChannels(channels, () => spec.run(config, reservation));
+  // Influencers need audience/post evidence, not the prospect product/research pipeline.
+  if (spec.name === "audience-influencers") return result;
   await researchNewQueueRows({
     afterId,
     result,
@@ -161,6 +175,50 @@ export function companyBatchCursorFor(config: Record<string, unknown>): number {
  * (e.g. `breakup-revive`, which is ledger-only and spends nothing) so a
  * free finder can't starve the day's reservation slot for a paid one.
  */
+/**
+ * A saved audience-influencers dry run buys nothing, so it neither needs
+ * budget headroom nor holds a reservation. Other finders force dryRun off,
+ * so a stored dryRun on them still runs, and reserves, for real.
+ */
+function isSpendFreeRun(spec: TriggerSpec, config: Record<string, unknown>): boolean {
+  return spec.name === "audience-influencers" && config["dryRun"] === true;
+}
+
+/** The run's daily-spend reservation; a spend-free run holds none. */
+function reserveTriggerSpend(
+  spec: TriggerSpec,
+  config: Record<string, unknown>,
+  claim: string,
+):
+  | { granted: true; release: () => void; finderSpend?: FinderSpendReservation }
+  | { granted: false; reason: string } {
+  if (isSpendFreeRun(spec, config)) return { granted: true, release: () => {} };
+  const estimate =
+    spec.name === "audience-influencers"
+      ? audienceInfluencersMaxCost(config["maxCostUsd"])
+      : estimatedTriggerSpendUsd(config);
+  const reserved = tryReserveDailySpend(estimate);
+  if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
+
+  // Serialized newsfeed purchases never overlap. The last purchase can outlive the finder.
+  let lastPurchase: Promise<unknown> | undefined;
+  return {
+    granted: true,
+    finderSpend: {
+      isActive: () =>
+        Date.now() < Math.min(reserved.expiresAtMs, Date.parse(claim) + MAX_RUN_AGE_MS) &&
+        getLedger().getTrigger(spec.name)?.running_started_at === claim,
+      hold: (live) => {
+        lastPurchase = live;
+      },
+    },
+    release: () => {
+      if (lastPurchase) void lastPurchase.then(reserved.release, reserved.release);
+      else reserved.release();
+    },
+  };
+}
+
 export function estimatedTriggerSpendUsd(config: Record<string, unknown>): number {
   const maxCostUsd = typeof config["maxCostUsd"] === "number" ? config["maxCostUsd"] : 0;
   const maxSpendPerRun =
@@ -1228,6 +1286,27 @@ export const TRIGGERS: TriggerSpec[] = [
       }),
   },
   {
+    name: "audience-influencers",
+    defaultIntervalMs: 24 * ONE_HOUR,
+    enabledByDefault: false,
+    defaultConfig: {
+      buyers: { icp: "pass", engagedOnly: false, max: 150 },
+      minBuyers: 3,
+      minFollowers: 5000,
+      maxFollowers: 150000,
+      limit: 25,
+      maxCostUsd: 10,
+    },
+    configBrief:
+      "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts without original post text in the last 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM. The trigger or workspace channel list is applied before any paid call: without email no lookup or email row, with x listed before email every row is an X DM, without x a candidate with no email is dropped. With neither list set, X fallback is enabled. dryRun: true spends and queues nothing. Off by default.",
+    run: (cfg, reservation) =>
+      runAudienceInfluencersFinder({
+        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun" | "spendReservation">),
+        dryRun: cfg["dryRun"] === true,
+        spendReservation: reservation,
+      }),
+  },
+  {
     name: "x-reposters",
     defaultIntervalMs: 24 * ONE_HOUR,
     enabledByDefault: false,
@@ -1615,7 +1694,9 @@ export function storedTriggerConfig(
     logEvent("trigger.config.corrupt", { name: spec.name }, "warn");
     return spec.defaultConfig;
   }
-  return parsed;
+  return spec.name === "audience-influencers"
+    ? { ...parsed, maxCostUsd: audienceInfluencersMaxCost(parsed["maxCostUsd"]) }
+    : parsed;
 }
 
 /**
@@ -1645,7 +1726,7 @@ export function fireTriggerNow(name: string): void {
   // atomically via tryReserveDailySpend right before firing, which is what
   // actually closes the race between two concurrent automated calls.
   const status = dailySpendStatus();
-  if (status.ceilingReached) {
+  if (status.ceilingReached && !isSpendFreeRun(spec, config)) {
     throw new Error(`not ready: ${spendCeilingReason(status)}`);
   }
   // Bootstrap the row if it doesn't exist yet: markTriggerRunning is an
@@ -1668,12 +1749,13 @@ export function fireTriggerNow(name: string): void {
   }
   // Explicit catch (not `void`): a rejection before runTriggerNow's own
   // try/catch must surface AND clear the stranded `running_started_at`.
-  runTriggerNow(name, { claimHeld: true }).catch((err) => {
+  runTriggerNow(name, { claimHeld: true, claimStartedAt: nowIso }).catch((err) => {
     const message = (err as Error).message ?? "runTriggerNow rejected";
     logEvent("trigger.run.fire_failed", { name, message_120: message.slice(0, 120) }, "error");
     try {
       ledger.updateTriggerLastPoll({
         name,
+        expectedClaim: nowIso,
         summary: { error: `fire_failed: ${message}`, at: new Date().toISOString() },
       });
     } catch {
@@ -1689,7 +1771,7 @@ export function fireTriggerNow(name: string): void {
  */
 export async function runTriggerNow(
   name: string,
-  options: { claimHeld?: boolean } = {},
+  options: { claimHeld?: boolean; claimStartedAt?: string } = {},
 ): Promise<TriggerRunOutcome> {
   startRun();
   const spec = TRIGGERS.find((t) => t.name === name);
@@ -1703,6 +1785,10 @@ export async function runTriggerNow(
       enabled: spec.enabledByDefault !== false,
     });
   }
+  const heldClaim = options.claimHeld
+    ? (options.claimStartedAt ?? stored?.running_started_at)
+    : null;
+  const claimNowIso = heldClaim ?? new Date().toISOString();
   const config = storedTriggerConfig(stored, spec);
   const intervalMs = effectiveIntervalMs(spec, config);
   // Readiness re-check: fireTriggerNow already gates ad-hoc runs, but a direct
@@ -1715,6 +1801,7 @@ export async function runTriggerNow(
     // advances on a completed run): same as the scheduler's readiness skip.
     ledger.clearTriggerClaim({
       name,
+      expectedClaim: heldClaim ?? null,
       summary: { error: message, at: new Date().toISOString() },
     });
     logEvent("trigger.run.skipped", { name, source: "ad_hoc", reason: readiness.reason });
@@ -1734,8 +1821,7 @@ export async function runTriggerNow(
   };
   // fireTriggerNow claims before detaching its promise. Direct callers must
   // claim here so this exported boundary cannot overlap same-trigger runs.
-  if (!options.claimHeld) {
-    const claimNowIso = new Date().toISOString();
+  if (!heldClaim) {
     const staleCutoffIso = new Date(Date.now() - MAX_RUN_AGE_MS).toISOString();
     if (!ledger.markTriggerRunning(name, claimNowIso, staleCutoffIso)) {
       const message = `trigger '${name}' is already running`;
@@ -1747,7 +1833,7 @@ export async function runTriggerNow(
   // refusal here still clears the claim taken above (updateTriggerLastPoll
   // resets running_started_at), so a later run-now click isn't stuck behind
   // a phantom in-flight marker.
-  const reservation = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+  const reservation = reserveTriggerSpend(spec, config, claimNowIso);
   if (!reservation.granted) {
     // clearTriggerClaim, not updateTriggerLastPoll: the finder never ran, so
     // stamping last_polled_at would push this trigger's next-due a full
@@ -1757,6 +1843,7 @@ export async function runTriggerNow(
     // (issue #481 review finding).
     ledger.clearTriggerClaim({
       name,
+      expectedClaim: claimNowIso,
       summary: { error: reservation.reason, at: new Date().toISOString() },
     });
     logEvent("trigger.run.skipped", { name, source: "ad_hoc", reason: reservation.reason });
@@ -1767,9 +1854,9 @@ export async function runTriggerNow(
   const scope = newPlatformScope();
   try {
     const result = await inPlatformScope(scope, () =>
-      runFinderWithProductResearch(spec, runConfig),
+      runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
     );
-    const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs);
+    const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs, claimNowIso);
     recordRunDone(name, result, startedAt, Date.now() - startedAt);
     return { name, fired: true, result, nextDueInMs };
   } catch (err) {
@@ -1779,6 +1866,7 @@ export async function runTriggerNow(
       { error: message, at: new Date().toISOString() },
       scope,
       intervalMs,
+      claimNowIso,
     );
     logEvent(
       "trigger.run.error",
@@ -1908,7 +1996,7 @@ export async function runDueTriggers(
     // worst-case cost before firing. Refused calls clear the claim taken
     // above (via updateTriggerLastPoll) so the trigger isn't stuck
     // "running" for the rest of the day.
-    const reservation = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+    const reservation = reserveTriggerSpend(spec, config, claimNowIso);
     if (!reservation.granted) {
       // clearTriggerClaim, not updateTriggerLastPoll (issue #481 review
       // finding): see fireTriggerNow's matching comment: stamping
@@ -1916,6 +2004,7 @@ export async function runDueTriggers(
       // by a full interval even though this one never actually ran.
       ledger.clearTriggerClaim({
         name: spec.name,
+        expectedClaim: claimNowIso,
         summary: { error: reservation.reason, at: new Date().toISOString() },
       });
       outcomes.push({
@@ -1937,10 +2026,10 @@ export async function runDueTriggers(
     const scope = newPlatformScope();
     try {
       const result = await inPlatformScope(scope, () =>
-        runFinderWithProductResearch(spec, runConfig),
+        runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
       );
       const durationMs = Date.now() - startedAt;
-      const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs);
+      const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs, claimNowIso);
       recordRunDone(spec.name, result, startedAt, durationMs);
       outcomes.push({
         name: spec.name,
@@ -1957,6 +2046,7 @@ export async function runDueTriggers(
         { error: message, at: new Date().toISOString() },
         scope,
         intervalMs,
+        claimNowIso,
       );
       logEvent(
         "trigger.run.error",
@@ -2043,24 +2133,26 @@ function recordTriggerRun(
   summary: object,
   scope: PlatformScope,
   intervalMs: number,
+  expectedClaim: string,
 ): number {
   const ledger = getLedger();
   const paused = runOutage(scope);
   if (!paused) {
-    ledger.updateTriggerLastPoll({ name, summary });
+    ledger.updateTriggerLastPoll({ name, expectedClaim, summary });
     return intervalMs;
   }
   const done = ledger.getTrigger(name)?.outage_retries ?? 0;
   const wait = OUTAGE_RETRY_WAITS_MS[done];
   if (wait === undefined || wait >= intervalMs) {
     // Out of early retries: the normal interval, and the next outage starts over.
-    ledger.updateTriggerLastPoll({ name, summary: { ...summary, paused } });
+    ledger.updateTriggerLastPoll({ name, expectedClaim, summary: { ...summary, paused } });
     logEvent("trigger.run.paused", { name, reason: paused, retry_at: null }, "warn");
     return intervalMs;
   }
   const retryAt = new Date(Date.now() + wait).toISOString();
   ledger.updateTriggerLastPoll({
     name,
+    expectedClaim,
     summary: { ...summary, paused, retryAt },
     retryAfter: retryAt,
     outageRetries: done + 1,

@@ -65,6 +65,9 @@ function fakeAgent(fail: () => boolean) {
     personPosts: vi.fn(async () => {
       throw new Error("Job failed: This tool is temporarily unavailable. Contact support");
     }),
+    personFollowers: vi.fn(async () => {
+      throw new Error("Job failed: This tool is temporarily unavailable. Contact support");
+    }),
     address: "0xabc",
   };
 }
@@ -269,15 +272,18 @@ describe("watchAgent", () => {
     expect(isPlatformPaused()).toBe(true);
   });
 
-  it("pauses only the tool that is down, not OneShot", async () => {
-    const raw = fakeAgent(() => false);
-    const agent = watchAgent(raw);
-    for (let i = 0; i < 6; i++) await agent.personPosts().catch(() => {});
-    expect(isPlatformPaused()).toBe(false);
-    await expect(agent.personPosts()).rejects.toBeInstanceOf(PlatformUnavailableError);
-    expect(raw.personPosts).toHaveBeenCalledTimes(6);
-    await expect(agent.companyFind()).resolves.toEqual({ results: [] });
-  });
+  it.each(["personPosts", "personFollowers"] as const)(
+    "pauses only %s when it is down, not OneShot",
+    async (method) => {
+      const raw = fakeAgent(() => false);
+      const agent = watchAgent(raw);
+      for (let i = 0; i < 6; i++) await agent[method]().catch(() => {});
+      expect(isPlatformPaused()).toBe(false);
+      await expect(agent[method]()).rejects.toBeInstanceOf(PlatformUnavailableError);
+      expect(raw[method]).toHaveBeenCalledTimes(6);
+      await expect(agent.companyFind()).resolves.toEqual({ results: [] });
+    },
+  );
 });
 
 describe("probes", () => {

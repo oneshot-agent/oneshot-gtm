@@ -241,6 +241,22 @@ describe("dailySpendStatus / tryReserveDailySpend — midnight-boundary behavior
     expect(status.ceilingReached).toBe(false);
   });
 
+  it("keeps live reservations across local midnight until their receipts settle", () => {
+    mockCfg = { dailySpendCeilingUsd: 5 };
+    const afterMidnight = new Date(2026, 11, 8, 0, 1);
+    const beforeMidnight = new Date(afterMidnight.getTime() - 120_000);
+    const held = tryReserveDailySpend(5, beforeMidnight);
+    if (!held.granted) throw new Error("expected reservation");
+    const timestamp = (at: Date) => at.toISOString().slice(0, 19).replace("T", " ");
+    rawDb().prepare("UPDATE spend_reservations SET created_at = ?").run(timestamp(beforeMidnight));
+    expect(dailySpendStatus(afterMidnight).reservedUsd).toBe(5);
+    expect(tryReserveDailySpend(0.07, afterMidnight).granted).toBe(false);
+    recordSpend(0.07, timestamp(afterMidnight));
+    held.release();
+    expect(dailySpendStatus(afterMidnight)).toMatchObject({ reservedUsd: 0, spentUsd: 0.07 });
+    expect(tryReserveDailySpend(4.93, afterMidnight).granted).toBe(true);
+  });
+
   it("yesterday's stale reservation is excluded from today's reservedUsd window", () => {
     mockCfg = { dailySpendCeilingUsd: 5 };
     const outcome = tryReserveDailySpend(4);

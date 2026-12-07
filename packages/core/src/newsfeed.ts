@@ -30,10 +30,16 @@ const X_RESERVED = new Set([
   "signup",
 ]);
 
+/** The value with `https://` added when it has no scheme; a scheme in any case is kept. */
+function withScheme(value: string): string {
+  const v = value.trim();
+  return /^https?:\/\//i.test(v) ? v : `https://${v}`;
+}
+
 /** A canonical X profile URL (`https://x.com/<handle>`), or null for anything else. */
 export function canonicalXProfileUrl(value: string): string | null {
   try {
-    const url = new URL(value.trim().startsWith("http") ? value.trim() : `https://${value.trim()}`);
+    const url = new URL(withScheme(value));
     const host = url.hostname.toLowerCase().replace(/^(www|mobile)\./, "");
     if (host !== "x.com" && host !== "twitter.com") return null;
     const parts = url.pathname.split("/").filter(Boolean);
@@ -48,9 +54,7 @@ export function canonicalXProfileUrl(value: string): string | null {
 
 /** A canonical LinkedIn profile URL (`https://www.linkedin.com/in/<slug>`), or null. */
 function canonicalLinkedInUrl(value: string): string | null {
-  const key = canonicalLinkedInProfileKey(
-    value.trim().startsWith("http") ? value.trim() : `https://${value.trim()}`,
-  );
+  const key = canonicalLinkedInProfileKey(withScheme(value));
   if (!key) return null;
   return `https://www.linkedin.com/in/${encodeURIComponent(key.slice("linkedin.com/in/".length))}`;
 }

@@ -158,6 +158,7 @@ beforeEach(() => {
   vi.mocked(tryReserveDailySpendMock).mockReset();
   vi.mocked(tryReserveDailySpendMock).mockReturnValue({
     granted: true,
+    expiresAtMs: Date.now() + 60_000,
     status: {} as never,
     release: () => {},
   });
@@ -575,7 +576,12 @@ describe("drainQueue per-target dispatch + persistence", () => {
         reason: "daily spend ceiling reached ($0.00/$10.00 spent or reserved today)",
         status: { remainingUsd: 10 } as never,
       })
-      .mockReturnValueOnce({ granted: true, status: {} as never, release: () => {} });
+      .mockReturnValueOnce({
+        granted: true,
+        expiresAtMs: Date.now() + 60_000,
+        status: {} as never,
+        release: () => {},
+      });
     runStackConsolidationMock.mockResolvedValue({
       drafted: [{ subject: "ok", body: "b", flags: [], sent: true, receiptIds: [1] }],
     });

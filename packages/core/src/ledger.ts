@@ -1875,6 +1875,10 @@ export class Ledger {
     this.prospects.mergeProspectDossierHalf(id, half, value, slice);
   }
 
+  listAudienceBuyers(engagedOnly = false): ProspectRecord[] {
+    return this.prospects.listAudienceBuyers(engagedOnly);
+  }
+
   /** @see ledger-prospects.ts#ProspectStore.listProspectsMissingLinkedIn */
   listProspectsMissingLinkedIn(opts: { limit?: number; play?: string } = {}): Array<{
     id: number;
@@ -2391,6 +2395,7 @@ export class Ledger {
    */
   reserveSpendIfUnderCeiling(opts: {
     sinceIso: string;
+    reservationsSinceIso?: string;
     ceilingUsd: number;
     amountUsd: number;
   }): number | null {
@@ -2910,7 +2915,7 @@ export class Ledger {
   }
 
   /** @see ledger-triggers.ts#clearTriggerClaim */
-  clearTriggerClaim(input: { name: string; summary: unknown }): void {
+  clearTriggerClaim(input: Parameters<typeof trgClearTriggerClaim>[1]): void {
     trgClearTriggerClaim(this.db, input);
   }
 

@@ -28,7 +28,7 @@ export function releaseSpendReservation(db: Database, id: number): void {
   db.prepare(`DELETE FROM spend_reservations WHERE id = ?`).run(id);
 }
 
-/** Sum of currently-held reservations since `sinceIso` (the local-midnight boundary). */
+/** Sum of currently-held reservations since `sinceIso` (the reservation cutoff). */
 export function reservedSpendUsd(db: Database, sinceIso: string): number {
   const row = db
     .query(
@@ -72,13 +72,16 @@ export function reserveSpendIfUnderCeiling(
   db: Database,
   opts: {
     sinceIso: string;
+    reservationsSinceIso?: string;
     ceilingUsd: number;
     amountUsd: number;
     postedSpendUsd: (sinceIso: string) => number;
   },
 ): number | null {
   const txn = db.transaction((): number | null => {
-    const effectiveUsd = opts.postedSpendUsd(opts.sinceIso) + reservedSpendUsd(db, opts.sinceIso);
+    const effectiveUsd =
+      opts.postedSpendUsd(opts.sinceIso) +
+      reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso);
     // Compare in integer cents: receipts are REALs and three $0.10 calls
     // sum to 0.30000000000000004, which would read as over a $0.30 ceiling.
     if (cents(effectiveUsd) + cents(opts.amountUsd) > cents(opts.ceilingUsd)) return null;
