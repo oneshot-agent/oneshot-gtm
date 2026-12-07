@@ -499,9 +499,11 @@ export class ProspectStore {
       WHERE p.icp_verdict = 'pass'
         AND (? = 0
           OR EXISTS (SELECT 1 FROM inbox_replies r WHERE r.prospect_id = p.id
-                       AND COALESCE(r.kind, 'human') = 'human')
+                       AND COALESCE(r.kind, 'human') = 'human'
+                       AND COALESCE(r.intent, '') != 'unsubscribe')
           OR EXISTS (SELECT 1 FROM channel_events e
-                     WHERE e.prospect_id = p.id AND e.event_type = 'reply')
+                     WHERE e.prospect_id = p.id AND e.event_type = 'reply'
+                       AND COALESCE(e.intent, '') != 'unsubscribe')
           OR EXISTS (SELECT 1 FROM sequence_events e
                      WHERE e.prospect_id = p.id AND e.channel = 'linkedin'
                        AND json_extract(CASE WHEN json_valid(e.metadata_json)

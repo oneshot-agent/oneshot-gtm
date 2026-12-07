@@ -264,6 +264,56 @@ describe("audience influencers", () => {
     expect(ledger.listAudienceBuyers(false).map((p) => p.id)).toEqual(expect.arrayContaining(ids));
   });
 
+  it("excludes unsubscribe intents while retaining legacy replies and accepted invites", async () => {
+    const expected: number[] = [];
+    for (const channel of ["email", "linkedin"] as const) {
+      for (const intent of ["unsubscribe", "interested", null]) {
+        const handle = `${channel}${intent === null ? "legacy" : intent === "unsubscribe" ? "optout" : "reply"}`;
+        const id = buyer(handle);
+        if (intent !== "unsubscribe") expected.push(id);
+        if (channel === "email") {
+          ledger.recordInboxReply({
+            id: handle,
+            threadKey: handle,
+            prospectId: id,
+            fromEmail: `${handle}@example.com`,
+            body: "Reply",
+            receivedAt: new Date().toISOString(),
+            kind: "human",
+          });
+          ledger.setInboxReplyIntent(handle, intent, null);
+        } else {
+          ledger.recordLinkedInReply({
+            prospectId: id,
+            source: "test",
+            externalEventId: handle,
+            occurredAt: new Date().toISOString(),
+            intent,
+          });
+        }
+      }
+    }
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(expected);
+    const accepted = buyer("emailoptout");
+    ledger.recordSequenceEvent({
+      prospectId: accepted,
+      playName: "profile-intro",
+      stepIndex: 0,
+      channel: "linkedin",
+      status: "sent",
+      metadata: { acceptedAt: new Date().toISOString() },
+    });
+    expected.push(accepted);
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(
+      expected.sort((a, b) => a - b),
+    );
+    const result = await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
+    expect(result.buyersRead).toBe(5);
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).not.toContain(
+      "https://x.com/linkedinoptout",
+    );
+  });
+
   it("rejects stale, invalid and future post dates; only enriches the top limit", async () => {
     following.mockResolvedValue(feed([user("first"), user("second")]));
     posts.mockResolvedValue({
@@ -279,6 +329,23 @@ describe("audience influencers", () => {
     expect((await run({ ...opts, limit: 1 })).dropsByReason.inactive).toBe(1);
     expect(posts).toHaveBeenCalledTimes(1);
     expect(queued()).toHaveLength(0);
+  });
+
+  it("requires recent original text before queuing or looking up email", async () => {
+    following.mockResolvedValue(feed([user("writer", { website: "https://writer.example" })]));
+    const result = [
+      { content: "RT @other: Someone else's post", posted_at: new Date().toISOString() },
+      { content: "  ", posted_at: new Date().toISOString() },
+    ];
+    posts.mockResolvedValue({ result: { cost: 0.07, result } });
+    expect((await run(opts)).dropsByReason.inactive).toBe(1);
+    expect(queued()).toHaveLength(0);
+    expect(email).not.toHaveBeenCalled();
+    result.push({ content: "My own post", posted_at: new Date().toISOString() });
+    expect((await run(opts)).enqueued).toBe(1);
+    expect(payloads()[0].recentPosts).toEqual([
+      `${new Date().toISOString().slice(0, 10)}: My own post`,
+    ]);
   });
 
   it("keeps failed classification retryable and charges failed paid calls conservatively", async () => {

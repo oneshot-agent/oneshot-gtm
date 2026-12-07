@@ -300,14 +300,19 @@ export async function runAudienceInfluencersFinder(
       );
       const recent = newsfeedPostsFrom(feed.result).filter((p) => {
         const at = Date.parse(p.postedAt ?? "");
-        return Number.isFinite(at) && at >= now - 60 * DAY && at <= now;
+        return (
+          !p.isRepost &&
+          p.content?.trim() &&
+          Number.isFinite(at) &&
+          at >= now - 60 * DAY &&
+          at <= now
+        );
       });
       if (!recent.length) {
         drop("inactive");
         continue;
       }
       const recentPosts = recent
-        .filter((p) => !p.isRepost && p.content?.trim())
         .toSorted((a, b) => Date.parse(b.postedAt!) - Date.parse(a.postedAt!))
         .slice(0, 5)
         .map((p) => `${new Date(p.postedAt!).toISOString().slice(0, 10)}: ${p.content}`);
