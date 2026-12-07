@@ -8,6 +8,7 @@ import {
   linkedInInviteTimeoutDays,
   linkedInOutreachAccount,
   logEvent,
+  sameLinkedInMember,
   sqliteToIso,
   type SequenceEventRecord,
 } from "@oneshot-gtm/core";
@@ -164,11 +165,11 @@ export function linkedInSenderFor(
 ): { workspace: string; accountId: string } | null {
   const selected = linkedInOutreachAccount();
   const sentBy = liveLinkedInInvite(prospectId, playName)?.sentBy;
-  if (
-    sentBy &&
-    (sentBy.accountId !== selected?.accountId || sentBy.workspace !== selected.workspace)
-  )
-    return null;
+  // The invite's own connection, or another connection of the same member.
+  if (!sentBy) return selected;
+  if (!selected) return null;
+  const same = sentBy.accountId === selected.accountId && sentBy.workspace === selected.workspace;
+  if (!same && !sameLinkedInMember(sentBy, selected)) return null;
   return selected;
 }
 

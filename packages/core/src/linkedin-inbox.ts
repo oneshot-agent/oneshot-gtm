@@ -1554,6 +1554,26 @@ export function linkedInAccountSelectionBlocker(): "ambiguous" | "missing" | "di
     : null;
 }
 
+/**
+ * Are two connections the same LinkedIn member? A member reconnected under
+ * another wallet is still connected to everyone the first connection
+ * invited, so either may send the follow-up. Removed connections still
+ * count: the member did not change. A connection without a member never
+ * matches another one.
+ */
+export function sameLinkedInMember(
+  a: { workspace: string; accountId: string },
+  b: { workspace: string; accountId: string },
+): boolean {
+  if (a.workspace === b.workspace && a.accountId === b.accountId) return true;
+  const accounts = getLinkedInInboxStore().accounts();
+  const memberOf = (x: { workspace: string; accountId: string }) =>
+    accounts.find((r) => r.workspace === x.workspace && r.account.id === x.accountId)?.account
+      .member_urn;
+  const member = memberOf(a);
+  return Boolean(member) && member === memberOf(b);
+}
+
 /** The workspace's sender and its owning workspace (whose wallet makes the call). */
 export function linkedInOutreachAccount(): {
   workspace: string;
