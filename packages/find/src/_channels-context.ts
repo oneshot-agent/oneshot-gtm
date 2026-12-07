@@ -25,6 +25,6 @@ export function withFinderChannels<T>(channels: OutreachChannel[] | null, fn: ()
   return channels ? context.run(channels, fn) : fn();
 }
 
-export function finderChannels(): OutreachChannel[] {
-  return context.getStore() ?? parseChannels(loadConfig().channels) ?? ["email"];
+export function finderChannels(fallback: OutreachChannel[] = ["email"]): OutreachChannel[] {
+  return context.getStore() ?? parseChannels(loadConfig().channels) ?? fallback;
 }

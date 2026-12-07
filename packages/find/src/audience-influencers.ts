@@ -8,6 +8,7 @@ import {
   type ProspectRecord,
 } from "@oneshot-gtm/core";
 import { completeWithReceipt, loadPrompt } from "@oneshot-gtm/intel";
+import { finderChannels } from "./_channels-context.ts";
 import { isDudDomain } from "./_findemail-prescreen.ts";
 import { dropReason } from "./_x-score.ts";
 import type { XUser } from "./_x-types.ts";
@@ -330,6 +331,10 @@ export async function runAudienceInfluencersFinder(
         } catch {
           drop("email lookup failed");
         }
+      }
+      if (!email && !finderChannels(["email", "x"]).includes("x")) {
+        drop("x channel disabled");
+        continue;
       }
       if (duplicate()) {
         drop("duplicate");

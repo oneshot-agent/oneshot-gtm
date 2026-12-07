@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Ledger } from "@oneshot-gtm/core";
+import { Ledger, loadConfig, saveConfig } from "@oneshot-gtm/core";
+import { withFinderChannels } from "../src/_channels-context.ts";
 import { influencerPosts } from "../../plays/src/_influencer-ask.ts";
 
 let ledger: Ledger;
@@ -175,6 +176,25 @@ describe("audience influencers", () => {
     expect(queued().find((r) => r.dedupe_key.endsWith(":none"))?.channel).toBe("x");
     expect(payloads().find((p) => p.handle === "bio").email).toBe("bio@example.com");
     expect(deepResearch).not.toHaveBeenCalled();
+  });
+
+  it("honors trigger and workspace X restrictions while retaining the unset fallback", async () => {
+    following.mockResolvedValue(
+      feed([user("writer"), user("contact", { description: "contact@example.com" })]),
+    );
+    expect((await withFinderChannels(["email"], () => run(opts))).enqueued).toBe(1);
+    expect(queued().map((r) => r.channel)).toEqual(["email"]);
+    const config = loadConfig();
+    saveConfig({ ...config, channels: ["email"] });
+    try {
+      expect((await run(opts)).enqueued).toBe(0);
+      expect((await withFinderChannels(["email", "x"], () => run(opts))).enqueued).toBe(1);
+      expect(queued().find((r) => r.dedupe_key === "audience-influencers:writer")?.channel).toBe(
+        "x",
+      );
+    } finally {
+      saveConfig(config);
+    }
   });
 
   it("stops at the cost cap and retains queued partial results", async () => {
