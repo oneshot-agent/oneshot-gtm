@@ -83,9 +83,10 @@ export async function runFinderWithProductResearch(
   const ledger = getLedger();
   const afterId = ledger.latestQueueId();
   // The trigger's channel order, seen by the shared contact step for this run.
-  const result = await withFinderChannels(parseChannels(config["channels"]), () =>
-    spec.run(config),
-  );
+  const channels =
+    parseChannels(config["channels"]) ??
+    (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
+  const result = await withFinderChannels(channels, () => spec.run(config));
   // Influencers need audience/post evidence, not the prospect product/research pipeline.
   if (spec.name === "audience-influencers") return result;
   await researchNewQueueRows({

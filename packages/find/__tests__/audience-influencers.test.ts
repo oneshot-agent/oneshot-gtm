@@ -191,6 +191,14 @@ describe("audience influencers", () => {
     saveConfig({ ...config, channels: ["email"] });
     try {
       expect((await run(opts)).enqueued).toBe(0);
+      saveConfig({ ...config, channels: [] });
+      expect((await run(opts)).enqueued).toBe(0);
+      ledger.upsertTrigger({
+        name: "audience-influencers",
+        enabled: true,
+        configJson: JSON.stringify({ channels: [] }),
+      });
+      expect((await runTriggerNow("audience-influencers")).result?.enqueued).toBe(0);
       expect((await withFinderChannels(["email", "x"], () => run(opts))).enqueued).toBe(1);
       expect(queued().find((r) => r.dedupe_key === "audience-influencers:writer")?.channel).toBe(
         "x",
