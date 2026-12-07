@@ -3573,13 +3573,23 @@ async function dispatchStepImpl(input: {
     // first: once LinkedIn delivers it, the message's own conversation shows
     // up in the synced inbox, and a reply into it would be a second message.
     const pending = ledger.linkedInPending.get(idempotencyKey);
-    const conversation = pending
+    // A send under this key that may have gone out stays with the connection
+    // it went to: neither a conversation on another connection nor another
+    // connection of the invite's member takes it over.
+    const dispatched = pending ? null : ledger.linkedInSendAttempts.dispatchSender(idempotencyKey);
+    const found = pending
       ? null
       : (linkedInConversationFor({
           workspace: currentWorkspaceName(),
           prospectId: input.prospectId,
           linkedinUrl: input.prospectLinkedinUrl ?? null,
         }) ?? storedLinkedInConversation(input.prospectId, input.playName));
+    const conversation =
+      found &&
+      (!dispatched ||
+        (found.accountId === dispatched.accountId && found.workspace === dispatched.workspace))
+        ? found
+        : null;
     // What LinkedIn received: a resumed job carries the text it was sent with,
     // whatever the draft says now.
     const text = input.payload.text;
@@ -3595,13 +3605,9 @@ async function dispatchStepImpl(input: {
       : conversation
         ? "reply"
         : "message";
-    // A send under this key that may have gone out stays with the connection
-    // it went to; only a key never sent may use another connection of the
-    // invite's member.
-    const dispatched = pending ? null : ledger.linkedInSendAttempts.dispatchSender(idempotencyKey);
     const sender = pending
       ? { workspace: pending.accountWorkspace, accountId: pending.accountId }
-      : (conversation ?? dispatched ?? linkedInFollowUpSenderFor(input.prospectId, input.playName));
+      : (dispatched ?? conversation ?? linkedInFollowUpSenderFor(input.prospectId, input.playName));
     if (!sender) return { receiptIds, skipReason: "no LinkedIn account connected" };
     const linkedIn = input.linkedIn;
     const call = (op: LinkedInOperation) => linkedIn(sender.workspace, op);
@@ -3636,7 +3642,7 @@ async function dispatchStepImpl(input: {
           }),
         );
     }
-    if (!pending) ledger.linkedInSendAttempts.noteDispatch(idempotencyKey, sender);
+    if (!pending && !dispatched) ledger.linkedInSendAttempts.noteDispatch(idempotencyKey, sender);
     let sent: unknown;
     try {
       // OneShot paces messages per account: a send in a batch can wait
@@ -3660,8 +3666,9 @@ async function dispatchStepImpl(input: {
       sent = job.result;
     } catch (err) {
       if (isLinkedInSendPending(err)) throw err;
-      // Refused before it was submitted: nothing holds the key.
-      if (!pending && isLinkedInNotSubmitted(err))
+      // This try was refused before it was submitted: release the connection
+      // it reserved. One an earlier, unresolved send recorded stays.
+      if (!pending && !dispatched && isLinkedInNotSubmitted(err))
         ledger.linkedInSendAttempts.releaseDispatch(idempotencyKey);
       // A failed job is its outcome: no longer pending, and the next send
       // goes under a new key.
