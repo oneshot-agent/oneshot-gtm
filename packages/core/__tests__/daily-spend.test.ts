@@ -260,6 +260,55 @@ describe("unsettled lookup spend", () => {
     }
   });
 
+  it.each([
+    ["personFollowers", 0.04, "research.following"],
+    ["personPosts", 0.07, "research.newsfeed"],
+  ] as const)("settles %s even when saving the request ID fails", async (method, cost, callType) => {
+    mockCfg = { dailySpendCeilingUsd: cost };
+    const result = Object.freeze({ request_id: "completed-without-hold-id", cost: cost / 2 });
+    const call = vi.fn().mockResolvedValue(result);
+    const agent = protectPayments({ [method]: call }, "test-wallet");
+    const write = vi.spyOn(getSharedDb(), "holdPayment").mockImplementation(() => {
+      throw new Error("database locked");
+    });
+    try {
+      const out = await agent[method]!();
+      expect(out).toBe(result);
+      expect(listPaymentHolds()).toMatchObject([{ request_id: null }]);
+      expect(dailySpendStatus().reservedUsd).toBe(cost);
+      expect(tryReserveDailySpend(0.01).granted).toBe(false);
+      ledger.recordReceipt({
+        playName: "test",
+        callType,
+        signedReceipt: out,
+        costUsd: result.cost,
+        oneshotRequestId: result.request_id,
+      });
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: result.cost,
+        reservedUsd: 0,
+        effectiveUsd: result.cost,
+      });
+      ledger.close();
+      ledger = new Ledger(dbPath);
+      expect(dailySpendStatus().reservedUsd).toBe(0);
+      expect(dailySpendStatus(new Date(Date.now() + 2 * 86400000)).effectiveUsd).toBe(0);
+      const next = tryReserveDailySpend(0.01);
+      expect(next.granted).toBe(true);
+      if (next.granted) next.release();
+      await expect(agent[method]!()).rejects.toMatchObject({ localPaymentRefusal: true });
+      expect(call).toHaveBeenCalledTimes(1);
+
+      resolvePaymentHold(listPaymentHolds()[0]!.key, "Receipt reconciled");
+      call.mockRejectedValue(new Error("unknown outcome"));
+      write.mockRestore();
+      await expect(agent[method]!()).rejects.toMatchObject({ name: "PaymentHeldError" });
+      expect(dailySpendStatus().reservedUsd).toBe(cost);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("releases an ambiguous charge only with its hold, in the workspace that bought it", async () => {
     mockCfg = { dailySpendCeilingUsd: 0.04 };
     const workspace = currentWorkspaceName();
