@@ -399,8 +399,43 @@ const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_que
 const UNREPORTED = "state = 'pending' AND reconciled_at IS NULL";
 /** A move whose destination took the person and has not handed them back. */
 const HELD_IMPORT = "state = 'imported' AND returned_at IS NULL";
-/** A sending marker older than this is a stopped sender's: the drain's own claim window. */
+/**
+ * A sending marker older than this is a stopped sender's: the drain's own
+ * claim window. A live sender refreshes its marker (`holdQueueSendingMarker`).
+ */
 const SEND_MARKER_STALE_MS = DRAIN_LEASE_SECONDS * 1000;
+/** How often a live sender refreshes its marker; a boot sweep spares markers younger than twice this. */
+export const SENDING_MARKER_REFRESH_MS = 60_000;
+
+/**
+ * Keep a claimed sending marker fresh while the send runs, so no check takes
+ * it for a stopped sender's. Each refresh is a compare-and-set: once anything
+ * clears or replaces the marker, the hold stops. `stop` ends it.
+ */
+export function holdQueueSendingMarker(
+  ledger: { refreshQueueSendingMarker(input: { id: number; from: string; to: string }): boolean },
+  id: number,
+  claimedAt: string,
+  everyMs = SENDING_MARKER_REFRESH_MS,
+): { readonly marker: string; stop(): void } {
+  let marker = claimedAt;
+  const timer = setInterval(() => {
+    const to = new Date().toISOString();
+    try {
+      if (ledger.refreshQueueSendingMarker({ id, from: marker, to })) marker = to;
+      else clearInterval(timer);
+    } catch {
+      // A busy ledger: the next tick tries again, well inside the stale window.
+    }
+  }, everyMs);
+  (timer as { unref?: () => void }).unref?.();
+  return {
+    get marker() {
+      return marker;
+    },
+    stop: () => clearInterval(timer),
+  };
+}
 
 /**
  * When the OS started `pid`, as a string that stays the same for the life of
@@ -1241,9 +1276,11 @@ export class QueueStore {
       const decision = decidedBy === "human" ? "reject" : "auto_reject";
       this.db
         .prepare(
-          `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL${reasonSql}${input.notes !== undefined ? ", notes = $notes" : ""} WHERE id = $id`,
+          // A live send keeps its marker until it settles: a rejection is a label, not the send's end.
+          `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = CASE WHEN send_started_at > $live THEN send_started_at END${reasonSql}${input.notes !== undefined ? ", notes = $notes" : ""} WHERE id = $id`,
         )
         .run({
+          $live: new Date(Date.now() - SEND_MARKER_STALE_MS).toISOString(),
           $status: input.status,
           $now: now,
           $decision: decision,
@@ -1308,6 +1345,15 @@ export class QueueStore {
     return result.changes > 0;
   }
 
+  /** Move a sender's own marker forward; false once it is not the sender's any more. */
+  refreshQueueSendingMarker(input: { id: number; from: string; to: string }): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE target_queue SET send_started_at = ? WHERE id = ? AND send_started_at = ?`)
+        .run(input.to, input.id, input.from).changes === 1
+    );
+  }
+
   /** Clear the marker; with `startedAtIso`, only the claim made at that time. */
   clearQueueSendingMarker(id: number, startedAtIso?: string): void {
     if (startedAtIso === undefined) {
@@ -1346,12 +1392,15 @@ export class QueueStore {
       ageMs: number;
       actuallySent: boolean;
     }> = [];
-    const clear = this.db.prepare(`UPDATE target_queue SET send_started_at = NULL WHERE id = ?`);
+    // Only the marker read: a sender that refreshed it since is still sending.
+    const clear = this.db.prepare(
+      `UPDATE target_queue SET send_started_at = NULL WHERE id = ? AND send_started_at = ?`,
+    );
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
-      clear.run(row.id);
+      if (clear.run(row.id, row.send_started_at).changes === 0) continue;
       swept.push({
         id: row.id,
         startedAt: row.send_started_at,

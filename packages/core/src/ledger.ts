@@ -2703,6 +2703,11 @@ export class Ledger {
     return this.queue.claimQueueSendingMarker(input);
   }
 
+  /** @see ledger-queue.ts#QueueStore.refreshQueueSendingMarker */
+  refreshQueueSendingMarker(input: { id: number; from: string; to: string }): boolean {
+    return this.queue.refreshQueueSendingMarker(input);
+  }
+
   clearQueueSendingMarker(id: number, startedAtIso?: string): void {
     this.queue.clearQueueSendingMarker(id, startedAtIso);
   }

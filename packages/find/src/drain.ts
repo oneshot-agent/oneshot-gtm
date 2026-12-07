@@ -2,6 +2,7 @@ import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
   isSendDeferred,
+  holdQueueSendingMarker,
   isLinkedInSendPending,
   tryReserveDailySpend,
   type LinkedInGuardReason,
@@ -200,6 +201,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           continue;
         }
       }
+      // Fresh for as long as the send runs, so nothing takes it for a stopped sender's.
+      const hold = opts.dryRun ? null : holdQueueSendingMarker(ledger, row.id, claimedAt);
       try {
         // Read before the row is drafted: a setup saved meanwhile leaves it stale.
         const configKey = queueDraftConfigKey(row.play_name, row.channel);
@@ -269,7 +272,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               id: row.id,
               status: "pending",
               decidedBy: "machine",
-              sendingMarker: claimedAt,
+              sendingMarker: hold?.marker ?? claimedAt,
             });
           }
           if (draft.sent && !opts.dryRun) {
@@ -302,9 +305,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       } finally {
         // A sent row's marker went with its `sent` write; any other is released.
         // A release that fails leaves the marker to go stale, never to be bypassed.
-        if (!opts.dryRun) {
+        if (hold) {
+          hold.stop();
           try {
-            ledger.clearQueueSendingMarker(row.id, claimedAt);
+            ledger.clearQueueSendingMarker(row.id, hold.marker);
           } catch (err) {
             outcome.errors.push({
               id: row.id,
@@ -336,7 +340,13 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       })
     )
       return false;
-    const fresh = ledger.getQueueRow(row.id);
+    let fresh: QueueRow | null;
+    try {
+      fresh = ledger.getQueueRow(row.id);
+    } catch (err) {
+      ledger.clearQueueSendingMarker(row.id, claimedAt);
+      throw err;
+    }
     if (
       fresh &&
       (fresh.revision ?? null) === (row.revision ?? null) &&

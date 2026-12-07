@@ -1484,7 +1484,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         BEGIN
           UPDATE target_queue SET status = 'rejected', reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), decision = 'reject',
             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), decided_by = 'human', decided_by_member = NULL,
-            send_started_at = NULL, decision_reason = 'other',
+            decision_reason = 'other',
             notes = COALESCE(NULLIF(NEW.reserved_note, ''), notes)
           WHERE id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL AND status != 'rejected';
           UPDATE target_queue SET notes = NEW.reserved_note

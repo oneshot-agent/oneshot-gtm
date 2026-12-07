@@ -1197,7 +1197,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         BEGIN
           UPDATE target_queue SET status = 'rejected', reviewed_at = ${now}, decision = 'reject',
             decided_at = ${now}, decided_by = 'human', decided_by_member = NULL,
-            send_started_at = NULL, decision_reason = 'other',
+            decision_reason = 'other',
             notes = COALESCE(NULLIF(NEW.reserved_note, ''), notes)
           WHERE ${unsent} AND status != 'rejected';
           UPDATE target_queue SET notes = NEW.reserved_note

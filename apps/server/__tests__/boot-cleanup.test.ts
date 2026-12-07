@@ -20,6 +20,7 @@ vi.mock("@oneshot-gtm/core", () => ({
   logEvent: boot.logEvent,
   portForHome: () => 3000,
   waitForSendsToDrain: vi.fn(),
+  SENDING_MARKER_REFRESH_MS: 60_000,
 }));
 vi.mock("../src/args.ts", () => ({
   parseServerArgs: () => ({ kind: "ok", port: 3000, noBrowser: true }),

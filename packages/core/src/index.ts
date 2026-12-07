@@ -5,6 +5,7 @@ export * from "./ledger-cache.ts";
 export * from "./ledger-drafts.ts";
 export * from "./ledger-prospects.ts";
 export { backfillDecisionProvenance, LEDGER_SCHEMA_VERSION } from "./ledger-schema.ts";
+export { holdQueueSendingMarker, SENDING_MARKER_REFRESH_MS } from "./ledger-queue.ts";
 export * from "./config.ts";
 export * from "./opening.ts";
 export * from "./do-not-contact.ts";

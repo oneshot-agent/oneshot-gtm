@@ -1040,13 +1040,28 @@ describe("Ledger queue sending marker", () => {
     expect(ledger.getQueueRow(id)?.send_started_at).toBeNull();
   });
 
-  it("setQueueStatus(sent/rejected/expired) auto-clears the marker", () => {
-    for (const status of ["sent", "rejected", "expired"] as const) {
+  it("setQueueStatus(sent/expired) auto-clears the marker", () => {
+    for (const status of ["sent", "expired"] as const) {
       const id = enqueue();
       ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() });
       ledger.setQueueStatus({ id, status });
       expect(ledger.getQueueRow(id)?.send_started_at).toBeNull();
     }
+  });
+
+  it("setQueueStatus(rejected) leaves a live send's marker to its sender and clears a stopped one's", () => {
+    const live = enqueue();
+    const at = new Date().toISOString();
+    ledger.claimQueueSendingMarker({ id: live, startedAtIso: at });
+    ledger.setQueueStatus({ id: live, status: "rejected" });
+    expect(ledger.getQueueRow(live)?.send_started_at).toBe(at);
+    const stopped = enqueue();
+    ledger.claimQueueSendingMarker({
+      id: stopped,
+      startedAtIso: new Date(Date.now() - 16 * 60_000).toISOString(),
+    });
+    ledger.setQueueStatus({ id: stopped, status: "rejected" });
+    expect(ledger.getQueueRow(stopped)?.send_started_at).toBeNull();
   });
 
   it("sweepStaleQueueSends classifies a stranded (non-sent) marker as actuallySent: false", () => {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
 import { recordLegacyWriteCount } from "../src/ledger-schema.ts";
+import { holdQueueSendingMarker } from "../src/ledger-queue.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
 // one compare-and-set UPDATE keyed on the note its reservation wrote. A row a
@@ -1451,6 +1452,81 @@ describe("a move's outcome on the source row", () => {
       }
     },
   );
+
+  it("a rejection mid-send keeps the sender's marker, so the row still cannot be moved", () => {
+    const id = approvedRow();
+    const sending = new Date().toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: sending });
+    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: "not now" });
+    expect(ledger.getQueueRow(id)!.send_started_at).toBe(sending);
+    expect(
+      ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" }),
+    ).toBeNull();
+    // A stopped sender's marker goes with the rejection.
+    const stale = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Bo" },
+      dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
+      source: "find:show-hn",
+    })!;
+    ledger.approveQueueRowAsReviewed({ id: stale, revision: ledger.getQueueRow(stale)!.revision! });
+    ledger.claimQueueSendingMarker({
+      id: stale,
+      startedAtIso: new Date(Date.now() - 16 * 60_000).toISOString(),
+    });
+    ledger.setQueueStatus({ id: stale, status: "rejected", decidedBy: "human" });
+    expect(ledger.getQueueRow(stale)!.send_started_at).toBeNull();
+  });
+
+  it("an import recorded while the row is being sent leaves the sender's marker", () => {
+    const id = approvedRow();
+    const note = "moved to beta #0a0b0c0d";
+    ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
+    ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
+    reviewed(ledger, id);
+    const sending = new Date().toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: sending });
+    ledger.settleQueueMove({ moveId: "lost", id, imported: true });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: sending });
+  });
+
+  it("a live sender's refreshed marker survives a sweep that clears a stopped one's", () => {
+    const live = approvedRow();
+    const stopped = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Bo" },
+      dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
+      source: "find:show-hn",
+    })!;
+    ledger.approveQueueRowAsReviewed({
+      id: stopped,
+      revision: ledger.getQueueRow(stopped)!.revision!,
+    });
+    const old = new Date(Date.now() - 5 * 60_000).toISOString();
+    ledger.claimQueueSendingMarker({ id: live, startedAtIso: old });
+    ledger.claimQueueSendingMarker({ id: stopped, startedAtIso: old });
+    const now = new Date().toISOString();
+    expect(ledger.refreshQueueSendingMarker({ id: live, from: old, to: now })).toBe(true);
+    expect(ledger.refreshQueueSendingMarker({ id: live, from: old, to: now })).toBe(false);
+    const swept = ledger.sweepStaleQueueSends({ now: new Date(), maxAgeMs: 2 * 60_000 });
+    expect(swept.map((s) => s.id)).toEqual([stopped]);
+    expect(ledger.getQueueRow(live)!.send_started_at).toBe(now);
+  });
+
+  it("holds a marker fresh until the sender stops or anything else clears it", () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const id = approvedRow();
+    const claimedAt = new Date(Date.now() - 60_000).toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: claimedAt });
+    const hold = holdQueueSendingMarker(ledger, id, claimedAt, 1000);
+    vi.advanceTimersByTime(1000);
+    expect(hold.marker).not.toBe(claimedAt);
+    expect(ledger.getQueueRow(id)!.send_started_at).toBe(hold.marker);
+    ledger.clearQueueSendingMarker(id);
+    vi.advanceTimersByTime(3000);
+    expect(ledger.getQueueRow(id)!.send_started_at).toBeNull();
+    hold.stop();
+  });
 
   it("a drain's claim of a row a move reserved fails, so the drain skips it", () => {
     const id = approvedRow();

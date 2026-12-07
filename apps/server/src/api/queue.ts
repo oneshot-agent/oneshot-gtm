@@ -8,6 +8,7 @@ import {
   isPersonResearchDossier,
   personRecordFromResearch,
   channelOf,
+  holdQueueSendingMarker,
   communityThread,
   communityProfile,
   isCommunityPlatform,
@@ -1540,7 +1541,7 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
     );
   let inserted: number | null;
   try {
-    inserted = ledger.transaction(() => {
+    inserted = ledger.inTransaction(() => {
       const id = ledger.enqueueTarget({
         playName,
         payload,
@@ -1582,7 +1583,7 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   // it to ends that move first, so its late acknowledgement rejects nothing.
   let reopened: "written" | "busy";
   try {
-    reopened = ledger.transaction(() => {
+    reopened = ledger.inTransaction(() => {
       if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy")
         return "busy";
       // Only a server on this machine hands a row back; a member's request cannot end a move.
@@ -1652,6 +1653,7 @@ const activeQueueMoves = new Map<
  */
 const IMPORT_WAIT_MS = 10_000;
 const IMPORT_COMMIT_MS = 5_000;
+const RECONCILE_GRACE_MS = 60_000;
 
 /**
  * POST /api/queue/:id/move {workspace}: hand this row to another workspace.
@@ -1771,7 +1773,9 @@ export async function moveQueueRowRoute(
       toWorkspace: workspace,
       commitBy: Date.now() + IMPORT_COMMIT_MS,
     };
-    ledger.recordQueueMoveCommitBy({ moveId, commitBy: request.commitBy! });
+    // Reconciling waits past the deadline by a margin: a destination that
+    // passed its check and then stalled before committing still lands first.
+    ledger.recordQueueMoveCommitBy({ moveId, commitBy: request.commitBy! + RECONCILE_GRACE_MS });
     let imported: ImportQueueRowResult;
     try {
       // Once dispatched, an absent acknowledgement can mean the destination already committed.
@@ -2680,10 +2684,21 @@ function holdRefusedDraft(
  * an older setup (`draftIsStale`) needs `{ confirmStale: true }` (409
  * `stale` otherwise).
  */
+/** The marker hold of each send-draft request in flight, stopped when the request ends. */
+const sendDraftHolds = new WeakMap<Request, { stop(): void }>();
+
 export async function sendDraftRoute(
   req: Request,
   params: Record<string, string>,
 ): Promise<Response> {
+  try {
+    return await sendClaimedDraft(req, params);
+  } finally {
+    sendDraftHolds.get(req)?.stop();
+  }
+}
+
+async function sendClaimedDraft(req: Request, params: Record<string, string>): Promise<Response> {
   const id = Number.parseInt(params["id"] ?? "", 10);
   if (!Number.isFinite(id)) return jsonResponse({ error: "bad id" }, 400, req);
   // Optional body { confirmStale?: boolean }.
@@ -2764,9 +2779,10 @@ export async function sendDraftRoute(
   // window (5 min); past that, a fresh click can reclaim. Cleared on success
   // by setQueueStatus('sent'); explicitly in the catch on failure.
   const QUEUE_SEND_MAX_AGE_MS = 5 * 60 * 1000;
+  const claimedAt = new Date().toISOString();
   const claimed = ledger.claimQueueSendingMarker({
     id,
-    startedAtIso: new Date().toISOString(),
+    startedAtIso: claimedAt,
     staleCutoffIso: new Date(Date.now() - QUEUE_SEND_MAX_AGE_MS).toISOString(),
   });
   if (!claimed) {
@@ -2776,6 +2792,8 @@ export async function sendDraftRoute(
       req,
     );
   }
+  // Fresh while the send runs, so neither a reclaim nor a move takes it for a stopped sender's.
+  sendDraftHolds.set(req, holdQueueSendingMarker(ledger, id, claimedAt));
   // The claim itself requires status='approved'. Re-read so an expiry that
   // raced immediately after the claim is observed before provider dispatch.
   const claimedRow = ledger.getQueueRow(id);

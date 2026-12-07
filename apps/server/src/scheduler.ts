@@ -6,6 +6,7 @@ import { resumeLinkedInBackfills } from "./linkedin-backfill.ts";
 import { refreshLinkedInInbox } from "./linkedin-sync.ts";
 import { labelLinkedInReplies } from "./linkedin-intent.ts";
 import { startLoopLagMonitor } from "./loop-lag.ts";
+import { QUEUE_SEND_SWEEP_AGE_MS, sweepQueueSends } from "./queue-send-sweep.ts";
 import {
   demoMode,
   getLedger,
@@ -127,6 +128,9 @@ export function startScheduler(): SchedulerHandle {
   const backfillTimer = setInterval(() => {
     void resumeLinkedInBackfills().catch(() => {});
   }, 15_000);
+  // The boot sweep spared markers too young to tell from a live sender's;
+  // by now the previous process's have aged past that.
+  const sendSweepTimer = setTimeout(sweepQueueSends, QUEUE_SEND_SWEEP_AGE_MS + 1000);
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // 0 = never polled, so the first tick always sweeps.
@@ -541,6 +545,7 @@ export function startScheduler(): SchedulerHandle {
   return {
     stop(): void {
       clearInterval(backfillTimer);
+      clearTimeout(sendSweepTimer);
       lag.stop();
       cancelled = true;
       if (timer) {

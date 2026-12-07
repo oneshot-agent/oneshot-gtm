@@ -473,14 +473,17 @@ describe("reconciling a move another server process reserved", () => {
     imports[0]!.reply(500);
 
     // Until the time the destination was given to commit has passed, it may still import.
+    const raw = new Database(join(dir, "default", "ledger.sqlite"));
+    const commitBy = (at: number) =>
+      raw
+        .query("UPDATE queue_moves SET commit_by = ? WHERE queue_id = ?")
+        .run(new Date(at).toISOString(), id);
+    commitBy(Date.now() + 10 * 60_000);
     const early = await review(id);
     expect(early).toMatchObject({ reconcile: 409, approve: 409 });
     expect(early.error).toMatch(/may still import/);
-    const raw = new Database(join(dir, "default", "ledger.sqlite"));
     try {
-      raw
-        .query("UPDATE queue_moves SET commit_by = ? WHERE queue_id = ?")
-        .run(new Date(Date.now() - 1000).toISOString(), id);
+      commitBy(Date.now() - 1000);
     } finally {
       raw.close();
     }
