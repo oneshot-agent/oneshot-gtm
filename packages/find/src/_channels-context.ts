@@ -25,9 +25,18 @@ export function withFinderChannels<T>(channels: OutreachChannel[] | null, fn: ()
   return channels ? context.run(channels, fn) : fn();
 }
 
-export function finderChannels(fallback: OutreachChannel[] = ["email"]): OutreachChannel[] {
+export function finderChannels(): OutreachChannel[] {
+  return context.getStore() ?? parseChannels(loadConfig().channels) ?? ["email"];
+}
+
+/**
+ * The same order for a finder whose own default differs: the trigger's list,
+ * else the workspace's, else `fallback`. A list that is set but names no
+ * channel (`[]`, at either level) stays empty, so the finder runs nothing.
+ */
+export function finderChannelList(fallback: OutreachChannel[]): OutreachChannel[] {
   const active = context.getStore();
   if (active) return active;
   const configured = loadConfig().channels;
-  return parseChannels(configured) ?? (Array.isArray(configured) ? ["email"] : fallback);
+  return Array.isArray(configured) ? (parseChannels(configured) ?? []) : fallback;
 }

@@ -181,12 +181,20 @@ export type NewsfeedOutcome =
  * personNewsfeed that never throws, serializes and cannot hang. The paid
  * cache under the wrapper answers a capture bought in the last 14 days, in
  * any workspace. `cacheOnly` answers from it or not at all: it never calls.
- * `fresh` buys again even when a capture is cached.
+ * `fresh` buys again even when a capture is cached. `spendReserved` is for a
+ * caller whose daily-spend reservation already covers this call (bounded by
+ * `remainingUsd`): the day's ceiling counts that reservation, so checking it
+ * again would refuse the very spend it admitted.
  */
 export async function safePersonNewsfeed(
   url: string,
   ctx: CallContext,
-  opts: { cacheOnly?: boolean; remainingUsd?: number; fresh?: boolean } = {},
+  opts: {
+    cacheOnly?: boolean;
+    remainingUsd?: number;
+    fresh?: boolean;
+    spendReserved?: boolean;
+  } = {},
 ): Promise<NewsfeedOutcome> {
   const canonical = newsfeedSeedUrl([url]);
   if (!canonical) return { status: "skipped", reason: "no-profile", costUsd: 0 };
@@ -219,7 +227,7 @@ export async function safePersonNewsfeed(
     return { status: "skipped", reason: "cost-cap", costUsd: 0 };
   }
   try {
-    if (dailySpendStatus().ceilingReached) {
+    if (!opts.spendReserved && dailySpendStatus().ceilingReached) {
       return { status: "skipped", reason: "spend-ceiling", costUsd: 0 };
     }
   } catch {

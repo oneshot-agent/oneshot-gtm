@@ -7,7 +7,7 @@ import {
   type ProspectRecord,
 } from "@oneshot-gtm/core";
 import { completeWithReceipt, loadPrompt } from "@oneshot-gtm/intel";
-import { finderChannels } from "./_channels-context.ts";
+import { finderChannelList } from "./_channels-context.ts";
 import { isDudDomain } from "./_findemail-prescreen.ts";
 import { NEWSFEED_COST_ESTIMATE_USD, safePersonNewsfeed } from "./_newsfeed.ts";
 import { dropReason } from "./_x-score.ts";
@@ -25,6 +25,11 @@ export interface AudienceInfluencersOpts extends RunOpts {
   minBuyers?: number;
   minFollowers?: number;
   maxFollowers?: number;
+  /**
+   * The caller holds a daily-spend reservation covering `maxCostUsd` (the
+   * registry's trigger runs do), so paid reads skip the day's ceiling check.
+   */
+  spendReserved?: boolean;
 }
 
 export interface AudienceInfluencersResult extends FinderResult {
@@ -200,7 +205,7 @@ export async function runAudienceInfluencersFinder(
   };
   // Channels come first: nothing is paid for a contact route the run may not use.
   // The trigger's list, else the workspace's, else email with the X DM fallback.
-  const channels = finderChannels(["email", "x"]);
+  const channels = finderChannelList(["email", "x"]);
   const emailOk = channels.includes("email");
   const xOk = channels.includes("x");
   // Listed X before email: every candidate has a handle, so no email lookup.
@@ -320,6 +325,7 @@ export async function runAudienceInfluencersFinder(
     if (!budget(NEWSFEED_COST_ESTIMATE_USD)) break;
     const feed = await safePersonNewsfeed(`https://x.com/${handle}`, CONTEXT, {
       remainingUsd: maxCost - result.costUsd,
+      ...(opts.spendReserved ? { spendReserved: true } : {}),
     });
     if (feed.status === "skipped") {
       drop(`newsfeed ${feed.reason}`);

@@ -169,6 +169,24 @@ export function companyBatchCursorFor(config: Record<string, unknown>): number {
  * (e.g. `breakup-revive`, which is ledger-only and spends nothing) so a
  * free finder can't starve the day's reservation slot for a paid one.
  */
+/**
+ * A saved audience-influencers dry run buys nothing, so it neither needs
+ * budget headroom nor holds a reservation. Other finders force dryRun off,
+ * so a stored dryRun on them still runs, and reserves, for real.
+ */
+function isSpendFreeRun(spec: TriggerSpec, config: Record<string, unknown>): boolean {
+  return spec.name === "audience-influencers" && config["dryRun"] === true;
+}
+
+/** The run's daily-spend reservation; a spend-free run holds none. */
+function reserveTriggerSpend(
+  spec: TriggerSpec,
+  config: Record<string, unknown>,
+): { granted: true; release: () => void } | { granted: false; reason: string } {
+  if (isSpendFreeRun(spec, config)) return { granted: true, release: () => {} };
+  return tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+}
+
 export function estimatedTriggerSpendUsd(config: Record<string, unknown>): number {
   const maxCostUsd = typeof config["maxCostUsd"] === "number" ? config["maxCostUsd"] : 0;
   const maxSpendPerRun =
@@ -1250,10 +1268,12 @@ export const TRIGGERS: TriggerSpec[] = [
     configBrief:
       "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts without original post text in the last 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM. The trigger or workspace channel list is applied before any paid call: without email no lookup or email row, with x listed before email every row is an X DM, without x a candidate with no email is dropped. With neither list set, X fallback is enabled. dryRun: true spends and queues nothing. Off by default.",
     run: (cfg) =>
-      // A saved dryRun is a preview: no paid call and no queue row.
+      // A saved dryRun is a preview: no paid call and no queue row. Every
+      // live run here holds a daily-spend reservation of maxCostUsd.
       runAudienceInfluencersFinder({
-        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun">),
+        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun" | "spendReserved">),
         dryRun: cfg["dryRun"] === true,
+        spendReserved: true,
       }),
   },
   {
@@ -1676,7 +1696,7 @@ export function fireTriggerNow(name: string): void {
   // atomically via tryReserveDailySpend right before firing, which is what
   // actually closes the race between two concurrent automated calls.
   const status = dailySpendStatus();
-  if (status.ceilingReached) {
+  if (status.ceilingReached && !isSpendFreeRun(spec, config)) {
     throw new Error(`not ready: ${spendCeilingReason(status)}`);
   }
   // Bootstrap the row if it doesn't exist yet: markTriggerRunning is an
@@ -1778,7 +1798,7 @@ export async function runTriggerNow(
   // refusal here still clears the claim taken above (updateTriggerLastPoll
   // resets running_started_at), so a later run-now click isn't stuck behind
   // a phantom in-flight marker.
-  const reservation = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+  const reservation = reserveTriggerSpend(spec, config);
   if (!reservation.granted) {
     // clearTriggerClaim, not updateTriggerLastPoll: the finder never ran, so
     // stamping last_polled_at would push this trigger's next-due a full
@@ -1939,7 +1959,7 @@ export async function runDueTriggers(
     // worst-case cost before firing. Refused calls clear the claim taken
     // above (via updateTriggerLastPoll) so the trigger isn't stuck
     // "running" for the rest of the day.
-    const reservation = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+    const reservation = reserveTriggerSpend(spec, config);
     if (!reservation.granted) {
       // clearTriggerClaim, not updateTriggerLastPoll (issue #481 review
       // finding): see fireTriggerNow's matching comment: stamping

@@ -24,7 +24,10 @@ vi.mock("@oneshot-gtm/intel", async () => ({
   completeWithReceipt: (...args: unknown[]) => model(...args),
 }));
 const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
-const { runTriggerNow, runDueTriggers, TRIGGERS } = await import("../src/registry.ts");
+const { runTriggerNow, runDueTriggers, fireTriggerNow, TRIGGERS } =
+  await import("../src/registry.ts");
+const { tryReserveDailySpend: realReserve } =
+  await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
 const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
 const user = (username: string, extra = {}) => ({
@@ -479,6 +482,83 @@ describe("audience influencers", () => {
     });
     expect(deepResearch).not.toHaveBeenCalled();
   });
+  it("lets a live run spend inside its own reservation, from Run now and from watch", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 10 });
+    try {
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      const live = posts.getMockImplementation()!;
+      // Cache misses, so every post read is a live call under the ceiling check.
+      posts.mockImplementation(async (input, ctx, o) => {
+        if (o?.cacheOnly) throw new Error("not cached");
+        return live(input, ctx, o);
+      });
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      const spec = TRIGGERS.find((t) => t.name === name)!;
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify(spec.defaultConfig),
+      });
+      following.mockResolvedValue(feed([user("first")]));
+      const now = await runTriggerNow(name);
+      expect(reserve).toHaveBeenCalledWith(10);
+      expect(now.result).toMatchObject({ enqueued: 1 });
+      expect(now.result?.halted).toBeUndefined();
+      ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      following.mockResolvedValue(feed([user("second")]));
+      const watched = (await runDueTriggers()).find((r) => r.name === name)!;
+      expect(watched.result).toMatchObject({ enqueued: 1 });
+      expect(payloads().map((p) => p.handle)).toEqual(["first", "second"]);
+    } finally {
+      saveConfig(config);
+    }
+  });
+
+  it("runs a saved dry run without reserving budget, even at the ceiling", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 10 });
+    const held = realReserve(10);
+    try {
+      expect(held.granted).toBe(true);
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      ledger.upsertTrigger({ name, enabled: true, configJson: JSON.stringify({ dryRun: true }) });
+      expect(() => fireTriggerNow(name)).not.toThrow();
+      await vi.waitFor(() => expect(ledger.getTrigger(name)?.running_started_at).toBeNull());
+      ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      expect((await runTriggerNow(name)).fired).toBe(true);
+      ledger.updateTriggerLastPoll({ name, retryAfter: "2000-01-01T00:00:00.000Z", summary: {} });
+      expect((await runDueTriggers()).find((r) => r.name === name)?.fired).toBe(true);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(following).not.toHaveBeenCalled();
+      expect(queued()).toHaveLength(0);
+    } finally {
+      if (held.granted) held.release();
+      saveConfig(config);
+    }
+  });
+
+  it("treats an empty workspace channel list as no channel for a fresh candidate", async () => {
+    following.mockResolvedValue(feed([user("fresh", { description: "Mail fresh@example.com" })]));
+    const config = loadConfig();
+    saveConfig({ ...config, channels: [] });
+    try {
+      const result = await run(opts);
+      expect(result).toMatchObject({ enqueued: 0, costUsd: 0, halted: "no email or x channel" });
+      expect(following).not.toHaveBeenCalled();
+      expect(model).not.toHaveBeenCalled();
+      expect(queued()).toHaveLength(0);
+    } finally {
+      saveConfig(config);
+    }
+  });
+
   it("honours a saved dryRun on the registered trigger: no paid call, no row", async () => {
     ledger.upsertTrigger({
       name: "audience-influencers",
