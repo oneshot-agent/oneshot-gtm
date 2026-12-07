@@ -342,15 +342,26 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(ledgerStub.clearQueueSendingMarker).not.toHaveBeenCalledWith(10, expect.anything());
   });
 
-  it("skips a row whose channel or content changed after the batch read it, and releases the claim", async () => {
-    const stale = row(40);
-    ledgerStub.dequeueApproved.mockReturnValue([stale]);
-    ledgerStub.getQueueRow.mockReturnValue({ ...stale, channel: "x", revision: 9 });
-    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
-    expect(out).toMatchObject({ drained: 0, sent: 0, errors: [] });
-    expect(runStackConsolidationMock).not.toHaveBeenCalled();
-    expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(40, expect.any(String));
-  });
+  it.each([
+    ["channel", { channel: "x" }],
+    ["content", { revision: 9 }],
+  ] as const)(
+    "skips a row whose %s changed after the batch read it, and releases the claim",
+    async (_what, change) => {
+      const stale = row(40);
+      ledgerStub.dequeueApproved.mockReturnValue([stale]);
+      // The re-read carries this drain's own marker: only the change decides.
+      ledgerStub.getQueueRow.mockImplementation(() => ({
+        ...stale,
+        ...change,
+        send_started_at: ledgerStub.claimQueueSendingMarker.mock.calls.at(-1)![0].startedAtIso,
+      }));
+      const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+      expect(out).toMatchObject({ drained: 0, sent: 0, errors: [] });
+      expect(runStackConsolidationMock).not.toHaveBeenCalled();
+      expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(40, expect.any(String));
+    },
+  );
 
   it("records a claim that throws against its row and drains the rest", async () => {
     ledgerStub.dequeueApproved.mockReturnValue([row(50), row(60)]);

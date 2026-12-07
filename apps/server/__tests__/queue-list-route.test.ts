@@ -42,6 +42,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       queueCountsByPlay: () => ({ "luma-events": 2 }),
       queueCounts: () => ({ pending: 0, approved: 220, rejected: 0, sent: 0, expired: 0 }),
       approvedCountsByPlay: () => ({ "luma-events": 145, "repo-interest": 35 }),
+      queueIdsWithPendingMoves: () => new Set<number>(),
       countPendingOfferSkips: () => 0,
       queueRevision: () => 7,
     }),

@@ -1082,6 +1082,8 @@ export interface QueueRowView {
    * when the row's status flips to a terminal state.
    */
   isSending: boolean;
+  /** A move of this row to another workspace has not heard back from it; set by the list route. */
+  moveUnreported?: boolean;
   /**
    * Shadow-mode priority artifact, or null on manual/legacy/pre-migration
    * rows and rows whose stored artifact fails shape validation.

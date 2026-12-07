@@ -128,13 +128,15 @@ vi.mock("@oneshot-gtm/core", async () => {
         moveId: _moveId,
         destination: _destination,
         destinationLedger: _destinationLedger,
+        noteFor,
         ...input
-      }: Record<string, unknown>) => {
+      }: Record<string, unknown> & { noteFor?: (r: Row) => string }) => {
         if (!row || moveRefusal(row)) return null;
         unsettled++;
         const found = { ...row };
-        setQueueStatus({ ...input, status: "rejected" });
-        reservation = { notes: String(input["notes"]), found, dropped: false };
+        const notes = noteFor ? noteFor(found) : String(input["notes"]);
+        setQueueStatus({ ...input, notes, status: "rejected" });
+        reservation = { notes, found, dropped: false };
         return found;
       },
       // As the ledger does: a refused move restores what its reservation found.

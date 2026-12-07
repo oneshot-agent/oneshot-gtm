@@ -3216,8 +3216,13 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.forgetReclaimedImports */
-  forgetReclaimedImports(id: number): void {
-    this.queue.forgetReclaimedImports(id);
+  forgetReclaimedImports(id: number, destination?: string): void {
+    this.queue.forgetReclaimedImports(id, destination);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.queueIdsWithPendingMoves */
+  queueIdsWithPendingMoves(ids: readonly number[]): Set<number> {
+    return this.queue.queueIdsWithPendingMoves(ids);
   }
 
   /** @see ledger-queue.ts#QueueStore.settleQueueMove */

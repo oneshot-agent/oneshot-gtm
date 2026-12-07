@@ -1174,8 +1174,11 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
       const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
       // Any build's approval that writes its own audit (`approval_write`) is
-      // refused while a move of the row is unreported: the destination may
-      // hold the person already. A restore without one is `queue_move_held`'s.
+      // left unwritten while a move of the row is unreported: the destination
+      // may hold the person already. Ignored, not aborted, so an older build's
+      // approve-all still takes its other rows. A restore without an audit is
+      // `queue_move_held`'s. A row an older build approved under such a move
+      // before this migration goes back to pending for review.
       // An import recorded on a row another move's reservation already
       // rejected moves the note to the move that took the person; a person's
       // own rejection reason stays. The row's revision moves, so an approval
@@ -1198,8 +1201,11 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
           AND NEW.approval_write IS NOT OLD.approval_write
           AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ${unreported})
         BEGIN
-          SELECT RAISE(ABORT, 'approval waits for the row''s workspace move to report');
+          SELECT RAISE(IGNORE);
         END;
+        UPDATE target_queue SET status = 'pending', reviewed_at = NULL
+        WHERE status = 'approved' AND sent_at IS NULL
+          AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND ${unreported});
         DROP TRIGGER IF EXISTS queue_move_imported;
         CREATE TRIGGER queue_move_imported AFTER UPDATE OF state ON queue_moves
         WHEN NEW.state = 'imported' AND OLD.state != 'imported'
@@ -1211,7 +1217,8 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
           WHERE ${unsent} AND status != 'rejected';
           UPDATE target_queue SET notes = NEW.reserved_note
           WHERE ${unsent} AND status = 'rejected' AND NULLIF(NEW.reserved_note, '') IS NOT NULL
-            AND COALESCE(notes ${MOVE_NOTE}, 0) AND notes IS NOT NEW.reserved_note;
+            AND notes IS NOT NEW.reserved_note
+            AND notes IN (SELECT reserved_note FROM queue_moves WHERE queue_id = NEW.queue_id);
           UPDATE queue_revision
           SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
           WHERE id = 1;

@@ -78,6 +78,8 @@ let reports: boolean;
 let outcome: "imported" | "refused" | null;
 /** The ledger the destination answers from; a test swaps it to stand in for a replaced workspace. */
 let destinationLedger: string;
+/** When set, the source row is sent while the destination imports, as a sender no marker held would. */
+let sendDuringImport: boolean;
 
 function until(check: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + 30_000;
@@ -116,9 +118,12 @@ function spawnScript(script: string, args: string[]) {
 }
 
 /** The move route in a child process; resolves to its answer. */
-async function move(id: number, pause?: { ready: string; go: string }) {
+function move(id: number, pause?: { ready: string; go: string }) {
   const printed = spawnScript(server, [String(id), ...(pause ? [pause.ready, pause.go] : [])]);
-  return JSON.parse(await printed) as { status: number; error?: string };
+  const answer = printed.then((out) => JSON.parse(out) as { status: number; error?: string });
+  // A test that fails before awaiting it must not leave an unhandled rejection; awaiting still throws.
+  void answer.catch(() => {});
+  return answer;
 }
 
 async function review(id: number) {
@@ -137,6 +142,7 @@ beforeEach(() => {
   reports = true;
   outcome = null;
   destinationLedger = "alpha-ledger";
+  sendDuringImport = false;
   destination = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -157,10 +163,11 @@ beforeEach(() => {
           : Response.json({ error: "busy" }, { status: 503 });
       }
       if (path !== "/api/queue/import") return new Response("not found", { status: 404 });
-      const body = (await req.json()) as { movedFrom: { moveId: string } };
+      const body = (await req.json()) as { movedFrom: { moveId: string; queueId: number } };
       const status = await new Promise<number>((reply) => {
         imports.push({ moveId: body.movedFrom.moveId, reply });
       });
+      if (sendDuringImport) ledger.setQueueStatus({ id: body.movedFrom.queueId, status: "sent" });
       return status === 201
         ? Response.json({ queueId: 77, reused: false }, { status })
         : Response.json({ error: "refused" }, { status });
@@ -345,6 +352,19 @@ describe("moving a row to another workspace", () => {
     await until(() => imports.length === 1, "the import");
     imports[0]!.reply(500);
     expect((await moving).status).toBe(200);
+    expect(moveStates(id)).toEqual([{ state: "imported" }]);
+  }, 60_000);
+
+  it("says so when the source row was sent while the destination imported it", async () => {
+    const id = pendingRow();
+    sendDuringImport = true;
+    const moving = move(id);
+    await until(() => imports.length === 1, "the import");
+    imports[0]!.reply(201);
+    expect(await moving).toMatchObject({
+      status: 409,
+      error: expect.stringMatching(/sent from here while moving; alpha now holds them/),
+    });
     expect(moveStates(id)).toEqual([{ state: "imported" }]);
   }, 60_000);
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
-import { recordLegacyWriteCount } from "../src/ledger-schema.ts";
+import { LEDGER_MIGRATIONS, recordLegacyWriteCount } from "../src/ledger-schema.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
 // one compare-and-set UPDATE keyed on the note its reservation wrote. A row a
@@ -732,9 +732,9 @@ describe("a move of this build", () => {
     const id = row();
     reserve(id);
     expect(reviewed(ledger, id)).toBe("moving");
-    expect(() => withRaw((raw) => mergeBaseApprove(raw, id))).toThrow(
-      /waits for the row's workspace move/,
-    );
+    // That build's approval is left unwritten, and its approve-all would carry on.
+    expect(withRaw((raw) => mergeBaseApprove(raw, id).changes)).toBe(0);
+    expect(ledger.getQueueRow(id)!.status).toBe("rejected");
     // Reopened by some writer: approve-all leaves it out too.
     ledger.setQueueStatus({ id, status: "pending" });
     expect(ledger.approveAllPending()).toBe(0);
@@ -753,10 +753,57 @@ describe("a move of this build", () => {
   it("an import recorded on a row another move's reservation rejected leaves that import's note", () => {
     const id = row();
     reserve(id);
-    // An older build's overlapping reservation rewrote the note.
+    // An older build's overlapping reservation rewrote the note, and recorded its move.
     ledger.setQueueNotes({ id, notes: "moved to gamma #1a2b3c4d" });
+    withRaw((raw) =>
+      raw
+        .query(
+          "INSERT INTO queue_moves (move_id, queue_id, state, started_at, reserved_note) VALUES ('older', ?, 'pending', ?, ?)",
+        )
+        .run(id, new Date().toISOString(), "moved to gamma #1a2b3c4d"),
+    );
     ledger.settleQueueMove({ moveId: "m", id, imported: true });
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
+  });
+
+  it("an import recorded on a row whose reason only reads like a move note keeps it", () => {
+    const id = row();
+    reserve(id);
+    const reason = "moved to another company #123; not a fit";
+    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: reason });
+    ledger.settleQueueMove({ moveId: "m", id, imported: true });
+    expect(ledger.getQueueRow(id)!.notes).toBe(reason);
+  });
+
+  it("writes the move's own note when the caller gives none, so a refusal restores", () => {
+    const id = row("looks good");
+    ledger.reserveQueueMove({
+      moveId: "0123456789abcdef",
+      destination: "beta",
+      destinationLedger: "L",
+      id,
+    });
+    expect(ledger.getQueueRow(id)!.notes).toBe("moved to beta #01234567");
+    expect(
+      ledger.settleQueueMove({ moveId: "0123456789abcdef", id, imported: false, restore: true }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)!.notes).toBe("looks good");
+  });
+
+  it("keeps a row approved under an unreported move before the upgrade out of every drain, and reopens it", () => {
+    const id = row();
+    approve(id);
+    // What an older build's move of an approved row could leave behind before migration 52.
+    withRaw((raw) =>
+      raw
+        .query(
+          "INSERT INTO queue_moves (move_id, queue_id, state, started_at, reserved_note) VALUES ('older', ?, 'pending', ?, ?)",
+        )
+        .run(id, new Date().toISOString(), NOTE),
+    );
+    expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).not.toContain(id);
+    withRaw((raw) => LEDGER_MIGRATIONS.find((m) => m.version === 52)!.up(raw));
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", reviewed_at: null });
   });
 
   it("an import recorded on a row a person rejected keeps their reason", () => {

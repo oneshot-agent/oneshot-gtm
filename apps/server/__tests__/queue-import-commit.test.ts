@@ -80,9 +80,20 @@ describe("the destination of a move", () => {
   it("answers a repeated delivery of a move that landed with the same row", async () => {
     const dedupeKey = key();
     const first = (await (await imported(dedupeKey, "twice")).json()) as { queueId: number };
+    // Reviewed meanwhile: a replay must not reopen it or drop its draft.
+    ledger.setQueueDraft({
+      id: first.queueId,
+      draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
+    });
+    ledger.approveQueueRowAsReviewed({
+      id: first.queueId,
+      revision: ledger.getQueueRow(first.queueId)!.revision!,
+    });
+    const before = ledger.getQueueRowByDedupe("show-hn", dedupeKey);
     const again = await imported(dedupeKey, "twice");
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ queueId: first.queueId, reused: true });
+    expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toEqual(before);
   });
 
   it("refuses to reopen a row whose own move out has not heard back", async () => {
@@ -126,5 +137,26 @@ describe("the destination of a move", () => {
     expect((await imported(dedupeKey, "home")).status).toBe(200);
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", notes: "moved from beta" });
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBeNull();
+  });
+
+  it("keeps the hold of a move to a workspace other than the one the person came back from", async () => {
+    const dedupeKey = key();
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey },
+      dedupeKey,
+      source: "manual",
+    })!;
+    ledger.reserveQueueMove({
+      moveId: "to-gamma",
+      destination: "gamma",
+      destinationLedger: "G",
+      id,
+      notes: "moved to gamma #2b3c4d5e",
+    });
+    ledger.settleQueueMove({ moveId: "to-gamma", id, imported: true });
+    // An import that names beta as where the person came from.
+    expect((await imported(dedupeKey, "from-beta")).status).toBe(200);
+    expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBe("moved");
   });
 });

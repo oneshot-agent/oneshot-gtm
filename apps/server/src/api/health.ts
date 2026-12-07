@@ -29,10 +29,15 @@ export function health(req: Request): Response {
   );
 }
 
-/** The ledger's token, or nothing when the ledger cannot be read: liveness never depends on it. */
+let token: string | undefined;
+/**
+ * The ledger's token, or nothing when the ledger cannot be read: liveness
+ * never depends on it. A ledger keeps its token, so it is read once.
+ */
 function ledgerToken(): { ledger?: string } {
   try {
-    return { ledger: getLedger().ledgerIdentity() };
+    token ??= getLedger().ledgerIdentity();
+    return { ledger: token };
   } catch {
     return {};
   }

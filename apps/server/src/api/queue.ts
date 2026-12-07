@@ -1222,6 +1222,9 @@ export function listQueueRoute(req: Request): Response {
   } catch (error) {
     return jsonResponse({ error: (error as Error).message }, 400, req);
   }
+  // Rows a move holds until its destination answers: the page offers to ask it.
+  const unreported = getLedger().queueIdsWithPendingMoves(views.map((v) => v.id));
+  for (const view of views) if (unreported.has(view.id)) view.moveUnreported = true;
   const playCountArgs: Pick<QueueListFilters, "status" | "offerSkip"> = {};
   if (filters.status) playCountArgs.status = filters.status;
   if (filters.offerSkip) playCountArgs.offerSkip = filters.offerSkip;
@@ -1572,7 +1575,12 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
       return jsonResponse(out, 200, req);
     }
     if (!(err instanceof Refused)) throw err;
-    if (moveId) ledger.queueImportOutcome(moveId);
+    // The ledger's word on the move, not this delivery's: another may have landed it.
+    const word = moveId ? ledger.queueImportOutcome(moveId) : null;
+    if (word?.outcome === "imported" && word.queueId != null) {
+      const out: ImportQueueRowResult = { queueId: word.queueId, reused: true };
+      return jsonResponse(out, 200, req);
+    }
     return jsonResponse({ error: err.message }, 409, req);
   };
   let inserted: number | null;
@@ -1607,7 +1615,7 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   // an older payload/edge must not be sendable verbatim.
   // A row whose channel follows its payload cannot change it under a live
   // drain lease, and the payload is refused with it.
-  // The person is back here, so this row's earlier moves out hold it no longer.
+  // The person is back from where an earlier move took them: that move holds the row no longer.
   let reopened: number;
   try {
     reopened = ledger.inTransaction(() => {
@@ -1628,7 +1636,7 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
         throw new Refused(
           `row #${existing.id} is being drafted right now; try again in a few minutes`,
         );
-      ledger.forgetReclaimedImports(existing.id);
+      ledger.forgetReclaimedImports(existing.id, movedFrom.workspace);
       ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
       record(existing.id);
       return existing.id;
@@ -1809,7 +1817,7 @@ export async function moveQueueRowRoute(
   }
 
   // A move is a routing decision, never a fit judgment about the person.
-  const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
+  const token = randomBytes(4).toString("hex");
   const moveId = randomUUID();
   const found = ledger.reserveQueueMove({
     moveId,
@@ -1819,7 +1827,8 @@ export async function moveQueueRowRoute(
     decidedBy: "human",
     member: currentMember(req)?.email ?? null,
     decisionReason: "other",
-    notes: note,
+    // From the row as reserved: a reason given while the destination started stays.
+    noteFor: (reserved) => moveNote(reserved.notes, workspace, token),
   });
   if (!found) {
     const now = ledger.getQueueRow(id);
@@ -1880,6 +1889,17 @@ export async function moveQueueRowRoute(
   return unsettled(error, status);
 
   function moved(queueId: number, reused: boolean): Response {
+    // A send from here that a stopped sender's marker no longer kept off the row.
+    const after = ledger.getQueueRow(id);
+    if (after && (after.status === "sent" || after.sent_at != null)) {
+      return jsonResponse(
+        {
+          error: `sent from here while moving; ${workspace} now holds them as pending (row #${queueId}) — reject it there`,
+        },
+        409,
+        req,
+      );
+    }
     const result: MoveQueueRowResult = {
       ok: true,
       destination: { name: workspace, port: dest.ok ? dest.port : 0, queueId, reused },
@@ -2641,6 +2661,8 @@ function holdRefusedDraft(
     subject: string;
     body: string;
     flags: string[];
+    /** The send's own claim: only it is released. */
+    claimedAt?: string;
   },
 ): void {
   const { id, parsed } = input;
@@ -2674,7 +2696,7 @@ function holdRefusedDraft(
     ledger.setQueueStatus({ id, status: "pending", decidedBy: "human" });
   } catch {
     // The refusal itself stands; only its persistence failed.
-    ledger.clearQueueSendingMarker(id);
+    ledger.clearQueueSendingMarker(id, input.claimedAt);
   }
 }
 
@@ -2768,9 +2790,11 @@ export async function sendDraftRoute(
   // Atomic claim of the sending marker. Past `SEND_STALE_MS` a fresh click can
   // reclaim it. Cleared on success by setQueueStatus('sent'); explicitly in the
   // catch on failure.
+  // Every release below is of this claim only: a later sender's stays theirs.
+  const claimedAt = new Date().toISOString();
   const claimed = ledger.claimQueueSendingMarker({
     id,
-    startedAtIso: new Date().toISOString(),
+    startedAtIso: claimedAt,
     staleCutoffIso: new Date(Date.now() - SEND_STALE_MS).toISOString(),
   });
   if (!claimed) {
@@ -2784,7 +2808,7 @@ export async function sendDraftRoute(
   // raced immediately after the claim is observed before provider dispatch.
   const claimedRow = ledger.getQueueRow(id);
   if (claimedRow?.status !== "approved") {
-    ledger.clearQueueSendingMarker(id);
+    ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: "row changed while sending; refresh and retry" }, 409, req);
   }
 
@@ -2800,14 +2824,22 @@ export async function sendDraftRoute(
   if (channelOf(row.channel) === "linkedin") {
     const account = linkedInOutreachAccount();
     if (!account) {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
       return jsonResponse({ error: "connect LinkedIn on /setup before sending invites" }, 409, req);
     }
     // Read again at send: someone a recent profile read shows as connected
     // gets no request, whatever the draft was.
     const connection = knownConnection(linkedInProfileOf(payload));
     if (connection || parsed.knownConnection) {
-      return sendKnownConnectionRow(req, { id, row, parsed, payload, account, connection });
+      return sendKnownConnectionRow(req, {
+        id,
+        row,
+        parsed,
+        payload,
+        account,
+        connection,
+        claimedAt,
+      });
     }
     try {
       const out = await sendLinkedInInvite({
@@ -2824,9 +2856,9 @@ export async function sendDraftRoute(
       });
       if (!out.sent) {
         if (out.guard) {
-          holdRefusedDraft(ledger, { id, parsed, subject, body, flags: out.flags });
+          holdRefusedDraft(ledger, { id, parsed, subject, body, flags: out.flags, claimedAt });
         } else {
-          ledger.clearQueueSendingMarker(id);
+          ledger.clearQueueSendingMarker(id, claimedAt);
         }
         return jsonResponse({ error: out.flags.join("; "), flags: out.flags }, 409, req);
       }
@@ -2857,7 +2889,7 @@ export async function sendDraftRoute(
         req,
       );
     } catch (err) {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
       const message = (err as Error).message ?? "LinkedIn invite failed";
       return jsonResponse({ error: message }, isSendDeferred(err) ? 429 : 502, req);
     }
@@ -2940,7 +2972,7 @@ export async function sendDraftRoute(
   } catch (err) {
     // Release the marker so a retry needn't wait for the cold-boot sweep.
     try {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
     } catch {
       /* sweeper safety net */
     }
@@ -2962,7 +2994,7 @@ export async function sendDraftRoute(
   }
   if (!result.sent) {
     try {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
     } catch {
       /* sweeper safety net */
     }
@@ -2987,6 +3019,7 @@ export async function sendDraftRoute(
       const live = liveCadenceElsewhere({ email, linkedinUrl: str("linkedinUrl") });
       holdRefusedDraft(ledger, {
         id,
+        claimedAt,
         parsed,
         subject,
         body,
@@ -3112,10 +3145,12 @@ async function sendKnownConnectionRow(
     payload: Record<string, unknown>;
     account: { accountId: string; workspace: string };
     connection: KnownConnection | null;
+    /** The send's own claim: only it is released. */
+    claimedAt: string;
   },
 ): Promise<Response> {
   const ledger = getLedger();
-  const { id, row, parsed } = input;
+  const { id, row, parsed, claimedAt } = input;
   const firstTouch = { id, playName: row.play_name, payload: input.payload, notes: row.notes };
   try {
     if (!input.connection) {
@@ -3175,7 +3210,7 @@ async function sendKnownConnectionRow(
         });
         ledger.setQueueStatus({ id, status: "pending", decidedBy: "human" });
       } else {
-        ledger.clearQueueSendingMarker(id);
+        ledger.clearQueueSendingMarker(id, claimedAt);
       }
       return jsonResponse({ error: out.flags.join("; "), flags: out.flags }, 409, req);
     }
@@ -3209,7 +3244,7 @@ async function sendKnownConnectionRow(
     });
     return jsonResponse({ ok: true, prospectId: out.prospectId, status: out.status }, 200, req);
   } catch (err) {
-    ledger.clearQueueSendingMarker(id);
+    ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: (err as Error).message ?? "LinkedIn send failed" }, 502, req);
   }
 }

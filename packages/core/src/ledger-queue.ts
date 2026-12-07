@@ -1434,6 +1434,7 @@ export class QueueStore {
           `SELECT * FROM target_queue
            WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
              AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+             AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
            ORDER BY found_at ASC, id ASC
            LIMIT ?`,
         )
@@ -2240,8 +2241,32 @@ export class QueueStore {
       .get(row.id);
   }
 
-  forgetReclaimedImports(id: number): void {
-    this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
+  /** Forget the row's imported moves; with `destination`, only those to that workspace. */
+  forgetReclaimedImports(id: number, destination?: string): void {
+    if (destination === undefined) {
+      this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
+      return;
+    }
+    this.db
+      .prepare(
+        "DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported' AND destination = ?",
+      )
+      .run(id, destination);
+  }
+
+  /** Which of `ids` a move holds that has not reported. */
+  queueIdsWithPendingMoves(ids: readonly number[]): Set<number> {
+    const out = new Set<number>();
+    for (let i = 0; i < ids.length; i += 400) {
+      const part = ids.slice(i, i + 400);
+      const rows = this.db
+        .query(
+          `SELECT DISTINCT queue_id AS id FROM queue_moves WHERE ${UNREPORTED} AND queue_id IN (${part.map(() => "?").join(",")})`,
+        )
+        .all(...(part as never[])) as Array<{ id: number }>;
+      for (const r of rows) out.add(r.id);
+    }
+    return out;
   }
 
   /** Whether a move of the row, from any server, has not yet reported how its hand-over ended. */
@@ -2262,16 +2287,22 @@ export class QueueStore {
    * this workspace can be under way for it.
    */
   reserveQueueMove(
-    input: { moveId: string; destination: string; destinationLedger: string } & Omit<
-      Parameters<QueueStore["setQueueStatus"]>[0],
-      "status"
-    >,
+    input: {
+      moveId: string;
+      destination: string;
+      destinationLedger: string;
+      /** The move's note, written from the row as the reservation reads it. */
+      noteFor?: (row: QueueRow) => string;
+    } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
   ): QueueRow | null {
-    const { moveId, destination, destinationLedger, ...reservation } = input;
+    const { moveId, destination, destinationLedger, noteFor, ...reservation } = input;
     return this.db
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
         if (!found || this.moveRefusal(found) !== null) return null;
+        // A refused move restores only while the row carries its own note, so it always has one.
+        const notes =
+          noteFor?.(found) || reservation.notes || `moved to ${destination} #${moveId.slice(0, 8)}`;
         this.db
           .prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'failed'")
           .run(input.id);
@@ -2296,11 +2327,11 @@ export class QueueStore {
             input.id,
             new Date().toISOString(),
             original,
-            input.notes ?? null,
+            notes,
             destination,
             destinationLedger,
           );
-        this.writeQueueStatus({ ...reservation, status: "rejected" });
+        this.writeQueueStatus({ ...reservation, notes, status: "rejected" });
         return found;
       })
       .immediate();
