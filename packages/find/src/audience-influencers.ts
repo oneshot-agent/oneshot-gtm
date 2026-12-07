@@ -2,15 +2,14 @@ import {
   canonicalXProfileUrl,
   findEmail,
   getLedger,
-  newsfeedPostsFrom,
   personFollowers,
-  personNewsfeed,
   xHandleFrom,
   type ProspectRecord,
 } from "@oneshot-gtm/core";
 import { completeWithReceipt, loadPrompt } from "@oneshot-gtm/intel";
 import { finderChannels } from "./_channels-context.ts";
 import { isDudDomain } from "./_findemail-prescreen.ts";
+import { NEWSFEED_COST_ESTIMATE_USD, safePersonNewsfeed } from "./_newsfeed.ts";
 import { dropReason } from "./_x-score.ts";
 import type { XUser } from "./_x-types.ts";
 import type { FinderResult, RunOpts } from "./_types.ts";
@@ -180,7 +179,7 @@ export async function runAudienceInfluencersFinder(
     result.dropsByReason[reason] = (result.dropsByReason[reason] ?? 0) + 1;
     if (reason === "duplicate") result.droppedDuplicate++;
     else if (reason === "organisation") result.droppedIcp++;
-    else if (reason.endsWith("failed")) result.droppedEnrichment++;
+    else if (reason.endsWith("failed") || reason.startsWith("newsfeed")) result.droppedEnrichment++;
     else result.droppedLowSignal!++;
   };
   const budget = (estimate: number) => {
@@ -199,6 +198,17 @@ export async function runAudienceInfluencersFinder(
     result.costUsd += option(cost(out), estimate) - estimate;
     return out;
   };
+  // Channels come first: nothing is paid for a contact route the run may not use.
+  // The trigger's list, else the workspace's, else email with the X DM fallback.
+  const channels = finderChannels(["email", "x"]);
+  const emailOk = channels.includes("email");
+  const xOk = channels.includes("x");
+  // Listed X before email: every candidate has a handle, so no email lookup.
+  const xFirst = xOk && (!emailOk || channels.indexOf("x") < channels.indexOf("email"));
+  if (!emailOk && !xOk) {
+    result.halted = "no email or x channel";
+    return result;
+  }
   const handles = new Set(
     ledger
       .listAudienceBuyers(opts.buyers?.engagedOnly === true)
@@ -250,10 +260,10 @@ export async function runAudienceInfluencersFinder(
       );
     const reason = handles.has(handle)
       ? "buyer"
-      : duplicate()
-        ? "duplicate"
-        : buyers.size < minBuyers
-          ? "min buyers"
+      : buyers.size < minBuyers
+        ? "min buyers"
+        : duplicate()
+          ? "duplicate"
           : user.followers < minFollowers || user.followers > maxFollowers
             ? "follower band"
             : dropReason(user, { seeds: handles, blocked: new Set() }, new Date(now));
@@ -262,6 +272,16 @@ export async function runAudienceInfluencersFinder(
       continue;
     }
     if (selected >= limit) break;
+    const bioEmail = emailOk
+      ? user.description.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0]
+      : undefined;
+    const domain = emailOk && !xFirst && !bioEmail ? domainFor(user) : undefined;
+    // Without X, a candidate with no bio email and no domain to look one up on
+    // has no route: drop it before any paid call.
+    if (!xOk && !bioEmail && !domain) {
+      drop("no email route");
+      continue;
+    }
     if (!budget(0.002)) break;
     try {
       const answer = await paid(
@@ -297,74 +317,79 @@ export async function runAudienceInfluencersFinder(
       continue;
     }
     selected++;
-    if (!budget(0.07)) break;
-    try {
-      const feed = await paid(
-        0.07,
-        () => personNewsfeed({ socialMediaUrl: `https://x.com/${handle}` }, CONTEXT),
-        (out) => out.result.cost,
-      );
-      const recent = newsfeedPostsFrom(feed.result).filter((p) => {
-        const at = Date.parse(p.postedAt ?? "");
-        return (
-          !p.isRepost &&
-          p.content?.trim() &&
-          Number.isFinite(at) &&
-          at >= now - 60 * DAY &&
-          at <= now
-        );
-      });
-      if (!recent.length) {
-        drop("inactive");
-        continue;
-      }
-      const recentPosts = recent
-        .toSorted((a, b) => Date.parse(b.postedAt!) - Date.parse(a.postedAt!))
-        .slice(0, 5)
-        .map((p) => `${new Date(p.postedAt!).toISOString().slice(0, 10)}: ${p.content}`);
-      let email = user.description.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
-      const domain = domainFor(user);
-      if (!email && domain) {
-        if (!budget(0.005)) break;
-        try {
-          const found = await paid(
-            0.005,
-            () => findEmail({ fullName: user.name, companyDomain: domain }, CONTEXT),
-            (out) => out.result.cost,
-          );
-          email = found.result.email?.trim() || undefined;
-        } catch {
-          drop("email lookup failed");
-        }
-      }
-      if (!email && !finderChannels(["email", "x"]).includes("x")) {
-        drop("x channel disabled");
-        continue;
-      }
-      if (duplicate()) {
-        drop("duplicate");
-        continue;
-      }
-      const id = ledger.enqueueTarget({
-        playName: PLAY,
-        source: `find:${SOURCE}`,
-        dedupeKey: `${SOURCE}:${handle}`,
-        channel: email ? "email" : "x",
-        payload: {
-          name: user.name,
-          handle,
-          twitterUrl: `https://x.com/${handle}`,
-          buyers: buyers.size,
-          followers: user.followers,
-          recentPosts,
-          ...(email ? { email } : {}),
-        },
-      });
-      if (id !== null) result.enqueued++;
-      else drop("duplicate");
-    } catch {
-      drop("newsfeed failed");
+    if (!budget(NEWSFEED_COST_ESTIMATE_USD)) break;
+    const feed = await safePersonNewsfeed(`https://x.com/${handle}`, CONTEXT, {
+      remainingUsd: maxCost - result.costUsd,
+    });
+    if (feed.status === "skipped") {
+      drop(`newsfeed ${feed.reason}`);
+      if (feed.reason === "no-profile") continue;
+      // The breaker, the daily ceiling and the cost cap hold for every later candidate.
+      result.halted ??= `newsfeed ${feed.reason}`;
+      break;
     }
+    // A failed call may still be billed: keep the estimate, as for other paid calls.
+    result.costUsd += feed.status === "failed" ? NEWSFEED_COST_ESTIMATE_USD : feed.costUsd;
+    if (feed.status === "failed") {
+      drop("newsfeed failed");
+      continue;
+    }
+    const recent = feed.feed.posts.filter((p) => {
+      const at = Date.parse(p.postedAt ?? "");
+      return (
+        !p.isRepost && p.content?.trim() && Number.isFinite(at) && at >= now - 60 * DAY && at <= now
+      );
+    });
+    if (!recent.length) {
+      drop("inactive");
+      continue;
+    }
+    const recentPosts = recent
+      .toSorted((a, b) => Date.parse(b.postedAt!) - Date.parse(a.postedAt!))
+      .slice(0, 5)
+      .map((p) => `${new Date(p.postedAt!).toISOString().slice(0, 10)}: ${p.content}`);
+    let email = bioEmail;
+    let lookupFailed = false;
+    if (!email && domain) {
+      if (!budget(0.005)) break;
+      try {
+        const found = await paid(
+          0.005,
+          () => findEmail({ fullName: user.name, companyDomain: domain }, CONTEXT),
+          (out) => out.result.cost,
+        );
+        email = found.result.email?.trim() || undefined;
+      } catch {
+        lookupFailed = true;
+      }
+    }
+    const channel = email && !xFirst ? "email" : xOk ? "x" : null;
+    // A failed lookup only drops the candidate when X cannot carry it instead.
+    if (!channel) {
+      drop(lookupFailed ? "email lookup failed" : "no email found");
+      continue;
+    }
+    if (duplicate()) {
+      drop("duplicate");
+      continue;
+    }
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      source: `find:${SOURCE}`,
+      dedupeKey: `${SOURCE}:${handle}`,
+      channel,
+      payload: {
+        name: user.name,
+        handle,
+        twitterUrl: `https://x.com/${handle}`,
+        buyers: buyers.size,
+        followers: user.followers,
+        recentPosts,
+        ...(channel === "email" ? { email } : {}),
+      },
+    });
+    if (id !== null) result.enqueued++;
+    else drop("duplicate");
   }
   return result;
 }

@@ -34,6 +34,8 @@ let stageAAction: "proceed" | "reject" | "defer" = "proceed";
 let stageBVerdict: "pass" | "reject" | "unclear" | "transient" = "pass";
 let dupHandles = new Set<string>();
 let audienceDuplicatePlay: string | null = null;
+/** Play an audience-influencers row lands in while research is in flight. */
+let audienceQueuedDuringResearch: string | null = null;
 /** handle → email deepResearchPerson finds; absent → no email in the dossier. */
 let emailsByHandle: Record<string, string> = {};
 /** handles whose deepResearchPerson call throws ("Could not find data…"). */
@@ -171,6 +173,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     deepResearchPerson: async (input: { socialMediaUrl?: string }) => {
       const handle = (input.socialMediaUrl ?? "").split("/").pop() ?? "";
       researchCalls.push(handle);
+      if (audienceQueuedDuringResearch) audienceDuplicatePlay = audienceQueuedDuringResearch;
       if (researchFailsFor.has(handle.toLowerCase())) {
         throw new Error("Job failed: Could not find data for this person.");
       }
@@ -208,6 +211,7 @@ const SEEDS = [{ handle: "iamdevloper", edge: "his audience ships CLIs for fun" 
 
 beforeEach(() => {
   audienceDuplicatePlay = null;
+  audienceQueuedDuringResearch = null;
   enqueued.length = 0;
   persisted.length = 0;
   researchCalls.length = 0;
@@ -468,6 +472,20 @@ describe("runXRepostersFinder — gates and bookkeeping", () => {
       const out = await runXRepostersFinder({ dryRun: false, seeds: SEEDS });
       expect(out.droppedDuplicate).toBe(1);
       expect(researchCalls).toHaveLength(0);
+      expect(enqueued).toHaveLength(0);
+    }
+  });
+
+  it("rechecks the audience finder's key right before each insert", async () => {
+    emailsByHandle = { taken: "taken@acme.dev" };
+    for (const candidate of [founderCandidate("taken"), amplifierCandidate("taken")]) {
+      harvestCandidates = [candidate];
+      audienceDuplicatePlay = null;
+      audienceQueuedDuringResearch = "influencer";
+      researchCalls.length = 0;
+      const out = await runXRepostersFinder({ dryRun: false, seeds: SEEDS });
+      expect(researchCalls).toEqual(["taken"]);
+      expect(out.droppedDuplicate).toBe(1);
       expect(enqueued).toHaveLength(0);
     }
   });

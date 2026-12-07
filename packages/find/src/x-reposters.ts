@@ -4,6 +4,7 @@ import {
   loadConfig,
   logEvent,
   parallelMap,
+  type Ledger,
 } from "@oneshot-gtm/core";
 import { dossierFromProviderResult, personPayloadPatch } from "./_person-research.ts";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
@@ -37,6 +38,20 @@ import type { FinderResult, RunOpts } from "./_types.ts";
 const PLAY_NAME = "x-reposters";
 /** Both finders can discover the same person. */
 const DEDUPE_PLAYS = ["x-repost-intro", "x-amplify", "x-amplify-dm", "influencer"] as const;
+
+/**
+ * Whether either finder already queued or contacted this handle, under its own
+ * key or the audience-influencers one. Checked again right before each insert:
+ * the queue's unique key is per play and key, so it cannot stop a second row
+ * from the other finder written while this one was researching.
+ */
+function queuedByEitherFinder(ledger: Ledger, handle: string): boolean {
+  return DEDUPE_PLAYS.some(
+    (p) =>
+      ledger.isQueueDuplicate(p, `${PLAY_NAME}:${handle}`) ||
+      ledger.isQueueDuplicate(p, `audience-influencers:${handle}`),
+  );
+}
 
 export interface XRepostersFinderOpts extends RunOpts {
   seeds: XSeed[];
@@ -306,13 +321,7 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
     const c = pick.candidate;
     const handle = c.user.username.toLowerCase();
     const dedupeKey = `${PLAY_NAME}:${handle}`;
-    if (
-      DEDUPE_PLAYS.some(
-        (p) =>
-          ledger.isQueueDuplicate(p, dedupeKey) ||
-          ledger.isQueueDuplicate(p, `audience-influencers:${handle}`),
-      )
-    ) {
+    if (queuedByEitherFinder(ledger, handle)) {
       result.droppedDuplicate++;
       return;
     }
@@ -456,6 +465,10 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
       // One small LLM call whenever an ICP is set. It counts against the
       // same SDK/LLM ceiling as research, sentence or not.
       if (icp) sdkCost += FIT_REASON_COST_ESTIMATE_USD;
+      if (queuedByEitherFinder(ledger, handle)) {
+        result.droppedDuplicate++;
+        return;
+      }
       const id = enqueueScoredTarget(ledger, {
         playName: amplifierEmail ? "x-amplify" : "x-amplify-dm",
         channel: amplifierEmail ? "email" : "x",
@@ -575,6 +588,10 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
         ? { seedEdge: edgeBySeed.get(seedHandle.toLowerCase())! }
         : {}),
     };
+    if (queuedByEitherFinder(ledger, handle)) {
+      result.droppedDuplicate++;
+      return;
+    }
     const id = enqueueScoredTarget(ledger, {
       playName: "x-repost-intro",
       payload: target,

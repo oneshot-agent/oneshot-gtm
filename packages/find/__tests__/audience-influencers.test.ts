@@ -25,6 +25,7 @@ vi.mock("@oneshot-gtm/intel", async () => ({
 }));
 const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
 const { runTriggerNow, runDueTriggers, TRIGGERS } = await import("../src/registry.ts");
+const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
 const user = (username: string, extra = {}) => ({
   username,
@@ -53,6 +54,7 @@ const payloads = () => queued().map((r) => JSON.parse(r.payload_json));
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   vi.resetAllMocks();
+  _resetNewsfeed();
   reserve.mockReturnValue({ granted: true, release: () => {} });
   for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
   following.mockResolvedValue(feed([user("writer")]));
@@ -476,5 +478,145 @@ describe("audience influencers", () => {
       dropsByReason: {},
     });
     expect(deepResearch).not.toHaveBeenCalled();
+  });
+  it("honours a saved dryRun on the registered trigger: no paid call, no row", async () => {
+    ledger.upsertTrigger({
+      name: "audience-influencers",
+      enabled: true,
+      configJson: JSON.stringify({ dryRun: true }),
+    });
+    const out = await runTriggerNow("audience-influencers");
+    expect(out.result).toMatchObject({ buyersRead: 0, enqueued: 0, costUsd: 0 });
+    expect(following).not.toHaveBeenCalled();
+    expect(queued()).toHaveLength(0);
+  });
+
+  it("reads posts through the shared newsfeed path: cache first, 429 waits and retries", async () => {
+    _setNewsfeedSleep(async () => {});
+    const live = posts.getMockImplementation();
+    posts
+      .mockRejectedValueOnce(new Error("not cached"))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("rate limited"), {
+          statusCode: 429,
+          responseBody: JSON.stringify({ retry_after: 1 }),
+        }),
+      )
+      .mockImplementation(live!);
+    expect((await run(opts)).enqueued).toBe(1);
+    expect(posts.mock.calls.map(([, , o]) => o)).toEqual([
+      { cacheOnly: true },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("stops buying posts once the shared newsfeed breaker opens", async () => {
+    following.mockResolvedValue(feed(["a", "b", "c", "d", "e"].map((h) => user(h))));
+    posts.mockRejectedValue(new Error("tool execution failed"));
+    const result = await run(opts);
+    // Three transient failures open the breaker; the fourth candidate never calls.
+    expect(result.dropsByReason).toMatchObject({
+      "newsfeed failed": 3,
+      "newsfeed circuit-open": 1,
+    });
+    expect(result.halted).toBe("newsfeed circuit-open");
+    expect(posts.mock.calls.filter(([, , o]) => o?.cacheOnly !== true)).toHaveLength(3);
+  });
+
+  it("resolves channels before paid enrichment and queues only on an allowed channel", async () => {
+    following.mockResolvedValue(
+      feed([
+        user("bio", { description: "Write to bio@example.com" }),
+        user("lookup", { website: "https://lookup.example" }),
+        user("none"),
+      ]),
+    );
+    email.mockResolvedValue({ result: { email: "found@lookup.example", cost: 0.005 } });
+    // Email only: the no-route candidate is dropped before classification or posts.
+    let result = await withFinderChannels(["email"], () => run(opts));
+    expect(result.dropsByReason["no email route"]).toBe(1);
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(posts.mock.calls.map(([i]) => i.socialMediaUrl)).not.toContain("https://x.com/none");
+    expect(queued().map((r) => [r.dedupe_key, r.channel])).toEqual([
+      ["audience-influencers:bio", "email"],
+      ["audience-influencers:lookup", "email"],
+    ]);
+    // X only, or X listed first: no email lookup and no email in the payload.
+    for (const channels of [["x"], ["x", "email"]] as const) {
+      ledger.close();
+      ledger = new Ledger(":memory:");
+      for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
+      email.mockClear();
+      result = await withFinderChannels([...channels], () => run(opts));
+      expect(email).not.toHaveBeenCalled();
+      expect(result.enqueued).toBe(3);
+      expect(queued().every((r) => r.channel === "x")).toBe(true);
+      expect(payloads().some((p) => "email" in p)).toBe(false);
+    }
+    // Neither email nor X: nothing is bought at all.
+    following.mockClear();
+    result = await withFinderChannels(["linkedin"], () => run(opts));
+    expect(result).toMatchObject({ enqueued: 0, costUsd: 0, halted: "no email or x channel" });
+    expect(following).not.toHaveBeenCalled();
+  });
+
+  it("drops a candidate whose email lookup finds nothing when X is excluded", async () => {
+    following.mockResolvedValue(feed([user("lookup", { website: "https://lookup.example" })]));
+    let result = await withFinderChannels(["email"], () => run(opts));
+    expect(email).toHaveBeenCalledTimes(1);
+    expect(result.dropsByReason).toEqual({ "no email found": 1 });
+    expect(queued()).toHaveLength(0);
+    // A failed lookup is counted once, and only when X cannot carry the row.
+    email.mockRejectedValue(new Error("unavailable"));
+    result = await withFinderChannels(["email"], () => run(opts));
+    expect(result.dropsByReason).toEqual({ "email lookup failed": 1 });
+    result = await run(opts);
+    expect(result).toMatchObject({ enqueued: 1, dropsByReason: {} });
+    expect(queued()[0]?.channel).toBe("x");
+  });
+
+  it("accepts uppercase-scheme dossier profile URLs and still rejects post URLs", async () => {
+    buyer("upper", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({
+        person: {
+          articles: [{ url: "HTTPS://x.com/other/status/1" }],
+          social_profiles: [{ url: "HTTPS://X.com/Upper" }],
+        },
+      }),
+    });
+    buyer("postonly", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({ person: { articles: ["HTTP://twitter.com/other/status/2"] } }),
+    });
+    await run(opts);
+    const urls = following.mock.calls.map(([input]) => input.socialMediaUrl);
+    expect(urls).toContain("https://x.com/upper");
+    expect(urls).not.toContain("https://x.com/other");
+    expect(urls).not.toContain("https://x.com/postonly");
+  });
+
+  it("never counts an unlabelled LinkedIn opt-out as engagement", async () => {
+    const replies = {
+      optout: "Please remove me from your list",
+      engaged: "Sounds interesting, tell me more",
+    };
+    const ids = Object.entries(replies).map(([handle, body]) => {
+      const id = buyer(handle);
+      ledger.recordLinkedInReply({
+        prospectId: id,
+        source: "oneshot-linkedin",
+        externalEventId: handle,
+        occurredAt: new Date().toISOString(),
+        body,
+      });
+      return id;
+    });
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual([ids[1]]);
+    await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).toEqual([
+      "https://x.com/engaged",
+    ]);
   });
 });

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import type { PostalAddress } from "./direct-mail.ts";
 import { hasPersonSignal, mergePersonDossier, mergeProductDossier } from "./dossier.ts";
 import type { ProductResearchDossier } from "./dossier.ts";
+import { classifyReply } from "./reply-classify.ts";
 import type { SharedPerson } from "./shared-people.ts";
 import type { ProspectRecord } from "./types.ts";
 
@@ -492,7 +493,31 @@ export class ProspectStore {
     return this.db.query("SELECT * FROM prospects").all() as ProspectRecord[];
   }
 
+  /**
+   * ICP-pass prospects, optionally only those who engaged: a human reply that
+   * is not an opt-out, or an accepted LinkedIn invite. A LinkedIn reply is
+   * recorded before its intent label lands, so an unlabelled one with text is
+   * read by the same rule the inbox uses and an opt-out never qualifies; one
+   * without text (imported history) still counts.
+   */
   listAudienceBuyers(engagedOnly = false): ProspectRecord[] {
+    const unlabelled = engagedOnly
+      ? (this.db
+          .query(`
+      SELECT e.prospect_id AS id, e.body FROM channel_events e
+      JOIN prospects p ON p.id = e.prospect_id
+      WHERE p.icp_verdict = 'pass' AND e.event_type = 'reply'
+        AND e.intent IS NULL AND e.body IS NOT NULL
+    `)
+          .all() as Array<{ id: number; body: string }>)
+      : [];
+    const replied = [
+      ...new Set(
+        unlabelled
+          .filter((r) => classifyReply({ body: r.body }) !== "unsubscribe")
+          .map((r) => r.id),
+      ),
+    ];
     return this.db
       .query(`
       SELECT p.* FROM prospects p
@@ -503,14 +528,15 @@ export class ProspectStore {
                        AND COALESCE(r.intent, '') != 'unsubscribe')
           OR EXISTS (SELECT 1 FROM channel_events e
                      WHERE e.prospect_id = p.id AND e.event_type = 'reply'
-                       AND COALESCE(e.intent, '') != 'unsubscribe')
+                       AND (e.intent != 'unsubscribe' OR (e.intent IS NULL AND e.body IS NULL)))
+          OR p.id IN (SELECT value FROM json_each(?))
           OR EXISTS (SELECT 1 FROM sequence_events e
                      WHERE e.prospect_id = p.id AND e.channel = 'linkedin'
                        AND json_extract(CASE WHEN json_valid(e.metadata_json)
                          THEN e.metadata_json ELSE '{}' END, '$.acceptedAt') IS NOT NULL))
       ORDER BY p.id
     `)
-      .all(engagedOnly ? 1 : 0) as ProspectRecord[];
+      .all(engagedOnly ? 1 : 0, JSON.stringify(replied)) as ProspectRecord[];
   }
 
   /**

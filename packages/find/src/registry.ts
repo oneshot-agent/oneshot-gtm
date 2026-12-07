@@ -1248,11 +1248,12 @@ export const TRIGGERS: TriggerSpec[] = [
       maxCostUsd: 10,
     },
     configBrief:
-      "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts without original post text in the last 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM unless the trigger or workspace channel list excludes x. With neither list set, X fallback is enabled. Off by default.",
+      "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts without original post text in the last 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM. The trigger or workspace channel list is applied before any paid call: without email no lookup or email row, with x listed before email every row is an X DM, without x a candidate with no email is dropped. With neither list set, X fallback is enabled. dryRun: true spends and queues nothing. Off by default.",
     run: (cfg) =>
+      // A saved dryRun is a preview: no paid call and no queue row.
       runAudienceInfluencersFinder({
         ...(cfg as Omit<AudienceInfluencersOpts, "dryRun">),
-        dryRun: false,
+        dryRun: cfg["dryRun"] === true,
       }),
   },
   {
