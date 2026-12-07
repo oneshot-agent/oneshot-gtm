@@ -192,6 +192,34 @@ describe("unsettled lookup spend", () => {
     },
   );
 
+  it("uses the receipt amount when a completed lookup's hold cleanup fails", async () => {
+    const result = { request_id: "completed-lookup", cost: 0.03 };
+    const agent = protectPayments(
+      { personFollowers: vi.fn().mockResolvedValue(result) },
+      "test-wallet",
+    );
+    const release = vi.spyOn(getSharedDb(), "releasePayment").mockImplementationOnce(() => {
+      throw new Error("database locked");
+    });
+    try {
+      await expect(agent.personFollowers()).resolves.toEqual(result);
+      expect(listPaymentHolds()).toHaveLength(1);
+      ledger.recordReceipt({
+        playName: "test",
+        callType: "research.following",
+        costUsd: result.cost,
+        oneshotRequestId: result.request_id,
+      });
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: 0.03,
+        reservedUsd: 0,
+        effectiveUsd: 0.03,
+      });
+    } finally {
+      release.mockRestore();
+    }
+  });
+
   it("releases an ambiguous charge only with its hold, in the workspace that bought it", async () => {
     mockCfg = { dailySpendCeilingUsd: 0.04 };
     const workspace = currentWorkspaceName();
