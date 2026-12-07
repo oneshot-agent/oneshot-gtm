@@ -11,7 +11,8 @@ export function sweepQueueSends(bootStartedAt: number): boolean {
   try {
     const swept = getLedger().sweepStaleQueueSends({
       now: new Date(),
-      markedBeforeMs: bootStartedAt,
+      // A retry must never age a claim into eligibility after the boot decision.
+      markedBeforeMs: bootStartedAt - QUEUE_SEND_SWEEP_AGE_MS,
       maxAgeMs: QUEUE_SEND_SWEEP_AGE_MS,
     });
     for (const s of swept) {

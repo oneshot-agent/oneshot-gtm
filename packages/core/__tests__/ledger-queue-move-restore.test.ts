@@ -486,6 +486,22 @@ describe("Ledger.restoreQueueMoveIf", () => {
       expect(ledger.approveAllPending()).toBe(1);
     });
 
+    it("keeps a newer move held when a late import restores the older display note", () => {
+      const id = approvedRow();
+      const first = "moved to beta #0a0b0c0d";
+      const second = "moved to gamma #1a2b3c4d";
+      ledger.reserveQueueMove({ moveId: "first", id, notes: first });
+      ledger.reserveQueueMove({ moveId: "second", id, notes: second });
+      ledger.settleQueueMove({ moveId: "first", id, imported: true });
+      const stale = { id, reviewedReservation: first, ownMovesEnded: true };
+      expect(ledger.getQueueRow(id)?.notes).toBe(first);
+      const pending = { pendingMoves: [{ id: "second", note: second }] };
+      expect(ledger.reconcileQueueMoves(stale)).toEqual(pending);
+      expect(ledger.reconcileQueueMoves({ ...stale, reviewedMoveIds: ["first"] })).toEqual(pending);
+      expect(reviewed(ledger, id)).toBe("moving");
+      expect(ledger.reconcileQueueMoves({ ...stale, reviewedMoveIds: ["second"] })).toBe(1);
+    });
+
     it("takes a person's reconciliation of a move that never reported, and holds the row again if its import lands after all", () => {
       const id = approvedRow();
       const note = "moved to beta #0a0b0c0d";

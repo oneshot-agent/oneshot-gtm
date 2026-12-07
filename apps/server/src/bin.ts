@@ -129,9 +129,8 @@ if (cache.__oneshotGtmServer) {
   }
 
   // Mirror of the cadence sweep for `target_queue.send_started_at`; drafts
-  // survive for retry. The scheduler runs it again once this boot's
-  // predecessor's markers are old enough to tell from a live sender's.
-  sweepQueueSends(bootStartedAt);
+  // survive for retry. Failed cleanup retries against the same boot cutoff.
+  const sendSweepComplete = sweepQueueSends(bootStartedAt);
 
   // Cold-boot recovery for `claimInboxReplyForTriage` (round-2 correction,
   // #558): a process death mid-triage leaves `intent = '__triage_pending__'`
@@ -200,7 +199,7 @@ if (cache.__oneshotGtmServer) {
   // the server (triggers can still be run manually via /queue Run).
   let scheduler: SchedulerHandle | null = null;
   try {
-    scheduler = startScheduler(bootStartedAt);
+    scheduler = startScheduler(bootStartedAt, sendSweepComplete);
     cache.__oneshotGtmScheduler = scheduler;
   } catch (err) {
     logEvent(

@@ -489,6 +489,14 @@ function moverEnded(recorded: string): boolean {
   return now !== null && now !== started;
 }
 
+type QueueMoveReconciliation =
+  | number
+  | "changed"
+  | "moving"
+  | "importing"
+  | "unowned"
+  | { pendingMoves: Array<{ id: string; note: string | null }> };
+
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
   private readonly drafts: DraftVersionStore;
@@ -2387,18 +2395,32 @@ export class QueueStore {
   reconcileQueueMoves(input: {
     id: number;
     reviewedReservation: string | null;
+    reviewedMoveIds?: readonly string[];
     /** The caller has no hand-over of the row in flight: its own moves are over. */
     ownMovesEnded?: boolean;
     /** Every server of a build that names no process is stopped; else `unowned` refuses. */
     olderBuildStopped?: boolean;
-  }): number | "changed" | "moving" | "importing" | "unowned" {
+  }): QueueMoveReconciliation {
     return this.db
-      .transaction((): number | "changed" | "moving" | "importing" | "unowned" => {
+      .transaction((): QueueMoveReconciliation => {
         const row = this.getQueueRow(input.id);
         if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
         const moves = this.db
-          .query(`SELECT owner, commit_by FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED}`)
-          .all(input.id) as Array<{ owner: string | null; commit_by: string | null }>;
+          .query(
+            `SELECT move_id AS id, reserved_note AS note, owner, commit_by FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY move_id`,
+          )
+          .all(input.id) as Array<{
+          id: string;
+          note: string | null;
+          owner: string | null;
+          commit_by: string | null;
+        }>;
+        if (moves.length === 0) return 0;
+        const reviewedIds = input.reviewedMoveIds;
+        const matches = reviewedIds
+          ? reviewedIds.length === moves.length && moves.every((m) => reviewedIds.includes(m.id))
+          : moves.length === 1 && moves[0]!.note === input.reviewedReservation;
+        if (!matches) return { pendingMoves: moves.map(({ id, note }) => ({ id, note })) };
         const owners = moves.map((move) => move.owner);
         const running = (owner: string | null): boolean =>
           owner !== null && !(owner === moveOwner() ? input.ownMovesEnded : moverEnded(owner));

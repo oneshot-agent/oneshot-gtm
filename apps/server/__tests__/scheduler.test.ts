@@ -177,7 +177,7 @@ describe("startScheduler", () => {
   it("retries a failed send sweep until it succeeds or the scheduler stops", async () => {
     sweepQueueSends.mockReturnValueOnce(false);
     const handle = startScheduler();
-    await vi.advanceTimersByTimeAsync(121_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(sweepQueueSends).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(120_000);
     expect(sweepQueueSends).toHaveBeenCalledTimes(2);
@@ -185,7 +185,7 @@ describe("startScheduler", () => {
 
     sweepQueueSends.mockReturnValueOnce(false);
     const restarted = startScheduler();
-    await vi.advanceTimersByTimeAsync(121_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     restarted.stop();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sweepQueueSends).toHaveBeenCalledTimes(3);

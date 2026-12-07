@@ -6,7 +6,7 @@ import { resumeLinkedInBackfills } from "./linkedin-backfill.ts";
 import { refreshLinkedInInbox } from "./linkedin-sync.ts";
 import { labelLinkedInReplies } from "./linkedin-intent.ts";
 import { startLoopLagMonitor } from "./loop-lag.ts";
-import { QUEUE_SEND_SWEEP_AGE_MS, sweepQueueSends } from "./queue-send-sweep.ts";
+import { sweepQueueSends } from "./queue-send-sweep.ts";
 import {
   demoMode,
   getLedger,
@@ -117,7 +117,10 @@ const CALL_SWEEP_DEADLINE_MS = 2 * 60_000;
 /** Untriaged-reply retry: a bounded batch every 15 min, so a reply that keeps failing can't cost a paid call per tick. */
 const REPLY_INTENT_RETRY_INTERVAL_MS = 15 * 60_000;
 
-export function startScheduler(bootStartedAt = Date.now()): SchedulerHandle {
+export function startScheduler(
+  bootStartedAt = Date.now(),
+  sendSweepComplete = false,
+): SchedulerHandle {
   // Demo mode idles: firing triggers would hit placeholder credentials and
   // overwrite the seeded last_run_summary / last_polled_at values.
   if (demoMode()) {
@@ -128,9 +131,7 @@ export function startScheduler(bootStartedAt = Date.now()): SchedulerHandle {
   const backfillTimer = setInterval(() => {
     void resumeLinkedInBackfills().catch(() => {});
   }, 15_000);
-  // The boot sweep spared markers too young to tell from a live sender's;
-  // by now the previous process's have aged past that.
-  let sendSweepTimer = setTimeout(runSendSweep, QUEUE_SEND_SWEEP_AGE_MS + 1000);
+  let sendSweepTimer = sendSweepComplete ? undefined : setTimeout(runSendSweep, ERROR_BACKOFF_MS);
   function runSendSweep(): void {
     if (!sweepQueueSends(bootStartedAt))
       sendSweepTimer = setTimeout(runSendSweep, ERROR_BACKOFF_MS);

@@ -1862,7 +1862,11 @@ export async function reconcileQueueMoveRoute(
 ): Promise<Response> {
   const id = Number.parseInt(params["id"] ?? "", 10);
   if (!Number.isFinite(id)) return jsonResponse({ error: "bad id" }, 400, req);
-  let body: { reviewedReservation?: unknown; olderBuildStopped?: unknown } = {};
+  let body: {
+    reviewedReservation?: unknown;
+    olderBuildStopped?: unknown;
+    reviewedMoveIds?: unknown;
+  } = {};
   try {
     body = ((await req.json()) as typeof body | null) ?? {};
   } catch {
@@ -1871,12 +1875,18 @@ export async function reconcileQueueMoveRoute(
   // The note the person read, or null for a row that carried none.
   const reviewed = body.reviewedReservation;
   const olderBuildStopped = body.olderBuildStopped;
+  const reviewedIds = body.reviewedMoveIds;
   if (
     (typeof reviewed !== "string" && reviewed !== null) ||
+    (reviewedIds !== undefined &&
+      (!Array.isArray(reviewedIds) || !reviewedIds.every((id) => typeof id === "string"))) ||
     (olderBuildStopped !== undefined && typeof olderBuildStopped !== "boolean")
   ) {
     return jsonResponse(
-      { error: "body must be {reviewedReservation: string | null, olderBuildStopped?: boolean}" },
+      {
+        error:
+          "body must be {reviewedReservation: string | null, olderBuildStopped?: boolean, reviewedMoveIds?: string[]}",
+      },
       400,
       req,
     );
@@ -1894,9 +1904,21 @@ export async function reconcileQueueMoveRoute(
   const reconciled = ledger.reconcileQueueMoves({
     id,
     reviewedReservation: reviewed,
+    reviewedMoveIds: reviewedIds,
     ownMovesEnded: true,
     olderBuildStopped: olderBuildStopped === true,
   });
+  if (typeof reconciled === "object") {
+    return jsonResponse(
+      {
+        error:
+          "Review each pending move and confirm its destination before resubmitting its ID in reviewedMoveIds.",
+        pendingMoves: reconciled.pendingMoves,
+      },
+      409,
+      req,
+    );
+  }
   if (reconciled === "moving") {
     return jsonResponse(
       {
