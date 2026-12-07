@@ -1,3 +1,7 @@
+import {
+  runAudienceInfluencersFinder,
+  type AudienceInfluencersOpts,
+} from "./audience-influencers.ts";
 import { runCommunityBuyerThreadsFinder } from "./community-buyer-threads.ts";
 import { isCommunityPlatform } from "@oneshot-gtm/core";
 import {
@@ -81,6 +85,8 @@ export async function runFinderWithProductResearch(
   const result = await withFinderChannels(parseChannels(config["channels"]), () =>
     spec.run(config),
   );
+  // Influencers need audience/post evidence, not the prospect product/research pipeline.
+  if (spec.name === "audience-influencers") return result;
   await researchNewQueueRows({
     afterId,
     result,
@@ -1225,6 +1231,26 @@ export const TRIGGERS: TriggerSpec[] = [
         maxCostUsd: (cfg["maxCostUsd"] as number) ?? 5,
         ...(typeof cfg["play"] === "string" ? { play: cfg["play"] as string } : {}),
         ...(typeof cfg["buyerType"] === "string" ? { buyerType: cfg["buyerType"] as string } : {}),
+      }),
+  },
+  {
+    name: "audience-influencers",
+    defaultIntervalMs: 24 * ONE_HOUR,
+    enabledByDefault: false,
+    defaultConfig: {
+      buyers: { icp: "pass", engagedOnly: false, max: 150 },
+      minBuyers: 3,
+      minFollowers: 5000,
+      maxFollowers: 150000,
+      limit: 25,
+      maxCostUsd: 10,
+    },
+    configBrief:
+      "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts inactive for 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM. Off by default.",
+    run: (cfg) =>
+      runAudienceInfluencersFinder({
+        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun">),
+        dryRun: false,
       }),
   },
   {

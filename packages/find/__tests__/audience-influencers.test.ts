@@ -1,0 +1,296 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Ledger } from "@oneshot-gtm/core";
+import { influencerPosts } from "../../plays/src/_influencer-ask.ts";
+
+let ledger: Ledger;
+const following = vi.fn(),
+  posts = vi.fn(),
+  email = vi.fn(),
+  model = vi.fn();
+const deepResearch = vi.fn();
+vi.mock("@oneshot-gtm/core", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
+  getLedger: () => ledger,
+  personFollowers: (...args: unknown[]) => following(...args),
+  personNewsfeed: (...args: unknown[]) => posts(...args),
+  findEmail: (...args: unknown[]) => email(...args),
+  deepResearchPerson: (...args: unknown[]) => deepResearch(...args),
+}));
+vi.mock("@oneshot-gtm/intel", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
+  completeWithReceipt: (...args: unknown[]) => model(...args),
+}));
+const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
+const { runTriggerNow, TRIGGERS } = await import("../src/registry.ts");
+const opts = { dryRun: false };
+const user = (username: string, extra = {}) => ({
+  username,
+  name: `Writer ${username}`,
+  description: "I write about software",
+  followers_count: 6000,
+  friends_count: 500,
+  statuses_count: 100,
+  ...extra,
+});
+const feed = (following: unknown[], cost = 0.04) => ({
+  result: { status: "completed", result: { following }, cost },
+});
+function buyer(handle: string, extra = {}) {
+  const id = ledger.upsertProspect({
+    name: `Buyer ${handle}`,
+    email: `${handle}@example.com`,
+    source_profile_url: `https://x.com/${handle}`,
+    ...extra,
+  });
+  ledger.setProspectIcpVerdict(id, "pass", "buyer");
+  return id;
+}
+const queued = () => ledger.listPendingQueueAfterId(0).filter((r) => r.play_name === "influencer");
+const payloads = () => queued().map((r) => JSON.parse(r.payload_json));
+beforeEach(() => {
+  ledger = new Ledger(":memory:");
+  vi.resetAllMocks();
+  for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
+  following.mockResolvedValue(feed([user("writer")]));
+  posts.mockResolvedValue({
+    result: {
+      result: [{ content: "Typed APIs for small teams", posted_at: new Date().toISOString() }],
+      cost: 0.07,
+    },
+  });
+  email.mockResolvedValue({ result: { email: null, cost: 0.005 } });
+  model.mockResolvedValue({ content: "NO", costUsd: 0.002 });
+});
+afterEach(() => {
+  ledger.close();
+});
+
+describe("audience influencers", () => {
+  it("ranks distinct buyers before followers and filters the inclusive follower band", async () => {
+    const common = [
+      user("buyerone"),
+      user("small", { followers_count: 4999 }),
+      user("large", { followers_count: 150001 }),
+      user("writer"),
+      user("writer"),
+    ];
+    const tie = [
+      user("upper", { followers_count: 150000 }),
+      user("lower", { followers_count: 5000 }),
+    ];
+    following
+      .mockResolvedValueOnce(feed([...common, ...tie, user("solo")]))
+      .mockResolvedValueOnce(feed([...common, ...tie]))
+      .mockResolvedValueOnce(feed(common));
+    const result = await run({ ...opts, minBuyers: 2 });
+    expect(
+      payloads()
+        .toSorted((a, b) => a.handle.localeCompare(b.handle))
+        .map((p) => [p.handle, p.buyers]),
+    ).toEqual([
+      ["lower", 2],
+      ["upper", 2],
+      ["writer", 3],
+    ]);
+    expect(posts.mock.calls.map(([i]) => i.socialMediaUrl)).toEqual([
+      "https://x.com/writer",
+      "https://x.com/upper",
+      "https://x.com/lower",
+    ]);
+    expect(result).toMatchObject({
+      buyersRead: 3,
+      accountsCounted: 7,
+      enqueued: 3,
+      dropsByReason: { buyer: 1, "follower band": 2, "min buyers": 1 },
+    });
+  });
+
+  it("dedupes both namespaces across plays and preserves contacted rows", async () => {
+    const id = ledger.enqueueTarget({
+      playName: "x-amplify-dm",
+      source: "find:x-reposters",
+      dedupeKey: "x-reposters:writer",
+      payload: { handle: "writer" },
+    })!;
+    ledger.setQueueStatus({ id, status: "sent" });
+    ledger.enqueueTarget({
+      playName: "influencer",
+      source: "find:audience-influencers",
+      dedupeKey: "audience-influencers:other",
+      payload: { handle: "other" },
+    });
+    following.mockResolvedValue(feed([user("writer"), user("other")]));
+    expect((await run(opts)).droppedDuplicate).toBe(2);
+    expect(model).not.toHaveBeenCalled();
+    expect(posts).not.toHaveBeenCalled();
+  });
+
+  it("uses the organisation verdict and hard drops before buying posts", async () => {
+    following.mockResolvedValue(
+      feed([
+        user("brand"),
+        user("person"),
+        user("bot", { isAutomated: true }),
+        user("private", { protected: true }),
+        user("empty", { description: " " }),
+        user("farm", { friends_count: 60000 }),
+      ]),
+    );
+    model.mockImplementation(async ({ messages }) => ({
+      content: messages[1].content.includes("brand") ? "YES" : "NO",
+      costUsd: 0.002,
+    }));
+    const result = await run(opts);
+    expect(result.dropsByReason).toMatchObject({
+      organisation: 1,
+      "flagged automated by the provider": 1,
+      "protected account": 1,
+      "no bio": 1,
+      "follows 10.0x more than follow back": 1,
+    });
+    expect(payloads().map((p) => p.handle)).toEqual(["person"]);
+    expect(posts).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a bio email first, then name/domain lookup, then queues a manual X DM", async () => {
+    following.mockResolvedValue(
+      feed([
+        user("bio", { description: "Contact bio@example.com", website: "https://bio.example" }),
+        user("lookup", { website: "https://author.example/about" }),
+        user("none", { company_domain: "company.example" }),
+      ]),
+    );
+    email.mockImplementation(async (input) => ({
+      result: {
+        email: input.companyDomain === "author.example" ? "author@author.example" : null,
+        cost: 0.005,
+      },
+    }));
+    await run(opts);
+    expect(email.mock.calls.map(([input]) => input)).toEqual([
+      { fullName: "Writer lookup", companyDomain: "author.example" },
+      { fullName: "Writer none", companyDomain: "company.example" },
+    ]);
+    expect(queued().find((r) => r.dedupe_key.endsWith(":bio"))?.channel).toBe("email");
+    expect(queued().find((r) => r.dedupe_key.endsWith(":none"))?.channel).toBe("x");
+    expect(payloads().find((p) => p.handle === "bio").email).toBe("bio@example.com");
+    expect(deepResearch).not.toHaveBeenCalled();
+  });
+
+  it("stops at the cost cap and retains queued partial results", async () => {
+    following.mockResolvedValue(feed([user("first"), user("second")]));
+    const result = await run({ ...opts, maxCostUsd: 0.194 });
+    expect(result.halted).toContain("max-cost cap");
+    expect(result.costUsd).toBeCloseTo(0.194);
+    expect(result.enqueued).toBe(1);
+    expect(payloads()[0].handle).toBe("first");
+    expect(posts).toHaveBeenCalledTimes(1);
+    expect((await run({ ...opts, maxCostUsd: 0 })).costUsd).toBe(0);
+  });
+
+  it("does not leak buyer names, handles or addresses into payloads or summaries", async () => {
+    const result = await run(opts);
+    expect(influencerPosts(payloads()[0])).toHaveLength(1);
+    const stored = JSON.stringify({ payloads: payloads(), result });
+    for (const handle of ["buyerone", "buyertwo", "buyerthree"])
+      expect(stored).not.toContain(handle);
+    expect(payloads()[0]).toMatchObject({
+      buyers: 3,
+      followers: 6000,
+      recentPosts: [`${new Date().toISOString().slice(0, 10)}: Typed APIs for small teams`],
+    });
+  });
+
+  it("selects ICP-pass buyers with replies or accepted invites and extracts dossier handles", async () => {
+    const accepted = buyer("accepted", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({
+        person: { social_profiles: [{ url: "https://twitter.com/accepted" }] },
+      }),
+    });
+    ledger.recordSequenceEvent({
+      prospectId: accepted,
+      playName: "profile-intro",
+      stepIndex: 0,
+      channel: "linkedin",
+      status: "sent",
+      metadata: { acceptedAt: new Date().toISOString() },
+    });
+    const replied = buyer("replied");
+    ledger.recordInboxReply({
+      id: "reply",
+      threadKey: "reply",
+      body: "Thanks",
+      fromEmail: "replied@example.com",
+      prospectId: replied,
+      receivedAt: new Date().toISOString(),
+    });
+    const rejected = buyer("rejected");
+    ledger.setProspectIcpVerdict(rejected, "reject", "not a buyer");
+    await run({ ...opts, buyers: { engagedOnly: true, max: 1 }, minBuyers: 1 });
+    expect(following).toHaveBeenCalledTimes(1);
+    expect(following.mock.calls[0]?.[0]).toEqual({
+      socialMediaUrl: "https://x.com/accepted",
+      type: "following",
+    });
+    expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual([accepted, replied]);
+  });
+
+  it("rejects stale, invalid and future post dates; only enriches the top limit", async () => {
+    following.mockResolvedValue(feed([user("first"), user("second")]));
+    posts.mockResolvedValue({
+      result: {
+        cost: 0.07,
+        result: [
+          { content: "Old", posted_at: new Date(Date.now() - 61 * 86400000).toISOString() },
+          { content: "Invalid", posted_at: "bad date" },
+          { content: "Future", posted_at: new Date(Date.now() + 86400000).toISOString() },
+        ],
+      },
+    });
+    expect((await run({ ...opts, limit: 1 })).dropsByReason.inactive).toBe(1);
+    expect(posts).toHaveBeenCalledTimes(1);
+    expect(queued()).toHaveLength(0);
+  });
+
+  it("keeps failed classification retryable and charges failed paid calls conservatively", async () => {
+    model.mockRejectedValueOnce(new Error("unavailable"));
+    expect((await run(opts)).dropsByReason["classification failed"]).toBe(1);
+    expect(queued()).toHaveLength(0);
+    expect((await run(opts)).enqueued).toBe(1);
+    following.mockRejectedValue(new Error("unavailable"));
+    const result = await run({ ...opts, maxCostUsd: 0.04 });
+    expect(result).toMatchObject({
+      buyersRead: 0,
+      costUsd: 0.04,
+      dropsByReason: { "following failed": 1 },
+    });
+  });
+
+  it("is opt-in and persists the finder summary without prospect deep research", async () => {
+    const spec = TRIGGERS.find((t) => t.name === "audience-influencers")!;
+    expect(spec.enabledByDefault).toBe(false);
+    expect(spec.defaultConfig).toEqual({
+      buyers: { icp: "pass", engagedOnly: false, max: 150 },
+      minBuyers: 3,
+      minFollowers: 5000,
+      maxFollowers: 150000,
+      limit: 25,
+      maxCostUsd: 10,
+    });
+    ledger.upsertTrigger({
+      name: spec.name,
+      enabled: true,
+      configJson: JSON.stringify(spec.defaultConfig),
+    });
+    await runTriggerNow(spec.name);
+    expect(JSON.parse(ledger.getTrigger(spec.name)!.last_run_summary!)).toMatchObject({
+      buyersRead: 3,
+      accountsCounted: 1,
+      enqueued: 1,
+      costUsd: expect.any(Number),
+      dropsByReason: {},
+    });
+    expect(deepResearch).not.toHaveBeenCalled();
+  });
+});

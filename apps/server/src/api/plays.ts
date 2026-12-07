@@ -98,7 +98,7 @@ const PLAY_CATALOG: PlayMeta[] = [
   },
   {
     name: "influencer",
-    cli: "queue rows for the play (name plus an email or X handle); email rows drain from /queue, X rows are sent by hand, then Mark sent",
+    cli: "oneshot-gtm find watch  # fed by audience-influencers; email rows drain from /queue, X rows are sent by hand, then Mark sent",
   },
   {
     name: "sources-sought",

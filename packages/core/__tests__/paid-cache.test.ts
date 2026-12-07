@@ -27,6 +27,14 @@ const personFindMock = vi.hoisted(() =>
     cost: 0.01,
   })),
 );
+const personFollowersMock = vi.hoisted(() =>
+  vi.fn(async () => ({
+    status: "completed",
+    result: { following: [{ username: "writer", followers: 6000 }] },
+    request_id: "req_following",
+    cost: 0.04,
+  })),
+);
 const h = vi.hoisted(() => ({ ledger: null as unknown as import("../src/ledger.ts").Ledger }));
 
 vi.mock("@oneshot-agent/sdk", () => ({
@@ -34,6 +42,7 @@ vi.mock("@oneshot-agent/sdk", () => ({
     address = "0x-test-wallet";
     personProfile = personProfileMock;
     personFind = personFindMock;
+    personFollowers = personFollowersMock;
   },
   ValidationError: class extends Error {},
 }));
@@ -44,7 +53,7 @@ vi.mock("../src/ledger.ts", async () => {
 });
 
 import { Ledger } from "../src/ledger.ts";
-import { enrichProfile, peopleSearch } from "../src/oneshot.ts";
+import { enrichProfile, peopleSearch, personFollowers } from "../src/oneshot.ts";
 import {
   _resetPaidCache,
   CachedPaidFailureError,
@@ -81,6 +90,7 @@ beforeEach(() => {
   process.env["AGENT_PRIVATE_KEY"] = "0xtest";
   personProfileMock.mockClear();
   personFindMock.mockClear();
+  personFollowersMock.mockClear();
   _resetPaidCache();
 });
 
@@ -94,6 +104,48 @@ afterEach(() => {
 const ctx = { playName: "test-play" };
 const receiptsFor = (ledger: Ledger, callType: string) =>
   ledger.listReceipts({ limit: 50 }).filter((r) => r.call_type === callType);
+
+describe("following lookup", () => {
+  it("shares concurrent purchases, forwards following, and records only the paid receipt", async () => {
+    const input = { socialMediaUrl: "https://x.com/buyer", type: "following" as const };
+    await Promise.all([personFollowers(input, ctx), personFollowers(input, ctx)]);
+    expect(personFollowersMock).toHaveBeenCalledTimes(1);
+    expect(personFollowersMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        social_media_url: input.socialMediaUrl,
+        type: "following",
+      }),
+    );
+    const receipts = receiptsFor(a, "research.following");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.cost_usd).toBe(0.04);
+    h.ledger = b;
+    const cached = await personFollowers(input, ctx);
+    expect(cached.result.cost).toBe(0);
+    expect(cached.receiptId).toBe(0);
+    expect(cached.result.result.following?.[0]?.username).toBe("writer");
+    expect(receiptsFor(b, "research.following")).toHaveLength(0);
+  });
+
+  it("keeps following results for 14 days and buys again after expiry", async () => {
+    const input = { socialMediaUrl: "https://x.com/expirybuyer", type: "following" as const };
+    const seed = (days: number) =>
+      getSharedDb().setPaidCache({
+        key: paidCacheKey("research.following", input),
+        callType: "research.following",
+        status: "ok",
+        resultJson: JSON.stringify({ status: "completed", result: { following: [] }, cost: 0.04 }),
+        costUsd: 0.04,
+        fetchedAt: new Date(Date.now() - days * 86400000).toISOString(),
+      });
+    seed(13);
+    expect((await personFollowers(input, ctx)).receiptId).toBe(0);
+    expect(personFollowersMock).not.toHaveBeenCalled();
+    seed(15);
+    expect((await personFollowers(input, ctx)).receiptId).toBeGreaterThan(0);
+    expect(personFollowersMock).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("a hit", () => {
   it("returns cost 0 and receiptId 0, writes no receipt, and counts the saving", async () => {

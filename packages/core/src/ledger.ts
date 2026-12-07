@@ -1874,6 +1874,10 @@ export class Ledger {
     this.prospects.mergeProspectDossierHalf(id, half, value, slice);
   }
 
+  listAudienceBuyers(engagedOnly = false): ProspectRecord[] {
+    return this.prospects.listAudienceBuyers(engagedOnly);
+  }
+
   /** @see ledger-prospects.ts#ProspectStore.listProspectsMissingLinkedIn */
   listProspectsMissingLinkedIn(opts: { limit?: number; play?: string } = {}): Array<{
     id: number;

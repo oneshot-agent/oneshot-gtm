@@ -492,6 +492,24 @@ export class ProspectStore {
     return this.db.query("SELECT * FROM prospects").all() as ProspectRecord[];
   }
 
+  listAudienceBuyers(engagedOnly = false): ProspectRecord[] {
+    return this.db
+      .query(`
+      SELECT p.* FROM prospects p
+      WHERE p.icp_verdict = 'pass'
+        AND (? = 0
+          OR EXISTS (SELECT 1 FROM inbox_replies r WHERE r.prospect_id = p.id)
+          OR EXISTS (SELECT 1 FROM channel_events e
+                     WHERE e.prospect_id = p.id AND e.event_type = 'reply')
+          OR EXISTS (SELECT 1 FROM sequence_events e
+                     WHERE e.prospect_id = p.id AND e.channel = 'linkedin'
+                       AND json_extract(CASE WHEN json_valid(e.metadata_json)
+                         THEN e.metadata_json ELSE '{}' END, '$.acceptedAt') IS NOT NULL))
+      ORDER BY p.id
+    `)
+      .all(engagedOnly ? 1 : 0) as ProspectRecord[];
+  }
+
   /**
    * True when some OTHER prospect already holds `email`. The guard
    * `refreshSharedIdentity` checks before backfilling a shared person's
