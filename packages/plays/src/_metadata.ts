@@ -120,6 +120,15 @@ export const xAmplifyMetadata = (t: object): Record<string, unknown> => ({
   launchDate: str(t, "launchDate"),
 });
 
+/** Which ask the run stamped on the target; a queue payload carries none, so a reviewed send reads its draft (`reviewedIntroMetadata`). */
+export const influencerMetadata = (t: object): Record<string, unknown> => ({
+  influencerAsk: askKind(field(t, "influencerAsk")),
+});
+
+function askKind(v: unknown): "goal" | "paid" | null {
+  return v === "goal" || v === "paid" ? v : null;
+}
+
 export const discoveryInterviewMetadata = (t: object): Record<string, unknown> => ({
   businessType: str(t, "businessType"),
   topic: str(t, "topic"),
@@ -177,6 +186,7 @@ const REGISTRY: Record<string, (t: object) => Record<string, unknown>> = {
   "civic-pilot": civicPilotMetadata,
   "design-partner-loi": designPartnerLoiMetadata,
   "new-business": newBusinessMetadata,
+  influencer: influencerMetadata,
 };
 
 /**
@@ -203,7 +213,7 @@ export function playMetadata(
 
 /**
  * What a reviewed intro's step-0 record carries beyond the play's own map:
- * the angle and first-touch format its stored draft was written with. The
+ * the angle, first-touch format and ask its stored draft was written with. The
  * same fields an unattended run records (`runEmailPlay`), so a follow-up
  * reads the angle back whichever path sent the intro (the offer is the
  * sequence's own, stamped at enrollment). Null-valued keys are stripped, as
@@ -212,7 +222,7 @@ export function playMetadata(
 export function reviewedIntroMetadata(
   playName: string,
   payload: Record<string, unknown>,
-  draft: { angle?: unknown; formatKey?: unknown },
+  draft: { angle?: unknown; formatKey?: unknown; askKey?: unknown },
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...playMetadata(playName, payload) };
   const angle = draft.angle as
@@ -229,5 +239,7 @@ export function reviewedIntroMetadata(
   if (typeof draft.formatKey === "string" && draft.formatKey) {
     out["firstTouchFormat"] = draft.formatKey;
   }
+  // The ask the reviewed text makes, whatever the mode is by the time it sends.
+  if (playName === "influencer" && askKind(draft.askKey)) out["influencerAsk"] = draft.askKey;
   return out;
 }

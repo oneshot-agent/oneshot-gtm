@@ -59,7 +59,14 @@ import {
 } from "./gmail.ts";
 import { gmailAccountFor, resolveIdentities } from "./identities.ts";
 import { validateSendVia } from "./identity-send-via.ts";
-import { outboundMessageId, type OutboundStatus } from "./ledger-outbound.ts";
+import {
+  outboundMessageId,
+  legacyOneShotReplyMissingTarget,
+  LEGACY_REPLY_UNRESOLVED,
+  transportAccepted,
+  type OutboundStatus,
+  type OutboundSend,
+} from "./ledger-outbound.ts";
 import {
   listMailboxInbox,
   listMailboxBounces,
@@ -124,6 +131,11 @@ export interface SendEmailInput {
    * leading "Re: " on the subject.
    */
   thread?: EmailThread;
+  /**
+   * The email goes out only as a reply in `thread`. A sender or transport that
+   * can't carry it sends nothing (`ThreadUnavailableError`) instead of a new email.
+   */
+  requireThread?: boolean;
 }
 
 /** Where an earlier sent email lives, per transport (see `SendEmailInput.thread`). */
@@ -357,6 +369,22 @@ export class UncertainSendError extends Error {
   }
 }
 
+/** Why a sender can't reply in a thread: another sender, a transport without its id, or a platform that refused it. */
+export type ThreadGap = "sender-changed" | "transport" | "reply-target";
+
+/** A `requireThread` email whose thread could not be used. Nothing was sent. */
+export class ThreadUnavailableError extends Error {
+  constructor(readonly gap: ThreadGap) {
+    super(`not sent: it only goes out as a reply in the earlier email's thread (${gap})`);
+    // Explicit name, as SendDeferredError: instanceof lies across module instances.
+    this.name = "ThreadUnavailableError";
+  }
+}
+
+export function isThreadUnavailable(err: unknown): boolean {
+  return err instanceof Error && err.name === "ThreadUnavailableError";
+}
+
 /**
  * The semantic idempotency key for one intended email: what it is, never what
  * it says. `who` is the recipient email or a stable prospect handle; `step` is
@@ -473,20 +501,30 @@ function threadForSender(
   identity: EmailIdentity,
 ): { input: SendEmailInput; thread: EmailThread | null } {
   const thread = input.thread;
-  if (!thread) return { input, thread: null };
-  const usable =
-    thread.identityId === identity.id &&
-    (identity.provider === "gmail"
+  if (!thread) {
+    if (input.requireThread) throw new ThreadUnavailableError("transport");
+    return { input, thread: null };
+  }
+  const gap = emailThreadGap(thread, identity);
+  if (!gap) return { input, thread };
+  if (input.requireThread) throw new ThreadUnavailableError(gap);
+  logEvent("send.thread.dropped", { reason: gap, provider: identity.provider });
+  return { input: newEmailFrom(input), thread: null };
+}
+
+/** Why `identity` can't reply in `thread`, or null when it can (see `threadForSender`). */
+export function emailThreadGap(
+  thread: EmailThread,
+  identity: EmailIdentity,
+): "sender-changed" | "transport" | null {
+  if (thread.identityId !== identity.id) return "sender-changed";
+  const carries =
+    identity.provider === "gmail"
       ? Boolean(thread.inReplyTo)
       : identity.provider === "smartlead"
         ? identity.sendVia === "smtp" && Boolean(thread.inReplyTo)
-        : identity.provider === "oneshot" && Boolean(thread.oneshotEmailId));
-  if (usable) return { input, thread };
-  logEvent("send.thread.dropped", {
-    reason: thread.identityId === identity.id ? "transport" : "sender-changed",
-    provider: identity.provider,
-  });
-  return { input: newEmailFrom(input), thread: null };
+        : identity.provider === "oneshot" && Boolean(thread.oneshotEmailId);
+  return carries ? null : "transport";
 }
 
 /** `input` as a new email: no thread, and no "Re: " on the subject. */
@@ -524,6 +562,7 @@ type SendContent = {
   references: string[];
   /** The provider thread id on the row (a Gmail reply's threadId), or null. */
   threadKey: string | null;
+  providerKeyGeneration: number;
 };
 
 /**
@@ -571,42 +610,7 @@ async function keyedSend(args: {
     threadKey: args.threadKey ?? null,
   });
   if (claim.verdict === "already_sent") {
-    const prior = claim.send;
-    const priorTo =
-      prior.recipient === args.input.to.trim().toLowerCase() ? args.input.to : prior.recipient;
-    logEvent("send.keyed.replayed", { key_hash: hashKey(args.key), status: prior.status });
-    const id = prior.messageId ?? args.key;
-    let receiptId = prior.receiptId;
-    if (receiptId == null) {
-      // Sent, but the process died before the receipt: record it now, once.
-      receiptId = recordCallReceipt({
-        ctx: args.ctx,
-        callType: args.callType ?? "email.send",
-        signedReceipt: {
-          provider: args.identity.provider,
-          transport: args.transport,
-          message_id: id,
-          to: priorTo,
-          subject: prior.subject,
-          replayed: true,
-        },
-        costUsd: 0,
-        oneshotRequestId: id,
-        senderIdentity: args.identity.id,
-      });
-      store.mark(args.key, prior.status, { receiptId });
-    }
-    return {
-      result: {
-        status: "sent",
-        request_id: id,
-        cost: 0,
-        email: { id, provider_message_id: id, status: "sent" },
-      } as EmailResult,
-      receiptId,
-      subject: prior.subject,
-      to: priorTo,
-    };
+    return replayKeyedSend(claim.send, args.input.to, args.ctx, args.callType);
   }
   if (claim.verdict !== "send") {
     logEvent("send.keyed.blocked", { key_hash: hashKey(args.key), verdict: claim.verdict });
@@ -617,6 +621,15 @@ async function keyedSend(args: {
     );
   }
   try {
+    if (
+      args.input.requireThread &&
+      (claim.send.inReplyTo !== (args.thread?.inReplyTo ?? null) ||
+        JSON.stringify(claim.send.references) !== JSON.stringify(args.thread?.references ?? []) ||
+        claim.send.threadKey !== (args.threadKey ?? null))
+    ) {
+      // An exact resend must not acquire different headers after an unknown outcome.
+      throw new ThreadUnavailableError("transport");
+    }
     // The row holds this attempt's content: the caller's draft, or after an
     // unknown outcome the first attempt's, resent unchanged.
     const claimedTo =
@@ -630,6 +643,7 @@ async function keyedSend(args: {
       inReplyTo: claim.send.inReplyTo,
       references: claim.send.references,
       threadKey: claim.send.threadKey,
+      providerKeyGeneration: claim.send.providerKeyGeneration,
     });
     store.mark(args.key, args.settledStatus, {
       messageId: out.messageId,
@@ -642,8 +656,15 @@ async function keyedSend(args: {
       to: claimedTo,
     };
   } catch (err) {
-    if (args.isDefinite(err)) {
-      store.mark(args.key, "failed", { error: ((err as Error).message ?? "").slice(0, 200) });
+    if (err instanceof ThreadUnavailableError || args.isDefinite(err)) {
+      store.mark(args.key, "failed", {
+        error: ((err as Error).message ?? "").slice(0, 200),
+        advanceProviderKey:
+          args.transport === "oneshot" &&
+          args.input.requireThread === true &&
+          !claim.send.exactResend &&
+          isReplyTargetNotFound(err),
+      });
       throw err;
     }
     store.mark(args.key, "uncertain", {
@@ -654,6 +675,49 @@ async function keyedSend(args: {
       `the send to ${args.input.to} may have gone out — checking Sent before any retry`,
     );
   }
+}
+
+function replayKeyedSend(
+  prior: OutboundSend,
+  requestedTo: string,
+  ctx: CallContext,
+  callType: "email.send" | "email.reply" = "email.send",
+): KeyedOut {
+  const priorTo =
+    prior.recipient === requestedTo.trim().toLowerCase() ? requestedTo : prior.recipient;
+  logEvent("send.keyed.replayed", { key_hash: hashKey(prior.key), status: prior.status });
+  const id = prior.messageId ?? prior.key;
+  let receiptId = prior.receiptId;
+  if (receiptId == null) {
+    // Sent, but the process died before the receipt: record it now, once.
+    receiptId = recordCallReceipt({
+      ctx,
+      callType,
+      signedReceipt: {
+        provider: prior.transport === "smtp" ? "smartlead" : prior.transport,
+        transport: prior.transport,
+        message_id: id,
+        to: priorTo,
+        subject: prior.subject,
+        replayed: true,
+      },
+      costUsd: 0,
+      oneshotRequestId: id,
+      senderIdentity: prior.identityId,
+    });
+    getLedger().outboundSends.attachReceipt(prior.key, receiptId);
+  }
+  return {
+    result: {
+      status: "sent",
+      request_id: id,
+      cost: 0,
+      email: { id, provider_message_id: id, status: "sent" },
+    } as EmailResult,
+    receiptId,
+    subject: prior.subject,
+    to: priorTo,
+  };
 }
 
 function hashKey(key: string): string {
@@ -837,9 +901,15 @@ async function sendEmailViaGmail(
     // treats as not sent and allows to be retried.
     sentEvidence: true,
     thread: threadHeaders(thread),
+    threadKey: thread?.gmailThreadId ?? null,
     isDefinite: gmailFailureIsDefinite,
     settledStatus: "submitted",
     send: async (_messageId, content) => {
+      // A row written before thread ids were stored takes this attempt's only
+      // when its own headers show both answer the same email.
+      const threadId =
+        content.threadKey ??
+        (thread?.inReplyTo === content.inReplyTo ? thread?.gmailThreadId : undefined);
       const out = await sendEmailViaGmailOnce(
         { ...input, to: content.to, subject: content.subject, body: content.body },
         ctx,
@@ -848,7 +918,7 @@ async function sendEmailViaGmail(
           ? {
               inReplyTo: content.inReplyTo,
               references: content.references,
-              ...(thread?.gmailThreadId ? { threadId: thread.gmailThreadId } : {}),
+              ...(threadId ? { threadId } : {}),
             }
           : null,
       );
@@ -1010,6 +1080,14 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   // Sender rotation: resolve the sticky per-prospect identity BEFORE any
   // network call. Throws SendDeferredError when every identity is at its
   // daily cap: callers leave the work queued for tomorrow.
+  // A reply that only goes out in its thread is held, not failed, while the
+  // recipient's sender is out of the pool: restoring the sender frees it.
+  if (input.requireThread) {
+    const pinned = getLedger().getSenderAssignment(input.to);
+    if (pinned && !resolveIdentities(loadConfig()).some((i) => i.id === pinned)) {
+      throw new ThreadUnavailableError("sender-changed");
+    }
+  }
   const { identity, reservationId } = resolveSenderSlot(input.to);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
@@ -1080,12 +1158,18 @@ async function dispatchViaIdentity(
   // The SDK key above stays content-derived: the platform rejects a reused key
   // with a different body, and replays pre-dispatch failures under it. The
   // semantic key is our own claim on top, so a re-draft can't send twice.
-  const send = (attempt: SendEmailInput, replyToEmailId: string | null) =>
-    keyedSend({
+  const send = (attempt: SendEmailInput, replyToEmailId: string | null) => {
+    const threadKey =
+      replyToEmailId && (input.requireThread || /^re:/i.test(attempt.subject))
+        ? replyToEmailId
+        : null;
+    return keyedSend({
       key,
       identity,
       transport: "oneshot",
-      input: attempt,
+      // The row holds the subject the email goes out under, so a "Re:" on a
+      // row written here always has its reply target beside it.
+      input: threadKey ? attempt : { ...attempt, subject: withoutReplyPrefix(attempt.subject) },
       ctx,
       messageId: null,
       // No Sent folder to read. An unknown outcome is settled by the sweep and
@@ -1094,11 +1178,17 @@ async function dispatchViaIdentity(
       sentEvidence: false,
       isDefinite: oneshotFailureIsDefinite,
       settledStatus: "confirmed",
+      threadKey,
       send: async (_messageId, content) => {
         // The subject on the row decides the mode, so an exact resend goes out
         // the way the attempt it repeats did: a "Re:" subject as a reply to the
         // first email, anything else as a new email without "Re:".
-        const replyTo = replyToEmailId && /^re:/i.test(content.subject) ? replyToEmailId : null;
+        const isReply = input.requireThread || /^re:/i.test(content.subject);
+        // A "Re:" row with no target predates stored targets. This attempt's
+        // target is no proof of the one it answered, so it is held, not sent
+        // to a guessed thread or as a new email under another key.
+        const replyTo = isReply ? content.threadKey : null;
+        if (isReply && !replyTo) throw new ThreadUnavailableError("transport");
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);
         const result = await withPaymentOperation(key, () =>
           agent.email({
@@ -1106,7 +1196,15 @@ async function dispatchViaIdentity(
             to: content.to,
             subject,
             body: toHtmlBody(content.body),
-            idempotencyKey: emailIdempotencyKey([identity.id, content.to, subject, content.body]),
+            idempotencyKey: emailIdempotencyKey([
+              identity.id,
+              content.to,
+              subject,
+              content.body,
+              ...(content.providerKeyGeneration
+                ? [`reply-retry:${content.providerKeyGeneration}`]
+                : []),
+            ]),
             ...(replyTo ? { reply_to_email_id: replyTo } : {}),
           }),
         );
@@ -1122,6 +1220,7 @@ async function dispatchViaIdentity(
         return { result, receiptId, messageId: result.request_id ?? null, subject };
       },
     });
+  };
   if (!thread?.oneshotEmailId) return send(input, null);
   try {
     return await send(input, thread.oneshotEmailId);
@@ -1131,6 +1230,7 @@ async function dispatchViaIdentity(
     // is marked failed, and the retry under the same key sends a new email on
     // the same topic, once.
     if (!isReplyTargetNotFound(err)) throw err;
+    if (input.requireThread) throw new ThreadUnavailableError("reply-target");
     logEvent("send.thread.fallback", { provider: "oneshot", reason: "reply_target_not_found" });
     return send(newEmailFrom(input), null);
   }
@@ -1144,6 +1244,27 @@ async function dispatchViaIdentity(
  * is deliberately not gated; it only records its touch.
  */
 export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
+  if (input.idempotencyKey) {
+    const prior = getLedger().outboundSends.settleStalePending(input.idempotencyKey);
+    if (prior?.status === "unresolved") throw new UncertainSendError(LEGACY_REPLY_UNRESOLVED);
+    if (
+      prior &&
+      prior.status !== "failed" &&
+      (input.requireThread || (legacyOneShotReplyMissingTarget(prior) && transportAccepted(prior)))
+    ) {
+      if (!transportAccepted(prior)) {
+        throw new UncertainSendError(
+          prior.status === "not_found"
+            ? "an earlier attempt could not be confirmed — not sending again, and not counting it as sent"
+            : "an earlier attempt has an unknown outcome — not sending again",
+        );
+      }
+      // Reconciliation records an accepted delivery; it needs no current sender or thread.
+      const out = replayKeyedSend(prior, input.to, ctx);
+      recordContactTouch(out.to, ctx.playName);
+      return out;
+    }
+  }
   const claim = claimContactTouch({
     email: input.to,
     playName: ctx.playName,
@@ -1162,6 +1283,45 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
     claim.finish(err instanceof UncertainSendError);
     throw err;
   }
+}
+
+export function resolveLegacyOneShotSend(key: string, receiptId: number): void {
+  const ledger = getLedger();
+  ledger.inTransaction(() => {
+    const row = ledger.outboundSends.settleStalePending(key);
+    if (!row || row.status !== "unresolved" || !legacyOneShotReplyMissingTarget(row))
+      throw new Error("send is not an unresolved legacy OneShot reply");
+    const receipt = ledger.getReceipt(receiptId);
+    const proof = receipt?.signed_receipt ? JSON.parse(receipt.signed_receipt) : null;
+    const context = receipt?.decision_context ? JSON.parse(receipt.decision_context) : null;
+    if (
+      !receipt ||
+      receipt.call_type !== "email.send" ||
+      receipt.sender_identity !== row.identityId ||
+      !receipt.oneshot_request_id ||
+      proof?.request_id !== receipt.oneshot_request_id ||
+      proof?.status !== "sent" ||
+      proof?.email?.status !== "sent" ||
+      !proof?.email?.id ||
+      context?.source !== "cadence" ||
+      !Number.isInteger(context?.prospectId) ||
+      !Number.isInteger(context?.stepIndex) ||
+      context?.prospectEmail?.trim().toLowerCase() !== row.recipient ||
+      context?.subject !== row.subject ||
+      outboundSendKey({
+        play: receipt.play_name,
+        who: `prospect:${context.prospectId}`,
+        step: context.stepIndex,
+      }) !== key ||
+      Date.parse(receipt.created_at.replace(" ", "T") + "Z") < Date.parse(row.firstAttemptAt) - 1000
+    )
+      throw new Error("a matching accepted OneShot cadence receipt is required");
+    ledger.outboundSends.mark(key, "confirmed", {
+      receiptId,
+      messageId: receipt.oneshot_request_id,
+      resolveUnresolved: true,
+    });
+  });
 }
 
 export interface ReplyEmailInput {

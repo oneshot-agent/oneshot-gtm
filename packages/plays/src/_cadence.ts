@@ -7,6 +7,7 @@ import type {
 } from "@oneshot-gtm/shared-types";
 import {
   CADENCE_SEND_UNCONFIRMED,
+  CADENCE_SEND_UNRESOLVED,
   CALL_OUTCOMES,
   LINKEDIN_SEND_PENDING,
   isFounderOrCeoTitle,
@@ -78,6 +79,10 @@ import {
   replySubject,
   gmailSentMessageIdFor,
   type EmailThread,
+  emailThreadGap,
+  isThreadUnavailable,
+  transportAccepted,
+  resolveIdentities,
   isKnownConnectionMarker,
   productBriefText,
   autoReplyConfigOf,
@@ -108,6 +113,7 @@ import {
   type ReaderRole,
 } from "./_linkedin-evidence.ts";
 import { followUpEdgeBlock, followUpEdgeSelection } from "./_angles.ts";
+import { influencerDraftFlags } from "./_influencer-ask.ts";
 import { templatedLinkedIn } from "./_linkedin-template.ts";
 import {
   offerBlock,
@@ -204,6 +210,16 @@ export interface CadenceContext {
  */
 export const NO_OFFER_FLAG = "no-offer";
 
+/** Flag on a follow-up that must reply in the first email's thread (`Sequence.threadRequired`) while it can't; no redraft clears it. */
+export const NO_THREAD_FLAG = "no-thread";
+
+/** What a `no-thread` hold tells the founder; with the flag it fits a cadence row's send error whole. */
+export const NO_THREAD_RECOVERY =
+  "sent only as a reply in the first email's thread, unusable now: a Smartlead API send never " +
+  "threads; otherwise restore that email's sender. Or reply by hand and stop the sequence";
+
+const NO_THREAD_NOTE = `held: ${NO_THREAD_FLAG} — ${NO_THREAD_RECOVERY}`;
+
 /**
  * Note on a follow-up the unattended runner leaves due because the
  * sequence's offer was written under an older setup (`sequenceOfferIsStale`):
@@ -227,6 +243,8 @@ export type StepPayload =
       hardBans?: boolean;
       /** With `hardBans`: spans the price and discount holds skip (the member offer the originating send made). */
       hardBanAllow?: string[];
+      /** Apply influencer holds: no money terms or unsupported shared-cohort claims. */
+      noMoney?: boolean;
       /**
        * Sent as a reply in the first email's thread (`introThreadFor`); the
        * subject is then "Re: <first subject>". Carried on the stored preview
@@ -316,6 +334,22 @@ export interface Sequence {
    * unless the play says otherwise; an explicit `false` on either still wins.
    */
   linkedinContinuationDefault?: boolean;
+  /**
+   * The last email follow-up replies in the first email's thread too (see
+   * `threadsIntoIntro`): for a play whose one follow-up repeats one ask.
+   */
+  threadsLastEmail?: boolean;
+  /**
+   * A step that threads (`threadsIntoIntro`) is held (`NO_THREAD_FLAG`) while
+   * the first email's thread can't be used, never sent as a new email.
+   */
+  threadRequired?: boolean;
+  /**
+   * The registered steps are the whole sequence, on their registered days:
+   * no letter, call or LinkedIn step joins it and `cadenceOverrides` does not
+   * retime it, for a new cadence or one in flight.
+   */
+  fixed?: boolean;
 }
 
 const playSequences = new Map<string, Sequence>();
@@ -346,11 +380,14 @@ export function isBreakupStepAt(seq: Sequence, stepEntryIndex: number): boolean 
  * starts a new email with its own subject: a step labelled breakup, or the
  * last email-channel step. LinkedIn and direct-mail steps appended after it
  * do not count (`isBreakupStepAt`'s last-index check would miss it then). A
- * sequence whose only email follow-up is its last one never threads.
+ * sequence whose only email follow-up is its last one never threads, unless
+ * its play registered `threadsLastEmail`.
  */
 export function threadsIntoIntro(seq: Sequence, stepEntryIndex: number): boolean {
   const step = seq.steps[stepEntryIndex];
   if (step?.channel !== "email" || isBreakupLabel(step.label)) return false;
+  // Read from the registration: a planned sequence carries only its steps.
+  if (playSequences.get(seq.playName)?.threadsLastEmail) return true;
   let lastEmail = -1;
   seq.steps.forEach((s, i) => {
     if (s.channel === "email") lastEmail = i;
@@ -379,7 +416,7 @@ function stringField(v: unknown): string | null {
  * - OneShot: the platform's id of the sent email.
  * Null when there is no usable first email or id (a manual or LinkedIn first
  * touch, the Smartlead API, an older send without a sender): the follow-up
- * then goes out as a new email.
+ * then goes out as a new email, or is held (`Sequence.threadRequired`).
  */
 export async function introThreadFor(
   prospectId: number,
@@ -452,6 +489,25 @@ async function introThreadForStep(
   return threadsIntoIntro(seq, stepEntryIndex) ? introThreadFor(prospectId, playName) : null;
 }
 
+/** Why a step that must reply in the first email's thread (`Sequence.threadRequired`) can't today; null when it can or need not. */
+function requiredThreadGap(
+  seq: Sequence,
+  stepEntryIndex: number,
+  thread: EmailThread | null | undefined,
+  to: string | null,
+  cfg: OneShotConfig,
+): "no-thread-id" | "sender-changed" | "transport" | null {
+  if (!playSequences.get(seq.playName)?.threadRequired || !threadsIntoIntro(seq, stepEntryIndex))
+    return null;
+  if (!thread) return "no-thread-id";
+  const assigned = to ? getLedger().getSenderAssignment(to) : null;
+  // No sender assigned yet: the send routes one and refuses a mismatch itself.
+  if (!assigned) return null;
+  const sender = resolveIdentities(cfg).find((i) => i.id === assigned);
+  // A sender the workspace no longer has sends nothing until it is restored.
+  return sender ? emailThreadGap(thread, sender) : "sender-changed";
+}
+
 /** A drafted email step as a reply in the first email's thread: "Re: <first subject>", whatever the model wrote. */
 function withIntroThread(built: StepPayload, intro: IntroThread | null): StepPayload {
   if (!intro || built.kind !== "email") return built;
@@ -518,6 +574,11 @@ export function getSequence(playName: string, prospectId?: number): Sequence | u
 /** The registered (code) sequence, ignoring any founder override. For "reset". */
 export function defaultSequence(playName: string): Sequence | undefined {
   return playSequences.get(playName);
+}
+
+/** Whether the play's sequence takes no added step and no retiming (`Sequence.fixed`). */
+export function isFixedSequence(playName: string): boolean {
+  return playSequences.get(playName)?.fixed === true;
 }
 
 /**
@@ -635,9 +696,11 @@ export function effectiveSequence(
     }
     return enrolledRow;
   };
+  const base = playSequences.get(playName);
+  // Before any setting, trigger or saved plan is read: none of them reaches it.
+  if (base?.fixed) return base;
   const cadenceChannel = channel ?? enrolledCadence()?.channel;
   if (cadenceChannel === "linkedin") return linkedInSequence(playName);
-  const base = playSequences.get(playName);
   if (!base) return undefined;
   const cfg = loaded?.cfg ?? loadConfig();
   const override = cfg.cadenceOverrides?.[playName];
@@ -1709,7 +1772,24 @@ export async function advanceCadence(
     const channel = nextStepInfo(cad.play_name, cad.current_step, cad.prospect_id)?.channel;
     return channel === "linkedin" || channel === "call";
   };
-  const heldForCapacity = noEmailCapacity ? due.filter((cad) => !isLinkedInStep(cad)) : [];
+  const canRunWithoutCapacity = (cad: (typeof due)[number]): boolean => {
+    if (isLinkedInStep(cad)) return true;
+    const seq = effectiveSequence(cad.play_name, cad.prospect_id);
+    if (seq?.steps[cad.current_step]?.channel !== "email") return false;
+    // A step with its send on record is only acknowledged: it advances and sends nothing.
+    if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, cad.current_step + 1))
+      return true;
+    if (!seq.threadRequired) return false;
+    const prior = ledger.outboundSends.get(
+      outboundSendKey({
+        play: cad.play_name,
+        who: `prospect:${cad.prospect_id}`,
+        step: cad.current_step + 1,
+      }),
+    );
+    return prior != null && transportAccepted(prior);
+  };
+  const heldForCapacity = noEmailCapacity ? due.filter((cad) => !canRunWithoutCapacity(cad)) : [];
   for (const cad of heldForCapacity) {
     result.details.push({
       prospectEmail: cad.prospect_email,
@@ -1719,7 +1799,7 @@ export async function advanceCadence(
       receiptIds: [],
     });
   }
-  const runnable = noEmailCapacity ? due.filter(isLinkedInStep) : due;
+  const runnable = noEmailCapacity ? due.filter(canRunWithoutCapacity) : due;
   if (runnable.length === 0) return result;
 
   const outs = await parallelMap(runnable, 3, async (cad): Promise<RunCadenceStepResult> => {
@@ -1733,6 +1813,7 @@ export async function advanceCadence(
         prospectId: cad.prospect_id,
         playName: cad.play_name,
         startedAtIso: nowIso,
+        expect: { enrolledAt: cad.enrolled_at, currentStep: cad.current_step },
       });
     if (!opts.dryRun && !claimed) {
       return {
@@ -1747,6 +1828,7 @@ export async function advanceCadence(
         prospectId: cad.prospect_id,
         playName: cad.play_name,
         dryRun: opts.dryRun,
+        ...(!opts.dryRun ? { sendingStartedAt: nowIso } : {}),
         ...(opts.linkedIn ? { linkedIn: opts.linkedIn } : {}),
       });
     } catch (err) {
@@ -1776,6 +1858,7 @@ export async function advanceCadence(
         ledger.clearCadenceSendingMarker({
           prospectId: cad.prospect_id,
           playName: cad.play_name,
+          startedAtIso: nowIso,
         });
       }
     }
@@ -1800,6 +1883,7 @@ export async function advanceCadence(
 }
 
 export interface RunCadenceStepOptions {
+  sendingStartedAt?: string;
   prospectId: number;
   playName: string;
   dryRun: boolean;
@@ -1855,6 +1939,134 @@ export interface RunCadenceStepResult {
   note?: string;
 }
 
+interface EmailStepClaim {
+  enrolledAt: string;
+  currentStep: number;
+  sendingStartedAt: string | null;
+}
+
+const CLAIM_MOVED = "cadence enrollment, step or sending claim changed";
+
+function withEmailStepClaim(
+  opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
+  claim: EmailStepClaim,
+  write: () => void,
+  recordAcceptedSend?: () => void,
+  historyOutlivesClaim = false,
+): boolean {
+  const ledger = getLedger();
+  return ledger.inTransaction(() => {
+    const current = ledger.getCadence(opts.prospectId, opts.playName);
+    if (
+      !current ||
+      current.enrolled_at !== claim.enrolledAt ||
+      current.current_step !== claim.currentStep
+    )
+      return false;
+    if (current.status !== "active") {
+      // Stopping dispatch cannot undo transport acceptance; only history may still change.
+      recordAcceptedSend?.();
+      return false;
+    }
+    if (current.sending_started_at !== claim.sendingStartedAt) {
+      // A replaced claim loses the advance, not the history of what the transport took.
+      if (historyOutlivesClaim) recordAcceptedSend?.();
+      return false;
+    }
+    write();
+    return true;
+  });
+}
+
+async function reconcileRequiredEmailStep(
+  opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
+  seq: Sequence,
+  stepEntryIndex: number,
+  step: SequenceStep,
+  claim: EmailStepClaim,
+): Promise<RunCadenceStepResult | null> {
+  if (!seq.threadRequired || step.channel !== "email") return null;
+  const ledger = getLedger();
+  if (!withEmailStepClaim(opts, claim, () => {}))
+    return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+  const nextIndex = stepEntryIndex + 1;
+  const key = outboundSendKey({
+    play: opts.playName,
+    who: `prospect:${opts.prospectId}`,
+    step: nextIndex,
+  });
+  if (ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex)) {
+    const moved = withEmailStepClaim(opts, claim, () =>
+      advancePastSentStep(opts, seq, stepEntryIndex, step),
+    );
+    return {
+      action: "skipped",
+      payload: null,
+      receiptIds: [],
+      note: moved ? "already sent — reconciled without re-send" : CLAIM_MOVED,
+    };
+  }
+  const prior = ledger.outboundSends.settleStalePending(key);
+  if (prior && prior.status !== "failed") {
+    if (!transportAccepted(prior)) {
+      // A sweep that ran out of checks proved nothing: no event, no advance.
+      const note =
+        prior.status === "not_found" || prior.status === "unresolved"
+          ? CADENCE_SEND_UNRESOLVED
+          : CADENCE_SEND_UNCONFIRMED;
+      ledger.recordCadenceSendError({
+        prospectId: opts.prospectId,
+        playName: opts.playName,
+        error: note,
+      });
+      return { action: "skipped", payload: null, receiptIds: [], note };
+    }
+    // Omitting the thread makes this replay incapable of authorizing a new delivery.
+    const sent = await sendEmail(
+      {
+        to: prior.recipient,
+        subject: prior.subject,
+        body: prior.body,
+        idempotencyKey: key,
+        requireThread: true,
+      },
+      { playName: opts.playName },
+    );
+    const recordSent = () => {
+      if (!ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex))
+        ledger.recordSequenceEvent({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          stepIndex: nextIndex,
+          channel: "email",
+          status: "sent",
+          receiptId: sent.receiptId,
+          metadata: { subject: sent.subject, body: prior.body, label: step.label },
+        });
+    };
+    const acknowledged = withEmailStepClaim(
+      opts,
+      claim,
+      () => {
+        recordSent();
+        advancePastSentStep(opts, seq, stepEntryIndex, step);
+      },
+      recordSent,
+      // Acceptance is history even if this cadence stops before reconciliation.
+      true,
+    );
+    if (!acknowledged)
+      return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+    return {
+      action: "step-sent",
+      payload: null,
+      receiptIds: [sent.receiptId],
+      note: "accepted email reconciled without re-send",
+    };
+  }
+  return null;
+}
+
 /**
  * Per-prospect cadence step runner: single source of truth for the batch
  * `advanceCadence` and the per-row /cadences UI. On a successful send,
@@ -1870,6 +2082,13 @@ export async function runCadenceStepForProspect(
   if (!cadence) {
     return { action: "skipped", payload: null, receiptIds: [], note: "no cadence" };
   }
+  const emailClaim: EmailStepClaim = {
+    enrolledAt: cadence.enrolled_at,
+    currentStep: cadence.current_step,
+    sendingStartedAt: opts.sendingStartedAt ?? cadence.sending_started_at,
+  };
+  if (opts.sendingStartedAt && cadence.sending_started_at !== opts.sendingStartedAt)
+    return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
   if (cadence.status !== "active") {
     return {
       action: "skipped",
@@ -2056,7 +2275,12 @@ export async function runCadenceStepForProspect(
       { prospect_id: opts.prospectId, play_name: opts.playName, step_index: nextIndex },
       "warn",
     );
-    const moved = advancePastSentStep(opts, seq, stepEntryIndex, step);
+    let moved: string = "advanced";
+    const acknowledged = withEmailStepClaim(opts, emailClaim, () => {
+      moved = advancePastSentStep(opts, seq, stepEntryIndex, step);
+    });
+    if (!acknowledged)
+      return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     return {
       action: "skipped",
       payload: null,
@@ -2066,6 +2290,17 @@ export async function runCadenceStepForProspect(
           ? `step ${nextIndex} already sent — reconciled (breakup)`
           : `step ${nextIndex} already sent — reconciled (advanced without re-send)`,
     };
+  }
+
+  if (!opts.dryRun) {
+    const reconciled = await reconcileRequiredEmailStep(
+      opts,
+      seq,
+      stepEntryIndex,
+      step,
+      emailClaim,
+    );
+    if (reconciled) return reconciled;
   }
 
   // The founder's call is never dispatched: logging its outcome on the Calls
@@ -2235,6 +2470,27 @@ export async function runCadenceStepForProspect(
     mailDraft || opts.persistedPayload
       ? null
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
+  // Before the draft is paid for. A stored preview is checked again: the
+  // sender may have changed since it was written.
+  const threadGap = requiredThreadGap(
+    seq,
+    stepEntryIndex,
+    opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread : intro,
+    cadence.prospect_email,
+    cfg,
+  );
+  if (threadGap) {
+    logEvent("cadence.thread.held", { play_name: opts.playName, reason: threadGap });
+    // A founder's Send returns nothing to the page: the row carries the reason.
+    if (opts.persistedPayload && !opts.dryRun) {
+      ledger.recordCadenceSendError({
+        prospectId: opts.prospectId,
+        playName: opts.playName,
+        error: NO_THREAD_NOTE,
+      });
+    }
+    return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
+  }
   const built: StepPayload | null = mailDraft
     ? { kind: "direct_mail", draftId: mailDraft.id }
     : opts.persistedPayload
@@ -2267,20 +2523,31 @@ export async function runCadenceStepForProspect(
   }
   if (!built) {
     const next = seq.steps[stepEntryIndex + 1];
-    ledger.advanceCadence({
-      prospectId: opts.prospectId,
-      playName: opts.playName,
-      newStep: nextIndex,
-      nextDueAt: next
-        ? new Date(Date.now() + next.dayOffset * 24 * 3600 * 1000).toISOString()
-        : null,
-    });
-    if (!next) {
-      ledger.setCadenceStatus({
+    const advanceWithoutSend = () => {
+      ledger.advanceCadence({
         prospectId: opts.prospectId,
         playName: opts.playName,
-        status: "completed",
+        newStep: nextIndex,
+        nextDueAt: next
+          ? new Date(Date.now() + next.dayOffset * 24 * 3600 * 1000).toISOString()
+          : null,
       });
+      if (!next) {
+        ledger.setCadenceStatus({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          status: "completed",
+        });
+      }
+    };
+    if (!opts.dryRun) {
+      if (step.channel === "email") {
+        if (!withEmailStepClaim(opts, emailClaim, advanceWithoutSend)) {
+          return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+        }
+      } else advanceWithoutSend();
+    }
+    if (!next) {
       return {
         action: "completed",
         payload: null,
@@ -2304,6 +2571,17 @@ export async function runCadenceStepForProspect(
     return { action: "skipped", payload: null, receiptIds: [], note: `held: ${held.join(", ")}` };
   }
 
+  // A dry advance reports the proposed step without consuming the live cadence,
+  // including when a usable builder result would otherwise reach final advancement.
+  if (opts.dryRun) {
+    return {
+      action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",
+      payload: built,
+      receiptIds: [],
+      note: step.label ?? `step ${nextIndex}`,
+    };
+  }
+
   const receiptIds: number[] = [];
   if (!opts.dryRun) {
     // Single send convergence point for every path. A hard send failure is
@@ -2311,6 +2589,8 @@ export async function runCadenceStepForProspect(
     // indistinguishable "overdue"; cleared on the next successful advance.
     let channelOutcome: Awaited<ReturnType<typeof dispatchStep>>;
     try {
+      if (built.kind === "email" && !withEmailStepClaim(opts, emailClaim, () => {}))
+        return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
       channelOutcome = await dispatchStep({
         playName: opts.playName,
         prospectId: opts.prospectId,
@@ -2329,16 +2609,27 @@ export async function runCadenceStepForProspect(
       // A LinkedIn send OneShot accepted and had not finished is pending:
       // the LinkedIn sweep records its outcome, and Send checks it again.
       const unconfirmed = (err as Error)?.name === "UncertainSendError";
-      if (unconfirmed || !isSendDeferred(err)) {
-        ledger.recordCadenceSendError({
-          prospectId: opts.prospectId,
-          playName: opts.playName,
-          error: unconfirmed
-            ? CADENCE_SEND_UNCONFIRMED
-            : isLinkedInSendPending(err)
-              ? LINKEDIN_SEND_PENDING
-              : ((err as Error)?.message ?? "send failed"),
-        });
+      const recordError = () => {
+        if (unconfirmed || !isSendDeferred(err))
+          ledger.recordCadenceSendError({
+            prospectId: opts.prospectId,
+            playName: opts.playName,
+            error: unconfirmed
+              ? CADENCE_SEND_UNCONFIRMED
+              : isLinkedInSendPending(err)
+                ? LINKEDIN_SEND_PENDING
+                : isThreadUnavailable(err)
+                  ? NO_THREAD_NOTE
+                  : ((err as Error)?.message ?? "send failed"),
+          });
+      };
+      if (built.kind === "email") {
+        if (!withEmailStepClaim(opts, emailClaim, recordError))
+          return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+      } else recordError();
+      // The send refused it and nothing went out: held and left due, not a failed pass.
+      if (isThreadUnavailable(err)) {
+        return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
       }
       throw err;
     }
@@ -2352,6 +2643,32 @@ export async function runCadenceStepForProspect(
         receiptIds: [],
         note: channelOutcome.skipReason,
       };
+    }
+    if (channelOutcome.emailSent) {
+      const sent = channelOutcome.emailSent;
+      const recordSent = () => {
+        if (!ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex))
+          ledger.recordSequenceEvent(sent);
+      };
+      const acknowledged = withEmailStepClaim(
+        opts,
+        emailClaim,
+        () => {
+          recordSent();
+          advancePastSentStep(opts, seq, stepEntryIndex, step);
+        },
+        recordSent,
+        // Acceptance is history even if this cadence stops before reconciliation.
+        true,
+      );
+      return acknowledged
+        ? {
+            action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",
+            payload: built,
+            receiptIds: channelOutcome.receiptIds,
+            note: step.label ?? `step ${nextIndex}`,
+          }
+        : { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     }
     receiptIds.push(...channelOutcome.receiptIds);
   }
@@ -2686,6 +3003,8 @@ export async function previewCadenceStep(input: {
   if (!drafted) throw new Error("builder returned null — nothing to preview");
   // A step that threads shows, stores and sends "Re: <first subject>".
   const built = withIntroThread(drafted, intro);
+  // Drafted all the same: the founder can send the text by hand.
+  const threadGap = requiredThreadGap(seq, stepEntryIndex, intro, cadence.prospect_email, cfg);
 
   const subject =
     built.kind === "email"
@@ -2731,6 +3050,7 @@ export async function previewCadenceStep(input: {
             ...ledger.recentSentEmailBodies({ playName: input.playName, stepIndex: nextIndex }),
           ]),
           ...hardBanHold(built),
+          ...(threadGap ? [NO_THREAD_FLAG] : []),
           // A weak-fit offer the founder has not approved holds the touch, as
           // it holds an intro (`offerHoldsSend`); not one the intro already sent.
           ...(seqOffer && !seqOffer.record.introCarriedOffer && offerHoldsSend(seqOffer.offer)
@@ -2819,6 +3139,7 @@ function storePreview(
  * against the new current_step.
  */
 export async function sendCadenceStep(input: {
+  sendingStartedAt?: string;
   prospectId: number;
   playName: string;
   /** How LinkedIn steps reach OneShot (the server's callLinkedIn). */
@@ -2839,6 +3160,17 @@ export async function sendCadenceStep(input: {
     throw new Error(CALL_STEP_NOT_SENT);
   }
   if (!draft) throw new Error("no persisted preview — click Preview first");
+  const cadence = ledger.getCadence(input.prospectId, input.playName);
+  const seq = effectiveSequence(input.playName, input.prospectId);
+  const step = cadence && seq?.steps[cadence.current_step];
+  if (cadence?.status === "active" && seq && step) {
+    const reconciled = await reconcileRequiredEmailStep(input, seq, cadence.current_step, step, {
+      enrolledAt: cadence.enrolled_at,
+      currentStep: cadence.current_step,
+      sendingStartedAt: input.sendingStartedAt ?? cadence.sending_started_at,
+    });
+    if (reconciled) return reconciled;
+  }
   // The UI disables Send on a flagged draft; enforce the same rule here so a
   // direct API call cannot dispatch copy the lint held back.
   if (draft.flags.length > 0) {
@@ -2854,6 +3186,7 @@ export async function sendCadenceStep(input: {
     playName: input.playName,
     dryRun: false,
     persistedPayload: draft.payload as StepPayload,
+    ...(input.sendingStartedAt ? { sendingStartedAt: input.sendingStartedAt } : {}),
     ...(input.linkedIn ? { linkedIn: input.linkedIn } : {}),
     ...(input.confirmHold ? { confirmHold: true } : {}),
   });
@@ -2891,6 +3224,7 @@ export async function sendDirectMailCadenceStep(id: string): Promise<RunCadenceS
 }
 
 export interface BatchItem {
+  sendingStartedAt?: string;
   prospectId: number;
   playName: string;
 }
@@ -3103,7 +3437,12 @@ async function dispatchStepImpl(input: {
   step: SequenceStep;
   payload: StepPayload;
   label?: string | undefined;
-}): Promise<{ receiptIds: number[]; skipReason?: string; guardRefusal?: string }> {
+}): Promise<{
+  receiptIds: number[];
+  skipReason?: string;
+  guardRefusal?: string;
+  emailSent?: Parameters<ReturnType<typeof getLedger>["recordSequenceEvent"]>[0];
+}> {
   const ledger = getLedger();
   const receiptIds: number[] = [];
 
@@ -3376,6 +3715,7 @@ async function dispatchStepImpl(input: {
         // Into the first email's thread; the send drops it (and the "Re: ")
         // when the sender or transport can't carry it.
         ...(input.payload.thread ? { thread: input.payload.thread } : {}),
+        ...(playSequences.get(input.playName)?.threadRequired ? { requireThread: true } : {}),
       },
       {
         playName: input.playName,
@@ -3384,22 +3724,24 @@ async function dispatchStepImpl(input: {
       },
     );
     receiptIds.push(send.receiptId);
-    ledger.recordSequenceEvent({
-      prospectId: input.prospectId,
-      playName: input.playName,
-      stepIndex: input.stepIndex,
-      channel: "email",
-      status: "sent",
-      receiptId: send.receiptId,
-      metadata: {
-        // What went out: a follow-up that could not thread lost its "Re: ".
-        subject: send.subject ?? input.payload.subject,
-        body: input.payload.body,
-        label: input.label,
-        ...(input.payload.angle ? { angleText: input.payload.angle.text } : {}),
+    return {
+      receiptIds,
+      emailSent: {
+        prospectId: input.prospectId,
+        playName: input.playName,
+        stepIndex: input.stepIndex,
+        channel: "email",
+        status: "sent",
+        receiptId: send.receiptId,
+        metadata: {
+          // What went out: a follow-up that could not thread lost its "Re: ".
+          subject: send.subject ?? input.payload.subject,
+          body: input.payload.body,
+          label: input.label,
+          ...(input.payload.angle ? { angleText: input.payload.angle.text } : {}),
+        },
       },
-    });
-    return { receiptIds };
+    };
   }
 
   if (input.payload.kind === "sms") {
@@ -3804,13 +4146,17 @@ export function buildFollowUpEmail(opts: {
   };
 }
 
-/** A price or a link in a draft that must carry neither (`hardBans`); empty otherwise. */
+/** Enforce the draft's hard bans on both previews and unattended sends. */
 export function hardBanHold(payload: StepPayload): string[] {
   if (payload.kind === "linkedin_message" || payload.kind === "linkedin_invite")
     return payload.flags ?? [];
-  return payload.kind === "email" && payload.hardBans
-    ? hardBanFlags(payload.body, payload.hardBanAllow)
-    : [];
+  if (payload.kind !== "email") return [];
+  return [
+    ...(payload.hardBans ? hardBanFlags(payload.body, payload.hardBanAllow) : []),
+    ...(payload.noMoney
+      ? influencerDraftFlags(`${payload.subject}\n${payload.body}`, loadConfig())
+      : []),
+  ];
 }
 
 /**
@@ -4559,6 +4905,10 @@ export function continueCadencesOntoLinkedIn(
     const seq = effectiveSequence(c.play_name, c.prospect_id);
     if (!seq) {
       skip("no-sequence");
+      continue;
+    }
+    if (isFixedSequence(c.play_name)) {
+      skip("fixed-sequence");
       continue;
     }
     const plan = sequencePlan(seq);

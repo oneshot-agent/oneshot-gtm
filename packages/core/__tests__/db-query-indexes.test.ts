@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { contactAllowedClause, isProspectOptedOut } from "../src/contact-optout.ts";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { LEDGER_MIGRATIONS, runLedgerMigrations } from "../src/ledger-schema.ts";
 import { SharedDb } from "../src/shared-db.ts";
 import { SharedPeople } from "../src/shared-people.ts";
@@ -63,6 +63,7 @@ function existingLedger(): Ledger {
   );
   db.exec("DROP INDEX IF EXISTS idx_queue_status_found; DROP INDEX IF EXISTS idx_queue_prospect");
   db.close();
+  adoptLedgerBunRelease(path);
   new Ledger(path).close();
   return new Ledger(path);
 }

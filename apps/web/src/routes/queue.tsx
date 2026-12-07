@@ -85,7 +85,8 @@ import {
   timeAgo,
 } from "../lib/cn.ts";
 import {
-  bulkApprovalIds,
+  reviewedQueueSelection,
+  type ReviewedQueueRow,
   drainButtonState,
   drainSelectionState,
   filteredBulkState,
@@ -412,7 +413,19 @@ function QueuePage() {
     search.size,
   ]);
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [reviewedSelection, setReviewedSelection] = useState<
+    Map<number, ReviewedQueueRow | undefined>
+  >(new Map());
+  const selected = new Set(reviewedSelection.keys());
+  const setSelected = (update: Set<number> | ((previous: Set<number>) => Set<number>)) => {
+    setReviewedSelection((previous) =>
+      reviewedQueueSelection(
+        previous,
+        typeof update === "function" ? update(new Set(previous.keys())) : update,
+        rows,
+      ),
+    );
+  };
   const [rejectModal, setRejectModal] = useState<RejectModalState | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   // The structured why (#813). Both answers open on the row's own prefill;
@@ -523,8 +536,18 @@ function QueuePage() {
   const approve = useMutation({
     // A plain approve records no fit judgment; "approve as fit" is the
     // explicit choice that makes the decision ICP evidence (#813).
-    mutationFn: (vars: { id: number; fit?: boolean }) =>
-      api.approveQueue(vars.id, vars.fit ? "fit" : undefined),
+    mutationFn: (vars: {
+      id: number;
+      fit?: boolean;
+      revision: number | undefined;
+      reviewedReservation?: string | null;
+    }) =>
+      api.approveQueue(
+        vars.id,
+        vars.revision,
+        vars.fit ? "fit" : undefined,
+        vars.reviewedReservation,
+      ),
     onSuccess: invalidate,
     onError: (err) => toast.error(`couldn't approve · ${err.message}`),
   });
@@ -578,7 +601,7 @@ function QueuePage() {
       role?: RoleGroup;
       size?: SizeBucket;
     }) =>
-      api.approveAllQueue(vars.play, {
+      api.approveAllQueue(queueRevisionShown(), vars.play, {
         ...(vars.show ? { show: vars.show } : {}),
         ...(vars.channel ? { channel: vars.channel } : {}),
         ...(vars.role ? { role: vars.role } : {}),
@@ -587,26 +610,35 @@ function QueuePage() {
     onSuccess: (data) => {
       setApproveFilteredOpen(false);
       invalidate();
-      toast.success(`approved ${data.approved} pending`);
+      toast.success(
+        `approved ${data.approved} pending${data.changed ? ` · ${data.changed} changed since this page loaded and stay pending` : ""}`,
+      );
     },
     onError: (err) => toast.error(`couldn't approve all · ${err.message}`),
   });
   // "Approve pending" under a Show/Channel filter asks first, naming the count.
   const [approveFilteredOpen, setApproveFilteredOpen] = useState(false);
 
+  // The oldest read among the pages on screen, so a row changed after any of
+  // them was read is left out of an approve-all.
+  const queueRevisionShown = (): number | undefined => {
+    const read = (queueQuery.data?.pages ?? []).map((p) => p.queueRevision);
+    const known = read.filter((r): r is number => r !== undefined);
+    return known.length > 0 && known.length === read.length ? Math.min(...known) : undefined;
+  };
   // Bulk selection mutations: operate over the current `selected` set.
   const bulkApprove = useMutation({
-    mutationFn: async (ids: number[]) => {
+    mutationFn: async (selection: Map<number, ReviewedQueueRow | undefined>) => {
       let ok = 0;
-      for (const id of ids) {
+      for (const [id, reviewed] of selection) {
         try {
-          await api.approveQueue(id);
+          await api.approveQueue(id, reviewed?.revision, undefined, reviewed?.reviewedReservation);
           ok++;
         } catch {
           // continue the batch; surface the count at the end
         }
       }
-      return { ok, total: ids.length };
+      return { ok, total: selection.size };
     },
     onSuccess: ({ ok, total }) => {
       setSelected(new Set());
@@ -1036,7 +1068,15 @@ function QueuePage() {
                   onToggle={() => setExpanded(expanded === row.id ? null : row.id)}
                   generating={generating.has(row.id)}
                   liveReads={liveReads}
-                  onApprove={(fit) => approve.mutate({ id: row.id, fit })}
+                  onApprove={(fit) =>
+                    approve.mutate({
+                      id: row.id,
+                      fit,
+                      revision: row.revision,
+                      reviewedReservation:
+                        row.status === "rejected" ? (row.notes ?? null) : undefined,
+                    })
+                  }
                   onMove={(workspace) => move.mutate({ id: row.id, workspace })}
                   moveTargets={targets}
                   onReject={() => {
@@ -1113,7 +1153,7 @@ function QueuePage() {
               variant="secondary"
               size="sm"
               disabled={bulkApprove.isPending || selected.size === 0}
-              onClick={() => bulkApprove.mutate(bulkApprovalIds(selected))}
+              onClick={() => bulkApprove.mutate(new Map(reviewedSelection))}
               {...readOnly}
             >
               <Check size={12} /> approve {selected.size}

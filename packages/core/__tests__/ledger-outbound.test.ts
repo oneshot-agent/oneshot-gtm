@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { STALE_PENDING_MS } from "../src/ledger-outbound.ts";
 
 let ledger: Ledger;
@@ -38,6 +38,8 @@ describe("migrations v10 + v11", () => {
       "idx_outbound_sends_status",
       "outbound_reply_inflight",
       "outbound_sends",
+      "outbound_unresolved_accepted",
+      "outbound_unresolved_hold",
       "sqlite_autoindex_outbound_sends_1",
     ]);
   });
@@ -149,6 +151,7 @@ describe("migration v11: mailbox_attempts → outbound_sends", () => {
       seedLegacy(db);
       db.exec("PRAGMA user_version = 10");
       first.close();
+      adoptLedgerBunRelease(path);
       const reopened = new Ledger(path);
       try {
         const version = rawDb(reopened).query("PRAGMA user_version").get() as {
@@ -165,6 +168,55 @@ describe("migration v11: mailbox_attempts → outbound_sends", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("an unresolved legacy OneShot reply", () => {
+  const key = "gtm:test:email:alpha:prospect:7:1";
+  const identityId = "oneshot:me@example.com";
+  /** An older build's retry of a reply whose outcome was unknown, past the stale window. */
+  function heldInFlight(): void {
+    const sends = ledger.outboundSends;
+    sends.claim(
+      input({ key, identityId, transport: "oneshot", subject: "Re: alpha", messageId: null }),
+    );
+    sends.mark(key, "uncertain", { now: t0 });
+    rawDb(ledger)
+      .query("UPDATE outbound_sends SET status = 'pending', last_attempt_at = ? WHERE key = ?")
+      .run(t0.toISOString(), key);
+    expect(sends.settleStalePending(key, at(STALE_PENDING_MS + 1))?.status).toBe("unresolved");
+  }
+  const receipt = (requestId: string, status = "sent") =>
+    ledger.recordReceipt({
+      playName: "alpha",
+      callType: "email.send",
+      senderIdentity: identityId,
+      oneshotRequestId: requestId,
+      signedReceipt: { status, request_id: requestId, email: { id: "em-1", status } },
+    });
+  /** That build's confirmation once the transport accepted the send. */
+  const confirm = (messageId: string, receiptId: number) =>
+    rawDb(ledger)
+      .query(
+        `UPDATE outbound_sends SET status = 'confirmed', message_id = COALESCE(?, message_id),
+           receipt_id = COALESCE(?, receipt_id), error = NULL WHERE key = ?`,
+      )
+      .run(messageId, receiptId, key);
+
+  it("takes the in-flight sender's confirmation with its accepted receipt and releases the hold", () => {
+    heldInFlight();
+    const receiptId = receipt("req-accepted");
+    confirm("req-accepted", receiptId);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "confirmed", receiptId });
+  });
+
+  it.each([
+    ["another request's id", () => confirm("req-other", receipt("req-accepted"))],
+    ["a failed send's receipt", () => confirm("req-failed", receipt("req-failed", "failed"))],
+  ])("still refuses a confirmation carrying %s", (_what, write) => {
+    heldInFlight();
+    expect(write).toThrow(/unresolved.*evidence/);
+    expect(ledger.outboundSends.get(key)?.status).toBe("unresolved");
   });
 });
 

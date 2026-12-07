@@ -166,9 +166,10 @@ export interface EmailPlayDef<T, X = Record<string, never>> {
    * Play-specific flags merged with the lint flags. Any non-empty flag set
    * holds the draft (sendDraftedEmail won't send when flags are present), so
    * this is how a play marks a target as draft-but-don't-auto-send for review
-   * (e.g. luma-events flags `stale-event` for long-passed events).
+   * (e.g. luma-events flags `stale-event` for long-passed events). `prep` is
+   * the object `buildInputBlock` was given for the same target.
    */
-  extraFlags?: (t: T) => string[];
+  extraFlags?: (t: T, prep: Prepared<X>) => string[];
   /**
    * When true, run `hardBanFlags()` (link / price / discount patterns)
    * against the drafted body and merge any hits into the lint flags before
@@ -203,6 +204,16 @@ export interface EmailPlayDef<T, X = Record<string, never>> {
    * browser validation. Invalid targets become errorDrafts.
    */
   requiredFields?: ReadonlyArray<keyof T & string>;
+  /**
+   * The play's own input block carries every founder fact its draft may
+   * state: the shared SOCIAL PROOF and ADMISSION blocks are left out.
+   */
+  ownFounderFacts?: boolean;
+  /**
+   * The play's prompt fixes how its email opens: a first-touch format the
+   * row carries from its trigger is not applied, and no arm is recorded.
+   */
+  fixedOpening?: boolean;
   /** Enroll the prospect in this play's cadence after a real send. */
   enrollCadence?: boolean;
   /** Extra fields merged onto the row when a target throws (e.g. jobPostHook). */
@@ -392,7 +403,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // Append SOCIAL PROOF block when any of the three optional fields is
         // set. Prompts treat it as conditional input: present only when set,
         // and the prompt picks ONE beat per email (never stacks).
-        const proof = socialProofBlock();
+        const proof = def.ownFounderFacts ? null : socialProofBlock();
         let inputBlock = def.buildInputBlock(draftTarget, prep, cfg, index);
         if (offerLines) inputBlock = `${inputBlock}\n\n${offerLines}`;
         if (proof) inputBlock = `${inputBlock}\n\n${proof}`;
@@ -400,7 +411,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // when the founder wrote one AND this prospect drew the ~1-in-3 slot,
         // so the prompt has real material or none (and never a frequency to
         // keep, which it can't).
-        const admission = admissionBlock(def.toEmail(target));
+        const admission = def.ownFounderFacts ? null : admissionBlock(def.toEmail(target));
         if (admission) inputBlock = `${inputBlock}\n\n${admission}`;
         // VOICE: the founder's register card, when set. Same conditional
         // shape; the block's own budget line keeps it under the humanizer.
@@ -422,7 +433,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // FORMAT: only when the trigger opted into a first-touch format. The
         // arm is a stable per-prospect hash (see _first-touch.ts), so an
         // untouched trigger's prompt is byte-identical to before.
-        const formatKey = firstTouchArm(target, def.toEmail(target));
+        const formatKey = def.fixedOpening ? null : firstTouchArm(target, def.toEmail(target));
         const brief = formatKey === "brief";
         const titleForRegister =
           typeof (target as { title?: unknown }).title === "string"
@@ -492,7 +503,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           }),
           ...(def.hardBans ? hardBanFlags(draft.body, hardBanAllow) : []),
           ...(draftFlags?.(draft) ?? []),
-          ...(def.extraFlags?.(target) ?? []),
+          ...(def.extraFlags?.(target, prep) ?? []),
           ...lintGrounding(target, prep),
           ...lintStaleEmail(target),
         ];
@@ -767,7 +778,16 @@ function recordIntroQueueRow(input: {
           delete payload["offer"];
           delete payload["offerCandidates"];
         }
-        ledger.updateQueuePayload({ id, payload: { ...payload, email, ...offerFields } });
+        // Refused whole while a send or drain lease holds the row. The intro
+        // already went out, so the row is still recorded sent, or a drain
+        // could reach this person again; its holder's payload stays.
+        const written = ledger.updateQueuePayload({
+          id,
+          payload: { ...payload, email, ...offerFields },
+        });
+        if (written === "busy") {
+          logEvent("intro.queue-row.payload-busy", { play: input.playName, queueId: id }, "warn");
+        }
       }
     }
     if (!sent) {

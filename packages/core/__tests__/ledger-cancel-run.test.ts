@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 
 let dbPath: string;
 let ledger: Ledger;
@@ -176,6 +176,7 @@ describe("runs.status CHECK widening", () => {
     `);
     raw.close();
 
+    adoptLedgerBunRelease(legacyPath);
     const migrated = new Ledger(legacyPath);
     try {
       // The pre-existing row survives the rebuild intact, id included.

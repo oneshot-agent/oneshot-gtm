@@ -128,6 +128,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       return mailDraft;
     },
     getLedger: () => ({
+      inTransaction: <T>(fn: () => T) => fn(),
       getCadencePlan: () => null,
       getDirectMail: () => mailDraft,
       findDirectMail: () => null,
@@ -652,7 +653,8 @@ describe("runCadenceStepForProspect", () => {
     expect(calls.llm).toBe(1);
     expect(calls.sendEmail).toBe(0);
     expect(result.action).toBe("step-sent");
-    expect(advanceCalls).toHaveLength(1); // advance still happens in dryRun (cadence state moves; just no SDK send)
+    expect(advanceCalls).toHaveLength(0);
+    expect(statusCalls).toHaveLength(0);
   });
 
   it("records the send error and rethrows on a hard send failure, without advancing", async () => {

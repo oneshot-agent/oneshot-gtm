@@ -226,6 +226,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
             ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
             ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+            ...(draft.askKey ? { askKey: draft.askKey } : {}),
             ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
             ...(draft.writer ? { writer: draft.writer } : {}),
             ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
@@ -295,6 +296,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
       ...dm,
       sent: false,
       receiptIds: [],
+      ...(dm.flags.some((flag) => flag.startsWith("influencer:")) ? { needsReview: true } : {}),
       ...(dm.voiceKey ? { voiceKey: dm.voiceKey } : {}),
     };
   }

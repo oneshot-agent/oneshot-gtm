@@ -111,9 +111,12 @@ describe("pending rows with no strong offer", () => {
     const skipped = pendingRow({ offerSkip: skip });
     const withOffer = pendingRow({ offer });
     const res = await approveAllRoute(
-      new Request("http://localhost/api/queue/approve-all", { method: "POST", body: "{}" }),
+      new Request("http://localhost/api/queue/approve-all", {
+        method: "POST",
+        body: JSON.stringify({ queueRevision: ledger.queueRevision() }),
+      }),
     );
-    expect(await res.json()).toEqual({ approved: 1 });
+    expect(await res.json()).toEqual({ approved: 1, changed: 0 });
     expect(ledger.getQueueRow(skipped)?.status).toBe("pending");
     expect(ledger.getQueueRow(withOffer)?.status).toBe("approved");
   });
@@ -125,10 +128,10 @@ describe("pending rows with no strong offer", () => {
     const res = await approveAllRoute(
       new Request("http://localhost/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify({ play: PLAY }),
+        body: JSON.stringify({ play: PLAY, queueRevision: ledger.queueRevision() }),
       }),
     );
-    expect(await res.json()).toEqual({ approved: 1 });
+    expect(await res.json()).toEqual({ approved: 1, changed: 0 });
     expect(ledger.getQueueRow(skipped)?.status).toBe("pending");
     expect(ledger.getQueueRow(withOffer)?.status).toBe("approved");
     expect(ledger.getQueueRow(other)?.status).toBe("pending");

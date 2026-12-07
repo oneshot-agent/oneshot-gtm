@@ -10,6 +10,7 @@ import { type SourcesSoughtTarget, runSourcesSought } from "./sources-sought.ts"
 import { type CivicPilotTarget, runCivicPilot } from "./civic-pilot.ts";
 import { type DesignPartnerLoiTarget, runDesignPartnerLoi } from "./design-partner-loi.ts";
 import { type HiringSignalTarget, runHiringSignal } from "./hiring-signal.ts";
+import { type InfluencerTarget, influencerPreflight, runInfluencer } from "./influencer.ts";
 import { type JobChangeTarget, runJobChange } from "./job-change.ts";
 import { type MultiplierTarget, multiplierPreflight, runMultiplier } from "./multiplier.ts";
 import { type LumaEventsTarget, runLumaEvents } from "./luma-events.ts";
@@ -47,6 +48,8 @@ export interface DraftedRow {
   learningKey?: string | null;
   /** First-touch format arm (see `PlayDraft.formatKey`). */
   formatKey?: string | null;
+  /** The `influencer` play only: which configured ask the draft makes (`goal` / `paid`). */
+  askKey?: string | null;
   /** LinkedIn note only: whether its prompt carried an evidence clause (#792). */
   evidenceClause?: boolean;
   /** LinkedIn only: a known connection, so the draft is no note and nothing is sent (`knownConnection`). */
@@ -335,6 +338,16 @@ export const PLAYS: Record<string, PlayDispatch> = {
       runNewBusiness({
         dryRun: o.dryRun,
         targets: o.targets as NewBusinessTarget[],
+        ...progressOpt(o),
+        ...signalOpt(o),
+      }),
+  },
+  influencer: {
+    preflight: () => influencerPreflight(),
+    run: (o) =>
+      runInfluencer({
+        dryRun: o.dryRun,
+        targets: o.targets as InfluencerTarget[],
         ...progressOpt(o),
         ...signalOpt(o),
       }),

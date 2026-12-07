@@ -3,8 +3,10 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import {
+  adoptLegacyWriteCount,
+  countsTriggerWrites,
   LEDGER_MIGRATIONS,
   LEDGER_SCHEMA_VERSION,
   runLedgerMigrations,
@@ -40,6 +42,10 @@ function columns(db: Database, table: string): string[] {
   );
 }
 
+function triggers(db: Database): unknown[] {
+  return db.query("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
+}
+
 function withRaw<T>(fn: (db: Database) => T): T {
   const db = new Database(dbPath);
   try {
@@ -58,11 +64,132 @@ describe("runLedgerMigrations", () => {
     expect(versions.every((v, i) => i === 0 || v > versions[i - 1]!)).toBe(true);
   });
 
+  it("adds provider key generations to an existing ledger without changing its sends", () => {
+    const ledger = new Ledger(dbPath);
+    ledger.outboundSends.claim({
+      key: "retry",
+      identityId: "sender",
+      transport: "oneshot",
+      recipient: "a@b.example",
+      subject: "s",
+      body: "b",
+      messageId: null,
+      sentEvidence: false,
+    });
+    ledger.outboundSends.mark("retry", "uncertain");
+    ledger.close();
+    withRaw((db) => {
+      db.exec("ALTER TABLE outbound_sends DROP COLUMN provider_key_generation");
+      db.exec("PRAGMA user_version = 36");
+    });
+    adoptLedgerBunRelease(dbPath);
+    const upgraded = new Ledger(dbPath);
+    expect(upgraded.outboundSends.get("retry")).toMatchObject({
+      status: "uncertain",
+      exactResend: true,
+      providerKeyGeneration: 0,
+    });
+    upgraded.close();
+    withRaw((db) => LEDGER_MIGRATIONS.find((m) => m.version === 37)!.up(db));
+  });
+
   it("does not re-run migrations on a ledger that is up to date", () => {
     new Ledger(dbPath).close();
     withRaw((db) => db.exec("ALTER TABLE prospects DROP COLUMN angle_json"));
     new Ledger(dbPath).close();
     expect(withRaw((db) => columns(db, "prospects"))).not.toContain("angle_json");
+  });
+
+  it("keeps the recorded Bun release when the adoption's migration fails", () => {
+    const other = { direct_count: countsTriggerWrites() ? 1 : 0 };
+    withRaw((db) => {
+      runLedgerMigrations(db);
+      db.query("UPDATE queue_revision SET direct_count = ?").run(other.direct_count);
+    });
+    const failing: LedgerMigration = {
+      version: LEDGER_SCHEMA_VERSION + 1,
+      name: "interrupted",
+      up: () => {
+        throw new Error("interrupted");
+      },
+    };
+    expect(() =>
+      withRaw((db) => adoptLegacyWriteCount(db, [...LEDGER_MIGRATIONS, failing])),
+    ).toThrow("interrupted");
+    expect(withRaw((db) => db.query("SELECT direct_count FROM queue_revision").get())).toEqual(
+      other,
+    );
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+  });
+
+  it("adopting a ledger at the last released version installs a fresh ledger's triggers", () => {
+    new Ledger(dbPath).close();
+    const fresh = withRaw(triggers);
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
+    withRaw((db) =>
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version <= 36),
+      ),
+    );
+    adoptLedgerBunRelease(dbPath);
+    new Ledger(dbPath).close();
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw(triggers)).toEqual(fresh);
+  });
+
+  it("upgrades a ledger at schema 48 to record moves, with a fresh ledger's triggers", () => {
+    new Ledger(dbPath).close();
+    const fresh = withRaw(triggers);
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
+    withRaw((db) =>
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version <= 48),
+      ),
+    );
+    expect(withRaw((db) => columns(db, "queue_moves"))).toEqual([]);
+    new Ledger(dbPath).close();
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw(triggers)).toEqual(fresh);
+    expect(withRaw((db) => columns(db, "queue_moves"))).toEqual([
+      "move_id",
+      "queue_id",
+      "state",
+      "started_at",
+      "restore_json",
+      "reserved_note",
+    ]);
+  });
+
+  it("migrates literal unresolved outcomes to holds older workers understand", () => {
+    withRaw((db) => {
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version < 40),
+      );
+      db.query(`INSERT INTO outbound_sends
+        (key, identity_id, transport, recipient, subject, body, status, first_attempt_at, last_attempt_at)
+        VALUES ('legacy', 'sender', 'oneshot', 'a@b.example', 'Re: hello', 'body', 'unresolved', ?, ?)`).run(
+        new Date().toISOString(),
+        new Date().toISOString(),
+      );
+    });
+    adoptLedgerBunRelease(dbPath);
+    const upgraded = new Ledger(dbPath);
+    try {
+      expect(upgraded.outboundSends.get("legacy")?.status).toBe("unresolved");
+      expect(upgraded.outboundSends.listUnconfirmed({ minAgeMs: 0, limit: 10 })).toEqual([]);
+      withRaw((db) => {
+        const migration = LEDGER_MIGRATIONS.find((m) => m.version === 40)!;
+        migration.up(db);
+        expect(
+          db.query("SELECT status, unresolved FROM outbound_sends WHERE key = 'legacy'").get(),
+        ).toEqual({ status: "uncertain", unresolved: 1 });
+      });
+    } finally {
+      upgraded.close();
+    }
   });
 
   it("adds columns introduced after v2 to a ledger already at v2", () => {
@@ -73,6 +200,7 @@ describe("runLedgerMigrations", () => {
       db.exec("ALTER TABLE triggers DROP COLUMN company_batch_seq");
       db.exec("PRAGMA user_version = 2");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     expect(withRaw((db) => columns(db, "triggers"))).toContain("company_batch_seq");
     expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
@@ -96,6 +224,7 @@ describe("runLedgerMigrations", () => {
       );
       db.exec("PRAGMA user_version = 8");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       expect(columns(db, "inbox_replies")).toEqual(expect.arrayContaining(v9));
@@ -125,6 +254,7 @@ describe("runLedgerMigrations", () => {
       );
       db.exec("PRAGMA user_version = 12");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       expect(userVersion(db)).toBe(LEDGER_SCHEMA_VERSION);
@@ -185,6 +315,7 @@ describe("runLedgerMigrations", () => {
       insert.run("newer", JSON.stringify({ hook: "b" }), "7:b", "2026-10-02T00:00:00Z");
       db.exec("PRAGMA user_version = 13");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       expect(userVersion(db)).toBe(LEDGER_SCHEMA_VERSION);
@@ -219,6 +350,7 @@ describe("runLedgerMigrations", () => {
       insert.run("b-only", "pref:email:reply", "e", "pending", "2026-10-01T00:00:00Z");
       db.exec("PRAGMA user_version = 22");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       expect(userVersion(db)).toBe(LEDGER_SCHEMA_VERSION);
@@ -249,6 +381,7 @@ describe("runLedgerMigrations", () => {
       db.exec("DROP TABLE finder_runs");
       db.exec("PRAGMA user_version = 23");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       expect(userVersion(db)).toBe(LEDGER_SCHEMA_VERSION);
@@ -323,6 +456,7 @@ describe("runLedgerMigrations", () => {
     }
 
     function migrated(): Map<number, { queue_id: number | null; offer: unknown }> {
+      adoptLedgerBunRelease(dbPath);
       new Ledger(dbPath).close();
       return withRaw((db) => {
         expect(userVersion(db)).toBe(LEDGER_SCHEMA_VERSION);
@@ -488,6 +622,7 @@ describe("runLedgerMigrations", () => {
       db.exec("ALTER TABLE prospects DROP COLUMN angle_json");
       db.exec("PRAGMA user_version = 0");
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       expect(columns(db, "prospects")).toContain("angle_json");
@@ -577,6 +712,7 @@ describe("runLedgerMigrations", () => {
         events_json TEXT NOT NULL DEFAULT '[]', prospect_emails_json TEXT NOT NULL DEFAULT '[]'
       )`);
     });
+    adoptLedgerBunRelease(dbPath);
     new Ledger(dbPath).close();
     withRaw((db) => {
       const sql = (
@@ -606,6 +742,7 @@ it("v25 reads pre-member decisions as unattributed without changing their kind",
       VALUES ('show-hn', '{}', 'legacy-member', 'manual', 'approved', 'approve', 'human')`);
     expect(columns(db, "target_queue")).not.toContain("decided_by_member");
   });
+  adoptLedgerBunRelease(dbPath);
   const ledger = new Ledger(dbPath);
   try {
     expect(ledger.listQueue({ status: "approved" })[0]).toMatchObject({
@@ -635,6 +772,7 @@ it("v26 leaves old senders unknown while preserving approval attribution", () =>
       VALUES ('show-hn', '{}', 'legacy-sender', 'manual', 'sent', 'approve', 'human', 'mia@example.com')`);
     expect(columns(db, "target_queue")).not.toContain("sent_by_member");
   });
+  adoptLedgerBunRelease(dbPath);
   const ledger = new Ledger(dbPath);
   try {
     expect(ledger.listQueue({ status: "sent" })[0]).toMatchObject({

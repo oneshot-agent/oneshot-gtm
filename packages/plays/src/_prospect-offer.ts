@@ -326,8 +326,9 @@ export function isProspectOffer(value: unknown): value is ProspectOffer {
  * Plays whose message is not an offer: a learning interview, a survey, a
  * customer's onboarding call, a missed demo, a launch repost, a public reply.
  * They get no prospect offer and no OFFER block. `multiplier` pitches the
- * founder's member offer verbatim from config, never a written one. A
- * workspace adds its own with `noOfferPlays` (`playMakesOffer`).
+ * founder's member offer verbatim from config, never a written one, and
+ * `influencer` makes one of the workspace's two asks. A workspace adds its
+ * own with `noOfferPlays` (`playMakesOffer`).
  */
 export const NO_OFFER_PLAYS: ReadonlySet<string> = new Set([
   "discovery-interview",
@@ -338,6 +339,7 @@ export const NO_OFFER_PLAYS: ReadonlySet<string> = new Set([
   "x-amplify-dm",
   "community-reply",
   "multiplier",
+  "influencer",
 ]);
 
 /**

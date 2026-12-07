@@ -98,6 +98,14 @@ describe("heldSummary", () => {
     });
   });
 
+  it("a follow-up requires sender restoration before regenerating its held preview", () => {
+    const held = heldSummary(["no-thread"])!;
+    expect(held.kind).toBe("lint");
+    expect(held.text).toBe("1 flag: the first email's thread can't be replied in");
+    expect(held.next).toMatch(/^restore the sender .*Smartlead API.*stop the sequence$/);
+    expect(held.next).toContain("then regenerate the held preview");
+  });
+
   it("holds a live sequence elsewhere for review: Send checks again, nothing else clears it", () => {
     expect(heldSummary(["live-elsewhere"], { review: "send" })).toEqual({
       kind: "review",

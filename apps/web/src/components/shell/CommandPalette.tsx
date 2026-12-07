@@ -82,11 +82,22 @@ export function CommandPalette({
     onError: (err, name) => toast.error(`${name} · ${err.message}`),
   });
 
+  // What "Approve all pending" covers: the queue as it was when the palette
+  // opened. Rows changed or found after that stay pending.
+  const pending = useQuery({
+    queryKey: ["queue", "approve-all"],
+    queryFn: () => api.queue({ status: "pending", limit: 1 }),
+    enabled: open && !READ_ONLY,
+    staleTime: 0,
+  });
+  const queueRevision = pending.data?.queueRevision;
   const approveAll = useMutation({
-    mutationFn: () => api.approveAllQueue(),
+    mutationFn: () => api.approveAllQueue(queueRevision),
     onSuccess: (data) => {
       void qc.invalidateQueries({ queryKey: ["queue"] });
-      toast.success(`approved ${data.approved} pending`);
+      toast.success(
+        `approved ${data.approved} pending${data.changed ? ` · ${data.changed} changed meanwhile and stay pending` : ""}`,
+      );
     },
     onError: (err) => toast.error(err.message),
   });
@@ -154,9 +165,10 @@ export function CommandPalette({
           <Command.Item
             value="approve all pending candidates"
             onSelect={act(() => approveAll.mutate())}
-            disabled={approveAll.isPending || READ_ONLY}
+            disabled={approveAll.isPending || READ_ONLY || queueRevision === undefined}
           >
             <Check size={14} /> Approve all pending
+            {pending.data ? ` (${pending.data.counts.pending})` : ""}
           </Command.Item>
         </Command.Group>
 

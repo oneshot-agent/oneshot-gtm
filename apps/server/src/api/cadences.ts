@@ -726,6 +726,7 @@ export async function sendCadenceStepRoute(
     try {
       await sendCadenceStep({
         ...parsed,
+        sendingStartedAt: nowIso,
         linkedIn: callLinkedIn,
         ...(confirmHold ? { confirmHold: true } : {}),
         ...(confirmStale ? { confirmStale: true } : {}),
@@ -755,7 +756,7 @@ export async function sendCadenceStepRoute(
       // The scheduler pass clears in `finally` for the same reason; clearing
       // twice is harmless.
       try {
-        ledger.clearCadenceSendingMarker(parsed);
+        ledger.clearCadenceSendingMarker({ ...parsed, startedAtIso: nowIso });
       } catch {
         // sweeper safety net
       }
@@ -834,7 +835,7 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
       startedAtIso: nowIso,
       staleCutoffIso,
     });
-    if (ok) claimed.push(item);
+    if (ok) claimed.push({ ...item, sendingStartedAt: nowIso });
   }
   if (claimed.length === 0) {
     return jsonResponse(
@@ -862,7 +863,7 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
         claimed,
         (item) => {
           try {
-            ledger.clearCadenceSendingMarker(item);
+            ledger.clearCadenceSendingMarker({ ...item, startedAtIso: nowIso });
           } catch {
             /* sweeper safety net */
           }
@@ -882,7 +883,7 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
       // retry needn't wait for the sweep.
       for (const item of claimed) {
         try {
-          ledger.clearCadenceSendingMarker(item);
+          ledger.clearCadenceSendingMarker({ ...item, startedAtIso: nowIso });
         } catch {
           /* ignore */
         }

@@ -37,7 +37,15 @@ export async function resolveQueueContactRoute(
     // Do not persist the trigger's current edge over the historical payload.
     const payload = { ...JSON.parse(current.payload_json), ...patch };
     const resolved = resolveQueueTarget({ ...current, payload_json: JSON.stringify(payload) });
-    ledger.updateQueuePayload({ id, payload });
+    // Refused whole when the address would move the row to a channel a live
+    // send or drain lease is holding it off.
+    if (ledger.updateQueuePayload({ id, payload }) === "busy") {
+      return jsonResponse(
+        { error: "Row is being drafted right now; retry in a few minutes" },
+        409,
+        req,
+      );
+    }
     return jsonResponse({ ok: true, payload: resolved }, 200, req);
   } catch (error) {
     return jsonResponse({ error: (error as Error).message }, 422, req);

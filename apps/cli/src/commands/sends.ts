@@ -1,4 +1,9 @@
-import { getLedger, runDeliveryChecks, runOutboundConfirmations } from "@oneshot-gtm/core";
+import {
+  getLedger,
+  runDeliveryChecks,
+  runOutboundConfirmations,
+  resolveLegacyOneShotSend,
+} from "@oneshot-gtm/core";
 import { header, note, ok, warn } from "../output.ts";
 
 /**
@@ -58,8 +63,16 @@ export async function commandSendsCheck(opts: SendsCheckOpts): Promise<void> {
     const kind = k.kind === "reply" ? "reply" : "send";
     const line = `${when}  ${k.transport.padEnd(9)} ${kind.padEnd(5)} ${k.identityId}  → ${k.recipient}  ${status}${seen == null ? "" : `, observed ${seen}`}${k.attempts > 1 ? `, ${k.attempts} attempts` : ""}`;
     const error = r?.error ?? k.error;
-    if (status === "uncertain" || status === "not_found" || (seen ?? 0) > 1 || r?.error) {
-      warn(`${line}${error ? `  — ${error}` : ""}`);
+    if (
+      status === "uncertain" ||
+      status === "unresolved" ||
+      status === "not_found" ||
+      (seen ?? 0) > 1 ||
+      r?.error
+    ) {
+      warn(
+        `${line}${error ? `  — ${error}` : ""}${status === "unresolved" ? `  key: ${k.key}` : ""}`,
+      );
     } else {
       note(line);
     }
@@ -98,4 +111,12 @@ export async function commandSendsCheck(opts: SendsCheckOpts): Promise<void> {
   const tally = `checked ${summary.checked}  ok ${summary.ok}  duplicate ${summary.duplicate}  not-found ${summary.notFound}  pending ${summary.pending}  unreadable ${summary.transient}  skipped ${summary.skipped}`;
   if (summary.duplicate > 0 || summary.notFound > 0) warn(tally);
   else ok(tally);
+}
+
+export function commandSendsResolve(key: string, opts: { receiptId: string }): void {
+  const receiptId = Number(opts.receiptId);
+  if (!Number.isSafeInteger(receiptId) || receiptId <= 0)
+    throw new Error("--receipt-id must be a positive integer");
+  resolveLegacyOneShotSend(key, receiptId);
+  ok("Accepted send recorded from its receipt; retry the cadence to reconcile without sending.");
 }

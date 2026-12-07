@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { isHumanApproval, isHumanDecision } from "../src/labels.ts";
 
 let dbPath: string;
@@ -197,6 +197,7 @@ describe("backfillDecisionProvenance", () => {
   function reopen(): void {
     (ledger as unknown as { db: { exec(s: string): void } }).db.exec("PRAGMA user_version = 0");
     ledger.close();
+    adoptLedgerBunRelease(dbPath);
     ledger = new Ledger(dbPath);
   }
 

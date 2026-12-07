@@ -195,7 +195,9 @@ describe("POST /api/queue/import", () => {
     const written = calls.payload[0]!;
     expect(written["id"]).toBe(9);
     expect((written["payload"] as Record<string, unknown>)["movedFrom"]).toBeDefined();
-    expect(calls.cleared).toEqual([9]);
+    // Dropped in the payload write itself, never as a write of its own.
+    expect(written["clearDraft"]).toBe(true);
+    expect(calls.cleared).toEqual([]);
   });
 
   it("refuses when this workspace already sent to the person on that play", async () => {

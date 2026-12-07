@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { Ledger } from "../src/ledger.ts";
+import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 
 let dbPath: string;
 let ledger: Ledger;
@@ -133,6 +133,7 @@ describe("inbox_replies.kind (v23)", () => {
     db.exec("PRAGMA user_version = 0");
     ledger.close();
 
+    adoptLedgerBunRelease(dbPath);
     ledger = new Ledger(dbPath); // migrate() adds the column
     const rows = ledger.listInboxRepliesForProspect(7);
     expect(rows).toHaveLength(1);

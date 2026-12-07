@@ -15,6 +15,10 @@ import { angleTextKey, draftVersionAngle, storedDraftEnvelope } from "../src/led
 let dbPath: string;
 let ledger: Ledger;
 
+// An unsent row's draft changes only under a moved revision.
+const MOVE_REVISION = "UPDATE queue_revision SET seq = seq + 1 WHERE id = 1";
+const MOVED = "revision = (SELECT seq FROM queue_revision WHERE id = 1)";
+
 /** A second connection for writing the pre-versioning envelopes the tests plant. */
 function rawDb(): Database {
   return new Database(dbPath);
@@ -221,8 +225,11 @@ describe("intro drafts (target_queue)", () => {
   it("a draft stored before versioning existed is seeded as what the first regenerate replaced", () => {
     const id = enqueue("pre@x.dev");
     // Write the envelope directly, the way every row looked before draft_versions.
+    rawDb().exec(MOVE_REVISION);
     rawDb()
-      .prepare(`UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ? WHERE id = ?`)
+      .prepare(
+        `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, ${MOVED} WHERE id = ?`,
+      )
       .run(
         JSON.stringify({
           subject: "old subject",
@@ -255,8 +262,9 @@ describe("intro drafts (target_queue)", () => {
   it("a pre-versioning draft sent verbatim (send-draft or mark-sent) is recorded as sent, once", () => {
     const sendDraft = enqueue("pre2@x.dev");
     const stored = JSON.stringify({ subject: "s", body: "reviewed body", flags: [], sent: false });
+    rawDb().exec(MOVE_REVISION);
     rawDb()
-      .prepare(`UPDATE target_queue SET last_draft_json = ? WHERE id = ?`)
+      .prepare(`UPDATE target_queue SET last_draft_json = ?, ${MOVED} WHERE id = ?`)
       .run(stored, sendDraft);
     ledger.setQueueDraft({
       id: sendDraft,
@@ -268,8 +276,9 @@ describe("intro drafts (target_queue)", () => {
     );
 
     const markSent = enqueue("pre3@x.dev");
+    rawDb().exec(MOVE_REVISION);
     rawDb()
-      .prepare(`UPDATE target_queue SET last_draft_json = ? WHERE id = ?`)
+      .prepare(`UPDATE target_queue SET last_draft_json = ?, ${MOVED} WHERE id = ?`)
       .run(stored, markSent);
     expect(ledger.closeQueueDraftVersion(markSent, "sent")).toBe(true);
     expect(ledger.draftVersionsFor({ queueId: markSent }).map((v) => [v.body, v.outcome])).toEqual([

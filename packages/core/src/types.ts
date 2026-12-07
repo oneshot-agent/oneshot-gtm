@@ -393,6 +393,12 @@ export type OfferAnchor = "prefer-product" | "either";
 
 export type MessageOpening = "offer" | "problem" | "mixed";
 
+/** The two asks the `influencer` play can make; see `OneShotConfig.influencerAsks`. */
+export type InfluencerAskKind = "goal" | "paid";
+
+/** Which ask a row gets: one of the two for every row, or `split` between them. */
+export type InfluencerAskMode = InfluencerAskKind | "split";
+
 /** The pattern checks a workspace can run on every written offer; see `OneShotConfig.offerChecks`. */
 export const OFFER_CHECKS = ["awareness", "check-lead", "system-wrapper"] as const;
 
@@ -665,6 +671,20 @@ export interface OneShotConfig {
    * no member offer.
    */
   memberOffer?: string | null;
+  /**
+   * The asks the `influencer` play makes, in the founder's own words. `goal`:
+   * the founder carries one goal for the person's own company or project, and
+   * they post about it only if they like the result. `paid`: a request for
+   * their rates and an open slot, naming no price. The play makes exactly one
+   * per person. Absent or null: the play is not ready.
+   */
+  influencerAsks?: { goal?: string | null; paid?: string | null } | null;
+  /**
+   * Which ask an `influencer` row gets. `goal` (the default, and anything
+   * unrecognized) or `paid`: that ask for every row. `split`: one ask per row
+   * by a stable hash of the row's dedupe key, so reply rates compare per ask.
+   */
+  influencerAskMode?: InfluencerAskMode | null;
   /**
    * Product knowledge the drafters may cite: concrete facts, architecture,
    * pricing model, and canonical links (docs pages, repo). Free text, founder-
@@ -1065,6 +1085,10 @@ export interface QueueRow {
   sent_by_member?: string | null;
   /** Structured decision reason (#813, v13): fit | wrong_audience | wrong_person | bad_timing | already_contacted | draft_problem | other. */
   decision_reason?: DecisionReason | null;
+  /** `queue_revision.seq` at the row's last channel, payload or draft write; an approval names it. Older test fakes may omit it. */
+  revision?: number;
+  /** The `revision` the row's standing approval was written against; null while not approved, or approved before approvals stored it. */
+  approved_revision?: number | null;
 }
 
 /** Who decided a queue row: `human` groups per-row and bulk clicks; `none` = undecided. */

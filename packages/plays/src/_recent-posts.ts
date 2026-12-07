@@ -14,12 +14,16 @@ import {
  */
 
 /** Posts older than this say little about what they're working on now. */
-const MAX_AGE_DAYS = 180;
+export const MAX_POST_AGE_DAYS = 180;
 const MAX_POSTS = 3;
 const MAX_POST_CHARS = 280;
 
 /** Their own recent posts as dated lines, newest first. Empty when none are cached. */
-export function recentPosts(target: Record<string, unknown>, now: Date = new Date()): string[] {
+export function recentPosts(
+  target: Record<string, unknown>,
+  now: Date = new Date(),
+  opts: { requireDated?: boolean } = {},
+): string[] {
   const research = target["personResearch"];
   const dossier = isPersonResearchDossier(research) ? research : null;
   const seed = newsfeedSeedUrl([
@@ -32,14 +36,18 @@ export function recentPosts(target: Record<string, unknown>, now: Date = new Dat
   if (!seed) return [];
   const feed = getCachedNewsfeed(seed);
   if (!feed) return [];
-  const cutoff = now.getTime() - MAX_AGE_DAYS * 24 * 3600 * 1000;
+  const cutoff = now.getTime() - MAX_POST_AGE_DAYS * 24 * 3600 * 1000;
   const posts = feed.posts
     .filter((p) => !p.isRepost && (p.content ?? "").trim() !== "")
     .map((p) => ({
       text: p.content!.replace(/\s+/g, " ").trim(),
       at: Date.parse(p.postedAt ?? ""),
     }))
-    .filter((p) => Number.isNaN(p.at) || p.at >= cutoff)
+    .filter((p) =>
+      opts.requireDated
+        ? Number.isFinite(p.at) && p.at >= cutoff && p.at <= now.getTime()
+        : Number.isNaN(p.at) || p.at >= cutoff,
+    )
     .toSorted((a, b) => (Number.isNaN(b.at) ? 0 : b.at) - (Number.isNaN(a.at) ? 0 : a.at))
     .slice(0, MAX_POSTS);
   return posts.map((p) => {

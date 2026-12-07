@@ -5,6 +5,7 @@ import { extractBusinessAddress } from "./mail-address.ts";
 import type { DirectMailDraft, PostalAddress } from "./direct-mail.ts";
 import { Database } from "bun:sqlite";
 
+import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { demoMode } from "./demo.ts";
 import { openStateDatabase } from "./sqlite-open.ts";
@@ -216,7 +217,14 @@ import {
   setRunSentEmails as runSetRunSentEmails,
   sweepStaleRuns as runSweepStaleRuns,
 } from "./ledger-runs.ts";
-import { runLedgerMigrations } from "./ledger-schema.ts";
+import {
+  adoptLegacyWriteCount,
+  assertLegacyWriteCount,
+  LEDGER_MIGRATIONS,
+  LedgerBunReleaseError,
+  refuseUnrecordedLedger,
+  runLedgerMigrations,
+} from "./ledger-schema.ts";
 import {
   applyTriggerConfigs as trgApplyTriggerConfigs,
   clearTriggerClaim as trgClearTriggerClaim,
@@ -362,6 +370,26 @@ export function openLedgerDatabase(path: string, opts: { readonly?: boolean } = 
   const db = new Database(path, { readonly: true });
   applyReadonlyBusyTimeout(db, LEDGER_BUSY_TIMEOUT_MS);
   return db;
+}
+
+export { LedgerBunReleaseError } from "./ledger-schema.ts";
+
+/**
+ * Migrate a ledger and record this Bun release's change counting in it, so
+ * the current build opens it after an upgrade or a Bun change. Every process
+ * using the ledger must be stopped first. `from` is null for a ledger that
+ * recorded none; the result is null when there is no ledger yet.
+ */
+export function adoptLedgerBunRelease(
+  path: string = DEFAULT_DB_PATH,
+): { from: boolean | null; to: boolean } | null {
+  if (!existsSync(path)) return null;
+  const db = openLedgerDatabase(path);
+  try {
+    return adoptLegacyWriteCount(db);
+  } finally {
+    db.close();
+  }
 }
 
 export class Ledger {
@@ -557,7 +585,15 @@ export class Ledger {
   private migrate(): void {
     // Schema construction and migrations live in ledger-schema.ts. They run
     // only when this file's user_version is behind (see LEDGER_MIGRATIONS).
-    runLedgerMigrations(this.db);
+    try {
+      // Checked again after: another runtime may have migrated it meanwhile.
+      assertLegacyWriteCount(this.db);
+      runLedgerMigrations(this.db, LEDGER_MIGRATIONS, refuseUnrecordedLedger);
+      assertLegacyWriteCount(this.db);
+    } catch (err) {
+      if (err instanceof LedgerBunReleaseError) this.db.close();
+      throw err;
+    }
   }
 
   /**
@@ -1004,24 +1040,41 @@ export class Ledger {
     playName: string;
     startedAtIso: string;
     staleCutoffIso?: string;
+    expect?: { enrolledAt: string; currentStep: number };
   }): boolean {
     return this.claimMarker({
       table: "cadence_state",
-      pkeyWhere: "prospect_id = ? AND play_name = ?",
+      pkeyWhere:
+        "prospect_id = ? AND play_name = ?" +
+        (input.expect ? " AND enrolled_at = ? AND current_step = ? AND status = 'active'" : ""),
       column: "sending_started_at",
-      pkeyValues: [input.prospectId, input.playName],
+      pkeyValues: [
+        input.prospectId,
+        input.playName,
+        ...(input.expect ? [input.expect.enrolledAt, input.expect.currentStep] : []),
+      ],
       startedAtIso: input.startedAtIso,
       ...(input.staleCutoffIso ? { staleCutoffIso: input.staleCutoffIso } : {}),
     });
   }
 
   /** Release the sending marker for this cadence (sets sending_started_at = NULL). */
-  clearCadenceSendingMarker(input: { prospectId: number; playName: string }): void {
+  clearCadenceSendingMarker(input: {
+    prospectId: number;
+    playName: string;
+    startedAtIso?: string;
+  }): void {
     this.clearMarker({
       table: "cadence_state",
-      pkeyWhere: "prospect_id = ? AND play_name = ?",
+      pkeyWhere:
+        "prospect_id = ? AND play_name = ?" +
+        (input.startedAtIso ? " AND sending_started_at = ?" : ""),
       column: "sending_started_at",
-      pkeyValues: [input.prospectId, input.playName],
+      pkeyValues: [
+        input.prospectId,
+        input.playName,
+        ...(input.startedAtIso ? [input.startedAtIso] : []),
+      ],
     });
   }
 
@@ -2667,9 +2720,45 @@ export class Ledger {
     opts: Omit<QueueListFilters, "status"> & {
       member?: string | null;
       ids?: readonly number[];
+      maxRevision?: number;
     } = {},
   ): number {
     return this.queue.approveAllPending(opts);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.queueRevision */
+  queueRevision(): number {
+    return this.queue.queueRevision();
+  }
+
+  /**
+   * A person's approval of the row their page showed: `revision` is the one it
+   * carried, compared under the write lock. A row changed since is left alone.
+   */
+  approveQueueRowAsReviewed(input: {
+    id: number;
+    revision: number;
+    reviewedReservation?: string | null;
+    member?: string | null;
+    decisionReason?: DecisionReason | null;
+  }): "approved" | "changed" {
+    const { revision, reviewedReservation, ...decision } = input;
+    return this.db
+      .transaction((): "approved" | "changed" => {
+        const row = this.queue.getQueueRow(input.id);
+        if (!row || (row.revision ?? 0) !== revision) return "changed";
+        const moved = this.queue.isMoveReservation(row);
+        if (moved && (reviewedReservation === undefined || reviewedReservation !== row.notes))
+          return "changed";
+        this.setQueueStatus({
+          ...decision,
+          status: "approved",
+          decidedBy: "human",
+        });
+        if (moved) this.queue.forgetReclaimedImports(input.id);
+        return "approved";
+      })
+      .immediate();
   }
 
   /** @see ledger-queue.ts#QueueStore.dequeueApproved */
@@ -2915,6 +3004,8 @@ export class Ledger {
       /** Fingerprint of the approved learned-guidance set in the prompt (#813); absent when none applied. */
       learningKey?: string | null;
       formatKey?: string | null;
+      /** The `influencer` play only: which configured ask the draft makes. */
+      askKey?: string | null;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };
@@ -2928,8 +3019,12 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.updateQueuePayload */
-  updateQueuePayload(input: { id: number; payload: unknown }): void {
-    this.queue.updateQueuePayload(input);
+  updateQueuePayload(input: {
+    id: number;
+    payload: unknown;
+    clearDraft?: boolean;
+  }): "written" | "busy" {
+    return this.queue.updateQueuePayload(input);
   }
 
   /**
@@ -3061,8 +3156,19 @@ export class Ledger {
     >;
     status: QueueStatus;
     notes: string | null;
+    revision?: number;
   }): boolean {
     return this.queue.restoreQueueMoveIf(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.reserveQueueMove */
+  reserveQueueMove(input: Parameters<QueueStore["reserveQueueMove"]>[0]): QueueRow | null {
+    return this.queue.reserveQueueMove(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.settleQueueMove */
+  settleQueueMove(input: Parameters<QueueStore["settleQueueMove"]>[0]): boolean {
+    return this.queue.settleQueueMove(input);
   }
 
   /** @see ledger-queue.ts#QueueStore.setQueuePriority */

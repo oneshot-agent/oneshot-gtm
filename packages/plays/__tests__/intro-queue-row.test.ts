@@ -12,6 +12,7 @@ import { Ledger } from "../../core/src/ledger.ts";
 
 let ledger: Ledger;
 const llm = { offers: "" as string, drafts: [] as string[] };
+const events: unknown[][] = [];
 const BRIEF = "Thing drafts quotes, checks price lists and sends them for approval.";
 const cfg: Record<string, unknown> = {};
 const OFFER = {
@@ -29,7 +30,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     ...actual,
     getLedger: () => ledger,
     loadConfig: () => cfg,
-    logEvent: () => {},
+    logEvent: (...args: unknown[]) => events.push(args),
     getCachedNewsfeed: () => null,
     recentTouchElsewhere: () => null,
     enrichProfile: async () => ({ result: { profile: { note: "renewal quotes" } }, receiptId: 0 }),
@@ -97,6 +98,7 @@ beforeEach(() => {
   ledger = new Ledger(":memory:");
   llm.offers = JSON.stringify({ offers: [OFFER] });
   llm.drafts = [];
+  events.length = 0;
   for (const k of Object.keys(cfg)) delete cfg[k];
   Object.assign(cfg, {
     founderName: "Founder",
@@ -159,6 +161,29 @@ describe("an intro sent from no queue row", () => {
     const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
     expect(payload["title"]).toBe("Head of Sales");
     expect(payload["offer"]).toMatchObject({ offer: OFFER.offer });
+  });
+
+  it("records the intro on an unsent row whose payload write is refused, and says so", async () => {
+    const t = target();
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      payload: { ...t, title: "Head of Sales" },
+      dedupeKey: introQueueDedupeKey(t.email),
+      source: "find:csv-import",
+    })!;
+    const before = ledger.getQueueRow(id)!.payload_json;
+    // A send or drain lease on a row whose channel follows its payload refuses the write whole.
+    vi.spyOn(ledger, "updateQueuePayload").mockReturnValue("busy");
+    await runDesignPartnerLoi({ dryRun: false, targets: [t] });
+
+    const row = ledger.getQueueRow(id)!;
+    expect(row).toMatchObject({ status: "sent", payload_json: before });
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({ sent: true, flags: [] });
+    expect(events).toContainEqual([
+      "intro.queue-row.payload-busy",
+      { play: PLAY, queueId: id },
+      "warn",
+    ]);
   });
 
   it("records no row for a target drawn from a queue row, or on a dry run", async () => {

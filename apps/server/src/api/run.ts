@@ -813,6 +813,7 @@ export function persistDraftsToQueue(input: {
           ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
           ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
           ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+          ...(draft.askKey ? { askKey: draft.askKey } : {}),
           ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
           // An unsent draft carries the config it was written under.
           ...configKey(input.configKeys, draft.sent, input.playName, row.channel),

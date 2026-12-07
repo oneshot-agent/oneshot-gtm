@@ -21,9 +21,35 @@ export type OutboundStatus =
   | "pending"
   | "submitted"
   | "uncertain"
+  | "unresolved"
   | "failed"
   | "confirmed"
   | "not_found";
+
+/**
+ * Whether the transport is on record accepting this send. `not_found` alone
+ * is no proof: the sweep also settles an unknown outcome there, to stop resends.
+ */
+export function transportAccepted(send: Pick<OutboundSend, "status" | "submittedAt">): boolean {
+  return (
+    send.status === "submitted" ||
+    send.status === "confirmed" ||
+    (send.status === "not_found" && send.submittedAt != null)
+  );
+}
+
+export const LEGACY_REPLY_UNRESOLVED =
+  "unresolved: legacy OneShot reply has no recorded target; use sends resolve with a matching accepted receipt";
+
+export function legacyOneShotReplyMissingTarget(send: OutboundSend): boolean {
+  return (
+    send.kind === "initial" &&
+    send.transport === "oneshot" &&
+    send.exactResend &&
+    /^re:/i.test(send.subject) &&
+    !send.threadKey
+  );
+}
 
 /** A pending claim older than this belonged to a process that died mid-send. */
 export const STALE_PENDING_MS = 5 * 60_000;
@@ -74,6 +100,7 @@ export interface OutboundSend {
    * (the OneShot SDK key) replays the first send instead of sending another.
    */
   exactResend: boolean;
+  providerKeyGeneration: number;
   attempts: number;
   firstAttemptAt: string;
   lastAttemptAt: string;
@@ -104,8 +131,10 @@ interface Row {
   body: string;
   message_id: string | null;
   status: string;
+  unresolved: number;
   sent_evidence: number;
   exact_resend: number;
+  provider_key_generation: number;
   attempts: number;
   first_attempt_at: string;
   last_attempt_at: string;
@@ -148,9 +177,10 @@ function toSend(row: Row): OutboundSend {
     subject: row.subject,
     body: row.body,
     messageId: row.message_id,
-    status: row.status as OutboundStatus,
+    status: row.unresolved === 1 ? "unresolved" : (row.status as OutboundStatus),
     sentEvidence: row.sent_evidence === 1,
     exactResend: row.exact_resend === 1,
+    providerKeyGeneration: row.provider_key_generation,
     attempts: row.attempts,
     firstAttemptAt: row.first_attempt_at,
     lastAttemptAt: row.last_attempt_at,
@@ -315,7 +345,7 @@ export class OutboundSendStore {
     return this.db
       .query<Row, [string, string]>(
         `SELECT * FROM outbound_sends
-          WHERE kind = 'reply' AND identity_id = ? AND message_id IS NOT NULL
+          WHERE kind = 'reply' AND identity_id = ? AND message_id IS NOT NULL AND unresolved = 0
             AND (status IN ('submitted', 'uncertain')
                  OR (status = 'pending' AND last_attempt_at <= ?))`,
       )
@@ -337,7 +367,7 @@ export class OutboundSendStore {
     const now = input.now ?? new Date();
     const nowIso = now.toISOString();
     const run = this.db.transaction((): OutboundClaim => {
-      const existing = this.get(input.key);
+      const existing = this.settleStalePending(input.key, now);
       if (!existing) {
         this.db
           .query(
@@ -408,6 +438,7 @@ export class OutboundSendStore {
           });
           return { verdict: "uncertain", send: this.get(input.key)! };
         }
+        case "unresolved":
         case "uncertain":
           return { verdict: "uncertain", send: existing };
         default:
@@ -415,6 +446,35 @@ export class OutboundSendStore {
       }
     });
     return run.immediate();
+  }
+
+  /**
+   * The row under `key`, after settling a `pending` claim older than
+   * STALE_PENDING_MS to `uncertain`: its process died mid-send, and the
+   * confirm sweep reads `uncertain`, never `pending`. For a caller that
+   * refuses an unsettled row without reaching `claim`.
+   */
+  settleStalePending(key: string, now: Date = new Date()): OutboundSend | null {
+    this.db
+      .query(
+        `UPDATE outbound_sends
+            SET status = 'uncertain', exact_resend = 1,
+                error = 'send interrupted mid-flight; checking Sent before any retry'
+          WHERE key = ? AND status = 'pending' AND last_attempt_at <= ?`,
+      )
+      .run(key, new Date(now.getTime() - STALE_PENDING_MS).toISOString());
+    const row = this.get(key);
+    if (
+      row &&
+      legacyOneShotReplyMissingTarget(row) &&
+      !transportAccepted(row) &&
+      row.status !== "pending" &&
+      row.status !== "unresolved"
+    ) {
+      this.mark(key, "unresolved", { error: LEGACY_REPLY_UNRESOLVED, now });
+      return this.get(key);
+    }
+    return row;
   }
 
   /** Record a transport outcome or a confirm-sweep verdict. */
@@ -425,6 +485,9 @@ export class OutboundSendStore {
       messageId?: string | null;
       receiptId?: number | null;
       error?: string | null;
+      advanceProviderKey?: boolean;
+      /** Only after the operator's receipt has passed the legacy resolution checks. */
+      resolveUnresolved?: boolean;
       observed?: number | null;
       now?: Date;
     } = {},
@@ -434,6 +497,7 @@ export class OutboundSendStore {
       .query(
         `UPDATE outbound_sends
             SET status = ?,
+                unresolved = CASE WHEN ? = 'unresolved' THEN 1 WHEN ? = 1 THEN 0 ELSE unresolved END,
                 message_id = COALESCE(?, message_id),
                 receipt_id = COALESCE(?, receipt_id),
                 error = ?,
@@ -441,11 +505,15 @@ export class OutboundSendStore {
                 submitted_at = CASE WHEN ? = 'submitted' THEN ? ELSE submitted_at END,
                 confirmed_at = CASE WHEN ? = 'confirmed' THEN ? ELSE confirmed_at END,
                 exact_resend = CASE WHEN ? = 'uncertain' THEN 1 ELSE exact_resend END,
+                provider_key_generation = provider_key_generation + ?,
                 checked_at = CASE WHEN ? = 1 THEN ? ELSE checked_at END
-          WHERE key = ?`,
+          WHERE key = ? AND (? != 'unresolved' OR
+            (status IN ('failed', 'uncertain', 'not_found') AND submitted_at IS NULL))`,
       )
       .run(
+        status === "unresolved" ? "uncertain" : status,
         status,
+        extra.resolveUnresolved ? 1 : 0,
         extra.messageId ?? null,
         extra.receiptId ?? null,
         extra.error ?? null,
@@ -455,10 +523,12 @@ export class OutboundSendStore {
         status,
         nowIso,
         status,
+        extra.advanceProviderKey ? 1 : 0,
         // The confirm sweep passes `observed`; that is what "checked" means.
         extra.observed === undefined ? 0 : 1,
         nowIso,
         key,
+        status,
       );
   }
 
@@ -471,7 +541,7 @@ export class OutboundSendStore {
     return this.db
       .query<Row, [string, number]>(
         `SELECT * FROM outbound_sends
-          WHERE status IN ('submitted', 'uncertain') AND last_attempt_at <= ?
+          WHERE status IN ('submitted', 'uncertain') AND unresolved = 0 AND last_attempt_at <= ?
           ORDER BY last_attempt_at
           LIMIT ?`,
       )

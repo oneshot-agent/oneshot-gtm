@@ -228,7 +228,10 @@ describe("commandScoreProspects", () => {
         db: { prepare: (sql: string) => { run: (...a: unknown[]) => unknown } };
       }
     ).db;
-    db.prepare(`UPDATE target_queue SET payload_json = '{broken' WHERE id = ?`).run(malformed);
+    db.prepare(`UPDATE queue_revision SET seq = seq + 1 WHERE id = 1`).run();
+    db.prepare(
+      `UPDATE target_queue SET payload_json = '{broken', revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?`,
+    ).run(malformed);
     commandScoreProspects({ refresh: false, dryRun: false, report: false });
     expect(ledger.getQueueRow(manual)!.priority_json).toBeNull();
     expect(ledger.getQueueRow(malformed)!.priority_json).toBeNull();

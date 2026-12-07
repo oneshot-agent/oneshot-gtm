@@ -1,5 +1,5 @@
 import { currentMember } from "../members.ts";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { draftAngleFor, parseDraftAngle } from "./_draft-angle.ts";
 import { toDraftVersionView } from "./_draft-versions.ts";
 import {
@@ -18,6 +18,7 @@ import {
   linkedInOutreachAccount,
   isOutreachChannel,
   channelAddresses,
+  rowChannelFor,
   queueShowIsExact,
 } from "@oneshot-gtm/core";
 import {
@@ -359,6 +360,7 @@ export function toView(
           ...(typeof parsed.formatKey === "string" && parsed.formatKey
             ? { formatKey: parsed.formatKey }
             : {}),
+          ...(typeof parsed.askKey === "string" && parsed.askKey ? { askKey: parsed.askKey } : {}),
           ...(typeof parsed.evidenceClause === "boolean"
             ? { evidenceClause: parsed.evidenceClause }
             : {}),
@@ -376,6 +378,7 @@ export function toView(
   const offerSkip = offerSkipView(row, payload);
   return {
     id: row.id,
+    revision: row.revision ?? 0,
     playName: row.play_name,
     channel: channelOf(row.channel),
     sender: firstTouchSender(channelOf(row.channel)),
@@ -1164,6 +1167,9 @@ export function listQueueRoute(req: Request): Response {
   // An id pick ignores every filter; otherwise show, role and size may need a JS pass.
   const match =
     ids || "error" in metricParams ? null : rowMatcher(filters.show?.show, metricParams.metrics);
+  // Read before the rows: a row that changes after this carries a higher
+  // revision than the page reports, so an approve-all from it leaves it out.
+  const queueRevision = ledger.queueRevision();
   let page: ListPage | null = null;
   let ordered: QueueRow[];
   if (ids) {
@@ -1218,6 +1224,7 @@ export function listQueueRoute(req: Request): Response {
   if (filters.offerSkip) playCountArgs.offerSkip = filters.offerSkip;
   const body: QueueListResponse = {
     rows: views,
+    queueRevision,
     counts,
     approvedByPlay: ledger.approvedCountsByPlay(),
     playCounts: ledger.queueCountsByPlay(playCountArgs),
@@ -1233,6 +1240,15 @@ export function listQueueRoute(req: Request): Response {
   const capacity = sendsToday();
   if (capacity) body.sendsToday = capacity;
   return jsonResponse(body, 200, req);
+}
+
+/** The revision a request names under `key`: null when it names none. */
+function reviewedRevision(body: unknown, key: string): number | null | "malformed" {
+  const value = body && typeof body === "object" ? (body as Record<string, unknown>)[key] : null;
+  if (value == null) return null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : "malformed";
 }
 
 export async function approveQueueRoute(
@@ -1288,13 +1304,43 @@ export async function approveQueueRoute(
   if ("error" in parsedReason) return jsonResponse({ error: parsedReason.error }, 400, req);
   if (parsedReason.decisionReason && parsedReason.decisionReason !== "fit")
     return jsonResponse({ error: "an approval can only carry the reason 'fit'" }, 400, req);
-  ledger.setQueueStatus({
+  // The revision the reviewer's page read, compared with the write. A page
+  // that sends none shows an unknown state of the row, so it approves nothing.
+  const seen = reviewedRevision(body, "revision");
+  if (seen === "malformed") {
+    return jsonResponse({ error: "revision must be the number the row was read with" }, 400, req);
+  }
+  if (seen === null) {
+    return jsonResponse(
+      { error: `this page predates a change to approvals; reload it and review row #${id} again` },
+      409,
+      req,
+    );
+  }
+  const reservation =
+    body && typeof body === "object" && "reviewedReservation" in body
+      ? body.reviewedReservation
+      : undefined;
+  if (reservation !== undefined && reservation !== null && typeof reservation !== "string")
+    return jsonResponse(
+      { error: "reviewedReservation must match the note on the rejected row" },
+      400,
+      req,
+    );
+  const outcome = ledger.approveQueueRowAsReviewed({
     id,
-    status: "approved",
-    decidedBy: "human",
+    revision: seen,
+    reviewedReservation: reservation,
     member: currentMember(req)?.email ?? null,
     ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
   });
+  if (outcome === "changed") {
+    return jsonResponse(
+      { error: `row #${id} changed after this page read it; reload and review it again` },
+      409,
+      req,
+    );
+  }
   // The founder's approval is the latest decision on a row a move holds: it
   // supersedes a reject made during the move, and a later move that
   // re-reserves the row puts it back approved if every hand-over fails
@@ -1306,6 +1352,7 @@ export async function approveQueueRoute(
     moving.rejected = false;
     moving.previous = {
       status: "approved",
+      revision: approved.revision ?? 0,
       member: currentMember(req)?.email ?? null,
       notes: notes === moving.reserved ? moving.previous.notes : notes,
       previousDecision: {
@@ -1513,8 +1560,17 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   // payload/edge must not be sendable verbatim, and if the process dies
   // between these writes the row is left rejected with no draft (harmless)
   // rather than pending with a stale one that a later approval could send.
-  ledger.clearQueueDraft(existing.id);
-  ledger.updateQueuePayload({ id: existing.id, payload });
+  // A row whose channel follows its payload cannot change it under a live
+  // drain lease, and the payload is refused with it. The lease is read and the
+  // draft dropped under one write lock, so a drain that claims the row after
+  // `existing` was read still leaves a refused import's row exactly as it was.
+  if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy") {
+    return jsonResponse(
+      { error: `row #${existing.id} is being drafted right now; try again in a few minutes` },
+      409,
+      req,
+    );
+  }
   ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
   startImportRederive(existing.id);
   const out: ImportQueueRowResult = { queueId: existing.id, reused: true };
@@ -1523,6 +1579,9 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
 
 // Each server owns one workspace ledger. Overlapping moves share a reservation:
 // restore the original snapshot only after all settle and none imported the row.
+// Another process's moves of the row are known only from the ledger
+// (`settleQueueMove`), which refuses the restore while any of them imported
+// the row or may still.
 // `reserved` is the latest move's note (its token): the restore is a
 // compare-and-set on it, so it never lands on a row some other writer (a move
 // this map did not see, the founder's own edit) changed meanwhile (#983).
@@ -1538,6 +1597,8 @@ const activeQueueMoves = new Map<
     rejected: boolean;
     reserved: string;
     previous: Pick<QueueRow, "status" | "notes"> & {
+      /** The row's revision at capture: a restored approval covers that content only. */
+      revision: number;
       member: string | null;
       previousDecision: Pick<
         QueueRow,
@@ -1603,34 +1664,40 @@ export async function moveQueueRowRoute(
   // will touch, so nothing can send it while the destination starts up and
   // imports. Restored only if every overlapping hand-over fails, and only
   // while the row still carries the note this reservation wrote (#983).
+  const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
+  const moveId = randomUUID();
+  let canRestore = true;
+  // A move is a routing decision, never a fit judgment about the person.
+  // The snapshot a failed move restores is the row as this reservation found
+  // it, not as read above: another process may have moved it in between.
+  const found =
+    ledger.reserveQueueMove({
+      moveId,
+      id,
+      decidedBy: "human",
+      member: currentMember(req)?.email ?? null,
+      decisionReason: "other",
+      notes: note,
+    }) ?? row;
   const moves = activeQueueMoves.get(id) ?? {
     pending: 0,
     imported: false,
     rejected: false,
     reserved: "",
     previous: {
-      status: row.status,
-      notes: row.notes,
-      member: row.decided_by_member ?? null,
+      status: found.status,
+      revision: found.revision ?? 0,
+      notes: found.notes,
+      member: found.decided_by_member ?? null,
       previousDecision: {
-        reviewed_at: row.reviewed_at ?? null,
-        decision: row.decision ?? null,
-        decided_at: row.decided_at ?? null,
-        decided_by: row.decided_by ?? null,
-        decision_reason: row.decision_reason ?? null,
+        reviewed_at: found.reviewed_at ?? null,
+        decision: found.decision ?? null,
+        decided_at: found.decided_at ?? null,
+        decided_by: found.decided_by ?? null,
+        decision_reason: found.decision_reason ?? null,
       },
     },
   };
-  const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
-  // A move is a routing decision, never a fit judgment about the person.
-  ledger.setQueueStatus({
-    id,
-    status: "rejected",
-    decidedBy: "human",
-    member: currentMember(req)?.email ?? null,
-    decisionReason: "other",
-    notes: note,
-  });
   moves.pending++;
   moves.reserved = note;
   activeQueueMoves.set(id, moves);
@@ -1651,6 +1718,8 @@ export async function moveQueueRowRoute(
     };
     let imported: ImportQueueRowResult;
     try {
+      // Once dispatched, an absent acknowledgement can mean the destination already committed.
+      canRestore = false;
       const res = await fetch(`http://127.0.0.1:${dest.port}/api/queue/import`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1660,14 +1729,22 @@ export async function moveQueueRowRoute(
       const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
         error?: string;
       };
-      if (!res.ok || typeof out.queueId !== "number") {
+      if (
+        !res.ok ||
+        typeof out?.queueId !== "number" ||
+        !Number.isSafeInteger(out.queueId) ||
+        out.queueId <= 0
+      ) {
+        canRestore = (res.status === 400 || res.status === 409) && typeof out?.error === "string";
         return jsonResponse(
-          { error: `${workspace}: ${out.error ?? `import failed (${res.status})`}` },
+          { error: `${workspace}: ${out?.error ?? `import failed (${res.status})`}` },
           res.status >= 400 && res.status < 600 ? res.status : 502,
           req,
         );
       }
       moves.imported = true;
+      ledger.settleQueueMove({ moveId, id, imported: true });
+
       imported = { queueId: out.queueId, reused: out.reused === true };
     } catch (err) {
       return jsonResponse(
@@ -1696,15 +1773,17 @@ export async function moveQueueRowRoute(
     };
     return jsonResponse(result, 200, req);
   } finally {
-    if (--moves.pending === 0) {
-      activeQueueMoves.delete(id);
-      if (!moves.imported && !moves.rejected) {
-        ledger.restoreQueueMoveIf({
-          id,
-          reservedNotes: moves.reserved,
-          ...moves.previous,
-        });
-      }
+    const last = --moves.pending === 0;
+    if (last) activeQueueMoves.delete(id);
+    if (canRestore) {
+      ledger.settleQueueMove({
+        moveId,
+        id,
+        imported: false,
+        ...(last && !moves.imported && !moves.rejected
+          ? { restore: { id, reservedNotes: moves.reserved, ...moves.previous } }
+          : {}),
+      });
     }
   }
 }
@@ -1929,7 +2008,23 @@ export async function approveAllRoute(req: Request): Promise<Response> {
   try {
     body = (await req.json()) as typeof body;
   } catch {
-    // empty body is fine
+    // An empty body names no filter; it names no revision either, and is refused below.
+  }
+  // The batch takes only rows unchanged since the reviewer's page read the queue.
+  const asOf = reviewedRevision(body, "queueRevision");
+  if (asOf === "malformed") {
+    return jsonResponse(
+      { error: "queueRevision must be the number the queue was read with" },
+      400,
+      req,
+    );
+  }
+  if (asOf === null) {
+    return jsonResponse(
+      { error: "this page predates a change to approvals; reload it before approving every row" },
+      409,
+      req,
+    );
   }
   // A filter the page never sends must not widen the batch to every pending row.
   if (body.show !== undefined && body.show !== null && !isQueueShow(body.show)) {
@@ -1957,12 +2052,14 @@ export async function approveAllRoute(req: Request): Promise<Response> {
   const n = ledger.approveAllPending({
     ...(exact ? filters : { ...filters, ids: pendingIds }),
     member: currentMember(req)?.email ?? null,
+    maxRevision: asOf,
   });
   if (n > 0) {
     scheduleNewsfeedOnApproval(pendingIds);
     schedulePhoneOnApproval(pendingIds);
   }
-  return jsonResponse({ approved: n }, 200, req);
+  // Rows of the batch left pending: changed or found after the page was read.
+  return jsonResponse({ approved: n, changed: Math.max(0, pendingIds.length - n) }, 200, req);
 }
 
 export async function drainQueueRoute(req: Request): Promise<Response> {
@@ -2195,6 +2292,10 @@ async function regenerateDraftInner(
               // The row's trigger settings apply to the redraft as they did to
               // the drained draft (the multiplier play's own `memberOffer`).
               row.source,
+              undefined,
+              // Its own row, as the drain names it: the `influencer` play
+              // splits its asks on the row's dedupe key.
+              [row.id],
             );
   } catch (err) {
     return answer({ error: (err as Error).message }, 400);
@@ -2231,6 +2332,8 @@ async function regenerateDraftInner(
     ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
     // The first-touch format arm, so outcomes split by format.
     ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+    // The ask it makes, so reply rates split by ask.
+    ...(draft.askKey ? { askKey: draft.askKey } : {}),
     ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
     ...(draft.writer ? { writer: draft.writer } : {}),
     ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
@@ -2409,6 +2512,7 @@ function holdRefusedDraft(
         ...(parsed.voiceKey ? { voiceKey: parsed.voiceKey } : {}),
         ...(parsed.learningKey ? { learningKey: parsed.learningKey } : {}),
         ...(parsed.formatKey ? { formatKey: parsed.formatKey } : {}),
+        ...(parsed.askKey ? { askKey: parsed.askKey } : {}),
         ...(typeof parsed.evidenceClause === "boolean"
           ? { evidenceClause: parsed.evidenceClause }
           : {}),
@@ -2836,6 +2940,7 @@ export async function sendDraftRoute(
       dryRun: false,
       editedBy: typeof parsed.editedBy === "string" ? parsed.editedBy : null,
       ...(parseDraftAngle(parsed.angle) ? { angle: parseDraftAngle(parsed.angle)! } : {}),
+      ...(typeof parsed.askKey === "string" && parsed.askKey ? { askKey: parsed.askKey } : {}),
     },
     sentBy: "human",
   });
@@ -3094,6 +3199,16 @@ export async function setQueueChannelRoute(
     return jsonResponse({ error: "Public replies require the community-reply play" }, 400, req);
   if (!channelAddresses(payload).includes(body.channel)) {
     return jsonResponse({ error: `this person has no ${body.channel} address` }, 400, req);
+  }
+  const decided = rowChannelFor(row.play_name, payload);
+  if (decided && body.channel !== decided) {
+    return jsonResponse(
+      {
+        error: `${row.play_name} rows go by email when the row has one, else as an X DM — this row stays on ${decided}`,
+      },
+      400,
+      req,
+    );
   }
   const switched = ledger.setQueueChannel(id, body.channel);
   if (switched === "sent") return jsonResponse({ error: "row already sent" }, 409, req);

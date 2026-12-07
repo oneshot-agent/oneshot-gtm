@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 
 /**
  * Ledger schema and migrations over a raw Database handle. Ledger.migrate calls
@@ -30,6 +30,9 @@ export interface LedgerMigration {
  * which is idempotent, so it brings any older ledger (user_version 0) to the
  * same shape a fresh install gets.
  */
+/** The migration that records which way the ledger's Bun release counts changes. */
+const COUNT_RECORDED = 46;
+
 export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
   { version: 1, name: "baseline", up: (db) => migrateLedgerSchema(db) },
   {
@@ -763,7 +766,575 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 37,
+    name: "outbound-provider-key-generation",
+    up: (db) => {
+      addColumnIfMissing(
+        db,
+        "outbound_sends",
+        "provider_key_generation",
+        "INTEGER NOT NULL DEFAULT 0",
+      );
+    },
+  },
+  {
+    // What an approval is bound to. `queue_revision.seq` steps on each write to
+    // a queue row's channel, payload or draft, and the row takes the new value:
+    // it never repeats, and a row changed or found after a page was read
+    // carries a higher one. Earlier rows stay at 0 until they change.
+    version: 38,
+    name: "queue-row-revision",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "revision", "INTEGER NOT NULL DEFAULT 0");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_revision (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          seq INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO queue_revision (id, seq) VALUES (1, 0);
+      `);
+    },
+  },
+  {
+    version: 39,
+    name: "queue-legacy-writer-revision",
+    up: (db) => {
+      // Older processes share this file but do not know to invalidate review tokens.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_revision_insert AFTER INSERT ON target_queue
+        WHEN NEW.revision = 0
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_revision_update
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND
+          (NEW.channel IS NOT OLD.channel OR NEW.payload_json IS NOT OLD.payload_json
+            OR NEW.last_draft_json IS NOT OLD.last_draft_json)
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+      `);
+    },
+  },
+  {
+    version: 40,
+    name: "outbound-unresolved-compatibility",
+    up: (db) => {
+      addColumnIfMissing(db, "outbound_sends", "unresolved", "INTEGER NOT NULL DEFAULT 0");
+      // Old workers hold uncertain sends; they misread unfamiliar statuses as accepted.
+      db.exec(`
+        UPDATE outbound_sends SET status = 'uncertain', unresolved = 1 WHERE status = 'unresolved';
+        CREATE TRIGGER IF NOT EXISTS outbound_unresolved_hold BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND NEW.status != 'uncertain'
+        BEGIN
+          SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
+        END;
+      `);
+    },
+  },
+  {
+    version: 41,
+    name: "queue-approval-revision",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "approved_revision", "INTEGER");
+      // An approval stores the revision it was written against. An older process
+      // sharing this file stores none, so its approvals fail instead of landing
+      // on a row its reviewer may not have read. Evidence ends with the approval.
+      // The same process rewrites a channel, payload or draft without moving the
+      // revision: an approved row it changes returns to pending, because its
+      // drain reads status alone. A phone lookup's own marker is not outreach
+      // content; the review time stays for the send that may follow.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND NEW.approved_revision IS NOT OLD.revision
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
+        WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
+        BEGIN
+          UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_approval_outlived
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN OLD.status = 'approved' AND NEW.status = 'approved' AND NEW.sent_at IS NULL
+          AND NEW.revision = OLD.revision
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
+        BEGIN
+          UPDATE target_queue SET status = 'pending' WHERE id = NEW.id;
+        END;
+      `);
+    },
+  },
+  {
+    version: 42,
+    name: "queue-legacy-edit-refusal",
+    up: (db) => {
+      // A statement's change count includes its triggers' writes, and an older
+      // build reads any count but 1 from its guarded draft, details and phone
+      // statements as a refusal. So no trigger writes where one of those can
+      // land: a sent row and a lookup's own marker keep their revision, and
+      // any other edit to an idle unsent row is refused before it is stored.
+      // What stays is what those statements never write: a channel switch, a
+      // send in flight, and the draft that records a send.
+      const details = `(NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+        CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+          THEN json_remove(NEW.payload_json, '$.phoneLookup')
+            = json_remove(OLD.payload_json, '$.phoneLookup') END, 0))`;
+      const unsent = "NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL";
+      db.exec(`
+        DROP TRIGGER IF EXISTS queue_revision_update;
+        CREATE TRIGGER queue_revision_update
+        AFTER UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN ${unsent} AND (NEW.channel IS NOT OLD.channel
+          OR NEW.last_draft_json IS NOT OLD.last_draft_json OR ${details})
+        BEGIN
+          UPDATE queue_revision SET seq = seq + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_legacy_edit
+        BEFORE UPDATE OF payload_json, last_draft_json ON target_queue
+        WHEN ${unsent} AND OLD.send_started_at IS NULL AND NEW.channel IS OLD.channel
+          AND (${details} OR (NEW.last_draft_json IS NOT OLD.last_draft_json AND NOT COALESCE(
+            CASE WHEN json_valid(NEW.last_draft_json)
+              THEN json_extract(NEW.last_draft_json, '$.sent') = 1 END, 0)))
+        BEGIN
+          SELECT RAISE(ABORT, 'queue edit requires the current oneshot-gtm build: upgrade to change a draft or details');
+        END;
+      `);
+    },
+  },
+  {
+    version: 43,
+    name: "queue-legacy-write",
+    up: (db) => {
+      // An older build's edit to an unsent row has to land (its sends record
+      // themselves through one) and report the single change that build reads
+      // as stored. So the trigger makes the write itself, with the new revision
+      // and the withdrawn approval, and skips the statement's own: one counted
+      // change in all. That leaves no second write for the counter, so a
+      // revision is numbered past the counter and every row's, and a deleted
+      // row hands its number to the counter.
+      const kept = new Set(["id", "revision", "status", "approved_revision"]);
+      const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
+        .filter((c) => !kept.has(c.name))
+        .map((c) => `"${c.name}" = NEW."${c.name}"`)
+        .join(", ");
+      const head = `MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue))`;
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_queue_revision ON target_queue(revision);
+        DROP TRIGGER IF EXISTS queue_legacy_edit;
+        DROP TRIGGER IF EXISTS queue_revision_update;
+        DROP TRIGGER IF EXISTS queue_revision_insert;
+        CREATE TRIGGER queue_revision_insert AFTER INSERT ON target_queue
+        WHEN NEW.revision = 0
+        BEGIN
+          UPDATE queue_revision SET seq = ${head} + 1 WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+            WHERE id = NEW.id;
+        END;
+        DROP TRIGGER IF EXISTS queue_legacy_write;
+        CREATE TRIGGER queue_legacy_write
+        BEFORE UPDATE OF channel, payload_json, last_draft_json ON target_queue
+        WHEN NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))
+        BEGIN
+          UPDATE target_queue SET ${copied}, revision = ${head} + 1,
+            status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+              THEN 'pending' ELSE NEW.status END,
+            approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+              THEN NEW.approved_revision END
+          WHERE id = OLD.id;
+          SELECT RAISE(IGNORE);
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_revision_delete AFTER DELETE ON target_queue
+        WHEN OLD.revision > (SELECT seq FROM queue_revision WHERE id = 1)
+        BEGIN
+          UPDATE queue_revision SET seq = OLD.revision WHERE id = 1;
+        END;
+      `);
+    },
+  },
+  {
+    version: 44,
+    name: "queue-approval-write",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "approval_write", "INTEGER NOT NULL DEFAULT 0");
+      // A retained revision proves the earlier approval, not this writer's review.
+      db.exec(`
+        DROP TRIGGER IF EXISTS queue_approval_revision;
+        CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
+          OR NEW.approval_write IS NOT OLD.approval_write + 1)
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END;
+      `);
+    },
+  },
+  {
+    version: 45,
+    name: "queue-pending-membership-revision",
+    up: (db) => {
+      const kept = new Set(["id", "revision", "approved_revision"]);
+      const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
+        .filter((c) => !kept.has(c.name))
+        .map((c) => `"${c.name}" = NEW."${c.name}"`)
+        .join(", ");
+      // A bulk read excludes later arrivals to pending, including legacy restores.
+      // One counted write keeps the older restore's success check truthful.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_pending_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision
+        BEGIN
+          UPDATE target_queue SET ${copied}, approved_revision = NULL,
+            revision = MAX((SELECT seq FROM queue_revision WHERE id = 1),
+              (SELECT MAX(revision) FROM target_queue)) + 1
+          WHERE id = OLD.id;
+          SELECT RAISE(IGNORE);
+        END;
+      `);
+    },
+  },
+  {
+    version: COUNT_RECORDED,
+    name: "queue-legacy-write-count",
+    up: (db) => {
+      addColumnIfMissing(db, "queue_revision", "direct_count", "INTEGER NOT NULL DEFAULT 0");
+      setDirectCount(db, countsTriggerWrites());
+      const head = `MAX((SELECT seq FROM queue_revision WHERE id = 1),
+        (SELECT MAX(revision) FROM target_queue))`;
+      installLegacyRewrite(db, {
+        name: "queue_legacy_write",
+        of: "channel, payload_json, last_draft_json",
+        when: `NEW.revision = OLD.revision AND OLD.status != 'sent' AND OLD.sent_at IS NULL
+          AND (NEW.channel IS NOT OLD.channel OR NEW.last_draft_json IS NOT OLD.last_draft_json
+            OR (NEW.payload_json IS NOT OLD.payload_json AND NOT COALESCE(
+              CASE WHEN json_valid(NEW.payload_json) AND json_valid(OLD.payload_json)
+                THEN json_remove(NEW.payload_json, '$.phoneLookup')
+                  = json_remove(OLD.payload_json, '$.phoneLookup') END, 0)))`,
+        kept: ["revision", "status", "approved_revision"],
+        set: `revision = ${head} + 1,
+          status = CASE WHEN OLD.status = 'approved' AND NEW.status = 'approved'
+            THEN 'pending' ELSE NEW.status END,
+          approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
+            THEN NEW.approved_revision END`,
+      });
+      installLegacyRewrite(db, {
+        name: "queue_pending_revision",
+        of: "status",
+        when: "NEW.status = 'pending' AND OLD.status != 'pending' AND NEW.revision = OLD.revision",
+        kept: ["revision", "approved_revision"],
+        set: `approved_revision = NULL, revision = ${head} + 1`,
+      });
+    },
+  },
+  {
+    version: 47,
+    name: "queue-move-restore",
+    up: (db) => {
+      // Older builds restore failed workspace moves without a revision.
+      // Preserve the reviewed revision across overlapping reservations so
+      // only unchanged content can regain approval. COALESCE keeps a NULL
+      // note from bypassing the guard.
+      const reservation = `NEW.status = 'rejected' AND COALESCE(NEW.notes ${MOVE_NOTE}, 0)
+        AND (OLD.status = 'approved' OR (OLD.status = 'rejected'
+          AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes))`;
+      db.exec(`
+        DROP TRIGGER IF EXISTS queue_approval_withdrawn;
+        CREATE TRIGGER queue_approval_withdrawn AFTER UPDATE OF status ON target_queue
+        WHEN NEW.status != 'approved' AND NEW.approved_revision IS NOT NULL
+          AND NOT COALESCE(${reservation}, 0)
+        BEGIN
+          UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END;
+        DROP TRIGGER IF EXISTS queue_approval_revision;
+        CREATE TRIGGER queue_approval_revision BEFORE UPDATE OF status ON target_queue
+        WHEN NEW.status = 'approved' AND (NEW.approved_revision IS NOT OLD.revision
+          OR NEW.approval_write IS NOT OLD.approval_write + 1) AND NOT COALESCE(${MOVE_RESTORE}, 0)
+        BEGIN
+          SELECT RAISE(ABORT, 'approval requires the reviewed row revision');
+        END;
+      `);
+      installMoveRestore(db, "OLD.approved_revision IS OLD.revision");
+    },
+  },
+  {
+    version: 48,
+    name: "outbound-unresolved-acceptance",
+    up: (db) => {
+      // A send still in flight when another caller held its expired claim as
+      // unresolved confirms with the receipt of its own acceptance. That is the
+      // evidence `sends resolve` asks for, so it lands and releases the hold
+      // instead of leaving accepted mail for manual resolution.
+      const accepted = `NEW.status = 'confirmed' AND NEW.transport = 'oneshot' AND EXISTS (
+        SELECT 1 FROM receipts r WHERE r.id = NEW.receipt_id AND r.call_type = 'email.send'
+          AND r.sender_identity = NEW.identity_id AND r.oneshot_request_id = NEW.message_id
+          AND json_valid(r.signed_receipt)
+          AND json_extract(r.signed_receipt, '$.request_id') = r.oneshot_request_id
+          AND json_extract(r.signed_receipt, '$.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.status') = 'sent'
+          AND json_extract(r.signed_receipt, '$.email.id') IS NOT NULL
+          AND julianday(r.created_at) >= julianday(NEW.first_attempt_at) - 1.0 / 86400)`;
+      db.exec(`
+        DROP TRIGGER IF EXISTS outbound_unresolved_hold;
+        CREATE TRIGGER outbound_unresolved_hold BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND NEW.status != 'uncertain'
+          AND NOT COALESCE(${accepted}, 0)
+        BEGIN
+          SELECT RAISE(ABORT, 'unresolved send requires accepted receipt evidence');
+        END;
+        CREATE TRIGGER IF NOT EXISTS outbound_unresolved_accepted AFTER UPDATE OF status ON outbound_sends
+        WHEN OLD.unresolved = 1 AND NEW.unresolved = 1 AND COALESCE(${accepted}, 0)
+        BEGIN
+          UPDATE outbound_sends SET unresolved = 0 WHERE key = NEW.key;
+        END;
+      `);
+    },
+  },
+  {
+    version: 49,
+    name: "queue-move-outcome",
+    up: (db) => {
+      // A move's hand-over outcome lives only in the process that made it, so
+      // every server sharing the ledger records its moves here. A failed move
+      // restores nothing while another move of the row imported it or may
+      // still: its destination can hold the person before its process knows.
+      // An older build's restore consults the same recorded outcomes. A move
+      // whose response was lost stays unresolved regardless of its age.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_moves (
+          move_id TEXT PRIMARY KEY,
+          queue_id INTEGER NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'failed')),
+          started_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_queue_moves_queue ON queue_moves(queue_id);
+      `);
+      installMoveRestore(
+        db,
+        `OLD.approved_revision IS OLD.revision
+          AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
+            AND m.state IN ('imported', 'pending'))`,
+      );
+    },
+  },
+  {
+    version: 50,
+    name: "queue-move-restore-snapshot",
+    up: (db) => {
+      addColumnIfMissing(db, "queue_moves", "restore_json", "TEXT");
+      addColumnIfMissing(db, "queue_moves", "reserved_note", "TEXT");
+      const held = `EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id
+        AND m.state IN ('imported', 'pending'))`;
+      installMoveRestore(
+        db,
+        "OLD.approved_revision IS OLD.revision",
+        `(${MOVE_RESTORE}) AND NOT ${held}`,
+      );
+      // A stale move restore must leave an imported or unresolved row outside freshly reviewed batches.
+      const preserve = [
+        "status",
+        "notes",
+        "decision",
+        "reviewed_at",
+        "decided_at",
+        "decided_by",
+        "decided_by_member",
+        "decision_reason",
+        "send_started_at",
+        "approval_write",
+        "revision",
+      ];
+      installLegacyRewrite(db, {
+        name: "queue_move_held",
+        of: "status",
+        when: `OLD.status = 'rejected' AND NEW.status IN ('approved','pending') AND NEW.approval_write IS OLD.approval_write
+          AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes AND ${held}`,
+        kept: [...preserve, "approved_revision"],
+        set: [
+          ...preserve.map((column) => `${column} = OLD.${column}`),
+          "approved_revision = NULL",
+        ].join(", "),
+      });
+    },
+  },
 ];
+
+const MOVE_NOTE = "LIKE '%moved to % #%'";
+
+/** An older build approving its failed move's reservation again, with no reviewed revision. */
+const MOVE_RESTORE = `NEW.status = 'approved' AND OLD.status = 'rejected'
+        AND NEW.approval_write IS OLD.approval_write
+        AND COALESCE(OLD.notes ${MOVE_NOTE}, 0) AND NEW.notes IS NOT OLD.notes`;
+
+/** Completes that restore: approved again only where `covered` holds, else pending. */
+function installMoveRestore(db: Database, covered: string, when = MOVE_RESTORE): void {
+  installLegacyRewrite(db, {
+    name: "queue_move_restore",
+    of: "status",
+    when,
+    kept: ["revision", "status", "approved_revision", "approval_write", "reviewed_at"],
+    set: `status = CASE WHEN ${covered} THEN 'approved' ELSE 'pending' END,
+          approved_revision = CASE WHEN ${covered} THEN OLD.revision END,
+          approval_write = OLD.approval_write + 1,
+          revision = CASE WHEN ${covered} THEN OLD.revision
+            ELSE MAX((SELECT seq FROM queue_revision WHERE id = 1),
+              (SELECT MAX(revision) FROM target_queue)) + 1 END,
+          reviewed_at = CASE WHEN ${covered} THEN NEW.reviewed_at END`,
+  });
+}
+
+/** Whether the ledger's recorded runtime counts a statement's changes without its triggers' writes. */
+const directCount = (is: "=" | "!="): string =>
+  `COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) ${is} 0`;
+
+/**
+ * A write an older build makes without this build's columns, finished by a
+ * trigger so that build still reads the one change it takes as stored. Bun
+ * through 1.4.3 adds a trigger's writes to a statement's change count and later
+ * releases leave them out, so each shape reports one change on one of them:
+ * the first makes the whole write and skips the statement's own, the
+ * `_direct` one lets the statement's write land and amends it.
+ */
+function installLegacyRewrite(
+  db: Database,
+  rewrite: { name: string; of: string; when: string; kept: string[]; set: string },
+): void {
+  const kept = new Set(["id", ...rewrite.kept]);
+  const copied = (db.query("PRAGMA table_info(target_queue)").all() as Array<{ name: string }>)
+    .filter((c) => !kept.has(c.name))
+    .map((c) => `"${c.name}" = NEW."${c.name}"`)
+    .join(", ");
+  db.exec(`
+    DROP TRIGGER IF EXISTS ${rewrite.name};
+    CREATE TRIGGER ${rewrite.name} BEFORE UPDATE OF ${rewrite.of} ON target_queue
+    WHEN (${rewrite.when}) AND ${directCount("=")}
+    BEGIN
+      UPDATE target_queue SET ${copied}, ${rewrite.set} WHERE id = OLD.id;
+      SELECT RAISE(IGNORE);
+    END;
+    DROP TRIGGER IF EXISTS ${rewrite.name}_direct;
+    CREATE TRIGGER ${rewrite.name}_direct AFTER UPDATE OF ${rewrite.of} ON target_queue
+    WHEN (${rewrite.when}) AND ${directCount("!=")}
+    BEGIN
+      UPDATE target_queue SET ${rewrite.set} WHERE id = OLD.id;
+    END;
+  `);
+}
+
+let triggerWritesCounted: boolean | undefined;
+
+/** Whether this runtime's change count for a statement includes rows its triggers wrote. */
+export function countsTriggerWrites(): boolean {
+  if (triggerWritesCounted === undefined) {
+    const probe = new Database(":memory:");
+    try {
+      probe.exec(`
+        CREATE TABLE written (n INTEGER);
+        CREATE TABLE echoed (n INTEGER);
+        INSERT INTO written VALUES (0);
+        CREATE TRIGGER echo AFTER UPDATE ON written BEGIN INSERT INTO echoed VALUES (NEW.n); END;
+      `);
+      triggerWritesCounted = probe.query("UPDATE written SET n = 1").run().changes > 1;
+    } finally {
+      probe.close();
+    }
+  }
+  return triggerWritesCounted;
+}
+
+const setDirectCount = (db: Database, counted: boolean): void => {
+  db.prepare("UPDATE queue_revision SET direct_count = ? WHERE id = 1").run(counted ? 0 : 1);
+};
+
+/** Whether the ledger's legacy writes are counted with their triggers' writes; null before migration 46. */
+function recordedCount(db: Database): boolean | null {
+  const columns = db.query("PRAGMA table_info(queue_revision)").all() as Array<{ name: string }>;
+  if (!columns.some((c) => c.name === "direct_count")) return null;
+  const row = db.query("SELECT direct_count FROM queue_revision WHERE id = 1").get() as {
+    direct_count: number;
+  } | null;
+  return row ? row.direct_count === 0 : null;
+}
+
+const counting = (counted: boolean): string =>
+  counted
+    ? "with the writes its triggers make (Bun through 1.4.3)"
+    : "without the writes its triggers make (Bun 1.4.4 and later)";
+
+/** A ledger whose recorded change counting is not this runtime's. */
+export class LedgerBunReleaseError extends Error {
+  override name = "LedgerBunReleaseError";
+}
+
+/**
+ * Refuse a ledger whose legacy-write shape was chosen for a runtime that
+ * counts changes differently. An older build sharing the ledger cannot see
+ * this check, so the shape never follows whichever process opened last.
+ */
+export function assertLegacyWriteCount(db: Database, counted = countsTriggerWrites()): void {
+  const recorded = recordedCount(db);
+  if (recorded === null || recorded === counted) return;
+  throw new LedgerBunReleaseError(
+    `This ledger is set up for a Bun release that counts a statement's changes ${counting(recorded)}; ` +
+      `Bun ${Bun.version} counts them ${counting(counted)}, so an older oneshot-gtm build sharing the ledger would misreport its edits. Nothing was changed. ` +
+      "Run every oneshot-gtm build that uses this workspace on one Bun release. To move the workspace to this release, stop every process using it " +
+      "(the dashboard, CLI runs and any older build), then run `oneshot-gtm adopt-bun-release --all-stopped`.",
+  );
+}
+
+/**
+ * Refuse to migrate an existing ledger that records no change counting yet.
+ * An older build may have it open on a Bun release that counts the other way,
+ * so only an adoption made with every process stopped may record one. A file
+ * with no tables yet has no such writer.
+ */
+export function refuseUnrecordedLedger(db: Database, current: number): void {
+  if (current >= COUNT_RECORDED) return;
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get()) return;
+  throw new LedgerBunReleaseError(
+    "This ledger was last migrated by a oneshot-gtm build that does not record which Bun release its writers run on, " +
+      `and an older build still using it on a Bun release that counts changes other than Bun ${Bun.version} would misreport its edits after this build upgraded it. Nothing was changed. ` +
+      "Stop every process using this workspace (the dashboard, CLI runs and any older build), then run `oneshot-gtm adopt-bun-release --all-stopped` " +
+      "on the Bun release every build of this workspace will use.",
+  );
+}
+
+/**
+ * Record this runtime's change counting in a ledger. Only for a ledger no
+ * other process has open: an older build already running keeps counting the
+ * way its release does.
+ */
+export function recordLegacyWriteCount(
+  db: Database,
+  counted = countsTriggerWrites(),
+): { from: boolean; to: boolean } | null {
+  return db
+    .transaction(() => {
+      const from = recordedCount(db);
+      if (from === null) return null;
+      if (from !== counted) setDirectCount(db, counted);
+      return { from, to: counted };
+    })
+    .immediate();
+}
 
 /**
  * Migration 13: carry the #750 ICP proposals into the unified store so the
@@ -1132,29 +1703,65 @@ function userVersion(db: Database): number {
  * BEGIN IMMEDIATE, so a crash leaves the file on its old version rather than
  * half-migrated, and a second process waiting on the lock sees the new
  * version and does nothing. A file from a newer build is left alone.
- * `migrations` is for tests.
+ * `migrations` is for tests. `check` sees the version under the lock and may
+ * throw to leave the file untouched.
  */
 export function runLedgerMigrations(
   db: Database,
   migrations: ReadonlyArray<LedgerMigration> = LEDGER_MIGRATIONS,
+  check?: (db: Database, current: number) => void,
+): void {
+  if (userVersion(db) >= migrations[migrations.length - 1]!.version) return;
+  immediately(db, () => migrateHeld(db, migrations, check));
+}
+
+/** The missing steps and the new user_version, for a caller holding the write lock. */
+function migrateHeld(
+  db: Database,
+  migrations: ReadonlyArray<LedgerMigration>,
+  check?: (db: Database, current: number) => void,
 ): void {
   const latest = migrations[migrations.length - 1]!.version;
-  if (userVersion(db) >= latest) return;
+  const current = userVersion(db);
+  if (current >= latest) return;
+  check?.(db, current);
+  for (const step of migrations) {
+    if (step.version > current) step.up(db);
+  }
+  // PRAGMA values can't be bound; `latest` is a number from our own list.
+  db.exec(`PRAGMA user_version = ${Math.trunc(latest)}`);
+}
+
+function immediately<T>(db: Database, body: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
-    const current = userVersion(db);
-    if (current < latest) {
-      for (const step of migrations) {
-        if (step.version > current) step.up(db);
-      }
-      // PRAGMA values can't be bound; `latest` is a number from our own list.
-      db.exec(`PRAGMA user_version = ${Math.trunc(latest)}`);
-    }
+    const out = body();
     db.exec("COMMIT");
+    return out;
   } catch (err) {
     rollbackQuietly(db);
     throw err;
   }
+}
+
+/**
+ * Record this runtime's change counting and bring the ledger to the latest
+ * schema in one transaction: a failed or interrupted upgrade leaves the
+ * recorded release as it was, so the former runtime still opens the ledger.
+ * Only for a ledger no other process has open. `from` is null for a ledger
+ * that recorded none. `migrations` is for tests.
+ */
+export function adoptLegacyWriteCount(
+  db: Database,
+  migrations: ReadonlyArray<LedgerMigration> = LEDGER_MIGRATIONS,
+): { from: boolean | null; to: boolean } {
+  const counted = countsTriggerWrites();
+  return immediately(db, () => {
+    const from = recordedCount(db);
+    if (from !== null && from !== counted) setDirectCount(db, counted);
+    migrateHeld(db, migrations);
+    return { from, to: counted };
+  });
 }
 
 /**

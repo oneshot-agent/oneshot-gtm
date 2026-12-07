@@ -44,6 +44,13 @@ export const CADENCE_SEND_UNCONFIRMED =
   "may have gone out; checking the Sent folder before any retry, so Send works again about 15 minutes after the first try";
 
 /**
+ * `lastSendError` for a send whose outcome stayed unknown after every check.
+ * It is never sent again and never counted as sent; the step waits for the founder.
+ */
+export const CADENCE_SEND_UNRESOLVED =
+  "may have gone out and could not be confirmed, so it is not sent again or counted as sent; check the recipient's thread";
+
+/**
  * `lastSendError` for a LinkedIn message or invite OneShot accepted and had
  * not finished when GTM stopped waiting. It is not a failure: the LinkedIn
  * sweep reads the outcome and records it, and Send checks the same job again
@@ -532,6 +539,8 @@ export interface PlayDescriptor {
   mailRecommendation?: string;
   mailAutomaticSupported?: boolean;
   mailEligible?: boolean;
+  /** The play's follow-ups are fixed in code: no letter, and the days are not the founder's to edit. */
+  timingFixed?: boolean;
   baseSteps?: { day: number; label: string; channel: StepChannel; isBreakup: boolean }[];
   name: string;
   channels: StepChannel[];
@@ -999,6 +1008,11 @@ export interface SendDeliveryView {
 
 export interface QueueRowView {
   /**
+   * Moves whenever the row's channel, payload or draft does. An approval sends
+   * back the one it read, and is refused when the row has moved on. Absent in older API responses.
+   */
+  revision?: number;
+  /**
    * Why an email row may not send yet, whatever its approval: `off-icp` (the
    * saved fit assessment rejects the person), `email-mismatch` (the address
    * lands at none of the companies person research says they work at now,
@@ -1447,6 +1461,8 @@ export interface LastDraft {
   learningKey?: string | null;
   /** First-touch format arm the draft was written in (`standard` / `brief`); absent when the trigger set none. */
   formatKey?: string | null;
+  /** The `influencer` play only: which configured ask the draft makes (`goal` / `paid`). */
+  askKey?: string | null;
   /** LinkedIn note only: whether its prompt carried an evidence clause (#792). */
   evidenceClause?: boolean;
   /**
@@ -2189,6 +2205,8 @@ export type QueueOrder = "newest" | "oldest" | "ranked";
 
 export interface QueueListResponse {
   rows: QueueRowView[];
+  /** The queue's revision at this read. Approve-all sends it back and takes only rows unchanged since. Absent from older servers. */
+  queueRevision?: number;
   counts: QueueCounts;
   /**
    * Rows matching the request's status, play, show and channel filters, of

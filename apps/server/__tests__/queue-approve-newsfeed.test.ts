@@ -19,6 +19,11 @@ vi.mock("@oneshot-gtm/core", async () => {
       getQueueRow: (id: number) => queueRows.get(id) ?? null,
       findProspectByEmail: () => null,
       setQueueStatus: (input: { id: number }) => order.push(`status:${input.id}`),
+      approveQueueRowAsReviewed: (input: { id: number; revision: number }) => {
+        if (input.revision !== 0) return "changed";
+        order.push(`status:${input.id}`);
+        return "approved";
+      },
       listQueue: (opts: { status?: string; playName?: string }) => {
         listQueueArgs.push(opts);
         return [...queueRows.values()].filter(
@@ -87,7 +92,10 @@ describe("approve schedules the newsfeed capture", () => {
   it("single approve: after the status write, for that row only", async () => {
     queueRows.set(5, row(5, "pending"));
     const res = await approveQueueRoute(
-      new Request("http://x/api/queue/5/approve", { method: "POST" }),
+      new Request("http://x/api/queue/5/approve", {
+        method: "POST",
+        body: JSON.stringify({ revision: 0 }),
+      }),
       { id: "5" },
     );
     expect(res.status).toBe(200);
@@ -99,7 +107,10 @@ describe("approve schedules the newsfeed capture", () => {
   it("a refused approval schedules nothing", async () => {
     queueRows.set(6, row(6, "sent"));
     const res = await approveQueueRoute(
-      new Request("http://x/api/queue/6/approve", { method: "POST" }),
+      new Request("http://x/api/queue/6/approve", {
+        method: "POST",
+        body: JSON.stringify({ revision: 0 }),
+      }),
       { id: "6" },
     );
     expect(res.status).toBe(409);
@@ -116,10 +127,10 @@ describe("approve schedules the newsfeed capture", () => {
     const res = await approveAllRoute(
       new Request("http://x/api/queue/approve-all", {
         method: "POST",
-        body: JSON.stringify({ play: "show-hn" }),
+        body: JSON.stringify({ play: "show-hn", queueRevision: 0 }),
       }),
     );
-    expect(await res.json()).toEqual({ approved: 2 });
+    expect(await res.json()).toEqual({ approved: 2, changed: 0 });
     expect(order).toEqual(["bulk", "newsfeed", "phone"]);
     expect(scheduled).toEqual([[1, 3]]);
     expect(phoneScheduled).toEqual([[1, 3]]);
@@ -137,7 +148,13 @@ describe("approve schedules the newsfeed capture", () => {
 
   it("bulk approve that approves nothing schedules nothing", async () => {
     bulkApproved = 0;
-    await approveAllRoute(new Request("http://x/api/queue/approve-all", { method: "POST" }));
+    const res = await approveAllRoute(
+      new Request("http://x/api/queue/approve-all", {
+        method: "POST",
+        body: JSON.stringify({ queueRevision: 0 }),
+      }),
+    );
+    expect(res.status).toBe(200);
     expect(scheduled).toEqual([]);
   });
 });
