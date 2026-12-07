@@ -64,6 +64,7 @@ import {
   linkedInMessageDeferral,
   awaitLinkedInJob,
   isLinkedInSendPending,
+  isLinkedInNotSubmitted,
   LinkedInSendPendingError,
   startLinkedInSend,
   linkedInOutreachAccount,
@@ -3659,6 +3660,9 @@ async function dispatchStepImpl(input: {
       sent = job.result;
     } catch (err) {
       if (isLinkedInSendPending(err)) throw err;
+      // Refused before it was submitted: nothing holds the key.
+      if (!pending && isLinkedInNotSubmitted(err))
+        ledger.linkedInSendAttempts.releaseDispatch(idempotencyKey);
       // A failed job is its outcome: no longer pending, and the next send
       // goes under a new key.
       if (pending && (err as { name?: unknown }).name === "JobError")

@@ -112,3 +112,15 @@ describe("dispatch sender", () => {
     expect(attempts.key(BASE)).toBe(`${BASE}:r1`);
   });
 });
+
+describe("a send refused before it was submitted", () => {
+  it("releases its connection, and only for the key it was recorded under", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    attempts.noteDispatch(BASE, { workspace: "gtm", accountId: "acct-old" });
+    attempts.releaseDispatch(`${BASE}:r1`);
+    expect(attempts.dispatchSender(BASE)).toEqual({ workspace: "gtm", accountId: "acct-old" });
+    attempts.releaseDispatch(BASE);
+    expect(attempts.dispatchSender(BASE)).toBeNull();
+    expect(attempts.key(BASE)).toBe(BASE);
+  });
+});

@@ -189,6 +189,48 @@ it("a retry of a dispatched message stays with the connection it went to", async
       accountId: "acct-new",
     });
 
+    // Refused before submission from the pinned connection: the key is free
+    // again, so the next try goes from the selected connection.
+    const refused = due(3);
+    const refusedKey = (first.op as { idempotencyKey: string }).idempotencyKey.replace(
+      `:${fresh}:`,
+      `:${refused}:`,
+    );
+    ledger.linkedInSendAttempts.noteDispatch(refusedKey, {
+      workspace: "gtm",
+      accountId: "acct-old",
+    });
+    const refusing = async (owner: string, op: LinkedInOperation) => {
+      calls.push({ owner, op });
+      if (owner === "gtm")
+        throw core.linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
+      return linkedIn(owner, op);
+    };
+    const sendVia = (prospectId: number, caller: typeof linkedIn) =>
+      cadence.runCadenceStepForProspect({
+        prospectId,
+        playName,
+        dryRun: false,
+        persistedPayload: { kind: "linkedin_message", text: "Hello again." },
+        linkedIn: caller,
+      });
+    calls.length = 0;
+    await sendVia(refused, refusing).catch(() => undefined);
+    expect(calls.find((c) => c.op.kind === "message")).toMatchObject({ owner: "gtm" });
+    expect(ledger.linkedInSendAttempts.dispatchSender(refusedKey)).toBeNull();
+    calls.length = 0;
+    ledger.advanceCadence({
+      prospectId: refused,
+      playName,
+      newStep: 2,
+      nextDueAt: "2000-01-01T00:00:00.000Z",
+    });
+    expect((await sendVia(refused, refusing)).action).toBe("step-sent");
+    expect(calls.find((c) => c.op.kind === "message")).toMatchObject({
+      owner: "sdk",
+      op: { accountId: "acct-new" },
+    });
+
     // Sent before under this key from the old connection: the retry goes there too.
     const retried = due(2);
     const key = (first.op as { idempotencyKey: string }).idempotencyKey.replace(

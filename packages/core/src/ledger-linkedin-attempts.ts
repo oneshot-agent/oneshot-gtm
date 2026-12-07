@@ -73,6 +73,20 @@ export class LinkedInSendAttemptStore {
       .run(base, key, sender.workspace, sender.accountId);
   }
 
+  /**
+   * A send under `key` was refused before it was submitted: it went nowhere,
+   * so its connection no longer holds the key.
+   */
+  releaseDispatch(key: string): void {
+    this.db
+      .prepare(
+        `UPDATE linkedin_send_attempts SET sender_key = NULL, sender_workspace = NULL,
+           sender_account_id = NULL, updated_at = datetime('now')
+         WHERE base_key = ? AND sender_key = ?`,
+      )
+      .run(linkedInSendBaseKey(key), key);
+  }
+
   /** The connection a send under exactly `key` went to (noteDispatch), or null. */
   dispatchSender(key: string): { workspace: string; accountId: string } | null {
     const row = this.db
