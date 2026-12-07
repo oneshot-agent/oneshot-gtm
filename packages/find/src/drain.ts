@@ -2,6 +2,7 @@ import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
   isSendDeferred,
+  withSendFence,
   isLinkedInSendPending,
   tryReserveDailySpend,
   type LinkedInGuardReason,
@@ -205,7 +206,13 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         const configKey = queueDraftConfigKey(row.play_name, row.channel);
         let draft: DrainDraft;
         try {
-          draft = await dispatchOneTarget(opts, row);
+          // The provider is called only while this drain still holds the row's claim.
+          draft = opts.dryRun
+            ? await dispatchOneTarget(opts, row)
+            : await withSendFence(
+                () => stillClaimed(row.id, claimedAt),
+                () => dispatchOneTarget(opts, row),
+              );
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
           // approved with their reviewed drafts intact. The 15-min drain lease

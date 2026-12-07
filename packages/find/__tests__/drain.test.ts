@@ -70,6 +70,8 @@ vi.mock("@oneshot-gtm/core", async () => ({
   overlayOfferAngles: (
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).overlayOfferAngles,
+  withSendFence: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
+    .withSendFence,
   isSendDeferred: (err: unknown) => err instanceof Error && err.name === "SendDeferredError",
   isLinkedInSendPending: (err: unknown) =>
     err instanceof Error && err.name === "LinkedInSendPendingError",
@@ -399,6 +401,28 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(out.errors).toEqual([{ id: 90, message: "database is locked" }]);
     expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(90, expect.any(String));
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
+  });
+
+  it("never reaches the provider once a stalled drain's claim was taken over", async () => {
+    const { assertSendClaim } =
+      await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const provider = vi.fn();
+    ledgerStub.dequeueApproved.mockReturnValue([row(97)]);
+    runStackConsolidationMock.mockImplementationOnce(async () => {
+      // Drafting stalls; meanwhile another sender takes the row's claim over.
+      ledgerStub.getQueueRow.mockReturnValue({ ...row(97), send_started_at: "someone else" });
+      assertSendClaim("email to s97@x.dev"); // the provider boundary in core
+      provider();
+      return { drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [1] }] };
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(provider).not.toHaveBeenCalled();
+    expect(out.sent).toBe(0);
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalledWith({ id: 97, status: "sent" });
+    expect(out.errors[0]).toMatchObject({
+      id: 97,
+      message: expect.stringMatching(/another sender/),
+    });
   });
 
   it("keeps no unsent draft once another sender took the row over", async () => {

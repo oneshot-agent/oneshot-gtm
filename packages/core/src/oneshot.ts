@@ -1,3 +1,4 @@
+import { assertSendClaim } from "./send-fence.ts";
 import {
   protectPayments,
   isSettlementAmbiguous,
@@ -1088,6 +1089,8 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
+  // The last check before the provider, synchronous with the dispatch below.
+  assertSendClaim(`email to ${input.to}`);
   const { identity, reservationId } = resolveSenderSlot(input.to);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else

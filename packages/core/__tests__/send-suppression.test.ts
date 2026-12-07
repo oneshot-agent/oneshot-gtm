@@ -50,6 +50,7 @@ vi.mock("../src/ledger.ts", async () => {
 });
 
 const { sendEmail } = await import("../src/oneshot.ts");
+const { SendClaimLostError, withSendFence } = await import("../src/send-fence.ts");
 const { isSuppressedRecipient } = await import("../src/send-routing.ts");
 
 const CTX = { playName: "post-funding", memo: "test" };
@@ -140,6 +141,34 @@ describe("sendEmail do-not-contact backstop", () => {
     doNotContact = { domains: [], companies: ["Example Dental"] };
     storedCompany = "Example Dental, PLLC";
     await expect(sendEmail(INPUT, CTX)).rejects.toThrow(/do-not-contact/);
+    expect(assignSender).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendEmail ownership fence", () => {
+  it("sends nothing for a sender whose claim was taken over, before any routing", async () => {
+    const err = await withSendFence(
+      () => false,
+      () => sendEmail(INPUT, CTX),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SendClaimLostError);
+    expect(getSenderAssignment).not.toHaveBeenCalled();
+    expect(assignSender).not.toHaveBeenCalled();
+    expect(recordReceipt).not.toHaveBeenCalled();
+  });
+
+  it("asks the fence at the send itself, not when the fence was set up", async () => {
+    let owned = true;
+    const sending = withSendFence(
+      () => owned,
+      async () => {
+        // The sender stalls (drafting) and loses its claim before it reaches the provider.
+        await new Promise((r) => setTimeout(r, 5));
+        return sendEmail(INPUT, CTX);
+      },
+    );
+    owned = false;
+    await expect(sending).rejects.toBeInstanceOf(SendClaimLostError);
     expect(assignSender).not.toHaveBeenCalled();
   });
 });

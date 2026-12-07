@@ -8,6 +8,8 @@ import {
   isPersonResearchDossier,
   personRecordFromResearch,
   channelOf,
+  SendClaimLostError,
+  withSendFence,
   communityThread,
   communityProfile,
   isCommunityPlatform,
@@ -2790,8 +2792,10 @@ export async function sendDraftRoute(
   // Atomic claim of the sending marker. Past `SEND_STALE_MS` a fresh click can
   // reclaim it. Cleared on success by setQueueStatus('sent'); explicitly in the
   // catch on failure.
-  // Every release below is of this claim only: a later sender's stays theirs.
+  // Every release below is of this claim only: a later sender's stays theirs,
+  // and the provider is called only while this claim still holds the row.
   const claimedAt = new Date().toISOString();
+  const ownsSend = (): boolean => ledger.getQueueRow(id)?.send_started_at === claimedAt;
   const claimed = ledger.claimQueueSendingMarker({
     id,
     startedAtIso: claimedAt,
@@ -2842,18 +2846,20 @@ export async function sendDraftRoute(
       });
     }
     try {
-      const out = await sendLinkedInInvite({
-        row: { id, playName: row.play_name, payload, notes: row.notes },
-        note: body,
-        sender: {
-          accountId: account.accountId,
-          workspace: account.workspace,
-          call: (operation) => callLinkedIn(account.workspace, operation),
-        },
-        workspace: currentWorkspaceName(),
-        evidenceClause:
-          typeof parsed.evidenceClause === "boolean" ? parsed.evidenceClause : undefined,
-      });
+      const out = await withSendFence(ownsSend, () =>
+        sendLinkedInInvite({
+          row: { id, playName: row.play_name, payload, notes: row.notes },
+          note: body,
+          sender: {
+            accountId: account.accountId,
+            workspace: account.workspace,
+            call: (operation) => callLinkedIn(account.workspace, operation),
+          },
+          workspace: currentWorkspaceName(),
+          evidenceClause:
+            typeof parsed.evidenceClause === "boolean" ? parsed.evidenceClause : undefined,
+        }),
+      );
       if (!out.sent) {
         if (out.guard) {
           holdRefusedDraft(ledger, { id, parsed, subject, body, flags: out.flags, claimedAt });
@@ -2891,6 +2897,7 @@ export async function sendDraftRoute(
     } catch (err) {
       ledger.clearQueueSendingMarker(id, claimedAt);
       const message = (err as Error).message ?? "LinkedIn invite failed";
+      if (err instanceof SendClaimLostError) return jsonResponse({ error: message }, 409, req);
       return jsonResponse({ error: message }, isSendDeferred(err) ? 429 : 502, req);
     }
   }
@@ -2919,62 +2926,68 @@ export async function sendDraftRoute(
   const sendFlags: string[] = [];
   let result: Awaited<ReturnType<typeof sendDraftedEmail>>;
   try {
-    result = await sendDraftedEmail({
-      playName: row.play_name,
-      to: email,
-      draft: { subject, body },
-      flags: sendFlags,
-      prospectMeta: {
-        businessAddress: extractBusinessAddress(payload),
-        businessAddressSource: str("businessAddressSource") ?? row.source,
-        name: str("name") ?? str("founderName"),
-        email,
-        // The play's own map first, when it has one: a blank or stale
-        // `company` on a multiplier payload must not displace the
-        // organization, which the letter's eligibility reads as the company.
-        company: playFields.company !== undefined ? playFields.company : str("company"),
-        // Falls back to twitter/github URL. The column is the de-facto
-        // social-profile URL (mirrors the play's own prospectMeta).
-        linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
-        phone: str("phone"),
-        source: playFields.source ?? row.play_name,
-        // Read generically so any finder that sets it gets it persisted.
-        source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
-        // Stamped on the payload by the person-level ICP gate in the finders.
-        title: str("title"),
-      },
-      // The verdict from that same gate. Read generically, like `title`, so
-      // approving a row on /queue enforces and records it exactly as an
-      // unattended play run does.
-      ...(str("icpVerdict") === "pass" ||
-      str("icpVerdict") === "reject" ||
-      str("icpVerdict") === "unclear"
-        ? {
-            icp: {
-              verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
-              reason: str("icpVerdictReason"),
-            },
-          }
-        : {}),
-      // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
-      // step-0 readers depend on them. Plus the row's offer and the reviewed
-      // draft's angle, the fields an unattended run records: every follow-up
-      // restates the offer the intro opened with.
-      metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
-      dryRun: false,
-      // This route IS the review-then-send override for `contacted-elsewhere`.
-      allowContactedElsewhere: true,
-      // Not for a weak offer: the founder releases that on the offer itself.
-      ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
-      // Nor for an address at none of their companies: released on the row.
-      ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
-    });
+    result = await withSendFence(ownsSend, () =>
+      sendDraftedEmail({
+        playName: row.play_name,
+        to: email,
+        draft: { subject, body },
+        flags: sendFlags,
+        prospectMeta: {
+          businessAddress: extractBusinessAddress(payload),
+          businessAddressSource: str("businessAddressSource") ?? row.source,
+          name: str("name") ?? str("founderName"),
+          email,
+          // The play's own map first, when it has one: a blank or stale
+          // `company` on a multiplier payload must not displace the
+          // organization, which the letter's eligibility reads as the company.
+          company: playFields.company !== undefined ? playFields.company : str("company"),
+          // Falls back to twitter/github URL. The column is the de-facto
+          // social-profile URL (mirrors the play's own prospectMeta).
+          linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
+          phone: str("phone"),
+          source: playFields.source ?? row.play_name,
+          // Read generically so any finder that sets it gets it persisted.
+          source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
+          // Stamped on the payload by the person-level ICP gate in the finders.
+          title: str("title"),
+        },
+        // The verdict from that same gate. Read generically, like `title`, so
+        // approving a row on /queue enforces and records it exactly as an
+        // unattended play run does.
+        ...(str("icpVerdict") === "pass" ||
+        str("icpVerdict") === "reject" ||
+        str("icpVerdict") === "unclear"
+          ? {
+              icp: {
+                verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
+                reason: str("icpVerdictReason"),
+              },
+            }
+          : {}),
+        // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
+        // step-0 readers depend on them. Plus the row's offer and the reviewed
+        // draft's angle, the fields an unattended run records: every follow-up
+        // restates the offer the intro opened with.
+        metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
+        dryRun: false,
+        // This route IS the review-then-send override for `contacted-elsewhere`.
+        allowContactedElsewhere: true,
+        // Not for a weak offer: the founder releases that on the offer itself.
+        ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
+        // Nor for an address at none of their companies: released on the row.
+        ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
+      }),
+    );
   } catch (err) {
     // Release the marker so a retry needn't wait for the cold-boot sweep.
     try {
       ledger.clearQueueSendingMarker(id, claimedAt);
     } catch {
       /* sweeper safety net */
+    }
+    // Another sender took the row over while this one was preparing: nothing went out.
+    if (err instanceof SendClaimLostError) {
+      return done("ok", jsonResponse({ error: err.message }, 409, req));
     }
     // Daily caps exhausted, not a failure; row stays approved.
     if (isSendDeferred(err)) {
