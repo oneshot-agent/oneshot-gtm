@@ -1049,12 +1049,31 @@ describe("Ledger queue sending marker", () => {
     }
   });
 
-  it("a person's rejection can leave a send in flight its marker", () => {
+  it("sweepStaleQueueSends clears only the marker it read, never one a later sender claimed", () => {
     const id = enqueue();
-    const at = new Date().toISOString();
-    ledger.claimQueueSendingMarker({ id, startedAtIso: at });
-    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", keepSendingMarker: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: at });
+    const stale = new Date(Date.now() - 60 * 60_000).toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: stale });
+    const sweptAt = new Date();
+    // A later sender's claim lands between the sweep's read and its write.
+    const db = (ledger as unknown as { db: { query: (sql: string) => { all: () => unknown } } }).db;
+    const read = db.query.bind(db);
+    const fresh = new Date().toISOString();
+    db.query = (sql: string) => {
+      const out = read(sql);
+      if (sql.includes("send_started_at IS NOT NULL")) {
+        const rows = out.all();
+        ledger.clearQueueSendingMarker(id);
+        ledger.claimQueueSendingMarker({ id, startedAtIso: fresh });
+        return { all: () => rows };
+      }
+      return out;
+    };
+    try {
+      expect(ledger.sweepStaleQueueSends({ now: sweptAt, maxAgeMs: 0 })).toEqual([]);
+    } finally {
+      db.query = read;
+    }
+    expect(ledger.getQueueRow(id)?.send_started_at).toBe(fresh);
   });
 
   it("sweepStaleQueueSends classifies a stranded (non-sent) marker as actuallySent: false", () => {

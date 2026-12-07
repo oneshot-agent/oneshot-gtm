@@ -198,6 +198,7 @@ import { LinkedInPendingSendStore } from "./ledger-linkedin-pending.ts";
 import { LinkedInSendAttemptStore } from "./ledger-linkedin-attempts.ts";
 import { canonicalLinkedInProfileKey, ProspectStore } from "./ledger-prospects.ts";
 import {
+  type PendingQueueMove,
   prospectHasReplied as queueProspectHasReplied,
   QueueStore,
   queueShowIsExact,
@@ -2666,8 +2667,6 @@ export class Ledger {
     decisionReason?: DecisionReason | null;
     /** @see ledger-queue.ts#QueueStore.setQueueStatus */
     sendingMarker?: string;
-    /** @see ledger-queue.ts#QueueStore.setQueueStatus */
-    keepSendingMarker?: boolean;
   }): void {
     let storedFitReason: string | null = null;
     if (input.status === "approved" && input.decidedBy !== "machine") {
@@ -3182,8 +3181,13 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.pendingQueueMoves */
-  pendingQueueMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+  pendingQueueMoves(id: number): PendingQueueMove[] {
     return this.queue.pendingQueueMoves(id);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.ledgerIdentity */
+  ledgerIdentity(): string {
+    return this.queue.ledgerIdentity();
   }
 
   /** @see ledger-queue.ts#QueueStore.recordQueueImport */

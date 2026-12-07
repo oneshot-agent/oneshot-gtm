@@ -921,6 +921,15 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
+      "name": "ledger_identity",
+      "sql": "CREATE TABLE ledger_identity (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          token TEXT NOT NULL
+        )",
+      "tbl_name": "ledger_identity",
+      "type": "table",
+    },
+    {
       "name": "linkedin_lookup_cache",
       "sql": "CREATE TABLE linkedin_lookup_cache (
         query_key  TEXT PRIMARY KEY,
@@ -1165,7 +1174,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           queue_id INTEGER NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'failed')),
           started_at TEXT NOT NULL
-        , restore_json TEXT, reserved_note TEXT, destination TEXT)",
+        , restore_json TEXT, reserved_note TEXT, destination TEXT, destination_ledger TEXT)",
       "tbl_name": "queue_moves",
       "type": "table",
     },
@@ -1501,6 +1510,11 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           UPDATE target_queue SET notes = NEW.reserved_note
           WHERE id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL AND status = 'rejected' AND NULLIF(NEW.reserved_note, '') IS NOT NULL
             AND COALESCE(notes LIKE '%moved to % #%', 0) AND notes IS NOT NEW.reserved_note;
+          UPDATE queue_revision
+          SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
+          WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+          WHERE id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL;
         END",
       "tbl_name": "queue_moves",
       "type": "trigger",

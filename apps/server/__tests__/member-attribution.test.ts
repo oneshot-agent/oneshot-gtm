@@ -69,10 +69,11 @@ let moveOutcome: "imported" | "refused" | null = null;
 const destination = (answer: () => Response | Promise<Response>) =>
   vi.fn(async (input: string | URL | Request) => {
     const url = String(input instanceof Request ? input.url : input);
-    if (url.endsWith("/api/health")) return Response.json({ queueMoveReports: true });
+    if (url.endsWith("/api/health"))
+      return Response.json({ queueMoveReports: true, ledger: "other-ledger" });
     if (url.endsWith("/api/queue/import/outcome"))
       return moveOutcome
-        ? Response.json({ outcome: moveOutcome, queueId: null })
+        ? Response.json({ outcome: moveOutcome, queueId: null, ledger: "other-ledger" })
         : Response.json({ error: "busy" }, { status: 503 });
     return answer();
   });
@@ -388,6 +389,15 @@ it("a move whose answer was lost holds the row until the destination says how it
 
   // The destination answers: the import never landed, and now never will.
   moveOutcome = "refused";
+  // Asked later, when the move is past its mover's own wait.
+  const raw = new Database(join(configDir(), "ledger.sqlite"));
+  try {
+    raw
+      .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), id);
+  } finally {
+    raw.close();
+  }
   expect(await check()).toMatchObject({ unreported: 0 });
   const restored = ledger.getQueueRow(id)!;
   expect(restored.status).toBe("pending");
@@ -415,8 +425,12 @@ it.each(["imports", "refuses"] as const)(
           JSON.stringify({ status: "pending", notes: before.notes, revision: before.revision }),
           note,
         );
-      const reviewed = { revision: seen(id), reviewedReservation: note };
-      const approve = () => queue.approveQueueRoute(req(reviewed, "/api/queue", owner), params(id));
+      // As a page that reads the row now would send its approval.
+      const approve = () =>
+        queue.approveQueueRoute(
+          req({ revision: seen(id), reviewedReservation: note }, "/api/queue", owner),
+          params(id),
+        );
       expect((await approve()).status).toBe(409);
       expect(
         (await (
@@ -437,14 +451,62 @@ it.each(["imports", "refuses"] as const)(
         expect(ledger.getQueueRow(id)!.status).toBe("pending");
         return;
       }
-      // Imported: the source stays rejected until a person reads the reservation and takes it back.
+      // Imported: the source stays rejected until a person reads the reservation and takes it
+      // back; an approval read before the import refuses.
       expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+      expect(
+        (
+          await queue.approveQueueRoute(
+            req({ revision: before.revision, reviewedReservation: note }, "/api/queue", owner),
+            params(id),
+          )
+        ).status,
+      ).toBe(409);
       expect((await approve()).status).toBe(200);
     } finally {
       raw.close();
     }
   },
 );
+it("refuses to reject a row while it is being sent, and takes a stopped sender's leftover", async () => {
+  const id = row();
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() });
+  const reject = () => queue.rejectQueueRoute(req({}, "/api/queue", owner), params(id));
+  const refused = await reject();
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as { error: string }).error).toMatch(/being sent right now/);
+  expect(ledger.getQueueRow(id)!.status).toBe("approved");
+  const raw = new Database(join(configDir(), "ledger.sqlite"));
+  try {
+    raw
+      .query("UPDATE target_queue SET send_started_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 16 * 60_000).toISOString(), id);
+  } finally {
+    raw.close();
+  }
+  expect((await reject()).status).toBe(200);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: null });
+});
+it("does not ask a destination about a move younger than its mover's own wait", async () => {
+  const id = row();
+  const answer = vi.fn(() => Response.json({}, { status: 500 }));
+  vi.stubGlobal("fetch", destination(answer));
+  // Reserved by another server whose import is still on its way.
+  ledger.reserveQueueMove({
+    moveId: `young-${id}`,
+    destination: "other",
+    destinationLedger: "other-ledger",
+    id,
+    notes: "moved to other #0a0b0c0d",
+  });
+  moveOutcome = "refused";
+  const checked = (await (
+    await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id))
+  ).json()) as { unreported: number };
+  expect(checked).toMatchObject({ unreported: 1 });
+  expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+});
 it("an imported move leaves the source to an explicit reviewed approval", async () => {
   const id = row();
   const staleRevision = seen(id);

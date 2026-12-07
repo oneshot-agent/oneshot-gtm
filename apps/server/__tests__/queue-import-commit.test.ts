@@ -47,12 +47,16 @@ describe("the destination of a move", () => {
     const res = await imported(dedupeKey, "landed");
     expect(res.status).toBe(201);
     const { queueId } = (await res.json()) as { queueId: number };
-    expect(await asked("landed")).toEqual({ outcome: "imported", queueId });
+    expect(await asked("landed")).toEqual({
+      outcome: "imported",
+      queueId,
+      ledger: ledger.ledgerIdentity(),
+    });
   });
 
   it("answers refused when asked first, and then never imports that move", async () => {
     const dedupeKey = key();
-    expect(await asked("late")).toEqual({ outcome: "refused", queueId: null });
+    expect(await asked("late")).toMatchObject({ outcome: "refused", queueId: null });
     const res = await imported(dedupeKey, "late");
     expect(res.status).toBe(409);
     expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
@@ -92,6 +96,7 @@ describe("the destination of a move", () => {
     ledger.reserveQueueMove({
       moveId: "out",
       destination: "beta",
+      destinationLedger: "L",
       id,
       notes: "moved to beta #0a0b0c0d",
     });
@@ -112,6 +117,7 @@ describe("the destination of a move", () => {
     ledger.reserveQueueMove({
       moveId: "away",
       destination: "beta",
+      destinationLedger: "L",
       id,
       notes: "moved to beta #1a2b3c4d",
     });

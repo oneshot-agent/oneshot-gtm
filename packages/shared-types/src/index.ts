@@ -2537,6 +2537,8 @@ export interface QueueImportOutcome {
   outcome: "imported" | "refused";
   /** The row the import landed as, for `imported`. */
   queueId: number | null;
+  /** The answering ledger's token: a source believes only the ledger its move went to. */
+  ledger: string;
 }
 
 export interface ImportQueueRowResult {

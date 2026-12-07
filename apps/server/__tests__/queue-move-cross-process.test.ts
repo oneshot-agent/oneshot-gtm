@@ -76,6 +76,8 @@ let imports: Array<{ moveId: string; reply: (status: number) => void }>;
 let reports: boolean;
 /** The destination's answer to a source asking how a move ended; null: it does not answer. */
 let outcome: "imported" | "refused" | null;
+/** The ledger the destination answers from; a test swaps it to stand in for a replaced workspace. */
+let destinationLedger: string;
 
 function until(check: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + 30_000;
@@ -134,6 +136,7 @@ beforeEach(() => {
   children = [];
   reports = true;
   outcome = null;
+  destinationLedger = "alpha-ledger";
   destination = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -142,11 +145,15 @@ beforeEach(() => {
       if (path === "/api/health")
         return Response.json({
           workspace: "alpha",
-          ...(reports ? { queueMoveReports: true } : {}),
+          ...(reports ? { queueMoveReports: true, ledger: destinationLedger } : {}),
         });
       if (path === "/api/queue/import/outcome") {
         return outcome
-          ? Response.json({ outcome, queueId: outcome === "imported" ? 77 : null })
+          ? Response.json({
+              outcome,
+              queueId: outcome === "imported" ? 77 : null,
+              ledger: destinationLedger,
+            })
           : Response.json({ error: "busy" }, { status: 503 });
       }
       if (path !== "/api/queue/import") return new Response("not found", { status: 404 });
@@ -199,6 +206,18 @@ function pendingRow(notes: string | null = null): number {
   if (notes) ledger.setQueueNotes({ id, notes });
   return id;
 }
+
+/** Age the row's moves past their mover's own wait, as a check made later would find them. */
+const ageMoves = (id: number) => {
+  const raw = new Database(join(dir, "default", "ledger.sqlite"));
+  try {
+    raw
+      .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), id);
+  } finally {
+    raw.close();
+  }
+};
 
 const moveStates = (id: number) => {
   const raw = new Database(join(dir, "default", "ledger.sqlite"), { readonly: true });
@@ -276,7 +295,7 @@ describe("moving a row to another workspace", () => {
       const moving = move(id);
       await until(() => imports.length === 1, "the import");
       imports[0]!.reply(500);
-      expect((await moving).status).toBe(500);
+      expect((await moving).status).toBe(word === "imported" ? 200 : 500);
       expect(ledger.getQueueRow(id)!.status).toBe(status);
       expect(moveStates(id)).toEqual([{ state: word === "imported" ? "imported" : "failed" }]);
     },
@@ -299,9 +318,34 @@ describe("moving a row to another workspace", () => {
 
     // The destination answers: the import never landed, and now never will.
     outcome = "refused";
+    ageMoves(id);
     const answered = await review(id);
     expect(answered).toMatchObject({ unreported: 0, approve: 200 });
     expect(ledger.getQueueRow(id)!.status).toBe("approved");
+  }, 60_000);
+
+  it("believes no other ledger that answers under the destination's name", async () => {
+    const id = pendingRow();
+    const moving = move(id);
+    await until(() => imports.length === 1, "the import");
+    // The workspace is recreated while the answer is lost: its new ledger never saw the move.
+    destinationLedger = "a-new-alpha-ledger";
+    outcome = "refused";
+    imports[0]!.reply(500);
+    expect((await moving).error).toMatch(/stays reserved until alpha answers/);
+    ageMoves(id);
+    expect(await review(id)).toMatchObject({ unreported: 1, approve: 409 });
+    expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+  }, 60_000);
+
+  it("answers a move whose import landed but whose answer was lost as moved", async () => {
+    const id = pendingRow();
+    outcome = "imported";
+    const moving = move(id);
+    await until(() => imports.length === 1, "the import");
+    imports[0]!.reply(500);
+    expect((await moving).status).toBe(200);
+    expect(moveStates(id)).toEqual([{ state: "imported" }]);
   }, 60_000);
 
   it("lets only one of two processes moving the same row reserve it", async () => {

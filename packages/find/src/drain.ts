@@ -234,6 +234,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         }
 
         try {
+          // An unsent draft lands only while this drain's claim holds: a drain
+          // that outlived its marker leaves the row and its draft history to
+          // the sender that took it over. A sent one is recorded as it went out.
+          if (!opts.dryRun && !draft.sent && !stillClaimed(row.id, claimedAt)) {
+            outcome.errors.push({
+              id: row.id,
+              message: "another sender took the row over; this drain's draft was not kept",
+            });
+            continue;
+          }
           ledger.setQueueDraft({
             id: row.id,
             draft: {
@@ -345,12 +355,19 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     }
     if (
       fresh &&
+      fresh.send_started_at === claimedAt &&
       (fresh.revision ?? null) === (row.revision ?? null) &&
       fresh.channel === row.channel
     )
       return true;
+    // Only this drain's own claim is released: one another sender took since is theirs.
     ledger.clearQueueSendingMarker(row.id, claimedAt);
     return false;
+  }
+
+  /** Whether the row still carries this drain's claim. */
+  function stillClaimed(id: number, claimedAt: string): boolean {
+    return ledger.getQueueRow(id)?.send_started_at === claimedAt;
   }
 }
 

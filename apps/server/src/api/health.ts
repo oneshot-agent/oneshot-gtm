@@ -1,4 +1,4 @@
-import { activeSendCount, currentWorkspaceName, isDraining } from "@oneshot-gtm/core";
+import { activeSendCount, currentWorkspaceName, getLedger, isDraining } from "@oneshot-gtm/core";
 import { jsonResponse } from "../server.ts";
 
 /**
@@ -19,10 +19,21 @@ export function health(req: Request): Response {
       workspace: currentWorkspaceName(),
       inFlightSends: activeSendCount(),
       draining: isDraining(),
-      // This build answers a move's source on how the move ended (queue.ts).
+      // This build answers a move's source on how the move ended (queue.ts),
+      // from the ledger this token names; without one, no move is sent here.
       queueMoveReports: true,
+      ...ledgerToken(),
     },
     200,
     req,
   );
+}
+
+/** The ledger's token, or nothing when the ledger cannot be read: liveness never depends on it. */
+function ledgerToken(): { ledger?: string } {
+  try {
+    return { ledger: getLedger().ledgerIdentity() };
+  } catch {
+    return {};
+  }
 }

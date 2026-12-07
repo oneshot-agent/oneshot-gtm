@@ -338,6 +338,7 @@ describe("Ledger.restoreQueueMoveIf", () => {
           ledger.reserveQueueMove({
             moveId: "later",
             destination: "gamma",
+            destinationLedger: "L",
             id,
             notes: "moved to gamma #aa55bb77",
           }),
@@ -636,7 +637,7 @@ describe("a move of this build", () => {
   const approve = (id: number) =>
     ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
   const reserve = (id: number, moveId = "m", notes = NOTE) =>
-    ledger.reserveQueueMove({ moveId, destination: "beta", id, notes });
+    ledger.reserveQueueMove({ moveId, destination: "beta", destinationLedger: "L", id, notes });
   const refusal = (id: number) => ledger.moveRefusal(ledger.getQueueRow(id)!);
   const withRaw = <T>(use: (raw: Database) => T): T => {
     const raw = new Database(dbPath);
@@ -665,16 +666,13 @@ describe("a move of this build", () => {
     ledger.setQueueStatus({ id: sent, status: "sent" });
     expect(refusal(sent)).toBe("sent");
 
-    // A person rejects a row whose send is under way: the send's marker stays.
+    // A row an older build or a stopped sender left marked.
     const sending = row();
-    approve(sending);
-    ledger.claimQueueSendingMarker({ id: sending, startedAtIso: new Date().toISOString() });
-    ledger.setQueueStatus({
-      id: sending,
-      status: "rejected",
-      decidedBy: "human",
-      keepSendingMarker: true,
-    });
+    withRaw((raw) =>
+      raw
+        .query("UPDATE target_queue SET send_started_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), sending),
+    );
     expect(refusal(sending)).toBe("sending");
     expect(reserve(sending)).toBeNull();
 
@@ -779,6 +777,26 @@ describe("a move of this build", () => {
     );
     ledger.settleQueueMove({ moveId: "m", id, imported: true });
     expect(ledger.getQueueRow(id)!.send_started_at).toBe("2026-12-07T10:00:00.000Z");
+  });
+
+  it("refuses an approval a page read before the import was recorded", () => {
+    const id = row();
+    reserve(id);
+    const read = { id, revision: ledger.getQueueRow(id)!.revision!, reviewedReservation: NOTE };
+    ledger.settleQueueMove({ moveId: "m", id, imported: true });
+    expect(ledger.approveQueueRowAsReviewed(read)).toBe("changed");
+    expect(reviewed(ledger, id)).toBe("approved");
+  });
+
+  it("names its ledger by a token of its own, kept across reopening", () => {
+    const token = ledger.ledgerIdentity();
+    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    const again = new Ledger(dbPath);
+    try {
+      expect(again.ledgerIdentity()).toBe(token);
+    } finally {
+      again.close();
+    }
   });
 
   describe("the destination's word", () => {

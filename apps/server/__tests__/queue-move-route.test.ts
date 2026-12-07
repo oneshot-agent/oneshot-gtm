@@ -24,7 +24,7 @@ process.env["PORT"] = "3030";
 /** What the stubbed destination does: health answers only once `up`; import answers `importReply`. */
 let up = true;
 /** The health body: `{}` is a build from before health named its workspace. */
-let healthBody: Record<string, unknown> = { queueMoveReports: true };
+let healthBody: Record<string, unknown> = { queueMoveReports: true, ledger: "alpha-ledger" };
 let importReply: { status: number; body: unknown } = {
   status: 201,
   body: { queueId: 77, reused: false },
@@ -127,6 +127,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       reserveQueueMove: ({
         moveId: _moveId,
         destination: _destination,
+        destinationLedger: _destinationLedger,
         ...input
       }: Record<string, unknown>) => {
         if (!row || moveRefusal(row)) return null;
@@ -207,7 +208,7 @@ beforeEach(() => {
   noteCalls.length = 0;
   restoreCalls.length = 0;
   unsettled = 0;
-  healthBody = { queueMoveReports: true };
+  healthBody = { queueMoveReports: true, ledger: "alpha-ledger" };
   reservation = null;
   fetchMock.mockClear();
   _setLaunchSpawn();
@@ -329,7 +330,7 @@ describe("POST /api/queue/:id/move", () => {
     expect(row).toMatchObject({ status: "pending", notes: "looks good" });
 
     // The same port answering as the destination itself takes the row.
-    healthBody = { ok: true, workspace: "alpha", queueMoveReports: true };
+    healthBody = { ok: true, workspace: "alpha", queueMoveReports: true, ledger: "alpha-ledger" };
     expect((await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" })).status).toBe(200);
     expect(importBodies).toHaveLength(1);
   });
@@ -385,7 +386,9 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ queueMoveReports: true, ledger: "alpha-ledger" })),
+    );
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;
@@ -410,7 +413,9 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ queueMoveReports: true, ledger: "alpha-ledger" })),
+    );
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;
@@ -441,7 +446,9 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ queueMoveReports: true, ledger: "alpha-ledger" })),
+    );
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;
@@ -496,7 +503,9 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ queueMoveReports: true, ledger: "alpha-ledger" })),
+    );
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;

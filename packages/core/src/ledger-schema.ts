@@ -1167,6 +1167,9 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // are written under the write lock, so the answer given is final.
       // `destination` names the workspace a source asks.
       addColumnIfMissing(db, "queue_moves", "destination", "TEXT");
+      // The destination's ledger, by the token it was created with: an answer
+      // from any other ledger that took the workspace's name settles nothing.
+      addColumnIfMissing(db, "queue_moves", "destination_ledger", "TEXT");
       const unreported = "m.state = 'pending'";
       const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
       const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -1175,8 +1178,14 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // hold the person already. A restore without one is `queue_move_held`'s.
       // An import recorded on a row another move's reservation already
       // rejected moves the note to the move that took the person; a person's
-      // own rejection reason stays.
+      // own rejection reason stays. The row's revision moves, so an approval
+      // a page read before the import refuses.
       db.exec(`
+        CREATE TABLE IF NOT EXISTS ledger_identity (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          token TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO ledger_identity (id, token) VALUES (1, lower(hex(randomblob(16))));
         CREATE TABLE IF NOT EXISTS queue_imports (
           move_id TEXT PRIMARY KEY,
           outcome TEXT NOT NULL CHECK (outcome IN ('imported', 'refused')),
@@ -1203,6 +1212,11 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
           UPDATE target_queue SET notes = NEW.reserved_note
           WHERE ${unsent} AND status = 'rejected' AND NULLIF(NEW.reserved_note, '') IS NOT NULL
             AND COALESCE(notes ${MOVE_NOTE}, 0) AND notes IS NOT NEW.reserved_note;
+          UPDATE queue_revision
+          SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
+          WHERE id = 1;
+          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
+          WHERE ${unsent};
         END;
       `);
     },

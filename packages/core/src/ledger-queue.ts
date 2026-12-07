@@ -392,6 +392,14 @@ const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
  */
 const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0))";
 
+/** A move that has not reported, as the source asks its destination about it. */
+export type PendingQueueMove = {
+  moveId: string;
+  destination: string | null;
+  destinationLedger: string | null;
+  startedAt: string;
+};
+
 /** A move whose destination has not yet said whether it imported the row. */
 const UNREPORTED = "state = 'pending'";
 
@@ -1062,11 +1070,6 @@ export class QueueStore {
     decisionReason?: DecisionReason | null;
     /** A pending write lands only while the row carries this sending marker: the writer's own claim. */
     sendingMarker?: string;
-    /**
-     * A person's rejection leaves a send in flight its marker: rejecting labels
-     * the row, the send still runs, and the marker keeps a move off it.
-     */
-    keepSendingMarker?: boolean;
   }): void {
     if (input.status !== "rejected" || input.decidedBy !== "human")
       return this.writeQueueStatus(input);
@@ -1187,7 +1190,7 @@ export class QueueStore {
       const decision = decidedBy === "human" ? "reject" : "auto_reject";
       this.db
         .prepare(
-          `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = ${input.keepSendingMarker ? "send_started_at" : "NULL"}${reasonSql}${input.notes !== undefined ? ", notes = $notes" : ""} WHERE id = $id`,
+          `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = NULL${reasonSql}${input.notes !== undefined ? ", notes = $notes" : ""} WHERE id = $id`,
         )
         .run({
           $status: input.status,
@@ -1292,12 +1295,15 @@ export class QueueStore {
       ageMs: number;
       actuallySent: boolean;
     }> = [];
-    const clear = this.db.prepare(`UPDATE target_queue SET send_started_at = NULL WHERE id = ?`);
+    // Only the marker read: one a later sender claimed since is that sender's.
+    const clear = this.db.prepare(
+      `UPDATE target_queue SET send_started_at = NULL WHERE id = ? AND send_started_at = ?`,
+    );
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
-      clear.run(row.id);
+      if (clear.run(row.id, row.send_started_at).changes === 0) continue;
       swept.push({
         id: row.id,
         startedAt: row.send_started_at,
@@ -2256,12 +2262,12 @@ export class QueueStore {
    * this workspace can be under way for it.
    */
   reserveQueueMove(
-    input: { moveId: string; destination: string } & Omit<
+    input: { moveId: string; destination: string; destinationLedger: string } & Omit<
       Parameters<QueueStore["setQueueStatus"]>[0],
       "status"
     >,
   ): QueueRow | null {
-    const { moveId, destination, ...reservation } = input;
+    const { moveId, destination, destinationLedger, ...reservation } = input;
     return this.db
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
@@ -2283,8 +2289,8 @@ export class QueueStore {
           },
         });
         this.db
-          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination)
-          VALUES (?, ?, 'pending', ?, ?, ?, ?)`)
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination, destination_ledger)
+          VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)`)
           .run(
             moveId,
             input.id,
@@ -2292,6 +2298,7 @@ export class QueueStore {
             original,
             input.notes ?? null,
             destination,
+            destinationLedger,
           );
         this.writeQueueStatus({ ...reservation, status: "rejected" });
         return found;
@@ -2318,13 +2325,21 @@ export class QueueStore {
     return imported ? "moved" : null;
   }
 
-  /** The row's moves that have not reported, with the workspace each went to. */
-  pendingQueueMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+  /** The row's moves that have not reported, with the workspace and ledger each went to. */
+  pendingQueueMoves(id: number): PendingQueueMove[] {
     return this.db
       .query(
-        `SELECT move_id AS moveId, destination FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY rowid`,
+        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger, started_at AS startedAt
+         FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY rowid`,
       )
-      .all(id) as Array<{ moveId: string; destination: string | null }>;
+      .all(id) as PendingQueueMove[];
+  }
+
+  /** This ledger's own token, which a move's source keeps to know whom it asked. */
+  ledgerIdentity(): string {
+    return (
+      this.db.query("SELECT token FROM ledger_identity WHERE id = 1").get() as { token: string }
+    ).token;
   }
 
   /**
