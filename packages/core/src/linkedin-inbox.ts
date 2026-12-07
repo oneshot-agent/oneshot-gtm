@@ -1554,13 +1554,7 @@ export function linkedInAccountSelectionBlocker(): "ambiguous" | "missing" | "di
     : null;
 }
 
-/**
- * Are two connections the same LinkedIn member? A member reconnected under
- * another wallet is still connected to everyone the first connection
- * invited, so either may send the follow-up. Removed connections still
- * count: the member did not change. A connection without a member never
- * matches another one.
- */
+/** Reconnecting under another wallet preserves member identity, even after removing the old connection. */
 export function sameLinkedInMember(
   a: { workspace: string; accountId: string },
   b: { workspace: string; accountId: string },

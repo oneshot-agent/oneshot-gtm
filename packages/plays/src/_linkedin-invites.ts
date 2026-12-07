@@ -158,12 +158,7 @@ export function inviteKnownAccepted(invite: LiveLinkedInInvite | null): boolean 
   return Boolean(invite && (invite.acceptedAt || invite.alreadyConnected));
 }
 
-/**
- * The connection this prospect's invite went out from, when it is the
- * selected one (or no invite records a connection): where a past message
- * dispatch was sent from, for recovery. Strict: another connection of the
- * same member is a different wallet and job, so it never stands in here.
- */
+/** Recovery must retain the dispatching wallet; another connection cannot own its job. */
 export function linkedInSenderFor(
   prospectId: number,
   playName: string,
@@ -178,12 +173,7 @@ export function linkedInSenderFor(
   return selected;
 }
 
-/**
- * The connection a new message to this prospect goes out from: the selected
- * one, when it sent the invite or is another connection of the same member
- * (a member reconnected under another wallet keeps their connections). A
- * different or unknown member gets nothing.
- */
+/** New follow-ups may use a replacement connection of the inviting member. */
 export function linkedInFollowUpSenderFor(
   prospectId: number,
   playName: string,
