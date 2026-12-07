@@ -76,11 +76,8 @@ export function reserveSpendIfUnderCeiling(
     ceilingUsd: number;
     amountUsd: number;
     postedSpendUsd: (sinceIso: string) => number;
-    /**
-     * Paid calls with no receipt, read under the lock: a run claims its call
-     * before it releases its reservation, so one or the other is seen. Null
-     * (unreadable) refuses.
-     */
+    // Receiptless paid calls, read under the lock: a run claims a call before it
+    // releases its reservation, so one of the two is seen. Null (unreadable) refuses.
     unresolvedUsd?: () => number | null;
   },
 ): number | null {

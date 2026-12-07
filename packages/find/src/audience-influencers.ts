@@ -335,7 +335,6 @@ export async function runAudienceInfluencersFinder(
     if (!budget(NEWSFEED_COST_ESTIMATE_USD)) break;
     const feed = await safePersonNewsfeed(`https://x.com/${handle}`, CONTEXT, {
       remainingUsd: maxCost - result.costUsd,
-      // A direct run has no reservation to cover a read that fails or outlives it.
       liability: true,
       ...(opts.spendReservation ? { reservation: opts.spendReservation } : {}),
     });
