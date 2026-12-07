@@ -134,6 +134,36 @@ describe("audience influencers", () => {
     expect(posts).not.toHaveBeenCalled();
   });
 
+  it("holds one write lock over the last duplicate check and the insert", async () => {
+    let locked = false;
+    const lock = ledger.inTransaction.bind(ledger);
+    vi.spyOn(ledger, "inTransaction").mockImplementation((fn) =>
+      lock(() => {
+        locked = true;
+        try {
+          return fn();
+        } finally {
+          locked = false;
+        }
+      }),
+    );
+    const checks: boolean[] = [];
+    const check = ledger.isQueueDuplicate.bind(ledger);
+    vi.spyOn(ledger, "isQueueDuplicate").mockImplementation((play, key) => {
+      checks.push(locked);
+      return check(play, key);
+    });
+    const insert = ledger.enqueueTarget.bind(ledger);
+    const inserts: boolean[] = [];
+    vi.spyOn(ledger, "enqueueTarget").mockImplementation((row) => {
+      inserts.push(locked);
+      return insert(row);
+    });
+    expect((await run(opts)).enqueued).toBe(1);
+    expect(inserts).toEqual([true]);
+    expect(checks.at(-1)).toBe(true);
+  });
+
   it("uses the organisation verdict and hard drops before buying posts", async () => {
     following.mockResolvedValue(
       feed([

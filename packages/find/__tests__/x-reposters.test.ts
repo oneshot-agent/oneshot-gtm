@@ -36,6 +36,10 @@ let dupHandles = new Set<string>();
 let audienceDuplicatePlay: string | null = null;
 /** Play an audience-influencers row lands in while research is in flight. */
 let audienceQueuedDuringResearch: string | null = null;
+/** Whether the fake ledger's write lock is held, and what each insert and check saw of it. */
+let writeLocked = false;
+const insertsLocked: boolean[] = [];
+let lockedChecks = 0;
 /** handle → email deepResearchPerson finds; absent → no email in the dossier. */
 let emailsByHandle: Record<string, string> = {};
 /** handles whose deepResearchPerson call throws ("Could not find data…"). */
@@ -190,10 +194,23 @@ vi.mock("@oneshot-gtm/core", async () => {
       };
     },
     getLedger: () => ({
-      isQueueDuplicate: (play: string, dedupeKey: string) =>
-        [...dupHandles].some((h) => dedupeKey.endsWith(`:${h}`)) ||
-        (play === audienceDuplicatePlay && dedupeKey === "audience-influencers:taken"),
+      inTransaction: <T>(fn: () => T): T => {
+        writeLocked = true;
+        try {
+          return fn();
+        } finally {
+          writeLocked = false;
+        }
+      },
+      isQueueDuplicate: (play: string, dedupeKey: string) => {
+        if (writeLocked) lockedChecks++;
+        return (
+          [...dupHandles].some((h) => dedupeKey.endsWith(`:${h}`)) ||
+          (play === audienceDuplicatePlay && dedupeKey === "audience-influencers:taken")
+        );
+      },
       enqueueTarget: (row: EnqueuedRow) => {
+        insertsLocked.push(writeLocked);
         enqueued.push(row);
         return enqueued.length;
       },
@@ -212,6 +229,8 @@ const SEEDS = [{ handle: "iamdevloper", edge: "his audience ships CLIs for fun" 
 beforeEach(() => {
   audienceDuplicatePlay = null;
   audienceQueuedDuringResearch = null;
+  insertsLocked.length = 0;
+  lockedChecks = 0;
   enqueued.length = 0;
   persisted.length = 0;
   researchCalls.length = 0;
@@ -487,6 +506,19 @@ describe("runXRepostersFinder — gates and bookkeeping", () => {
       expect(researchCalls).toEqual(["taken"]);
       expect(out.droppedDuplicate).toBe(1);
       expect(enqueued).toHaveLength(0);
+    }
+  });
+
+  it("holds one write lock over the last duplicate check and the insert, in both lanes", async () => {
+    emailsByHandle = { taken: "taken@acme.dev" };
+    for (const candidate of [founderCandidate("taken"), amplifierCandidate("taken")]) {
+      harvestCandidates = [candidate];
+      insertsLocked.length = 0;
+      lockedChecks = 0;
+      const out = await runXRepostersFinder({ dryRun: false, seeds: SEEDS });
+      expect(out.enqueued).toBe(1);
+      expect(insertsLocked).toEqual([true]);
+      expect(lockedChecks).toBeGreaterThan(0);
     }
   });
 
