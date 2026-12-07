@@ -365,7 +365,7 @@ describe("audience influencers", () => {
     });
     expected.push(accepted);
     expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual(
-      expected.sort((a, b) => a - b),
+      expected.toSorted((a, b) => a - b),
     );
     const result = await run({ ...opts, buyers: { engagedOnly: true }, minBuyers: 1 });
     expect(result.buyersRead).toBe(5);
