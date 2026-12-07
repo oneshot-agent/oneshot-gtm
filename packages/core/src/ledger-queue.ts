@@ -1357,7 +1357,13 @@ export class QueueStore {
             where: [...listed.where, "revision <= ?"],
             args: [...listed.args, opts.maxRevision],
           };
-    const where: string[] = ["status = 'pending'", "sent_at IS NULL", ...filters.where];
+    // A row some writer reopened while its move is in flight may yet land in the destination.
+    const where: string[] = [
+      "status = 'pending'",
+      "sent_at IS NULL",
+      "NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.state = 'pending')",
+      ...filters.where,
+    ];
     // decided_by='human_bulk': a human sanctioned the batch, but no per-row
     // judgment happened: evaluation code can include or exclude these
     // explicitly instead of reverse-engineering shared timestamps.
@@ -2212,6 +2218,35 @@ export class QueueStore {
     this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
   }
 
+  /** Whether a move of the row, from any server, has not reported how its hand-over ended. */
+  hasPendingMove(id: number): boolean {
+    return !!this.db
+      .query("SELECT 1 FROM queue_moves WHERE queue_id = ? AND state = 'pending' LIMIT 1")
+      .get(id);
+  }
+
+  /**
+   * A person's statement that the row's unreported moves are over and no
+   * destination holds it: the one way out for a move whose server stopped or
+   * lost its answer. It counts only for the reservation they read
+   * (`reviewedReservation` is the note on the rejected row) and approves
+   * nothing. Returns how many moves it settled.
+   */
+  reconcileQueueMoves(input: { id: number; reviewedReservation: string }): number | "changed" {
+    return this.db
+      .transaction((): number | "changed" => {
+        const row = this.getQueueRow(input.id);
+        if (!row || row.status !== "rejected" || row.notes !== input.reviewedReservation)
+          return "changed";
+        return this.db
+          .prepare(
+            "UPDATE queue_moves SET state = 'failed' WHERE queue_id = ? AND state = 'pending'",
+          )
+          .run(input.id).changes;
+      })
+      .immediate();
+  }
+
   /**
    * Reserve a row for a cross-workspace move (`rejected` under the move's
    * note) and record the move as in flight, in one transaction, where every
@@ -2274,7 +2309,8 @@ export class QueueStore {
    * Record how a reserved move's hand-over ended. A failed move's `restore`
    * lands only while no move of the row, in any process, imported it or is
    * still in flight (its destination may hold the person already), and then
-   * only as `restoreQueueMoveIf` allows. Returns whether the row was restored.
+   * only as `restoreQueueMoveIf` allows. An imported move puts an unsent row
+   * that left its reservation back under it. Returns whether the row was restored.
    */
   settleQueueMove(input: {
     moveId: string;
@@ -2284,13 +2320,33 @@ export class QueueStore {
   }): boolean {
     return this.db
       .transaction((): boolean => {
+        // An import can land after a person reconciled its move as over.
         const settled = this.db
           .prepare(
-            `UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'`,
+            `UPDATE queue_moves SET state = ?1 WHERE move_id = ?2 AND queue_id = ?3
+               AND (state = 'pending' OR (?1 = 'imported' AND state = 'failed'))
+             RETURNING reserved_note`,
           )
-          .run(input.imported ? "imported" : "failed", input.moveId, input.id);
-        if (!settled.changes) return false;
-        if (input.imported || !input.restore) return false;
+          .get(input.imported ? "imported" : "failed", input.moveId, input.id) as {
+          reserved_note: string | null;
+        } | null;
+        if (!settled) return false;
+        if (input.imported) {
+          // The destination holds the person now: a source row that left its
+          // reservation meanwhile must not stay reviewable or sendable here.
+          const row = this.getQueueRow(input.id);
+          if (row && !row.sent_at && (row.status === "approved" || row.status === "pending")) {
+            this.writeQueueStatus({
+              id: input.id,
+              status: "rejected",
+              decidedBy: "human",
+              decisionReason: "other",
+              ...(settled.reserved_note ? { notes: settled.reserved_note } : {}),
+            });
+          }
+          return false;
+        }
+        if (!input.restore) return false;
         const held = this.db
           .query(
             `SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1`,

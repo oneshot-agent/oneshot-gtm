@@ -67,6 +67,8 @@ let row: Row | null = null;
 /** Every status/notes write, in order. The reserve/restore dance is the point. */
 const statusCalls: Array<Record<string, unknown>> = [];
 const noteCalls: Array<Record<string, unknown>> = [];
+/** Moves the mocked ledger reserved and has not settled, as its move records would show. */
+let unsettled = 0;
 /** Every compare-and-set restore attempt (#983), with whether it landed. */
 const restoreCalls: Array<Record<string, unknown>> = [];
 /** The per-move id is random; a move's note is `moved to <workspace> #<8 hex>`. */
@@ -109,16 +111,21 @@ vi.mock("@oneshot-gtm/core", async () => {
       findProspectByEmail: () => undefined,
       setQueueStatus,
       reserveQueueMove: ({ moveId: _moveId, ...input }: Record<string, unknown>) => {
+        unsettled++;
         const found = row ? { ...row } : null;
         setQueueStatus({ ...input, status: "rejected" });
         return found;
       },
       // This file's moves all run in one process: no other move holds the row.
-      settleQueueMove: (input: { restore?: Parameters<typeof restoreQueueMoveIf>[0] }) =>
-        input.restore ? restoreQueueMoveIf(input.restore) : false,
-      // As the ledger does: the approval lands only on the revision it names.
+      settleQueueMove: (input: { restore?: Parameters<typeof restoreQueueMoveIf>[0] }) => {
+        unsettled--;
+        return input.restore ? restoreQueueMoveIf(input.restore) : false;
+      },
+      // As the ledger does: the approval lands only on the revision it names,
+      // and never while a move of the row has not reported.
       approveQueueRowAsReviewed: ({ revision, ...decision }: Record<string, unknown>) => {
         if (!row || revision !== (row.revision ?? 0)) return "changed";
+        if (unsettled > 0) return "moving";
         statusCalls.push({ ...decision, status: "approved", decidedBy: "human" });
         row.status = "approved";
         return "approved";
@@ -171,6 +178,7 @@ beforeEach(() => {
   statusCalls.length = 0;
   noteCalls.length = 0;
   restoreCalls.length = 0;
+  unsettled = 0;
   sentDuringImport = false;
   healthBody = {};
   fetchMock.mockClear();
@@ -386,7 +394,7 @@ describe("POST /api/queue/:id/move", () => {
     expect(row).toMatchObject({ status: "rejected", notes: reservedNote });
   });
 
-  it("keeps a founder's approve that superseded their reject when a later move re-reserves the row and every move fails", async () => {
+  it("refuses a founder's approve while the move is in flight, and the refused move restores the row", async () => {
     let release!: (response: Response) => void;
     const paused = new Promise<Response>((resolve) => {
       release = resolve;
@@ -401,26 +409,23 @@ describe("POST /api/queue/:id/move", () => {
       return paused;
     });
     row!.revision = 7;
-    const reviewedRevision = row!.revision;
-    const first = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
-    await waiting;
-    expect((await rejectQueueRoute(decide("reject"), { id: "746" })).status).toBe(200);
-    expect(
-      (await approveQueueRoute(decide("approve", reviewedRevision), { id: "746" })).status,
-    ).toBe(200);
-    expect(row!.status).toBe("approved");
-    // A second move re-reserves the approved row; its destination refuses.
-    importReply = { status: 409, body: { error: "refused" } };
-    expect((await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" })).status).toBe(409);
-    expect(row).toMatchObject({
-      status: "rejected",
-      notes: expect.stringMatching(movedTo("alpha")),
-    });
-    release(new Response(JSON.stringify({ error: "refused" }), { status: 409 }));
-    expect((await first).status).toBe(409);
-    // The founder's last word was approve: it is what the restore writes back.
-    expect(restoreCalls).toEqual([expect.objectContaining({ status: "approved", landed: true })]);
-    expect(row).toMatchObject({ status: "approved", notes: null });
+    const moving = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+    // A failed assertion must not leave the move in flight for the next test.
+    try {
+      await waiting;
+      const refused = await approveQueueRoute(decide("approve", 7), { id: "746" });
+      expect(refused.status).toBe(409);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/is being moved/);
+      expect(row).toMatchObject({
+        status: "rejected",
+        notes: expect.stringMatching(movedTo("alpha")),
+      });
+    } finally {
+      release(new Response(JSON.stringify({ error: "refused" }), { status: 409 }));
+    }
+    expect((await moving).status).toBe(409);
+    expect(restoreCalls).toEqual([expect.objectContaining({ status: "pending", landed: true })]);
+    expect(row).toMatchObject({ status: "pending", notes: null });
   });
 
   it("restores the row when the destination cannot be started", async () => {

@@ -2734,6 +2734,8 @@ export class Ledger {
   /**
    * A person's approval of the row their page showed: `revision` is the one it
    * carried, compared under the write lock. A row changed since is left alone.
+   * `moving` refuses a row whose workspace move has not reported its outcome:
+   * its destination may still import the person, whatever the reviewer read.
    */
   approveQueueRowAsReviewed(input: {
     id: number;
@@ -2741,12 +2743,13 @@ export class Ledger {
     reviewedReservation?: string | null;
     member?: string | null;
     decisionReason?: DecisionReason | null;
-  }): "approved" | "changed" {
+  }): "approved" | "changed" | "moving" {
     const { revision, reviewedReservation, ...decision } = input;
     return this.db
-      .transaction((): "approved" | "changed" => {
+      .transaction((): "approved" | "changed" | "moving" => {
         const row = this.queue.getQueueRow(input.id);
         if (!row || (row.revision ?? 0) !== revision) return "changed";
+        if (this.queue.hasPendingMove(input.id)) return "moving";
         const moved = this.queue.isMoveReservation(row);
         if (moved && (reviewedReservation === undefined || reviewedReservation !== row.notes))
           return "changed";
@@ -3164,6 +3167,13 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.reserveQueueMove */
   reserveQueueMove(input: Parameters<QueueStore["reserveQueueMove"]>[0]): QueueRow | null {
     return this.queue.reserveQueueMove(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.reconcileQueueMoves */
+  reconcileQueueMoves(
+    input: Parameters<QueueStore["reconcileQueueMoves"]>[0],
+  ): ReturnType<QueueStore["reconcileQueueMoves"]> {
+    return this.queue.reconcileQueueMoves(input);
   }
 
   /** @see ledger-queue.ts#QueueStore.settleQueueMove */

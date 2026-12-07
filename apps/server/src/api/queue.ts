@@ -1334,35 +1334,23 @@ export async function approveQueueRoute(
     member: currentMember(req)?.email ?? null,
     ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
   });
+  if (outcome === "moving") {
+    return jsonResponse(
+      {
+        error: activeQueueMoves.has(id)
+          ? `row #${id} is being moved to another workspace; try again when the move ends`
+          : `a move of row #${id} to another workspace has not reported its outcome; check every workspace for the person, then reconcile the move (POST /api/queue/${id}/move/reconcile) before approving`,
+      },
+      409,
+      req,
+    );
+  }
   if (outcome === "changed") {
     return jsonResponse(
       { error: `row #${id} changed after this page read it; reload and review it again` },
       409,
       req,
     );
-  }
-  // The founder's approval is the latest decision on a row a move holds: it
-  // supersedes a reject made during the move, and a later move that
-  // re-reserves the row puts it back approved if every hand-over fails
-  // (#983). A note the founder typed meanwhile is kept, the marker is not.
-  const moving = activeQueueMoves.get(id);
-  if (moving) {
-    const approved = ledger.getQueueRow(id)!;
-    const notes = approved.notes ?? null;
-    moving.rejected = false;
-    moving.previous = {
-      status: "approved",
-      revision: approved.revision ?? 0,
-      member: currentMember(req)?.email ?? null,
-      notes: notes === moving.reserved ? moving.previous.notes : notes,
-      previousDecision: {
-        reviewed_at: approved.reviewed_at ?? null,
-        decision: approved.decision ?? null,
-        decided_at: approved.decided_at ?? null,
-        decided_by: approved.decided_by ?? null,
-        decision_reason: approved.decision_reason ?? null,
-      },
-    };
   }
   // Recent posts are bought on approval, in the background: the response
   // never waits on them, and a failed capture never fails the approval.
@@ -1587,8 +1575,7 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
 // this map did not see, the founder's own edit) changed meanwhile (#983).
 // `rejected` is set by a founder's reject made during the move: it can leave
 // both the status and the note as the reservation wrote them, so the note
-// alone cannot tell it apart, and the restore is skipped. A founder's approve
-// after it clears the flag and becomes the snapshot a later restore writes.
+// alone cannot tell it apart, and the restore is skipped.
 const activeQueueMoves = new Map<
   number,
   {
@@ -1786,6 +1773,46 @@ export async function moveQueueRowRoute(
       });
     }
   }
+}
+
+/**
+ * POST /api/queue/:id/move/reconcile {reviewedReservation}: a person's word
+ * that the row's unreported moves are over and no workspace imported it. The
+ * row stays rejected; approving it is a separate, reviewed step.
+ */
+export async function reconcileQueueMoveRoute(
+  req: Request,
+  params: Record<string, string>,
+): Promise<Response> {
+  const id = Number.parseInt(params["id"] ?? "", 10);
+  if (!Number.isFinite(id)) return jsonResponse({ error: "bad id" }, 400, req);
+  let reviewed: unknown;
+  try {
+    reviewed = ((await req.json()) as { reviewedReservation?: unknown } | null)
+      ?.reviewedReservation;
+  } catch {
+    // fall through to the guard
+  }
+  if (typeof reviewed !== "string" || !reviewed)
+    return jsonResponse({ error: "body must be {reviewedReservation: string}" }, 400, req);
+  if (activeQueueMoves.has(id)) {
+    return jsonResponse(
+      { error: `row #${id} is being moved right now; try again when the move ends` },
+      409,
+      req,
+    );
+  }
+  const ledger = getLedger();
+  if (!ledger.getQueueRow(id)) return jsonResponse({ error: `row #${id} not found` }, 404, req);
+  const reconciled = ledger.reconcileQueueMoves({ id, reviewedReservation: reviewed });
+  if (reconciled === "changed") {
+    return jsonResponse(
+      { error: `row #${id} is not rejected under that move note; reload and read it again` },
+      409,
+      req,
+    );
+  }
+  return jsonResponse({ ok: true, reconciled }, 200, req);
 }
 
 /**

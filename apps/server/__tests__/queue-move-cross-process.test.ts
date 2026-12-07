@@ -238,6 +238,34 @@ describe("overlapping moves of one row from two server processes", () => {
     expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
   }, 60_000);
 
+  it("refuses a reviewed approval from another process until the move reports, and after a lost answer until a person reconciles it", async () => {
+    const id = approvedRow();
+    const move = spawnServer(id);
+    await until(() => imports.length === 1, "the destination import");
+    const held = ledger.getQueueRow(id)!;
+    const reviewed = { id, revision: held.revision!, reviewedReservation: held.notes };
+    expect(ledger.approveQueueRowAsReviewed(reviewed)).toBe("moving");
+    imports[0]!.reply(500);
+    expect(await move.status).toBe(500);
+    expect(ledger.approveQueueRowAsReviewed(reviewed)).toBe("moving");
+    expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+    expect(ledger.reconcileQueueMoves({ id, reviewedReservation: held.notes! })).toBe(1);
+    expect(ledger.approveQueueRowAsReviewed(reviewed)).toBe("approved");
+  }, 60_000);
+
+  it("an approval refused during another process's move stays refused once its import lands, short of an explicit reclaim", async () => {
+    const id = approvedRow();
+    const seen = ledger.getQueueRow(id)!.revision!;
+    const move = spawnServer(id);
+    await until(() => imports.length === 1, "the destination import");
+    expect(ledger.approveQueueRowAsReviewed({ id, revision: seen })).toBe("moving");
+    imports[0]!.reply(201);
+    expect(await move.status).toBe(200);
+    expect(ledger.approveQueueRowAsReviewed({ id, revision: seen })).toBe("changed");
+    expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+    expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+  }, 60_000);
+
   it("a move that fails alone, in one process, restores the approval it reserved", async () => {
     const id = approvedRow();
     const before = ledger.getQueueRow(id)!;

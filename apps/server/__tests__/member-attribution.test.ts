@@ -297,8 +297,9 @@ it.each(["approved", "rejected", "expired"] as const)(
   },
 );
 
-it("a failed overlapping move preserves the intervening approver's decision", async () => {
+it("refuses approval and reconciliation while a move is in flight; the refused moves restore the row", async () => {
   const id = row();
+  const before = ledger.getQueueRow(id)!;
   let release!: (response: Response) => void;
   const paused = new Promise<Response>((resolve) => {
     release = resolve;
@@ -319,40 +320,93 @@ it("a failed overlapping move preserves the intervening approver's decision", as
   );
   const staleRevision = seen(id);
   const first = queue.moveQueueRowRoute(req({ workspace: "other" }), params(id));
-  await waiting;
+  // A failed assertion must not leave the move in flight for the next test.
+  try {
+    await waiting;
+    const reservation = ledger.getQueueRow(id)!;
+    const reviewed = { revision: reservation.revision, reviewedReservation: reservation.notes };
+    for (const body of [
+      { reason: "fit", revision: staleRevision },
+      { reason: "fit", ...reviewed },
+    ]) {
+      const refused = await queue.approveQueueRoute(req(body, "/api/queue", owner), params(id));
+      expect(refused.status).toBe(409);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/is being moved/);
+    }
+    expect(
+      (await queue.reconcileQueueMoveRoute(req(reviewed, "/api/queue", owner), params(id))).status,
+    ).toBe(409);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: reservation.notes });
+    expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(
+      409,
+    );
+  } finally {
+    release(Response.json({ error: "refused" }, { status: 409 }));
+  }
+  expect((await first).status).toBe(409);
+  expect(ledger.getQueueRow(id)).toMatchObject({
+    status: "pending",
+    notes: before.notes,
+    decision: before.decision,
+    decided_by_member: before.decided_by_member,
+  });
+});
+it("a move whose answer was lost refuses approval until a person reconciles the reservation they read", async () => {
+  const id = row();
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({}, { status: 500 })),
+  );
+  expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(500);
+  const held = ledger.getQueueRow(id)!;
+  expect(held.status).toBe("rejected");
+  const reviewed = { revision: held.revision, reviewedReservation: held.notes };
+  const approve = (body: unknown) =>
+    queue.approveQueueRoute(req(body, "/api/queue", owner), params(id));
+  const reconcile = (body: unknown) =>
+    queue.reconcileQueueMoveRoute(req(body, "/api/queue", owner), params(id));
+
+  const refused = await approve(reviewed);
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as { error: string }).error).toMatch(/has not reported/);
+  expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).not.toContain(id);
+
+  expect((await reconcile({})).status).toBe(400);
+  expect((await reconcile({ reviewedReservation: "moved to other #00000000" })).status).toBe(409);
+  expect((await approve(reviewed)).status).toBe(409);
+  const reconciled = await reconcile(reviewed);
+  expect(reconciled.status).toBe(200);
+  expect(await reconciled.json()).toEqual({ ok: true, reconciled: 1 });
+  // Reconciling approves nothing: the row is taken back by a reviewed approval.
+  expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+  expect((await approve({ revision: held.revision })).status).toBe(409);
+  expect((await approve(reviewed)).status).toBe(200);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", decided_by_member: owner });
+});
+it("an imported move leaves the source to an explicit reviewed approval", async () => {
+  const id = row();
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  const staleRevision = seen(id);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ queueId: 7 })),
+  );
+  expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(200);
+  const held = ledger.getQueueRow(id)!;
+  expect((await queue.approveQueueRoute(req({ revision: staleRevision }), params(id))).status).toBe(
+    409,
+  );
+  expect(ledger.getQueueRow(id)!.status).toBe("rejected");
   expect(
     (
       await queue.approveQueueRoute(
-        req({ reason: "fit", revision: staleRevision }, "/api/queue", owner),
-        params(id),
-      )
-    ).status,
-  ).toBe(409);
-  const reservation = ledger.getQueueRow(id)!;
-  expect(
-    (
-      await queue.approveQueueRoute(
-        req(
-          { reason: "fit", revision: reservation.revision, reviewedReservation: reservation.notes },
-          "/api/queue",
-          owner,
-        ),
+        req({ revision: held.revision, reviewedReservation: held.notes }),
         params(id),
       )
     ).status,
   ).toBe(200);
-  const approved = ledger.getQueueRow(id)!;
-  expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(409);
-  release(Response.json({ error: "refused" }, { status: 409 }));
-  expect((await first).status).toBe(409);
-  expect(ledger.getQueueRow(id)).toMatchObject({
-    status: "approved",
-    decision: approved.decision,
-    decided_at: approved.decided_at,
-    decided_by: approved.decided_by,
-    decided_by_member: owner,
-    decision_reason: "fit",
-  });
+  expect(ledger.getQueueRow(id)!.status).toBe("approved");
 });
 it("send draft preserves another member's approval and draft editor", async () => {
   const id = row();
