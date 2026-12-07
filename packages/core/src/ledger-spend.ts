@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
 
 /**
  * Daily-spend reservation persistence over a raw Database handle
@@ -28,14 +29,26 @@ export function releaseSpendReservation(db: Database, id: number): void {
   db.prepare(`DELETE FROM spend_reservations WHERE id = ?`).run(id);
 }
 
-/** Sum of currently-held reservations since `sinceIso` (the reservation cutoff). */
+/** Unexpired run reservations plus unsettled payment holds, which never expire. */
 export function reservedSpendUsd(db: Database, sinceIso: string): number {
   const row = db
     .query(
       `SELECT COALESCE(SUM(amount_usd), 0) AS total FROM spend_reservations WHERE created_at >= ?`,
     )
     .get(sinceIso) as { total: number } | null;
-  return row?.total ?? 0;
+  const workspace = currentWorkspaceName();
+  const posted = db.query(
+    "SELECT 1 FROM receipts WHERE oneshot_request_id = ? AND cost_usd IS NOT NULL",
+  );
+  const heldUsd = getSharedDb()
+    .paymentHolds()
+    .reduce((sum, hold) => {
+      if (hold.workspace !== workspace || hold.amount_usd <= 0) return sum;
+      // Settlement replaces the estimate even if the retry-prevention hold remains.
+      if (hold.request_id && posted.get(hold.request_id)) return sum;
+      return sum + hold.amount_usd;
+    }, 0);
+  return (row?.total ?? 0) + heldUsd;
 }
 
 /**

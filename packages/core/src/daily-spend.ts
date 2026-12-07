@@ -15,15 +15,10 @@ import { todayStartSqliteUtc } from "./send-routing.ts";
  * Two numbers make up "effective" spend for the day:
  *  - `spentUsd`: already-posted receipts (`receipts.cost_usd`, the same
  *                   column every other spend rollup in this codebase reads).
- *  - `reservedUsd`: amounts held by calls CURRENTLY in flight, via
- *                    `reserveSpend`/`releaseSpendReservation`. Without this,
- *                    two automated calls racing the same tick could both
- *                    read "today's spend" as $0 and both start, together
- *                    blowing past the ceiling before either one's receipts
- *                    post. The reservation is released the instant the call
- *                    ends (success, failure, or halt): actual spend is
- *                    already reflected in `receipts` by then, so releasing
- *                    promptly never double-counts.
+ *  - `reservedUsd`: live run reservations plus payment holds for following
+ *                    and post reads. Unsettled purchases must remain counted
+ *                    after a run ends, including across midnight, because
+ *                    the provider may already have charged for them.
  *
  * Posted receipts reset at local midnight. An unexpired reservation still
  * covers calls that may post receipts today, even when admitted yesterday.
@@ -72,7 +67,7 @@ export interface DailySpendStatus {
   ceilingUsd: number | null;
   /** Sum of posted receipts since local midnight. */
   spentUsd: number;
-  /** Sum of unexpired reservations still held. */
+  /** Sum of unexpired run reservations and unsettled payment holds. */
   reservedUsd: number;
   /** spentUsd + reservedUsd: what the ceiling is actually compared against. */
   effectiveUsd: number;

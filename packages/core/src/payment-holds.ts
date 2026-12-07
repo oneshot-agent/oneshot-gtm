@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { getSharedDb } from "./shared-db.ts";
+import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
 import { logEvent } from "./events.ts";
 
 export function isSettlementAmbiguous(err: unknown): boolean {
@@ -109,6 +109,10 @@ const operation = new AsyncLocalStorage<string>();
 export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
   return operation.run(key, run);
 }
+const lookupSpendEstimates: Readonly<Record<string, number>> = {
+  personFollowers: 0.04,
+  personPosts: 0.07,
+};
 const guarded = new Set([
   "email",
   "voice",
@@ -153,7 +157,16 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           .digest("hex");
         const db = getSharedDb();
         const claimToken = randomUUID();
-        if (!db.claimPayment(key, wallet.toLowerCase(), prop, claimToken)) {
+        const amountUsd = lookupSpendEstimates[prop];
+        if (
+          !db.claimPayment(
+            key,
+            wallet.toLowerCase(),
+            prop,
+            claimToken,
+            amountUsd == null ? undefined : { workspace: currentWorkspaceName(), amountUsd },
+          )
+        ) {
           const hold = db.paymentHolds().find((h) => h.key === key);
           throw new PaymentHeldError(key, hold?.settlement_id ?? undefined, {
             requestId: hold?.request_id ?? undefined,
