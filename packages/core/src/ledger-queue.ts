@@ -2230,7 +2230,8 @@ export class QueueStore {
    * destination holds it: the one way out for a move whose server stopped or
    * lost its answer. It counts only while the row carries the note they read
    * (`reviewedReservation`; a later move writes its own) and approves
-   * nothing. Returns how many moves it settled.
+   * nothing. Their import may still land, so they stay recorded past later
+   * reservations, minus the snapshot a restore reads. Returns how many settled.
    */
   reconcileQueueMoves(input: {
     id: number;
@@ -2242,9 +2243,9 @@ export class QueueStore {
         if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
         return this.db
           .prepare(
-            "UPDATE queue_moves SET state = 'failed' WHERE queue_id = ? AND state = 'pending'",
+            "UPDATE queue_moves SET state = 'failed', reconciled_at = ?, restore_json = NULL WHERE queue_id = ? AND state = 'pending'",
           )
-          .run(input.id).changes;
+          .run(new Date().toISOString(), input.id).changes;
       })
       .immediate();
   }
@@ -2265,7 +2266,8 @@ export class QueueStore {
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
         this.db
-          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed' AND NOT EXISTS (
+          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed'
+             AND reconciled_at IS NULL AND NOT EXISTS (
                SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending'
              )`)
           .run(input.id);

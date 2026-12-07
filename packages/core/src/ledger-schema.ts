@@ -1175,6 +1175,23 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       });
     },
   },
+  {
+    version: 51,
+    name: "queue-move-reconciled",
+    up: (db) => {
+      // A person's word that a move is over cannot rule out its import landing
+      // later, so that move stays recorded through every build's cleanup of
+      // failed moves: the late import needs the record to hold the source.
+      addColumnIfMissing(db, "queue_moves", "reconciled_at", "TEXT");
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_move_reconciled_kept BEFORE DELETE ON queue_moves
+        WHEN OLD.state = 'failed' AND OLD.reconciled_at IS NOT NULL
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
