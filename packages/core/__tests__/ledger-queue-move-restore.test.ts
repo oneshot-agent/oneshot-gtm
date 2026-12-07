@@ -577,6 +577,26 @@ describe("Ledger.restoreQueueMoveIf", () => {
         ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! }),
       ).toBe("changed");
     });
+
+    it.each(["approved", "still rejected"] as const)(
+      "a late import refuses the approval a page read before it, on a source %s",
+      (source) => {
+        const id = approvedRow();
+        const note = "moved to beta #0a0b0c0d";
+        ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
+        ledger.reconcileQueueMoves({ id, reviewedReservation: note });
+        const read = { id, revision: ledger.getQueueRow(id)!.revision!, reviewedReservation: note };
+        if (source === "approved") expect(ledger.approveQueueRowAsReviewed(read)).toBe("approved");
+
+        ledger.settleQueueMove({ moveId: "lost", id, imported: true });
+        // The same request again, delayed or repeated past the import.
+        expect(ledger.approveQueueRowAsReviewed(read)).toBe("changed");
+        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+        expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
+        // A page that reads the row now can still take it back.
+        expect(reviewed(ledger, id)).toBe("approved");
+      },
+    );
   });
 
   // The merge-base build's own statements: its reservation, the restore its

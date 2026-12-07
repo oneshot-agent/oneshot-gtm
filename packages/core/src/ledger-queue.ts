@@ -2329,10 +2329,11 @@ export class QueueStore {
           .prepare(
             `UPDATE queue_moves SET state = ?1 WHERE move_id = ?2 AND queue_id = ?3
                AND (state = 'pending' OR (?1 = 'imported' AND state = 'failed'))
-             RETURNING reserved_note`,
+             RETURNING reserved_note, reconciled_at`,
           )
           .get(input.imported ? "imported" : "failed", input.moveId, input.id) as {
           reserved_note: string | null;
+          reconciled_at: string | null;
         } | null;
         if (!settled) return false;
         if (input.imported) {
@@ -2348,6 +2349,14 @@ export class QueueStore {
               decisionReason: "other",
               ...(settled.reserved_note ? { notes: settled.reserved_note } : {}),
             });
+          }
+          // An approval read after the reconciliation names this revision and
+          // can name this note: it must not outlive the import it predates.
+          if (settled.reconciled_at) {
+            this.stepRevision();
+            this.db
+              .prepare(`UPDATE target_queue SET revision = ${NEXT_REVISION} WHERE id = ?`)
+              .run(input.id);
           }
           return false;
         }
