@@ -56,18 +56,20 @@ it("a message follows an invite sent by another connection of the same member", 
     };
 
     const selected = { workspace: "sdk", accountId: "acct-new" };
-    expect(senders.linkedInSenderFor(invitedBy("gtm", "acct-old", 1), "repo-interest")).toEqual(
-      expect.objectContaining(selected),
-    );
-    expect(senders.linkedInSenderFor(invitedBy("sdk", "acct-new", 2), "repo-interest")).toEqual(
-      expect.objectContaining(selected),
-    );
     expect(
-      senders.linkedInSenderFor(invitedBy("gtm", "acct-other", 3), "repo-interest"),
+      senders.linkedInFollowUpSenderFor(invitedBy("gtm", "acct-old", 1), "repo-interest"),
+    ).toEqual(expect.objectContaining(selected));
+    expect(
+      senders.linkedInFollowUpSenderFor(invitedBy("sdk", "acct-new", 2), "repo-interest"),
+    ).toEqual(expect.objectContaining(selected));
+    expect(
+      senders.linkedInFollowUpSenderFor(invitedBy("gtm", "acct-other", 3), "repo-interest"),
     ).toBeNull();
     expect(
-      senders.linkedInSenderFor(invitedBy("gtm", "acct-unknown", 4), "repo-interest"),
+      senders.linkedInFollowUpSenderFor(invitedBy("gtm", "acct-unknown", 4), "repo-interest"),
     ).toBeNull();
+    // Recovery of a past dispatch stays with the connection that sent it.
+    expect(senders.linkedInSenderFor(invitedBy("gtm", "acct-old", 5), "repo-interest")).toBeNull();
     expect(
       core.sameLinkedInMember(
         { workspace: "gtm", accountId: "acct-old" },

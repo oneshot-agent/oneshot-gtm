@@ -158,19 +158,41 @@ export function inviteKnownAccepted(invite: LiveLinkedInInvite | null): boolean 
   return Boolean(invite && (invite.acceptedAt || invite.alreadyConnected));
 }
 
-/** The account a message to this prospect goes out from. */
+/**
+ * The connection this prospect's invite went out from, when it is the
+ * selected one (or no invite records a connection): where a past message
+ * dispatch was sent from, for recovery. Strict: another connection of the
+ * same member is a different wallet and job, so it never stands in here.
+ */
 export function linkedInSenderFor(
   prospectId: number,
   playName: string,
 ): { workspace: string; accountId: string } | null {
   const selected = linkedInOutreachAccount();
   const sentBy = liveLinkedInInvite(prospectId, playName)?.sentBy;
-  // The invite's own connection, or another connection of the same member.
-  if (!sentBy) return selected;
-  if (!selected) return null;
-  const same = sentBy.accountId === selected.accountId && sentBy.workspace === selected.workspace;
-  if (!same && !sameLinkedInMember(sentBy, selected)) return null;
+  if (
+    sentBy &&
+    (sentBy.accountId !== selected?.accountId || sentBy.workspace !== selected.workspace)
+  )
+    return null;
   return selected;
+}
+
+/**
+ * The connection a new message to this prospect goes out from: the selected
+ * one, when it sent the invite or is another connection of the same member
+ * (a member reconnected under another wallet keeps their connections). A
+ * different or unknown member gets nothing.
+ */
+export function linkedInFollowUpSenderFor(
+  prospectId: number,
+  playName: string,
+): { workspace: string; accountId: string } | null {
+  const strict = linkedInSenderFor(prospectId, playName);
+  if (strict) return strict;
+  const selected = linkedInOutreachAccount();
+  const sentBy = liveLinkedInInvite(prospectId, playName)?.sentBy;
+  return selected && sentBy && sameLinkedInMember(sentBy, selected) ? selected : null;
 }
 
 /**

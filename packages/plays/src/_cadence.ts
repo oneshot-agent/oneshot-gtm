@@ -154,7 +154,7 @@ import {
 } from "./_linkedin-connection.ts";
 import {
   LINKEDIN_INVITE_TIMEOUT_DAYS,
-  linkedInSenderFor,
+  linkedInFollowUpSenderFor,
   linkedInWaitingSince,
   liveLinkedInInvite,
   resolveLinkedInInvite,
@@ -3596,7 +3596,7 @@ async function dispatchStepImpl(input: {
         : "message";
     const sender = pending
       ? { workspace: pending.accountWorkspace, accountId: pending.accountId }
-      : (conversation ?? linkedInSenderFor(input.prospectId, input.playName));
+      : (conversation ?? linkedInFollowUpSenderFor(input.prospectId, input.playName));
     if (!sender) return { receiptIds, skipReason: "no LinkedIn account connected" };
     const linkedIn = input.linkedIn;
     const call = (op: LinkedInOperation) => linkedIn(sender.workspace, op);
