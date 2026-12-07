@@ -1,6 +1,8 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -396,20 +398,56 @@ const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_que
 /** A move no outcome is recorded for and no person has reconciled. */
 const UNREPORTED = "state = 'pending' AND reconciled_at IS NULL";
 
-/** This process as a move's owner. The token tells it from an earlier holder of its pid. */
-const MOVE_OWNER = `${process.pid}:${randomUUID()}`;
+/**
+ * When the OS started `pid`, as a string that stays the same for the life of
+ * that process and differs for a later holder of the pid. Null where unreadable.
+ */
+function processStarted(pid: number): string | null {
+  try {
+    if (process.platform === "linux") {
+      // Start time is field 22 of stat(5), counted past a command name that may hold spaces.
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+      // Ticks count from boot, so a pid reused after a restart could repeat them.
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      return ticks ? `${boot}/${ticks}` : null;
+    }
+    // A fixed locale and zone: the same instant must read the same from any server.
+    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      encoding: "utf8",
+    });
+    return (ps.status === 0 && ps.stdout.trim()) || null;
+  } catch {
+    return null;
+  }
+}
 
-/** Whether the process that reserved a move has ended: only then can it never report. */
-function moverEnded(owner: string): boolean {
-  const pid = Number(owner.split(":")[0]);
+let thisProcess: string | undefined;
+/** This process as a move's owner: `<pid>:<token>:<start>`. The token tells it from any other. */
+function moveOwner(): string {
+  thisProcess ??= `${process.pid}:${randomUUID()}:${processStarted(process.pid) ?? ""}`;
+  return thisProcess;
+}
+
+/**
+ * Whether the process that reserved a move has ended: only then can it never
+ * report. The ledger is a local file, so its servers share this process table.
+ */
+function moverEnded(recorded: string): boolean {
+  const [pidText, , ...start] = recorded.split(":");
+  const pid = Number(pidText);
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return owner !== MOVE_OWNER;
+  if (pid === process.pid) return recorded !== moveOwner();
   try {
     process.kill(pid, 0);
-    return false;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ESRCH";
   }
+  // A running pid may be a later process: the mover is the one started when the record says.
+  const started = start.join(":");
+  const now = started ? processStarted(pid) : null;
+  return now !== null && now !== started;
 }
 
 export class QueueStore {
@@ -2246,21 +2284,18 @@ export class QueueStore {
   }
 
   /**
-   * A person's statement that the row's unreported moves are over and no
-   * destination holds it: the one way out for a move whose server stopped or
-   * lost its answer. It counts only while the row carries the note they read
-   * (`reviewedReservation`; a later move writes its own) and approves nothing.
-   * Age proves nothing about a move, so `moving` refuses while the process that
-   * reserved one still runs; this process's own count as over only on
-   * `ownMovesEnded`. `unowned` refuses a move an older build reserved, which
-   * names no process, unless `olderBuildStopped` says its servers are gone.
-   * A reconciled move stays pending, snapshot included, so a mover that was
-   * running after all still records its outcome. Returns how many it marked.
+   * A person's word that the row's unreported moves are over and no workspace
+   * holds it, counted only while the row carries the note they read. Age proves
+   * nothing, so `moving` refuses while a process that reserved one still runs.
+   * It approves nothing, and each move stays pending with its snapshot: a mover
+   * that ran after all still records its outcome. Returns how many it marked.
    */
   reconcileQueueMoves(input: {
     id: number;
     reviewedReservation: string | null;
+    /** The caller has no hand-over of the row in flight: its own moves are over. */
     ownMovesEnded?: boolean;
+    /** Every server of a build that names no process is stopped; else `unowned` refuses. */
     olderBuildStopped?: boolean;
   }): number | "changed" | "moving" | "unowned" {
     return this.db
@@ -2273,7 +2308,7 @@ export class QueueStore {
             .all(input.id) as Array<{ owner: string | null }>
         ).map((move) => move.owner);
         const running = (owner: string | null): boolean =>
-          owner !== null && !(owner === MOVE_OWNER ? input.ownMovesEnded : moverEnded(owner));
+          owner !== null && !(owner === moveOwner() ? input.ownMovesEnded : moverEnded(owner));
         if (owners.some(running)) return "moving";
         if (!input.olderBuildStopped && owners.includes(null)) return "unowned";
         return this.db
@@ -2340,7 +2375,7 @@ export class QueueStore {
             new Date().toISOString(),
             inherited ?? original,
             input.notes ?? null,
-            MOVE_OWNER,
+            moveOwner(),
           );
         this.writeQueueStatus({ ...reservation, status: "rejected" });
         return found;

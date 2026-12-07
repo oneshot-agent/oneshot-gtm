@@ -689,6 +689,26 @@ describe("Ledger.restoreQueueMoveIf", () => {
       }
     });
 
+    it("does not take a later process that holds the mover's pid for the mover", async () => {
+      const id = approvedRow();
+      const note = "moved to beta #0a0b0c0d";
+      ledger.reserveQueueMove({ moveId: "abandoned", id, notes: note });
+      const later = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"]);
+      const raw = new Database(dbPath);
+      try {
+        const owned = raw.query("UPDATE queue_moves SET owner = ? WHERE move_id = 'abandoned'");
+        // The pid alone, as a platform that cannot read start times records it, is a live owner.
+        owned.run(`${later.pid}:peer:`);
+        expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe("moving");
+        owned.run(`${later.pid}:peer:started before this pid was taken again`);
+        expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe(1);
+      } finally {
+        raw.close();
+        later.kill("SIGKILL");
+        await later.exited;
+      }
+    });
+
     describe("a move the merge-base build reserved, which names no owner", () => {
       const NOTE = "moved to beta #0a0b0c0d";
       let raw: Database;
