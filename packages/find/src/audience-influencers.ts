@@ -187,11 +187,15 @@ export async function runAudienceInfluencersFinder(
     else if (reason.endsWith("failed") || reason.startsWith("newsfeed")) result.droppedEnrichment++;
     else result.droppedLowSignal!++;
   };
-  const budget = (estimate: number) => {
-    if (opts.spendReservation && Date.now() >= opts.spendReservation.expiresAtMs) {
+  const runActive = () => {
+    if (opts.spendReservation && !opts.spendReservation.isActive()) {
       result.halted = "spend reservation expired";
       return false;
     }
+    return true;
+  };
+  const budget = (estimate: number) => {
+    if (!runActive()) return false;
     if (result.costUsd + estimate <= maxCost + 1e-9) return true;
     result.halted = `max-cost cap (${maxCost})`;
     return false;
@@ -383,6 +387,7 @@ export async function runAudienceInfluencersFinder(
       drop("duplicate");
       continue;
     }
+    if (!runActive()) break;
     const id = ledger.enqueueTarget({
       playName: PLAY,
       source: `find:${SOURCE}`,

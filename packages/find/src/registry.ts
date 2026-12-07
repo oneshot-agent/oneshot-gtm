@@ -188,6 +188,7 @@ function isSpendFreeRun(spec: TriggerSpec, config: Record<string, unknown>): boo
 function reserveTriggerSpend(
   spec: TriggerSpec,
   config: Record<string, unknown>,
+  claim: string,
 ):
   | { granted: true; release: () => void; finderSpend?: FinderSpendReservation }
   | { granted: false; reason: string } {
@@ -204,7 +205,9 @@ function reserveTriggerSpend(
   return {
     granted: true,
     finderSpend: {
-      expiresAtMs: reserved.expiresAtMs,
+      isActive: () =>
+        Date.now() < Math.min(reserved.expiresAtMs, Date.parse(claim) + MAX_RUN_AGE_MS) &&
+        getLedger().getTrigger(spec.name)?.running_started_at === claim,
       hold: (live) => {
         lastPurchase = live;
       },
@@ -1746,12 +1749,13 @@ export function fireTriggerNow(name: string): void {
   }
   // Explicit catch (not `void`): a rejection before runTriggerNow's own
   // try/catch must surface AND clear the stranded `running_started_at`.
-  runTriggerNow(name, { claimHeld: true }).catch((err) => {
+  runTriggerNow(name, { claimHeld: true, claimStartedAt: nowIso }).catch((err) => {
     const message = (err as Error).message ?? "runTriggerNow rejected";
     logEvent("trigger.run.fire_failed", { name, message_120: message.slice(0, 120) }, "error");
     try {
       ledger.updateTriggerLastPoll({
         name,
+        expectedClaim: nowIso,
         summary: { error: `fire_failed: ${message}`, at: new Date().toISOString() },
       });
     } catch {
@@ -1767,7 +1771,7 @@ export function fireTriggerNow(name: string): void {
  */
 export async function runTriggerNow(
   name: string,
-  options: { claimHeld?: boolean } = {},
+  options: { claimHeld?: boolean; claimStartedAt?: string } = {},
 ): Promise<TriggerRunOutcome> {
   startRun();
   const spec = TRIGGERS.find((t) => t.name === name);
@@ -1781,6 +1785,10 @@ export async function runTriggerNow(
       enabled: spec.enabledByDefault !== false,
     });
   }
+  const heldClaim = options.claimHeld
+    ? (options.claimStartedAt ?? stored?.running_started_at)
+    : null;
+  const claimNowIso = heldClaim ?? new Date().toISOString();
   const config = storedTriggerConfig(stored, spec);
   const intervalMs = effectiveIntervalMs(spec, config);
   // Readiness re-check: fireTriggerNow already gates ad-hoc runs, but a direct
@@ -1793,6 +1801,7 @@ export async function runTriggerNow(
     // advances on a completed run): same as the scheduler's readiness skip.
     ledger.clearTriggerClaim({
       name,
+      expectedClaim: heldClaim ?? null,
       summary: { error: message, at: new Date().toISOString() },
     });
     logEvent("trigger.run.skipped", { name, source: "ad_hoc", reason: readiness.reason });
@@ -1812,8 +1821,7 @@ export async function runTriggerNow(
   };
   // fireTriggerNow claims before detaching its promise. Direct callers must
   // claim here so this exported boundary cannot overlap same-trigger runs.
-  if (!options.claimHeld) {
-    const claimNowIso = new Date().toISOString();
+  if (!heldClaim) {
     const staleCutoffIso = new Date(Date.now() - MAX_RUN_AGE_MS).toISOString();
     if (!ledger.markTriggerRunning(name, claimNowIso, staleCutoffIso)) {
       const message = `trigger '${name}' is already running`;
@@ -1825,7 +1833,7 @@ export async function runTriggerNow(
   // refusal here still clears the claim taken above (updateTriggerLastPoll
   // resets running_started_at), so a later run-now click isn't stuck behind
   // a phantom in-flight marker.
-  const reservation = reserveTriggerSpend(spec, config);
+  const reservation = reserveTriggerSpend(spec, config, claimNowIso);
   if (!reservation.granted) {
     // clearTriggerClaim, not updateTriggerLastPoll: the finder never ran, so
     // stamping last_polled_at would push this trigger's next-due a full
@@ -1835,6 +1843,7 @@ export async function runTriggerNow(
     // (issue #481 review finding).
     ledger.clearTriggerClaim({
       name,
+      expectedClaim: claimNowIso,
       summary: { error: reservation.reason, at: new Date().toISOString() },
     });
     logEvent("trigger.run.skipped", { name, source: "ad_hoc", reason: reservation.reason });
@@ -1847,7 +1856,7 @@ export async function runTriggerNow(
     const result = await inPlatformScope(scope, () =>
       runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
     );
-    const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs);
+    const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs, claimNowIso);
     recordRunDone(name, result, startedAt, Date.now() - startedAt);
     return { name, fired: true, result, nextDueInMs };
   } catch (err) {
@@ -1857,6 +1866,7 @@ export async function runTriggerNow(
       { error: message, at: new Date().toISOString() },
       scope,
       intervalMs,
+      claimNowIso,
     );
     logEvent(
       "trigger.run.error",
@@ -1986,7 +1996,7 @@ export async function runDueTriggers(
     // worst-case cost before firing. Refused calls clear the claim taken
     // above (via updateTriggerLastPoll) so the trigger isn't stuck
     // "running" for the rest of the day.
-    const reservation = reserveTriggerSpend(spec, config);
+    const reservation = reserveTriggerSpend(spec, config, claimNowIso);
     if (!reservation.granted) {
       // clearTriggerClaim, not updateTriggerLastPoll (issue #481 review
       // finding): see fireTriggerNow's matching comment: stamping
@@ -1994,6 +2004,7 @@ export async function runDueTriggers(
       // by a full interval even though this one never actually ran.
       ledger.clearTriggerClaim({
         name: spec.name,
+        expectedClaim: claimNowIso,
         summary: { error: reservation.reason, at: new Date().toISOString() },
       });
       outcomes.push({
@@ -2018,7 +2029,7 @@ export async function runDueTriggers(
         runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
       );
       const durationMs = Date.now() - startedAt;
-      const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs);
+      const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs, claimNowIso);
       recordRunDone(spec.name, result, startedAt, durationMs);
       outcomes.push({
         name: spec.name,
@@ -2035,6 +2046,7 @@ export async function runDueTriggers(
         { error: message, at: new Date().toISOString() },
         scope,
         intervalMs,
+        claimNowIso,
       );
       logEvent(
         "trigger.run.error",
@@ -2121,24 +2133,26 @@ function recordTriggerRun(
   summary: object,
   scope: PlatformScope,
   intervalMs: number,
+  expectedClaim: string,
 ): number {
   const ledger = getLedger();
   const paused = runOutage(scope);
   if (!paused) {
-    ledger.updateTriggerLastPoll({ name, summary });
+    ledger.updateTriggerLastPoll({ name, expectedClaim, summary });
     return intervalMs;
   }
   const done = ledger.getTrigger(name)?.outage_retries ?? 0;
   const wait = OUTAGE_RETRY_WAITS_MS[done];
   if (wait === undefined || wait >= intervalMs) {
     // Out of early retries: the normal interval, and the next outage starts over.
-    ledger.updateTriggerLastPoll({ name, summary: { ...summary, paused } });
+    ledger.updateTriggerLastPoll({ name, expectedClaim, summary: { ...summary, paused } });
     logEvent("trigger.run.paused", { name, reason: paused, retry_at: null }, "warn");
     return intervalMs;
   }
   const retryAt = new Date(Date.now() + wait).toISOString();
   ledger.updateTriggerLastPoll({
     name,
+    expectedClaim,
     summary: { ...summary, paused, retryAt },
     retryAfter: retryAt,
     outageRetries: done + 1,

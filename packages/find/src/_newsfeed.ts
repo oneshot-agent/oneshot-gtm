@@ -169,7 +169,7 @@ export function _resetNewsfeed(): void {
 }
 
 export interface FinderSpendReservation {
-  expiresAtMs: number;
+  isActive(): boolean;
   hold(live: Promise<unknown>): void;
 }
 
@@ -242,7 +242,7 @@ export async function safePersonNewsfeed(
 
   return serialized(async (hold) => {
     for (let attempt = 0; ; attempt++) {
-      if (opts.reservation && Date.now() >= opts.reservation.expiresAtMs) {
+      if (opts.reservation && !opts.reservation.isActive()) {
         return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
       }
       try {

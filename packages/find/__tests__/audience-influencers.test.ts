@@ -523,6 +523,19 @@ describe("audience influencers", () => {
     }
   });
 
+  it("a replaced trigger cannot start another purchase or clear its successor", async () => {
+    const name = "audience-influencers";
+    const next = new Date(Date.now() + 4 * 3_600_000 + 1).toISOString();
+    following.mockImplementation(() => {
+      expect(ledger.markTriggerRunning(name, next, next)).toBe(true);
+      return feed([user("writer")]);
+    });
+    const result = await runTriggerNow(name);
+    expect(result.result?.halted).toBe("spend reservation expired");
+    expect(following).toHaveBeenCalledTimes(1);
+    expect(ledger.getTrigger(name)?.running_started_at).toBe(next);
+  });
+
   it("stops starting paid work once the trigger hold expires", async () => {
     vi.useFakeTimers();
     try {

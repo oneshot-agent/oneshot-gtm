@@ -2906,7 +2906,7 @@ export class Ledger {
   }
 
   /** @see ledger-triggers.ts#clearTriggerClaim */
-  clearTriggerClaim(input: { name: string; summary: unknown }): void {
+  clearTriggerClaim(input: Parameters<typeof trgClearTriggerClaim>[1]): void {
     trgClearTriggerClaim(this.db, input);
   }
 

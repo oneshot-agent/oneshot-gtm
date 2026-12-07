@@ -45,6 +45,7 @@ export function updateTriggerLastPoll(
   input: {
     name: string;
     summary: unknown;
+    expectedClaim?: string | null;
     /** A OneShot outage hit the run: try again at this time (null or omitted: none). */
     retryAfter?: string | null;
     /** Early retries made for the current outage; 0 clears it. */
@@ -56,13 +57,15 @@ export function updateTriggerLastPoll(
      SET last_polled_at = ?, last_run_summary = ?, running_started_at = NULL,
          company_batch_seq = company_batch_seq + 1,
          retry_after = ?, outage_retries = ?
-     WHERE name = ?`,
+     WHERE name = ? AND (? = 0 OR running_started_at IS ?)`,
   ).run(
     new Date().toISOString(),
     JSON.stringify(input.summary),
     input.retryAfter ?? null,
     input.outageRetries ?? 0,
     input.name,
+    Number(input.expectedClaim !== undefined),
+    input.expectedClaim ?? null,
   );
 }
 
@@ -76,12 +79,20 @@ export function updateTriggerLastPoll(
  * (or a new day) opens back up. `last_run_summary` still records the
  * refusal reason so the dashboard/doctor surface it, same as before.
  */
-export function clearTriggerClaim(db: Database, input: { name: string; summary: unknown }): void {
+export function clearTriggerClaim(
+  db: Database,
+  input: { name: string; summary: unknown; expectedClaim?: string | null },
+): void {
   db.prepare(
     `UPDATE triggers
      SET last_run_summary = ?, running_started_at = NULL
-     WHERE name = ?`,
-  ).run(JSON.stringify(input.summary), input.name);
+     WHERE name = ? AND (? = 0 OR running_started_at IS ?)`,
+  ).run(
+    JSON.stringify(input.summary),
+    input.name,
+    Number(input.expectedClaim !== undefined),
+    input.expectedClaim ?? null,
+  );
 }
 
 /**
