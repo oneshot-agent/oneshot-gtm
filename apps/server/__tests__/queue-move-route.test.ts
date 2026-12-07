@@ -24,14 +24,12 @@ process.env["PORT"] = "3030";
 /** What the stubbed destination does: health answers only once `up`; import answers `importReply`. */
 let up = true;
 /** The health body: `{}` is a build from before health named its workspace. */
-let healthBody: Record<string, unknown> = {};
+let healthBody: Record<string, unknown> = { queueMoveReports: true };
 let importReply: { status: number; body: unknown } = {
   status: 201,
   body: { queueId: 77, reused: false },
 };
 const importBodies: unknown[] = [];
-/** When set, the stubbed import also stamps the source row `sent`, as a concurrent drain would. */
-let sentDuringImport = false;
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.endsWith("/api/health")) {
@@ -40,10 +38,6 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   }
   if (url.endsWith("/api/queue/import")) {
     importBodies.push(JSON.parse(String(init?.body)));
-    if (sentDuringImport && row) {
-      row.status = "sent";
-      row.sent_at = new Date().toISOString();
-    }
     return new Response(JSON.stringify(importReply.body), { status: importReply.status });
   }
   throw new Error(`unexpected fetch ${url}`);
@@ -69,6 +63,8 @@ const statusCalls: Array<Record<string, unknown>> = [];
 const noteCalls: Array<Record<string, unknown>> = [];
 /** Moves the mocked ledger reserved and has not settled, as its move records would show. */
 let unsettled = 0;
+/** The reservation the mocked ledger made: its note and the row it found. */
+let reservation: { notes: string; found: Row; dropped: boolean } | null = null;
 /** Every compare-and-set restore attempt (#983), with whether it landed. */
 const restoreCalls: Array<Record<string, unknown>> = [];
 /** The per-move id is random; a move's note is `moved to <workspace> #<8 hex>`. */
@@ -79,6 +75,9 @@ vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
   const setQueueStatus = (input: Record<string, unknown>) => {
     statusCalls.push(input);
+    // A person's rejection drops what a move's reservation found, as the ledger does.
+    if (reservation && input["status"] === "rejected" && input["decidedBy"] === "human")
+      reservation.dropped = true;
     // Mirror the write so the post-import re-read sees it.
     if (row && typeof input["status"] === "string") row.status = input["status"];
     if (row && typeof input["notes"] === "string") row.notes = input["notes"];
@@ -104,23 +103,51 @@ vi.mock("@oneshot-gtm/core", async () => {
     }
     return landed;
   };
+  const moveRefusal = (r: Row) =>
+    r.status === "sent" || r.sent_at != null
+      ? "sent"
+      : r.status === "approved"
+        ? "approved"
+        : r.send_started_at != null
+          ? "sending"
+          : r.drain_claimed_at && Date.now() - Date.parse(r.drain_claimed_at) < 15 * 60_000
+            ? "draining"
+            : unsettled > 0
+              ? "moving"
+              : null;
   return {
     ...actual,
     getLedger: () => ({
       getQueueRow: () => row,
       findProspectByEmail: () => undefined,
       setQueueStatus,
-      recordQueueMoveCommitBy: () => {},
-      reserveQueueMove: ({ moveId: _moveId, ...input }: Record<string, unknown>) => {
+      moveRefusal,
+      // Asked how a move ended, the stubbed destination never answers in this file.
+      pendingQueueMoves: () => (unsettled > 0 ? [{ moveId: "m", destination: "alpha" }] : []),
+      reserveQueueMove: ({
+        moveId: _moveId,
+        destination: _destination,
+        ...input
+      }: Record<string, unknown>) => {
+        if (!row || moveRefusal(row)) return null;
         unsettled++;
-        const found = row ? { ...row } : null;
+        const found = { ...row };
         setQueueStatus({ ...input, status: "rejected" });
+        reservation = { notes: String(input["notes"]), found, dropped: false };
         return found;
       },
-      // This file's moves all run in one process: no other move holds the row.
-      settleQueueMove: (input: { restore?: Parameters<typeof restoreQueueMoveIf>[0] }) => {
+      // As the ledger does: a refused move restores what its reservation found.
+      settleQueueMove: (input: { restore?: boolean }) => {
         unsettled--;
-        return input.restore ? restoreQueueMoveIf(input.restore) : false;
+        const made = reservation!;
+        return input.restore && !made.dropped
+          ? restoreQueueMoveIf({
+              id: made.found.id,
+              reservedNotes: made.notes,
+              status: made.found.status,
+              notes: made.found.notes,
+            })
+          : false;
       },
       // As the ledger does: the approval lands only on the revision it names,
       // and never while a move of the row has not reported.
@@ -180,8 +207,8 @@ beforeEach(() => {
   noteCalls.length = 0;
   restoreCalls.length = 0;
   unsettled = 0;
-  sentDuringImport = false;
-  healthBody = {};
+  healthBody = { queueMoveReports: true };
+  reservation = null;
   fetchMock.mockClear();
   _setLaunchSpawn();
   row = {
@@ -251,8 +278,6 @@ describe("POST /api/queue/:id/move", () => {
     });
     // The destination checks this against its own name before it writes.
     expect(sent["toWorkspace"]).toBe("alpha");
-    // And commits nothing once the move may have stopped waiting for it.
-    expect(sent["commitBy"]).toBeGreaterThan(Date.now());
     const payload = sent["payload"] as Record<string, unknown>;
     expect(payload).toEqual({ name: "Ada", email: "ada@example.com", cohort: "yc-w26" });
     expect(statusCalls).toEqual([
@@ -288,8 +313,7 @@ describe("POST /api/queue/:id/move", () => {
     expect(importBodies).toHaveLength(1);
   });
 
-  it("never imports into a different workspace answering on the destination's port, and restores the row", async () => {
-    row!.status = "approved";
+  it("never imports into a different workspace answering on the destination's port, and writes nothing", async () => {
     row!.notes = "looks good";
     healthBody = { ok: true, workspace: "beta" };
     const spawn = vi.fn();
@@ -301,18 +325,35 @@ describe("POST /api/queue/:id/move", () => {
     );
     expect(importBodies).toEqual([]);
     expect(spawn).not.toHaveBeenCalled();
-    expect(row).toMatchObject({ status: "approved", notes: "looks good" });
+    expect(statusCalls).toEqual([]);
+    expect(row).toMatchObject({ status: "pending", notes: "looks good" });
 
     // The same port answering as the destination itself takes the row.
-    healthBody = { ok: true, workspace: "alpha" };
+    healthBody = { ok: true, workspace: "alpha", queueMoveReports: true };
     expect((await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" })).status).toBe(200);
     expect(importBodies).toHaveLength(1);
   });
 
-  it("reserves the row as rejected before the awaits and restores it when the destination refuses", async () => {
+  it("refuses a destination whose build cannot report how a move ended, and writes nothing", async () => {
+    healthBody = { ok: true, workspace: "alpha" };
+    const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/older build/);
+    expect(importBodies).toEqual([]);
+    expect(statusCalls).toEqual([]);
+  });
+
+  it("refuses an approved row: reject it first", async () => {
     row!.status = "approved";
+    const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/reject it first/);
+    expect(importBodies).toEqual([]);
+    expect(statusCalls).toEqual([]);
+  });
+
+  it("restores the row as its reservation found it when the destination refuses", async () => {
     row!.notes = "looks good";
-    row!.revision = 7;
     importReply = {
       status: 409,
       body: { error: "already sent to this person from this workspace (row #9)" },
@@ -320,30 +361,18 @@ describe("POST /api/queue/:id/move", () => {
     const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toContain("alpha: already sent");
-    // Reserved first (nothing can drain it during the awaits), then put back
-    // through one compare-and-set on the note the reservation wrote.
     expect(statusCalls.map((c) => c["status"])).toEqual(["rejected"]);
     expect(restoreCalls).toEqual([
       {
         id: 746,
         reservedNotes: statusCalls[0]?.["notes"],
-        member: null,
-        previousDecision: {
-          reviewed_at: null,
-          decision: null,
-          decided_at: null,
-          decided_by: null,
-          decision_reason: null,
-        },
-        status: "approved",
-        // The revision the approval was captured on: the ledger restores it on no other.
-        revision: 7,
+        status: "pending",
         notes: "looks good",
         landed: true,
       },
     ]);
     expect(noteCalls).toEqual([]);
-    expect(row).toMatchObject({ status: "approved", notes: "looks good" });
+    expect(row).toMatchObject({ status: "pending", notes: "looks good" });
   });
 
   it("leaves the row alone when its note changed under the reservation (restore is a compare-and-set)", async () => {
@@ -356,6 +385,7 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;
@@ -371,7 +401,6 @@ describe("POST /api/queue/:id/move", () => {
   });
 
   it("keeps a founder's reject made during the move even when it leaves the reservation's note", async () => {
-    row!.status = "approved";
     let release!: (response: Response) => void;
     const paused = new Promise<Response>((resolve) => {
       release = resolve;
@@ -381,6 +410,7 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;
@@ -411,6 +441,7 @@ describe("POST /api/queue/:id/move", () => {
       reached = resolve;
     });
     fetchMock.mockResolvedValueOnce(new Response("{}"));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
     fetchMock.mockImplementationOnce(() => {
       reached();
       return paused;
@@ -422,7 +453,7 @@ describe("POST /api/queue/:id/move", () => {
       await waiting;
       const refused = await approveQueueRoute(decide("approve", 7), { id: "746" });
       expect(refused.status).toBe(409);
-      expect(((await refused.json()) as { error: string }).error).toMatch(/is being moved/);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/has not heard back/);
       expect(row).toMatchObject({
         status: "rejected",
         notes: expect.stringMatching(movedTo("alpha")),
@@ -435,167 +466,60 @@ describe("POST /api/queue/:id/move", () => {
     expect(row).toMatchObject({ status: "pending", notes: null });
   });
 
-  it("restores the row when the destination cannot be started", async () => {
+  it("writes nothing when the destination cannot be started", async () => {
     up = false;
     _setLaunchSpawn(() => {
       /* never comes up */
     });
     // #978 readiness now accommodates cold-boot cleanup; advance that wait
-    // without making the rollback regression test spend 150s in real time.
+    // without spending 150s in real time.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {
       const moving = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
       await vi.runAllTimersAsync();
       const res = await moving;
       expect(res.status).toBe(503);
-      expect(statusCalls.map((c) => c["status"])).toEqual(["rejected"]);
-      expect(restoreCalls).toEqual([
-        expect.objectContaining({ id: 746, status: "pending", notes: null, landed: true }),
-      ]);
+      expect(statusCalls).toEqual([]);
       expect(row).toMatchObject({ status: "pending", notes: null });
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it.each(["startup", "refused import", "network"] as const)(
-    "does not roll back a newer successful move after an older %s failure",
-    async (failure) => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      let release!: (response: Response) => void;
-      let fail!: (error: Error) => void;
-      const paused = new Promise<Response>((resolve, reject) => {
-        release = resolve;
-        fail = reject;
-      });
-      let reached!: () => void;
-      const waiting = new Promise<void>((resolve) => {
-        reached = resolve;
-      });
-      if (failure !== "startup") fetchMock.mockResolvedValueOnce(new Response("{}"));
-      fetchMock.mockImplementationOnce(() => {
-        reached();
-        return paused;
-      });
-      _setLaunchSpawn(() => {});
-      try {
-        const older = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
-        await waiting;
-        const olderNote = row!.notes;
-        // Same destination: only the per-move id in the note tells the two
-        // reservations apart (#983).
-        const newer = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
-        expect(newer.status).toBe(200);
-        expect(importBodies).toHaveLength(1);
-        const newerNote = row!.notes;
-        expect(newerNote).toMatch(movedTo("alpha"));
-        expect(newerNote).not.toBe(olderNote);
-        up = false;
-        if (failure === "refused import") {
-          release(new Response(JSON.stringify({ error: "refused" }), { status: 409 }));
-        } else {
-          fail(new Error("down"));
-        }
-        await vi.runAllTimersAsync();
-        expect((await older).status).toBe(
-          failure === "startup" ? 503 : failure === "refused import" ? 409 : 502,
-        );
-        // The second move's note stays: the first's failure restored nothing.
-        expect(row).toMatchObject({ status: "rejected", notes: newerNote });
-        expect(statusCalls.map((c) => c["status"])).toEqual(["rejected", "rejected"]);
-        expect(restoreCalls).toEqual([]);
-        expect(noteCalls).toEqual([]);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it.each([
-    ["older", "neither"],
-    ["newer", "neither"],
-    ["older", "older"],
-    ["newer", "older"],
-    ["older", "newer"],
-    ["newer", "newer"],
-  ] as const)(
-    "keeps concurrent moves reserved until settled: %s finishes first, %s succeeds",
-    async (first, succeeds) => {
-      row!.status = "approved";
-      row!.notes = "looks good";
-      const pauseImport = () => {
-        let release!: (response: Response) => void;
-        const paused = new Promise<Response>((resolve) => {
-          release = resolve;
-        });
-        let reached!: () => void;
-        const waiting = new Promise<void>((resolve) => {
-          reached = resolve;
-        });
-        fetchMock.mockResolvedValueOnce(new Response("{}"));
-        fetchMock.mockImplementationOnce(() => {
-          reached();
-          return paused;
-        });
-        const moving = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
-        return { moving, waiting, release };
-      };
-      const older = pauseImport();
-      await older.waiting;
-      const newer = pauseImport();
-      await newer.waiting;
-      const successful = succeeds === "older" ? older : succeeds === "newer" ? newer : null;
-      const moves = first === "older" ? [older, newer] : [newer, older];
-      let statusAfterFirst: string | undefined;
-      for (const move of moves) {
-        move.release(
-          move === successful
-            ? new Response(JSON.stringify({ queueId: 77 }), { status: 201 })
-            : new Response(JSON.stringify({ error: "refused" }), { status: 409 }),
-        );
-        expect((await move.moving).status).toBe(move === successful ? 200 : 409);
-        if (move === moves[0]) statusAfterFirst = row!.status;
-      }
-      expect(statusAfterFirst).toBe("rejected");
-      if (successful) {
-        expect(row).toMatchObject({ status: "rejected", notes: statusCalls[1]?.["notes"] });
-        expect(row!.notes).toMatch(movedTo("alpha", "looks good · "));
-        expect(statusCalls.map((c) => c["status"])).toEqual(["rejected", "rejected"]);
-        expect(restoreCalls).toEqual([]);
-      } else {
-        expect(row).toMatchObject({ status: "approved", notes: "looks good" });
-        expect(statusCalls.map((c) => c["status"])).toEqual(["rejected", "rejected"]);
-        // One restore, after both settled, keyed on the latest reservation.
-        expect(restoreCalls).toEqual([
-          expect.objectContaining({
-            reservedNotes: statusCalls[1]?.["notes"],
-            status: "approved",
-            notes: "looks good",
-            landed: true,
-          }),
-        ]);
-      }
-      expect(noteCalls).toEqual([]);
-    },
-  );
+  it("refuses a second move of the row while the first awaits its answer", async () => {
+    let release!: (response: Response) => void;
+    const paused = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    fetchMock.mockResolvedValueOnce(new Response("{}"));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ queueMoveReports: true })));
+    fetchMock.mockImplementationOnce(() => {
+      reached();
+      return paused;
+    });
+    const first = moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+    try {
+      await waiting;
+      const second = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+      expect(second.status).toBe(409);
+      expect(((await second.json()) as { error: string }).error).toMatch(/has not heard back/);
+    } finally {
+      release(new Response(JSON.stringify({ queueId: 77, reused: false }), { status: 201 }));
+    }
+    expect((await first).status).toBe(200);
+    expect(statusCalls.map((c) => c["status"])).toEqual(["rejected"]);
+  });
 
   it("refuses a row the drain has leased in the last 15 minutes", async () => {
-    row!.status = "approved";
     row!.drain_claimed_at = new Date(Date.now() - 60_000).toISOString();
     const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
     expect(res.status).toBe(409);
     expect(statusCalls).toHaveLength(0);
     expect(importBodies).toHaveLength(0);
-  });
-
-  it("reports a send that landed mid-move instead of pretending the row left", async () => {
-    // The destination import "takes long enough" for a drain send to stamp `sent`.
-    sentDuringImport = true;
-    const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toContain(
-      "sent from here while moving",
-    );
   });
 
   it("refuses a sent or in-flight row, the current workspace, an unknown one, and a bad body", async () => {

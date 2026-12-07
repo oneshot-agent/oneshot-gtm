@@ -31,7 +31,10 @@ vi.mock("@oneshot-gtm/core", async () => {
     ...actual,
     getLedger: () => ({
       inTransaction: <T>(fn: () => T): T => fn(),
-      markQueueMoveReturned: () => false,
+      importedQueueId: () => null,
+      recordQueueImport: () => true,
+      hasPendingMove: () => false,
+      forgetReclaimedImports: () => {},
       enqueueTarget: (input: Record<string, unknown>) => {
         calls.enqueue.push(input);
         return enqueueResult;

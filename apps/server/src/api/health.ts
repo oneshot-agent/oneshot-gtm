@@ -19,6 +19,8 @@ export function health(req: Request): Response {
       workspace: currentWorkspaceName(),
       inFlightSends: activeSendCount(),
       draining: isDraining(),
+      // This build answers a move's source on how the move ended (queue.ts).
+      queueMoveReports: true,
     },
     200,
     req,

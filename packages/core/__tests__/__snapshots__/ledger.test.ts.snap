@@ -1148,13 +1148,24 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
+      "name": "queue_imports",
+      "sql": "CREATE TABLE queue_imports (
+          move_id TEXT PRIMARY KEY,
+          outcome TEXT NOT NULL CHECK (outcome IN ('imported', 'refused')),
+          queue_id INTEGER,
+          recorded_at TEXT NOT NULL
+        )",
+      "tbl_name": "queue_imports",
+      "type": "table",
+    },
+    {
       "name": "queue_moves",
       "sql": "CREATE TABLE queue_moves (
           move_id TEXT PRIMARY KEY,
           queue_id INTEGER NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'failed')),
           started_at TEXT NOT NULL
-        , restore_json TEXT, reserved_note TEXT, reconciled_at TEXT, owner TEXT, returned_at TEXT, commit_by TEXT)",
+        , restore_json TEXT, reserved_note TEXT, destination TEXT)",
       "tbl_name": "queue_moves",
       "type": "table",
     },
@@ -1458,7 +1469,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "name": "queue_move_held",
       "sql": "CREATE TRIGGER queue_move_held BEFORE UPDATE OF status ON target_queue
     WHEN (OLD.status = 'rejected' AND NEW.status IN ('approved','pending') AND NEW.approval_write IS OLD.approval_write
-          AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ((m.state = 'imported' AND m.returned_at IS NULL) OR (m.state = 'pending' AND m.reconciled_at IS NULL)))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
+          AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND m.state IN ('imported', 'pending'))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
     BEGIN
       UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "sent_at" = NEW."sent_at", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "priority_json" = NEW."priority_json", "channel" = NEW."channel", "sent_by_member" = NEW."sent_by_member", status = OLD.status, notes = OLD.notes, decision = OLD.decision, reviewed_at = OLD.reviewed_at, decided_at = OLD.decided_at, decided_by = OLD.decided_by, decided_by_member = OLD.decided_by_member, decision_reason = OLD.decision_reason, send_started_at = OLD.send_started_at, approval_write = OLD.approval_write, revision = OLD.revision, approved_revision = NULL WHERE id = OLD.id;
       SELECT RAISE(IGNORE);
@@ -1470,7 +1481,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "name": "queue_move_held_direct",
       "sql": "CREATE TRIGGER queue_move_held_direct AFTER UPDATE OF status ON target_queue
     WHEN (OLD.status = 'rejected' AND NEW.status IN ('approved','pending') AND NEW.approval_write IS OLD.approval_write
-          AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ((m.state = 'imported' AND m.returned_at IS NULL) OR (m.state = 'pending' AND m.reconciled_at IS NULL)))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
+          AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND m.state IN ('imported', 'pending'))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
     BEGIN
       UPDATE target_queue SET status = OLD.status, notes = OLD.notes, decision = OLD.decision, reviewed_at = OLD.reviewed_at, decided_at = OLD.decided_at, decided_by = OLD.decided_by, decided_by_member = OLD.decided_by_member, decision_reason = OLD.decision_reason, send_started_at = OLD.send_started_at, approval_write = OLD.approval_write, revision = OLD.revision, approved_revision = NULL WHERE id = OLD.id;
     END",
@@ -1480,7 +1491,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     {
       "name": "queue_move_imported",
       "sql": "CREATE TRIGGER queue_move_imported AFTER UPDATE OF state ON queue_moves
-        WHEN NEW.state = 'imported' AND OLD.state != 'imported' AND NEW.returned_at IS NULL
+        WHEN NEW.state = 'imported' AND OLD.state != 'imported'
         BEGIN
           UPDATE target_queue SET status = 'rejected', reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), decision = 'reject',
             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), decided_by = 'human', decided_by_member = NULL,
@@ -1490,11 +1501,6 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           UPDATE target_queue SET notes = NEW.reserved_note
           WHERE id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL AND status = 'rejected' AND NULLIF(NEW.reserved_note, '') IS NOT NULL
             AND COALESCE(notes LIKE '%moved to % #%', 0) AND notes IS NOT NEW.reserved_note;
-          UPDATE queue_revision
-          SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
-          WHERE id = 1 AND NEW.reconciled_at IS NOT NULL;
-          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
-          WHERE id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL AND NEW.reconciled_at IS NOT NULL;
         END",
       "tbl_name": "queue_moves",
       "type": "trigger",
@@ -1504,7 +1510,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TRIGGER queue_move_restore BEFORE UPDATE OF status ON target_queue
     WHEN ((NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
-        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes) AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ((m.state = 'imported' AND m.returned_at IS NULL) OR (m.state = 'pending' AND m.reconciled_at IS NULL)))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
+        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes) AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND m.state IN ('imported', 'pending'))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) = 0
     BEGIN
       UPDATE target_queue SET "play_name" = NEW."play_name", "payload_json" = NEW."payload_json", "dedupe_key" = NEW."dedupe_key", "source" = NEW."source", "found_at" = NEW."found_at", "sent_at" = NEW."sent_at", "notes" = NEW."notes", "prospect_id" = NEW."prospect_id", "last_draft_json" = NEW."last_draft_json", "last_drafted_at" = NEW."last_drafted_at", "drain_claimed_at" = NEW."drain_claimed_at", "send_started_at" = NEW."send_started_at", "priority_json" = NEW."priority_json", "decision" = NEW."decision", "decided_at" = NEW."decided_at", "decided_by" = NEW."decided_by", "channel" = NEW."channel", "decision_reason" = NEW."decision_reason", "decided_by_member" = NEW."decided_by_member", "sent_by_member" = NEW."sent_by_member", status = CASE WHEN OLD.approved_revision IS OLD.revision THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN OLD.approved_revision IS OLD.revision THEN OLD.revision END,
@@ -1523,7 +1529,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TRIGGER queue_move_restore_direct AFTER UPDATE OF status ON target_queue
     WHEN ((NEW.status = 'approved' AND OLD.status = 'rejected'
         AND NEW.approval_write IS OLD.approval_write
-        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes) AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND ((m.state = 'imported' AND m.returned_at IS NULL) OR (m.state = 'pending' AND m.reconciled_at IS NULL)))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
+        AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes) AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND m.state IN ('imported', 'pending'))) AND COALESCE((SELECT direct_count FROM queue_revision WHERE id = 1), 0) != 0
     BEGIN
       UPDATE target_queue SET status = CASE WHEN OLD.approved_revision IS OLD.revision THEN 'approved' ELSE 'pending' END,
           approved_revision = CASE WHEN OLD.approved_revision IS OLD.revision THEN OLD.revision END,
@@ -1541,7 +1547,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TRIGGER queue_move_unreported_approval BEFORE UPDATE OF status ON target_queue
         WHEN NEW.status = 'approved' AND OLD.status != 'approved'
           AND NEW.approval_write IS NOT OLD.approval_write
-          AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND m.state = 'pending' AND m.reconciled_at IS NULL)
+          AND EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = OLD.id AND m.state = 'pending')
         BEGIN
           SELECT RAISE(ABORT, 'approval waits for the row''s workspace move to report');
         END",

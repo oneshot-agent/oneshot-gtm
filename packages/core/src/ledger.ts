@@ -2666,6 +2666,8 @@ export class Ledger {
     decisionReason?: DecisionReason | null;
     /** @see ledger-queue.ts#QueueStore.setQueueStatus */
     sendingMarker?: string;
+    /** @see ledger-queue.ts#QueueStore.setQueueStatus */
+    keepSendingMarker?: boolean;
   }): void {
     let storedFitReason: string | null = null;
     if (input.status === "approved" && input.decidedBy !== "machine") {
@@ -2703,11 +2705,6 @@ export class Ledger {
     return this.queue.claimQueueSendingMarker(input);
   }
 
-  /** @see ledger-queue.ts#QueueStore.refreshQueueSendingMarker */
-  refreshQueueSendingMarker(input: { id: number; from: string; to: string }): boolean {
-    return this.queue.refreshQueueSendingMarker(input);
-  }
-
   clearQueueSendingMarker(id: number, startedAtIso?: string): void {
     this.queue.clearQueueSendingMarker(id, startedAtIso);
   }
@@ -2743,6 +2740,8 @@ export class Ledger {
    * carried, compared under the write lock. A row changed since is left alone.
    * `moving` refuses a row whose workspace move has not reported its outcome:
    * its destination may still import the person, whatever the reviewer read.
+   * `sending` refuses a row a send is under way for: approving it changes nothing
+   * that send does, and would drop the marker that keeps a move off the row.
    */
   approveQueueRowAsReviewed(input: {
     id: number;
@@ -2750,13 +2749,14 @@ export class Ledger {
     reviewedReservation?: string | null;
     member?: string | null;
     decisionReason?: DecisionReason | null;
-  }): "approved" | "changed" | "moving" {
+  }): "approved" | "changed" | "moving" | "sending" {
     const { revision, reviewedReservation, ...decision } = input;
     return this.db
-      .transaction((): "approved" | "changed" | "moving" => {
+      .transaction((): "approved" | "changed" | "moving" | "sending" => {
         const row = this.queue.getQueueRow(input.id);
         if (!row || (row.revision ?? 0) !== revision) return "changed";
         if (this.queue.hasPendingMove(input.id)) return "moving";
+        if (row.send_started_at != null) return "sending";
         const moved = this.queue.isMoveReservation(row);
         if (moved && (reviewedReservation === undefined || reviewedReservation !== row.notes))
           return "changed";
@@ -3176,21 +3176,39 @@ export class Ledger {
     return this.queue.reserveQueueMove(input);
   }
 
-  /** @see ledger-queue.ts#QueueStore.recordQueueMoveCommitBy */
-  recordQueueMoveCommitBy(input: { moveId: string; commitBy: number | null }): void {
-    this.queue.recordQueueMoveCommitBy(input);
+  /** @see ledger-queue.ts#QueueStore.moveRefusal */
+  moveRefusal(row: QueueRow): ReturnType<QueueStore["moveRefusal"]> {
+    return this.queue.moveRefusal(row);
   }
 
-  /** @see ledger-queue.ts#QueueStore.markQueueMoveReturned */
-  markQueueMoveReturned(input: { id: number; moveId: string }): boolean {
-    return this.queue.markQueueMoveReturned(input);
+  /** @see ledger-queue.ts#QueueStore.pendingQueueMoves */
+  pendingQueueMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+    return this.queue.pendingQueueMoves(id);
   }
 
-  /** @see ledger-queue.ts#QueueStore.reconcileQueueMoves */
-  reconcileQueueMoves(
-    input: Parameters<QueueStore["reconcileQueueMoves"]>[0],
-  ): ReturnType<QueueStore["reconcileQueueMoves"]> {
-    return this.queue.reconcileQueueMoves(input);
+  /** @see ledger-queue.ts#QueueStore.recordQueueImport */
+  recordQueueImport(input: { moveId: string; queueId: number }): boolean {
+    return this.queue.recordQueueImport(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.importedQueueId */
+  importedQueueId(moveId: string): number | null {
+    return this.queue.importedQueueId(moveId);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.queueImportOutcome */
+  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
+    return this.queue.queueImportOutcome(moveId);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.hasPendingMove */
+  hasPendingMove(id: number): boolean {
+    return this.queue.hasPendingMove(id);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.forgetReclaimedImports */
+  forgetReclaimedImports(id: number): void {
+    this.queue.forgetReclaimedImports(id);
   }
 
   /** @see ledger-queue.ts#QueueStore.settleQueueMove */

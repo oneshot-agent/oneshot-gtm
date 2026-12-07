@@ -37,7 +37,7 @@ vi.mock("../src/api/_play-dispatch.ts", () => ({
 }));
 vi.mock("../src/api/workspace.ts", async () => ({
   ...(await vi.importActual<typeof import("../src/api/workspace.ts")>("../src/api/workspace.ts")),
-  resolveOtherWorkspace: () => ({ ok: true }),
+  resolveOtherWorkspace: () => ({ ok: true, entry: { port: 3999 } }),
   ensureWorkspaceRunning: async () => ({ ok: true, port: 3999 }),
 }));
 const queue = await import("../src/api/queue.ts");
@@ -60,6 +60,22 @@ const req = (body: unknown = {}, path = "/api/queue", who = member) =>
   });
 const params = (id: number) => ({ id: String(id) });
 const ledger = getLedger();
+/** The destination workspace's answer to a source asking how a move ended; null: no answer. */
+let moveOutcome: "imported" | "refused" | null = null;
+/**
+ * The destination's server: a build that reports a move's outcome, answering
+ * imports with `answer`.
+ */
+const destination = (answer: () => Response | Promise<Response>) =>
+  vi.fn(async (input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith("/api/health")) return Response.json({ queueMoveReports: true });
+    if (url.endsWith("/api/queue/import/outcome"))
+      return moveOutcome
+        ? Response.json({ outcome: moveOutcome, queueId: null })
+        : Response.json({ error: "busy" }, { status: 503 });
+    return answer();
+  });
 /** The revision a page that read the row now would send with its approval. */
 const seen = (id: number) => ledger.getQueueRow(id)!.revision;
 function read(sql: string, ...args: Array<string | number>) {
@@ -110,6 +126,7 @@ beforeEach(() => {
   saveConfig({ ...loadConfig(), productBrief: "Tools for planning work." });
 });
 afterEach(() => {
+  moveOutcome = null;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -141,7 +158,7 @@ it("move records the requester", async () => {
   const id = row();
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ queueId: 7 })),
+    destination(() => Response.json({ queueId: 7 })),
   );
   expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", decided_by_member: member });
@@ -149,7 +166,7 @@ it("move records the requester", async () => {
 it("failed moves restore the prior member, including pending and legacy rows", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ error: "refused" }, { status: 409 })),
+    destination(() => Response.json({ error: "refused" }, { status: 409 })),
   );
   for (const status of ["approved", "rejected", "pending"] as const) {
     for (const priorMember of [owner, null]) {
@@ -176,7 +193,7 @@ it("failed moves restore the prior member, including pending and legacy rows", a
 it("failed pending moves restore the decision history, including undecided, bulk and machine rows", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ error: "refused" }, { status: 409 })),
+    destination(() => Response.json({ error: "refused" }, { status: 409 })),
   );
   for (const history of ["undecided", "human", "human_bulk", "machine"] as const) {
     const id = row();
@@ -214,7 +231,7 @@ it("failed pending moves restore the decision history, including undecided, bulk
 it("failed expired moves restore the decision history, including undecided, bulk and machine rows", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ error: "refused" }, { status: 409 })),
+    destination(() => Response.json({ error: "refused" }, { status: 409 })),
   );
   for (const history of ["undecided", "human", "human_bulk", "machine"] as const) {
     const id = row();
@@ -262,7 +279,7 @@ it.each(["approved", "rejected", "expired"] as const)(
     vi.setSystemTime(new Date("2026-11-18T10:00:00Z"));
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json({ error: "refused" }, { status: 409 })),
+      destination(() => Response.json({ error: "refused" }, { status: 409 })),
     );
     const id = row();
     if (status === "approved") {
@@ -297,7 +314,7 @@ it.each(["approved", "rejected", "expired"] as const)(
   },
 );
 
-it("refuses approval and reconciliation while a move is in flight; the refused moves restore the row", async () => {
+it("refuses approval and a second move while a move is in flight; the refused move restores the row", async () => {
   const id = row();
   const before = ledger.getQueueRow(id)!;
   let release!: (response: Response) => void;
@@ -308,16 +325,14 @@ it("refuses approval and reconciliation while a move is in flight; the refused m
   const waiting = new Promise<void>((resolve) => {
     reached = resolve;
   });
-  vi.stubGlobal(
-    "fetch",
-    vi
-      .fn()
-      .mockImplementationOnce(() => {
-        reached();
-        return paused;
-      })
-      .mockResolvedValueOnce(Response.json({ error: "refused" }, { status: 409 })),
-  );
+  const imports = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      reached();
+      return paused;
+    })
+    .mockResolvedValueOnce(Response.json({ error: "refused" }, { status: 409 }));
+  vi.stubGlobal("fetch", destination(imports));
   const staleRevision = seen(id);
   const first = queue.moveQueueRowRoute(req({ workspace: "other" }), params(id));
   // A failed assertion must not leave the move in flight for the next test.
@@ -331,11 +346,8 @@ it("refuses approval and reconciliation while a move is in flight; the refused m
     ]) {
       const refused = await queue.approveQueueRoute(req(body, "/api/queue", owner), params(id));
       expect(refused.status).toBe(409);
-      expect(((await refused.json()) as { error: string }).error).toMatch(/is being moved/);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/has not heard back/);
     }
-    expect(
-      (await queue.reconcileQueueMoveRoute(req(reviewed, "/api/queue", owner), params(id))).status,
-    ).toBe(409);
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: reservation.notes });
     expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(
       409,
@@ -351,12 +363,11 @@ it("refuses approval and reconciliation while a move is in flight; the refused m
     decided_by_member: before.decided_by_member,
   });
 });
-it("a move whose answer was lost refuses approval until a person reconciles the reservation they read", async () => {
+it("a move whose answer was lost holds the row until the destination says how it ended", async () => {
   const id = row();
-  ledger.setQueueStatus({ id, status: "approved", member: owner });
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({}, { status: 500 })),
+    destination(() => Response.json({}, { status: 500 })),
   );
   expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(500);
   const held = ledger.getQueueRow(id)!;
@@ -364,36 +375,32 @@ it("a move whose answer was lost refuses approval until a person reconciles the 
   const reviewed = { revision: held.revision, reviewedReservation: held.notes };
   const approve = (body: unknown) =>
     queue.approveQueueRoute(req(body, "/api/queue", owner), params(id));
-  const reconcile = (body: unknown) =>
-    queue.reconcileQueueMoveRoute(req(body, "/api/queue", owner), params(id));
+  const check = async () =>
+    (await (await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id))).json()) as {
+      unreported: number;
+    };
 
   const refused = await approve(reviewed);
   expect(refused.status).toBe(409);
-  expect(((await refused.json()) as { error: string }).error).toMatch(/has not reported/);
+  expect(((await refused.json()) as { error: string }).error).toMatch(/has not heard back/);
+  expect(await check()).toMatchObject({ unreported: 1 });
   expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).not.toContain(id);
 
-  expect((await reconcile({})).status).toBe(400);
-  expect((await reconcile({ reviewedReservation: "moved to other #00000000" })).status).toBe(409);
-  expect((await approve(reviewed)).status).toBe(409);
-  expect((await reconcile({ ...reviewed, olderBuildStopped: "yes" })).status).toBe(400);
-  // This server's own hand-over has ended, so no wait is asked of the person.
-  const reconciled = await reconcile(reviewed);
-  expect(reconciled.status).toBe(200);
-  expect(await reconciled.json()).toEqual({ ok: true, reconciled: 1 });
-  // Reconciling approves nothing: the row is taken back by a reviewed approval.
-  expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-  expect((await approve({ revision: held.revision })).status).toBe(409);
-  expect((await approve(reviewed)).status).toBe(200);
+  // The destination answers: the import never landed, and now never will.
+  moveOutcome = "refused";
+  expect(await check()).toMatchObject({ unreported: 0 });
+  const restored = ledger.getQueueRow(id)!;
+  expect(restored.status).toBe("pending");
+  expect((await approve({ revision: restored.revision })).status).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", decided_by_member: owner });
 });
 it.each(["imports", "refuses"] as const)(
-  "an older build's unreported move is reconciled only on a person's word that its servers stopped, and its late outcome when its destination %s approves nothing",
+  "an older build's move, which names no destination, holds the row until that build records that its destination %s",
   async (outcome) => {
     const id = row();
-    ledger.setQueueStatus({ id, status: "approved", member: owner });
     const before = ledger.getQueueRow(id)!;
     const note = "moved to other #0a0b0c0d";
-    // The merge-base build's reservation, a day old: its record names no owner.
+    // The merge-base build's reservation: its record names no destination to ask.
     ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: note });
     const raw = new Database(join(configDir(), "ledger.sqlite"));
     try {
@@ -405,46 +412,34 @@ it.each(["imports", "refuses"] as const)(
           `legacy-${id}`,
           id,
           new Date(Date.now() - 86_400_000).toISOString(),
-          JSON.stringify({ status: "approved", notes: before.notes, revision: before.revision }),
+          JSON.stringify({ status: "pending", notes: before.notes, revision: before.revision }),
           note,
         );
       const reviewed = { revision: seen(id), reviewedReservation: note };
       const approve = () => queue.approveQueueRoute(req(reviewed, "/api/queue", owner), params(id));
-      const reconcile = (body: unknown) =>
-        queue.reconcileQueueMoveRoute(req(body, "/api/queue", owner), params(id));
-
-      const unchecked = await reconcile(reviewed);
-      expect(unchecked.status).toBe(409);
-      expect(((await unchecked.json()) as { error: string }).error).toMatch(/older build/);
       expect((await approve()).status).toBe(409);
-      expect(read("SELECT state, reconciled_at FROM queue_moves WHERE queue_id = ?", id)).toEqual([
-        { state: "pending", reconciled_at: null },
-      ]);
+      expect(
+        (await (
+          await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id))
+        ).json()) as { unreported: number },
+      ).toMatchObject({ unreported: 1 });
 
-      expect((await reconcile({ ...reviewed, olderBuildStopped: true })).status).toBe(200);
-      if (outcome === "imports") expect((await approve()).status).toBe(200);
       // That build's settlement: it records an outcome on a pending move only.
-      const settled = raw
+      raw
         .query(
           "UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'",
         )
         .run(outcome === "imports" ? "imported" : "failed", `legacy-${id}`, id);
-      expect(settled.changes).toBeGreaterThan(0);
       if (outcome === "refuses") {
-        // Reconciling dropped what the reservation found: that build's restore has nothing to put back.
-        const last = raw
-          .query("SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ?")
-          .get(id) as { restore_json: string | null; reserved_note: string };
-        expect(last.restore_json).toBeNull();
-        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-        expect((await approve()).status).toBe(200);
+        expect(
+          ledger.restoreQueueMoveIf({ ...before, id, reservedNotes: note, status: "pending" }),
+        ).toBe(true);
+        expect(ledger.getQueueRow(id)!.status).toBe("pending");
         return;
       }
-      // The approval made meanwhile is taken back, and its request no longer approves.
+      // Imported: the source stays rejected until a person reads the reservation and takes it back.
       expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-      expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).not.toContain(id);
-      expect((await approve()).status).toBe(409);
-      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+      expect((await approve()).status).toBe(200);
     } finally {
       raw.close();
     }
@@ -452,11 +447,10 @@ it.each(["imports", "refuses"] as const)(
 );
 it("an imported move leaves the source to an explicit reviewed approval", async () => {
   const id = row();
-  ledger.setQueueStatus({ id, status: "approved", member: owner });
   const staleRevision = seen(id);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ queueId: 7 })),
+    destination(() => Response.json({ queueId: 7 })),
   );
   expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(200);
   const held = ledger.getQueueRow(id)!;

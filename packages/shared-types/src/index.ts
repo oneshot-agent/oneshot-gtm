@@ -2523,19 +2523,20 @@ export interface ImportQueueRowRequest {
   source: string;
   /** Already stripped of workspace-specific keys by the sender; stripped again on receipt. */
   payload: Record<string, unknown>;
-  /** `moveId` names the sender's move; the receiver keeps it on the row for a move back. */
+  /** `moveId` names the sender's move; the receiver records it so the sender can ask how it ended. */
   movedFrom: { workspace: string; queueId: number; moveId?: string };
   /**
    * The workspace the sender means to reach. A receiver that is not it
    * refuses with 409; a sender from an older build omits it and is not checked.
    */
   toWorkspace?: string;
-  /**
-   * Epoch ms after which the receiver commits nothing and answers 409: the
-   * sender stops waiting later than this, so a write never lands after the
-   * sender reported the move as unanswered. An older sender omits it.
-   */
-  commitBy?: number;
+}
+
+/** POST /api/queue/import/outcome. A destination's final word on a move. */
+export interface QueueImportOutcome {
+  outcome: "imported" | "refused";
+  /** The row the import landed as, for `imported`. */
+  queueId: number | null;
 }
 
 export interface ImportQueueRowResult {

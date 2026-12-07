@@ -1,8 +1,5 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
-import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -395,99 +392,8 @@ const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
  */
 const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0))";
 
-/** A move no outcome is recorded for and no person has reconciled. */
-const UNREPORTED = "state = 'pending' AND reconciled_at IS NULL";
-/** A move whose destination took the person and has not handed them back. */
-const HELD_IMPORT = "state = 'imported' AND returned_at IS NULL";
-/**
- * A sending marker older than this is a stopped sender's: the drain's own
- * claim window. A live sender refreshes its marker (`holdQueueSendingMarker`).
- */
-const SEND_MARKER_STALE_MS = DRAIN_LEASE_SECONDS * 1000;
-/** How often a live sender refreshes its marker; a boot sweep spares markers younger than twice this. */
-export const SENDING_MARKER_REFRESH_MS = 60_000;
-
-/**
- * Keep a claimed sending marker fresh while the send runs, so no check takes
- * it for a stopped sender's. Each refresh is a compare-and-set: once anything
- * clears or replaces the marker, the hold stops. `stop` ends it.
- */
-export function holdQueueSendingMarker(
-  ledger: { refreshQueueSendingMarker(input: { id: number; from: string; to: string }): boolean },
-  id: number,
-  claimedAt: string,
-  everyMs = SENDING_MARKER_REFRESH_MS,
-): { readonly marker: string; stop(): void } {
-  let marker = claimedAt;
-  const timer = setInterval(() => {
-    const to = new Date().toISOString();
-    try {
-      if (ledger.refreshQueueSendingMarker({ id, from: marker, to })) marker = to;
-      else clearInterval(timer);
-    } catch {
-      // A busy ledger: the next tick tries again, well inside the stale window.
-    }
-  }, everyMs);
-  (timer as { unref?: () => void }).unref?.();
-  return {
-    get marker() {
-      return marker;
-    },
-    stop: () => clearInterval(timer),
-  };
-}
-
-/**
- * When the OS started `pid`, as a string that stays the same for the life of
- * that process and differs for a later holder of the pid. Null where unreadable.
- */
-function processStarted(pid: number): string | null {
-  try {
-    if (process.platform === "linux") {
-      // Start time is field 22 of stat(5), counted past a command name that may hold spaces.
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-      // Ticks count from boot, so a pid reused after a restart could repeat them.
-      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-      return ticks ? `${boot}/${ticks}` : null;
-    }
-    // A fixed locale and zone: the same instant must read the same from any server.
-    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
-      encoding: "utf8",
-    });
-    return (ps.status === 0 && ps.stdout.trim()) || null;
-  } catch {
-    return null;
-  }
-}
-
-let thisProcess: string | undefined;
-/** This process as a move's owner: `<pid>:<token>:<start>`. The token tells it from any other. */
-function moveOwner(): string {
-  thisProcess ??= `${process.pid}:${randomUUID()}:${processStarted(process.pid) ?? ""}`;
-  return thisProcess;
-}
-
-/**
- * Whether the process that reserved a move has ended: only then can it never
- * report. The ledger is a local file, so its servers share this process table.
- */
-function moverEnded(recorded: string): boolean {
-  const [pidText, , ...start] = recorded.split(":");
-  const pid = Number(pidText);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return recorded !== moveOwner();
-  try {
-    process.kill(pid, 0);
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ESRCH";
-  }
-  // A running pid may be a later process: the mover is the one started when the record says.
-  const started = start.join(":");
-  const now = started ? processStarted(pid) : null;
-  return now !== null && now !== started;
-}
+/** A move whose destination has not yet said whether it imported the row. */
+const UNREPORTED = "state = 'pending'";
 
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
@@ -1156,6 +1062,11 @@ export class QueueStore {
     decisionReason?: DecisionReason | null;
     /** A pending write lands only while the row carries this sending marker: the writer's own claim. */
     sendingMarker?: string;
+    /**
+     * A person's rejection leaves a send in flight its marker: rejecting labels
+     * the row, the send still runs, and the marker keeps a move off it.
+     */
+    keepSendingMarker?: boolean;
   }): void {
     if (input.status !== "rejected" || input.decidedBy !== "human")
       return this.writeQueueStatus(input);
@@ -1276,11 +1187,9 @@ export class QueueStore {
       const decision = decidedBy === "human" ? "reject" : "auto_reject";
       this.db
         .prepare(
-          // A live send keeps its marker until it settles: a rejection is a label, not the send's end.
-          `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = CASE WHEN send_started_at > $live THEN send_started_at END${reasonSql}${input.notes !== undefined ? ", notes = $notes" : ""} WHERE id = $id`,
+          `UPDATE target_queue SET status = $status, reviewed_at = $now, decision = $decision, decided_at = $now, decided_by = $decidedBy, decided_by_member = $member, send_started_at = ${input.keepSendingMarker ? "send_started_at" : "NULL"}${reasonSql}${input.notes !== undefined ? ", notes = $notes" : ""} WHERE id = $id`,
         )
         .run({
-          $live: new Date(Date.now() - SEND_MARKER_STALE_MS).toISOString(),
           $status: input.status,
           $now: now,
           $decision: decision,
@@ -1345,15 +1254,6 @@ export class QueueStore {
     return result.changes > 0;
   }
 
-  /** Move a sender's own marker forward; false once it is not the sender's any more. */
-  refreshQueueSendingMarker(input: { id: number; from: string; to: string }): boolean {
-    return (
-      this.db
-        .prepare(`UPDATE target_queue SET send_started_at = ? WHERE id = ? AND send_started_at = ?`)
-        .run(input.to, input.id, input.from).changes === 1
-    );
-  }
-
   /** Clear the marker; with `startedAtIso`, only the claim made at that time. */
   clearQueueSendingMarker(id: number, startedAtIso?: string): void {
     if (startedAtIso === undefined) {
@@ -1392,15 +1292,12 @@ export class QueueStore {
       ageMs: number;
       actuallySent: boolean;
     }> = [];
-    // Only the marker read: a sender that refreshed it since is still sending.
-    const clear = this.db.prepare(
-      `UPDATE target_queue SET send_started_at = NULL WHERE id = ? AND send_started_at = ?`,
-    );
+    const clear = this.db.prepare(`UPDATE target_queue SET send_started_at = NULL WHERE id = ?`);
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
-      if (clear.run(row.id, row.send_started_at).changes === 0) continue;
+      clear.run(row.id);
       swept.push({
         id: row.id,
         startedAt: row.send_started_at,
@@ -2332,7 +2229,7 @@ export class QueueStore {
     if (/(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? "")) return true;
     return !!this.db
       .query(
-        `SELECT 1 FROM queue_moves WHERE queue_id = ? AND ((${HELD_IMPORT}) OR (${UNREPORTED})) LIMIT 1`,
+        "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('pending', 'imported') LIMIT 1",
       )
       .get(row.id);
   }
@@ -2341,35 +2238,7 @@ export class QueueStore {
     this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
   }
 
-  /**
-   * The time the move's destination must commit by; reconciling waits for it.
-   * Null once the destination answered: its handler has ended either way.
-   */
-  recordQueueMoveCommitBy(input: { moveId: string; commitBy: number | null }): void {
-    this.db
-      .prepare("UPDATE queue_moves SET commit_by = ? WHERE move_id = ?")
-      .run(input.commitBy === null ? null : new Date(input.commitBy).toISOString(), input.moveId);
-  }
-
-  /**
-   * The destination moved back the row `moveId` imported, before the move
-   * reported: the move is over, and its late acknowledgement must not reject
-   * the row it returned (`queue_move_imported`). Only a pending move of this
-   * row is marked. Returns whether one was.
-   */
-  markQueueMoveReturned(input: { id: number; moveId: string }): boolean {
-    const now = new Date().toISOString();
-    return (
-      this.db
-        .prepare(
-          `UPDATE queue_moves SET returned_at = ?1, reconciled_at = COALESCE(reconciled_at, ?1), restore_json = NULL
-           WHERE move_id = ?2 AND queue_id = ?3 AND state = 'pending'`,
-        )
-        .run(now, input.moveId, input.id).changes === 1
-    );
-  }
-
-  /** Whether a move of the row, from any server, has neither reported how its hand-over ended nor been reconciled. */
+  /** Whether a move of the row, from any server, has not yet reported how its hand-over ended. */
   hasPendingMove(id: number): boolean {
     return !!this.db
       .query(`SELECT 1 FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} LIMIT 1`)
@@ -2377,92 +2246,29 @@ export class QueueStore {
   }
 
   /**
-   * A person's word that the row's unreported moves are over and no workspace
-   * holds it, counted only while the row carries the note they read. Age proves
-   * nothing, so `moving` refuses while a process that reserved one still runs.
-   * It approves nothing. Each move stays pending, so a late mover still records
-   * its outcome; the row's snapshots are dropped. Returns how many it marked.
-   */
-  reconcileQueueMoves(input: {
-    id: number;
-    reviewedReservation: string | null;
-    /** The caller has no hand-over of the row in flight: its own moves are over. */
-    ownMovesEnded?: boolean;
-    /** Every server of a build that names no process is stopped; else `unowned` refuses. */
-    olderBuildStopped?: boolean;
-  }): number | "changed" | "moving" | "importing" | "unowned" {
-    return this.db
-      .transaction((): number | "changed" | "moving" | "importing" | "unowned" => {
-        const row = this.getQueueRow(input.id);
-        if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
-        const moves = this.db
-          .query(`SELECT owner, commit_by FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED}`)
-          .all(input.id) as Array<{ owner: string | null; commit_by: string | null }>;
-        const owners = moves.map((move) => move.owner);
-        const running = (owner: string | null): boolean =>
-          owner !== null && !(owner === moveOwner() ? input.ownMovesEnded : moverEnded(owner));
-        if (owners.some(running)) return "moving";
-        // A destination of this build may still commit until the time it was given.
-        if (moves.some((m) => m.commit_by !== null && Date.parse(m.commit_by) >= Date.now()))
-          return "importing";
-        if (!input.olderBuildStopped && owners.includes(null)) return "unowned";
-        const marked = this.db
-          .prepare(`UPDATE queue_moves SET reconciled_at = ? WHERE queue_id = ? AND ${UNREPORTED}`)
-          .run(new Date().toISOString(), input.id).changes;
-        // No reservation made before the person's word restores an approval
-        // afterwards, nor hands one to a later move of any build to restore.
-        this.db
-          .prepare("UPDATE queue_moves SET restore_json = NULL WHERE queue_id = ?")
-          .run(input.id);
-        return marked;
-      })
-      .immediate();
-  }
-
-  /**
    * Reserve a row for a cross-workspace move (`rejected` under the move's
    * note) and record the move as in flight, in one transaction, where every
    * server sharing the ledger reads it. Returns the row as the reservation
-   * found it: the state a failed move may restore. Null, with nothing
-   * written, for a row that is gone, sent, mid-send or under a live drain
-   * lease. An imported move stays
-   * recorded until the founder explicitly approves the reserved source again. Age cannot
-   * establish whether a destination imported before its response was lost.
+   * found it: the state a refused move restores. Null, with nothing written,
+   * for a row that is gone, approved, sent or being sent, under a live drain
+   * lease, held by a move that has not reported, or held in another workspace
+   * by an import (`moveRefusal`). Only an unapproved row moves, so no send of
+   * this workspace can be under way for it.
    */
   reserveQueueMove(
-    input: { moveId: string } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
+    input: { moveId: string; destination: string } & Omit<
+      Parameters<QueueStore["setQueueStatus"]>[0],
+      "status"
+    >,
   ): QueueRow | null {
-    const { moveId, ...reservation } = input;
+    const { moveId, destination, ...reservation } = input;
     return this.db
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
-        // A row sent, mid-send or under a live drain lease is this workspace's
-        // conversation: the route checked before awaiting, a drain in another
-        // process may have claimed it since.
-        if (
-          found &&
-          (found.status === "sent" ||
-            found.sent_at != null ||
-            (found.send_started_at != null &&
-              Date.now() - Date.parse(found.send_started_at) < SEND_MARKER_STALE_MS) ||
-            (found.drain_claimed_at != null &&
-              Date.now() - Date.parse(found.drain_claimed_at) < DRAIN_LEASE_SECONDS * 1000))
-        )
-          return null;
+        if (!found || this.moveRefusal(found) !== null) return null;
         this.db
-          .prepare(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed' AND NOT EXISTS (
-               SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND ${UNREPORTED}
-             )`)
+          .prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'failed'")
           .run(input.id);
-        if (!found) return null;
-        const last = this.db
-          .query(`SELECT restore_json, reserved_note, reconciled_at FROM queue_moves
-          WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1`)
-          .get(input.id) as {
-          restore_json: string | null;
-          reserved_note: string | null;
-          reconciled_at: string | null;
-        } | null;
         const original = JSON.stringify({
           status: found.status,
           notes: found.notes,
@@ -2476,22 +2282,16 @@ export class QueueStore {
             decision_reason: found.decision_reason,
           },
         });
-        // Reconciling approves nothing: what a reconciled move would restore is its own to
-        // restore, never a later move's.
-        const inherited =
-          found.status === "rejected" && !last?.reconciled_at && last?.reserved_note === found.notes
-            ? last?.restore_json
-            : null;
         this.db
-          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, owner)
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination)
           VALUES (?, ?, 'pending', ?, ?, ?, ?)`)
           .run(
             moveId,
             input.id,
             new Date().toISOString(),
-            inherited ?? original,
+            original,
             input.notes ?? null,
-            moveOwner(),
+            destination,
           );
         this.writeQueueStatus({ ...reservation, status: "rejected" });
         return found;
@@ -2499,19 +2299,95 @@ export class QueueStore {
       .immediate();
   }
 
+  /** Why the row cannot be moved now, or null when it can. */
+  moveRefusal(
+    row: QueueRow,
+  ): "approved" | "sent" | "sending" | "draining" | "moving" | "moved" | null {
+    if (row.status === "sent" || row.sent_at != null) return "sent";
+    if (row.status === "approved") return "approved";
+    if (row.send_started_at != null) return "sending";
+    if (
+      row.drain_claimed_at != null &&
+      Date.now() - Date.parse(row.drain_claimed_at) < DRAIN_LEASE_SECONDS * 1000
+    )
+      return "draining";
+    if (this.hasPendingMove(row.id)) return "moving";
+    const imported = this.db
+      .query("SELECT 1 FROM queue_moves WHERE queue_id = ? AND state = 'imported' LIMIT 1")
+      .get(row.id);
+    return imported ? "moved" : null;
+  }
+
+  /** The row's moves that have not reported, with the workspace each went to. */
+  pendingQueueMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+    return this.db
+      .query(
+        `SELECT move_id AS moveId, destination FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY rowid`,
+      )
+      .all(id) as Array<{ moveId: string; destination: string | null }>;
+  }
+
   /**
-   * Record how a reserved move's hand-over ended. A failed move's `restore`
-   * lands only while no move of the row, in any process, imported it or is
-   * still unreported (its destination may hold the person already), and then
-   * only as `restoreQueueMoveIf` allows. An imported move's hold on the source
-   * row is the ledger's (`queue_move_imported`), whichever build records it.
-   * Returns whether the row was restored.
+   * The destination side of a move's report, in the import's own write
+   * transaction: record `moveId` imported as `queueId`. False when the source
+   * already asked and was told `refused`: the import must not land.
+   */
+  recordQueueImport(input: { moveId: string; queueId: number }): boolean {
+    const existing = this.db
+      .query("SELECT outcome FROM queue_imports WHERE move_id = ?")
+      .get(input.moveId) as { outcome: string } | null;
+    if (existing) return existing.outcome === "imported";
+    this.db
+      .prepare(
+        "INSERT INTO queue_imports (move_id, outcome, queue_id, recorded_at) VALUES (?, 'imported', ?, ?)",
+      )
+      .run(input.moveId, input.queueId, new Date().toISOString());
+    return true;
+  }
+
+  /** The row an earlier delivery of `moveId` imported, if one did. */
+  importedQueueId(moveId: string): number | null {
+    const row = this.db
+      .query("SELECT queue_id FROM queue_imports WHERE move_id = ? AND outcome = 'imported'")
+      .get(moveId) as { queue_id: number | null } | null;
+    return row?.queue_id ?? null;
+  }
+
+  /**
+   * The destination's final word on `moveId`: `imported` when its import
+   * landed, else `refused`, recorded so that the import never lands after.
+   * Under the write lock, so it and the import are ordered.
+   */
+  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
+    return this.db
+      .transaction(() => {
+        this.db
+          .prepare(
+            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
+          )
+          .run(moveId, new Date().toISOString());
+        const row = this.db
+          .query("SELECT outcome, queue_id FROM queue_imports WHERE move_id = ?")
+          .get(moveId) as { outcome: "imported" | "refused"; queue_id: number | null };
+        return { outcome: row.outcome, queueId: row.queue_id };
+      })
+      .immediate();
+  }
+
+  /**
+   * Record how a reserved move's hand-over ended, on the destination's word
+   * only. A refused move's `restore` lands only while no move of the row
+   * imported it or is still unreported, and then only as `restoreQueueMoveIf`
+   * allows. An imported move's hold on the source row is the ledger's
+   * (`queue_move_imported`), whichever build records it. Returns whether the
+   * row was restored.
    */
   settleQueueMove(input: {
     moveId: string;
     id: number;
     imported: boolean;
-    restore?: Parameters<QueueStore["restoreQueueMoveIf"]>[0];
+    /** Restore a refused move's row; what it restores is the record's own snapshot. */
+    restore?: boolean | Parameters<QueueStore["restoreQueueMoveIf"]>[0];
   }): boolean {
     return this.db
       .transaction((): boolean => {
@@ -2524,7 +2400,7 @@ export class QueueStore {
         if (input.imported || !input.restore) return false;
         const held = this.db
           .query(
-            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND ((${HELD_IMPORT}) OR (${UNREPORTED})) LIMIT 1`,
+            "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1",
           )
           .get(input.id);
         if (held) return false;

@@ -70,11 +70,6 @@ vi.mock("@oneshot-gtm/plays", () => ({
   },
 }));
 vi.mock("../src/linkedin-client.ts", () => ({ callLinkedIn: async () => ({}) }));
-// Its delayed marker sweep reads the ledger this file does not provide.
-vi.mock("../src/queue-send-sweep.ts", () => ({
-  QUEUE_SEND_SWEEP_AGE_MS: 120_000,
-  sweepQueueSends: () => {},
-}));
 
 vi.mock("@oneshot-gtm/core", () => ({
   loadConfig: () => ({}),

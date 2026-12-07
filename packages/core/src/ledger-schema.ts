@@ -1158,22 +1158,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
   },
   {
     version: 52,
-    name: "queue-move-reconciled",
+    name: "queue-move-report",
     up: (db) => {
-      // A person's word that a move is over cannot rule out its import landing
-      // later, so reconciling leaves the move pending: every build's mover can
-      // still record its outcome. `owner` names the reserving process, the one
-      // that can still report it. The hold on the source row is a trigger so
-      // that it also follows a build that only records the outcome.
-      // `returned_at`: the destination moved the row this move imported back
-      // here, so the move is over and its late acknowledgement takes nothing.
-      addColumnIfMissing(db, "queue_moves", "reconciled_at", "TEXT");
-      addColumnIfMissing(db, "queue_moves", "owner", "TEXT");
-      addColumnIfMissing(db, "queue_moves", "returned_at", "TEXT");
-      // `commit_by`: the time the destination was told to commit by.
-      addColumnIfMissing(db, "queue_moves", "commit_by", "TEXT");
-      const unreported = "m.state = 'pending' AND m.reconciled_at IS NULL";
-      installMoveHold(db, `((m.state = 'imported' AND m.returned_at IS NULL) OR (${unreported}))`);
+      // A move ends only on its destination's word. `queue_imports` is that
+      // word, on the destination's ledger: each move it was sent is recorded
+      // `imported` with the import, or `refused` when the source asks before
+      // one landed, and the import refuses a move recorded `refused`. Both
+      // are written under the write lock, so the answer given is final.
+      // `destination` names the workspace a source asks.
+      addColumnIfMissing(db, "queue_moves", "destination", "TEXT");
+      const unreported = "m.state = 'pending'";
       const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
       const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
       // Any build's approval that writes its own audit (`approval_write`) is
@@ -1183,6 +1177,12 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // rejected moves the note to the move that took the person; a person's
       // own rejection reason stays.
       db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_imports (
+          move_id TEXT PRIMARY KEY,
+          outcome TEXT NOT NULL CHECK (outcome IN ('imported', 'refused')),
+          queue_id INTEGER,
+          recorded_at TEXT NOT NULL
+        );
         DROP TRIGGER IF EXISTS queue_move_unreported_approval;
         CREATE TRIGGER queue_move_unreported_approval BEFORE UPDATE OF status ON target_queue
         WHEN NEW.status = 'approved' AND OLD.status != 'approved'
@@ -1193,7 +1193,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         END;
         DROP TRIGGER IF EXISTS queue_move_imported;
         CREATE TRIGGER queue_move_imported AFTER UPDATE OF state ON queue_moves
-        WHEN NEW.state = 'imported' AND OLD.state != 'imported' AND NEW.returned_at IS NULL
+        WHEN NEW.state = 'imported' AND OLD.state != 'imported'
         BEGIN
           UPDATE target_queue SET status = 'rejected', reviewed_at = ${now}, decision = 'reject',
             decided_at = ${now}, decided_by = 'human', decided_by_member = NULL,
@@ -1203,11 +1203,6 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
           UPDATE target_queue SET notes = NEW.reserved_note
           WHERE ${unsent} AND status = 'rejected' AND NULLIF(NEW.reserved_note, '') IS NOT NULL
             AND COALESCE(notes ${MOVE_NOTE}, 0) AND notes IS NOT NEW.reserved_note;
-          UPDATE queue_revision
-          SET seq = MAX(seq, COALESCE((SELECT MAX(revision) FROM target_queue), 0)) + 1
-          WHERE id = 1 AND NEW.reconciled_at IS NOT NULL;
-          UPDATE target_queue SET revision = (SELECT seq FROM queue_revision WHERE id = 1)
-          WHERE ${unsent} AND NEW.reconciled_at IS NOT NULL;
         END;
       `);
     },

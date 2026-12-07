@@ -43,9 +43,6 @@ const ledgerStub = {
     () => true,
   ),
   clearQueueSendingMarker: vi.fn(),
-  refreshQueueSendingMarker: vi.fn<(input: { id: number; from: string; to: string }) => boolean>(
-    () => true,
-  ),
   /** The row as the ledger holds it at the claim: by default, as the batch read it. */
   getQueueRow: vi.fn<(id: number) => QueueRow | null>(),
 };
@@ -73,9 +70,6 @@ vi.mock("@oneshot-gtm/core", async () => ({
   overlayOfferAngles: (
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).overlayOfferAngles,
-  holdQueueSendingMarker: (
-    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
-  ).holdQueueSendingMarker,
   isSendDeferred: (err: unknown) => err instanceof Error && err.name === "SendDeferredError",
   isLinkedInSendPending: (err: unknown) =>
     err instanceof Error && err.name === "LinkedInSendPendingError",
@@ -145,7 +139,6 @@ beforeEach(() => {
   ledgerStub.findProspectByEmail.mockReset().mockReturnValue(null);
   ledgerStub.claimQueueSendingMarker.mockReset().mockReturnValue(true);
   ledgerStub.clearQueueSendingMarker.mockReset();
-  ledgerStub.refreshQueueSendingMarker.mockReset().mockReturnValue(true);
   ledgerStub.getQueueRow
     .mockReset()
     .mockImplementation(
@@ -377,27 +370,6 @@ describe("drainQueue per-target dispatch + persistence", () => {
     const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
     expect(out.sent).toBe(1);
     expect(out.errors).toEqual([{ id: 70, message: "disk I/O error" }]);
-  });
-
-  it("keeps its marker fresh while a long send runs, and releases the refreshed one", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    try {
-      ledgerStub.dequeueApproved.mockReturnValue([row(80)]);
-      let finish!: (v: unknown) => void;
-      runStackConsolidationMock.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
-      const drained = drainQueue({ playName: "stack-consolidation", dryRun: false });
-      await vi.waitFor(() => expect(runStackConsolidationMock).toHaveBeenCalled());
-      vi.advanceTimersByTime(60_000);
-      expect(ledgerStub.refreshQueueSendingMarker).toHaveBeenCalledTimes(1);
-      const refreshed = ledgerStub.refreshQueueSendingMarker.mock.calls[0]![0].to;
-      finish({ drafted: [{ subject: "s", body: "b", flags: [], sent: false, receiptIds: [] }] });
-      await drained;
-      expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(80, refreshed);
-      vi.advanceTimersByTime(120_000);
-      expect(ledgerStub.refreshQueueSendingMarker).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("releases its claim when the re-read after it throws", async () => {

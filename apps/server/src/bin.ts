@@ -11,7 +11,6 @@ import {
 } from "@oneshot-gtm/core";
 import { parseServerArgs, SERVER_USAGE } from "./args.ts";
 import { retryBootCleanup } from "./boot-cleanup.ts";
-import { sweepQueueSends } from "./queue-send-sweep.ts";
 import { buildFetchHandler, SERVER_BASE_OPTS, startServer } from "./server.ts";
 import { startScheduler, type SchedulerHandle } from "./scheduler.ts";
 
@@ -127,10 +126,37 @@ if (cache.__oneshotGtmServer) {
     process.stderr.write(`  warn: stale-send sweep failed: ${(err as Error).message}\n`);
   }
 
-  // Mirror of the cadence sweep for `target_queue.send_started_at`; drafts
-  // survive for retry. The scheduler runs it again once this boot's
-  // predecessor's markers are old enough to tell from a live sender's.
-  sweepQueueSends();
+  // Mirror of the cadence sweep for `target_queue.send_started_at`: cold
+  // boot wipes every existing marker; drafts survive for retry.
+  try {
+    const swept = getLedger().sweepStaleQueueSends({
+      now: new Date(),
+      maxAgeMs: 0,
+    });
+    for (const s of swept) {
+      logEvent(
+        s.actuallySent ? "queue.send.cleared_marker" : "queue.send.killed_by_restart",
+        {
+          queue_id: s.id,
+          age_ms: s.ageMs,
+          actually_sent: s.actuallySent,
+        },
+        s.actuallySent ? "info" : "warn",
+      );
+      if (!s.actuallySent) {
+        process.stdout.write(
+          `  swept stale queue send: row ${s.id} (${Math.round(s.ageMs / 1000)}s old) — re-click Send to retry\n`,
+        );
+      }
+    }
+  } catch (err) {
+    logEvent(
+      "queue.send.sweep_failed",
+      { message_120: ((err as Error).message ?? "").slice(0, 120) },
+      "error",
+    );
+    process.stderr.write(`  warn: stale queue-send sweep failed: ${(err as Error).message}\n`);
+  }
 
   // Cold-boot recovery for `claimInboxReplyForTriage` (round-2 correction,
   // #558): a process death mid-triage leaves `intent = '__triage_pending__'`

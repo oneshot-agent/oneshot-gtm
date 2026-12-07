@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
 import { recordLegacyWriteCount } from "../src/ledger-schema.ts";
-import { holdQueueSendingMarker } from "../src/ledger-queue.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
 // one compare-and-set UPDATE keyed on the note its reservation wrote. A row a
@@ -62,23 +61,9 @@ function reserved(notes: string | null, status: "pending" | "approved" = "pendin
   return id;
 }
 
-/** The restore a failed move runs for the row its reservation found. */
-const restoreOf = (found: ReturnType<Ledger["getQueueRow"]>, reservedNotes: string) => ({
-  id: found!.id,
-  reservedNotes,
-  status: found!.status,
-  notes: found!.notes,
-  revision: found!.revision!,
-});
-
-/** The move records of the row: state, and whether a snapshot and a reconciliation are kept. */
+/** The move records of the row: state and destination. */
 const records = (raw: Database, id: number) =>
-  raw
-    .query(
-      "SELECT state, restore_json IS NOT NULL AS snapshot, reconciled_at IS NOT NULL AS reconciled FROM queue_moves WHERE queue_id = ?",
-    )
-    .all(id);
-const DAY_AGO = () => new Date(Date.now() - 86_400_000).toISOString();
+  raw.query("SELECT state, destination FROM queue_moves WHERE queue_id = ?").all(id);
 
 /** The approval a page showing the row as it is now would send. */
 const reviewed = (from: Ledger, id: number) => {
@@ -209,632 +194,6 @@ describe("Ledger.restoreQueueMoveIf", () => {
   });
 
   // Two servers sharing the ledger each know only their own moves.
-  describe("moves recorded by another server on the same ledger", () => {
-    const approvedRow = (): number => {
-      const id = ledger.enqueueTarget({
-        playName: "show-hn",
-        payload: { name: "Ada", email: "ada@example.com" },
-        dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
-        source: "find:show-hn",
-      })!;
-      ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
-      expect(ledger.getQueueRow(id)!.status).toBe("approved");
-      return id;
-    };
-
-    it("a failed move restores nothing while another server's move is in flight or imported it", () => {
-      const id = approvedRow();
-      const other = new Ledger(dbPath);
-      try {
-        const found = ledger.reserveQueueMove({
-          moveId: "here",
-          id,
-          notes: "moved to beta #0a0b0c0d",
-        })!;
-        expect(found.status).toBe("approved");
-        other.reserveQueueMove({ moveId: "there", id, notes: "moved to alpha #1a2b3c4d" });
-        // Restoring the snapshot this move found would approve the row again.
-        const here = restoreOf(found, "moved to alpha #1a2b3c4d");
-        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
-          false,
-        );
-        other.settleQueueMove({ moveId: "there", id, imported: true });
-        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
-          false,
-        );
-        expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-      } finally {
-        other.close();
-      }
-    });
-
-    it("a failed move restores once every other server's move failed, and a later move is not held by settled ones", () => {
-      const id = approvedRow();
-      const other = new Ledger(dbPath);
-      try {
-        const found = ledger.reserveQueueMove({
-          moveId: "here",
-          id,
-          notes: "moved to beta #0a0b0c0d",
-        })!;
-        other.reserveQueueMove({ moveId: "there", id, notes: "moved to alpha #1a2b3c4d" });
-        other.settleQueueMove({ moveId: "there", id, imported: false });
-        const here = restoreOf(found, "moved to alpha #1a2b3c4d");
-        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
-          true,
-        );
-        expect(ledger.getQueueRow(id)!.status).toBe("approved");
-
-        other.reserveQueueMove({ moveId: "imported", id, notes: "moved to alpha #2b3c4d5e" });
-        other.settleQueueMove({ moveId: "imported", id, imported: true });
-        const row = ledger.getQueueRow(id)!;
-        expect(ledger.approveQueueRowAsReviewed({ id, revision: row.revision! })).toBe("changed");
-        // The founder reads the reservation and approves the source again.
-        expect(
-          ledger.approveQueueRowAsReviewed({
-            id,
-            revision: row.revision!,
-            reviewedReservation: row.notes,
-          }),
-        ).toBe("approved");
-        const again = ledger.reserveQueueMove({
-          moveId: "later",
-          id,
-          notes: "moved to beta #3c4d5e6f",
-        })!;
-        expect(again.status).toBe("approved");
-        expect(
-          ledger.settleQueueMove({
-            moveId: "later",
-            id,
-            imported: false,
-            restore: restoreOf(again, "moved to beta #3c4d5e6f"),
-          }),
-        ).toBe(true);
-        expect(ledger.getQueueRow(id)!.status).toBe("approved");
-      } finally {
-        other.close();
-      }
-    });
-
-    it("restores the approval the first reservation found when the earlier move fails before the later one", () => {
-      const id = approvedRow();
-      const other = new Ledger(dbPath);
-      try {
-        const found = ledger.reserveQueueMove({
-          moveId: "here",
-          id,
-          notes: "moved to beta #0a0b0c0d",
-        })!;
-        const later = other.reserveQueueMove({
-          moveId: "there",
-          id,
-          notes: "moved to alpha #1a2b3c4d",
-        })!;
-        expect(later.status).toBe("rejected");
-        const here = restoreOf(found, "moved to beta #0a0b0c0d");
-        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
-          false,
-        );
-        expect(
-          other.settleQueueMove({
-            moveId: "there",
-            id,
-            imported: false,
-            restore: restoreOf(later, "moved to alpha #1a2b3c4d"),
-          }),
-        ).toBe(true);
-        expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: null });
-      } finally {
-        other.close();
-      }
-    });
-
-    it("retains a successful import across another reservation while the first move is pending", () => {
-      const id = approvedRow();
-      const first = ledger.reserveQueueMove({
-        moveId: "first",
-        id,
-        notes: "moved to beta #12345678",
-      })!;
-      ledger.reserveQueueMove({ moveId: "second", id, notes: "moved to alpha #23456789" });
-      ledger.settleQueueMove({ moveId: "second", id, imported: true });
-      const latest = "moved to gamma #34567890";
-      ledger.reserveQueueMove({ moveId: "third", id, notes: latest });
-      ledger.settleQueueMove({ moveId: "third", id, imported: false });
-      expect(
-        ledger.settleQueueMove({
-          moveId: "first",
-          id,
-          imported: false,
-          restore: restoreOf(first, latest),
-        }),
-      ).toBe(false);
-      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-    });
-
-    it("an old unresolved move keeps its hold across later reservations and a restarted server", () => {
-      const id = approvedRow();
-      const other = new Ledger(dbPath);
-      try {
-        const found = ledger.reserveQueueMove({
-          moveId: "here",
-          id,
-          notes: "moved to beta #0a0b0c0d",
-        })!;
-        other.reserveQueueMove({ moveId: "stopped", id, notes: "moved to beta #0a0b0c0d" });
-        const here = restoreOf(found, "moved to beta #0a0b0c0d");
-        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
-          false,
-        );
-        const raw = new Database(dbPath);
-        try {
-          raw
-            .query("UPDATE queue_moves SET started_at = ? WHERE move_id = 'stopped'")
-            .run(new Date(Date.now() - 2 * 3600_000).toISOString());
-        } finally {
-          raw.close();
-        }
-        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
-          false,
-        );
-        expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-        const note = "moved to gamma #11223344";
-        ledger.reserveQueueMove({ moveId: "later", id, notes: note });
-        const restarted = new Ledger(dbPath);
-        try {
-          expect(
-            restarted.settleQueueMove({
-              moveId: "later",
-              id,
-              imported: false,
-              restore: restoreOf(found, note),
-            }),
-          ).toBe(false);
-          expect(restarted.getQueueRow(id)!.status).toBe("rejected");
-          expect(restarted.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-        } finally {
-          restarted.close();
-        }
-      } finally {
-        other.close();
-      }
-    });
-  });
-
-  describe("a reviewed approval of a row a move holds", () => {
-    const approvedRow = (): number => {
-      const id = ledger.enqueueTarget({
-        playName: "show-hn",
-        payload: { name: "Ada", email: "ada@example.com" },
-        dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
-        source: "find:show-hn",
-      })!;
-      ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
-      return id;
-    };
-
-    it("is refused while any server's move is pending, and an import that lands keeps the source held", () => {
-      const id = approvedRow();
-      const other = new Ledger(dbPath);
-      try {
-        ledger.reserveQueueMove({ moveId: "here", id, notes: "moved to beta #0a0b0c0d" });
-        other.reserveQueueMove({ moveId: "there", id, notes: "moved to alpha #1a2b3c4d" });
-        expect(reviewed(ledger, id)).toBe("moving");
-        expect(reviewed(other, id)).toBe("moving");
-        expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-
-        // One destination imports the row; the other move is still in flight.
-        ledger.settleQueueMove({ moveId: "here", id, imported: true });
-        expect(reviewed(other, id)).toBe("moving");
-        expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-        expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-
-        // Every move reported: taking the row back is the reviewer's explicit choice.
-        other.settleQueueMove({ moveId: "there", id, imported: false });
-        const held = ledger.getQueueRow(id)!;
-        expect(ledger.approveQueueRowAsReviewed({ id, revision: held.revision! })).toBe("changed");
-        expect(reviewed(ledger, id)).toBe("approved");
-        expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
-      } finally {
-        other.close();
-      }
-    });
-
-    it("refuses an approval from a page read before the move, while it is pending and once it imported", () => {
-      const id = approvedRow();
-      const seen = ledger.getQueueRow(id)!.revision!;
-      ledger.reserveQueueMove({ moveId: "here", id, notes: "moved to beta #0a0b0c0d" });
-      expect(ledger.getQueueRow(id)!.revision).toBe(seen);
-      expect(ledger.approveQueueRowAsReviewed({ id, revision: seen })).toBe("moving");
-      ledger.settleQueueMove({ moveId: "here", id, imported: true });
-      expect(ledger.approveQueueRowAsReviewed({ id, revision: seen })).toBe("changed");
-      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-    });
-
-    it("is refused until a refused move restores the row, which needs no new approval", () => {
-      const id = approvedRow();
-      const found = ledger.reserveQueueMove({
-        moveId: "here",
-        id,
-        notes: "moved to beta #0a0b0c0d",
-      })!;
-      expect(reviewed(ledger, id)).toBe("moving");
-      expect(
-        ledger.settleQueueMove({
-          moveId: "here",
-          id,
-          imported: false,
-          restore: restoreOf(found, "moved to beta #0a0b0c0d"),
-        }),
-      ).toBe(true);
-      expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: null });
-      expect(reviewed(ledger, id)).toBe("approved");
-    });
-
-    it("leaves a row reopened during a pending move out of an approve-all, until the move is reconciled", () => {
-      const id = approvedRow();
-      ledger.reserveQueueMove({ moveId: "here", id, notes: "moved to beta #0a0b0c0d" });
-      ledger.setQueueStatus({ id, status: "pending" });
-      expect(ledger.approveAllPending()).toBe(0);
-      expect(reviewed(ledger, id)).toBe("moving");
-      // The move never reports: the row is not rejected, and still has a way out.
-      const read = ledger.getQueueRow(id)!.notes;
-      expect(
-        ledger.reconcileQueueMoves({ id, reviewedReservation: read, ownMovesEnded: true }),
-      ).toBe(1);
-      expect(ledger.approveAllPending()).toBe(1);
-    });
-
-    it("takes a person's reconciliation of a move that never reported, and holds the row again if its import lands after all", () => {
-      const id = approvedRow();
-      const note = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
-      expect(reviewed(ledger, id)).toBe("moving");
-      // A note other than the one on the row is a reservation the person did not read.
-      expect(
-        ledger.reconcileQueueMoves({
-          id,
-          reviewedReservation: "moved to beta #99999999",
-          ownMovesEnded: true,
-        }),
-      ).toBe("changed");
-      // Without the caller's word that its own hand-overs ended, its move may still report.
-      expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe("moving");
-      expect(reviewed(ledger, id)).toBe("moving");
-      expect(
-        ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true }),
-      ).toBe(1);
-      // Reconciling approves nothing by itself.
-      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-      expect(
-        ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! }),
-      ).toBe("changed");
-      expect(reviewed(ledger, id)).toBe("approved");
-
-      // The move was alive after all and its destination took the person.
-      ledger.settleQueueMove({ moveId: "lost", id, imported: true });
-      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-      expect(reviewed(ledger, id)).toBe("approved");
-    });
-
-    it("keeps a reconciled move recorded across later moves, so its late import still holds the source", () => {
-      const id = approvedRow();
-      const lost = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "lost", id, notes: lost });
-      expect(
-        ledger.reconcileQueueMoves({ id, reviewedReservation: lost, ownMovesEnded: true }),
-      ).toBe(1);
-      expect(reviewed(ledger, id)).toBe("approved");
-
-      // A second move is refused and hands back the approval it found.
-      const next = "moved to alpha #1a2b3c4d";
-      const found = ledger.reserveQueueMove({ moveId: "next", id, notes: next })!;
-      expect(
-        ledger.settleQueueMove({
-          moveId: "next",
-          id,
-          imported: false,
-          restore: restoreOf(found, next),
-        }),
-      ).toBe(true);
-      expect(ledger.getQueueRow(id)!.status).toBe("approved");
-      // An older build's reservation clears every failed move of the row.
-      const raw = new Database(dbPath);
-      raw
-        .query(`DELETE FROM queue_moves WHERE queue_id = ?1 AND state = 'failed' AND NOT EXISTS (
-          SELECT 1 FROM queue_moves WHERE queue_id = ?1 AND state = 'pending')`)
-        .run(id);
-      raw.close();
-
-      // The first move was alive after all and its destination took the person.
-      ledger.settleQueueMove({ moveId: "lost", id, imported: true });
-      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: lost });
-      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-    });
-
-    it("a refused move of a row still under a reconciled reservation restores no approval", () => {
-      const id = approvedRow();
-      const lost = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "lost", id, notes: lost });
-      ledger.reconcileQueueMoves({ id, reviewedReservation: lost, ownMovesEnded: true });
-
-      const next = "moved to alpha #1a2b3c4d";
-      const found = ledger.reserveQueueMove({ moveId: "next", id, notes: next })!;
-      ledger.settleQueueMove({
-        moveId: "next",
-        id,
-        imported: false,
-        restore: restoreOf(found, next),
-      });
-      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: lost });
-    });
-
-    it("an import that lands never takes back a row already sent", () => {
-      const id = approvedRow();
-      const note = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
-      ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
-      expect(reviewed(ledger, id)).toBe("approved");
-      ledger.setQueueStatus({ id, status: "sent" });
-      ledger.settleQueueMove({ moveId: "lost", id, imported: true });
-      expect(ledger.getQueueRow(id)!.status).toBe("sent");
-    });
-
-    it("an import that lands takes an expired source row back under the move's note", () => {
-      const id = approvedRow();
-      const note = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
-      ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
-      // Reopened for review, then expired before the import reported.
-      ledger.setQueueStatus({ id, status: "pending", notes: "reopened" });
-      expect(ledger.expirePendingOlderThan(-1)).toBe(1);
-      expect(ledger.getQueueRow(id)!.status).toBe("expired");
-
-      ledger.settleQueueMove({ moveId: "lost", id, imported: true });
-      expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-      // Approving it again takes the note read, as for any imported move.
-      expect(
-        ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! }),
-      ).toBe("changed");
-    });
-
-    it.each(["approved", "still rejected"] as const)(
-      "a late import refuses the approval a page read before it, on a source %s",
-      (source) => {
-        const id = approvedRow();
-        const note = "moved to beta #0a0b0c0d";
-        ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
-        ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
-        const read = { id, revision: ledger.getQueueRow(id)!.revision!, reviewedReservation: note };
-        if (source === "approved") expect(ledger.approveQueueRowAsReviewed(read)).toBe("approved");
-
-        ledger.settleQueueMove({ moveId: "lost", id, imported: true });
-        // The same request again, delayed or repeated past the import.
-        expect(ledger.approveQueueRowAsReviewed(read)).toBe("changed");
-        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-        expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-        // A page that reads the row now can still take it back.
-        expect(reviewed(ledger, id)).toBe("approved");
-      },
-    );
-
-    it.each(["imports", "refuses"] as const)(
-      "refuses to reconcile a move whose server still runs, however old, and its destination then %s",
-      async (outcome) => {
-        const id = approvedRow();
-        const note = "moved to beta #0a0b0c0d";
-        const found = ledger.reserveQueueMove({ moveId: "held", id, notes: note })!;
-        const peer = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"]);
-        const raw = new Database(dbPath);
-        try {
-          raw
-            .query("UPDATE queue_moves SET owner = ?, started_at = ? WHERE move_id = 'held'")
-            .run(`${peer.pid}:peer`, DAY_AGO());
-          const reconcile = () =>
-            ledger.reconcileQueueMoves({
-              id,
-              reviewedReservation: note,
-              ownMovesEnded: true,
-              olderBuildStopped: true,
-            });
-          expect(reconcile()).toBe("moving");
-          expect(records(raw, id)).toEqual([{ state: "pending", snapshot: 1, reconciled: 0 }]);
-          // No review, however fresh, makes the source sendable under the live move.
-          expect(reviewed(ledger, id)).toBe("moving");
-          expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-
-          const restore = restoreOf(found, note);
-          expect(
-            ledger.settleQueueMove({
-              moveId: "held",
-              id,
-              imported: outcome === "imports",
-              restore,
-            }),
-          ).toBe(outcome === "refuses");
-          expect(ledger.getQueueRow(id)).toMatchObject(
-            outcome === "imports"
-              ? { status: "rejected", notes: note }
-              : { status: "approved", notes: null },
-          );
-        } finally {
-          raw.close();
-          peer.kill("SIGKILL");
-          await peer.exited;
-        }
-      },
-    );
-
-    it("reconciles a move once the server that reserved it has stopped, at any age", async () => {
-      const id = approvedRow();
-      const note = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "abandoned", id, notes: note });
-      const peer = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"]);
-      const raw = new Database(dbPath);
-      try {
-        raw
-          .query("UPDATE queue_moves SET owner = ? WHERE move_id = 'abandoned'")
-          .run(`${peer.pid}:peer`);
-        expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe("moving");
-        peer.kill("SIGKILL");
-        await peer.exited;
-        expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe(1);
-        // The record stays as a mover of any build reads it, with nothing left to restore.
-        expect(records(raw, id)).toEqual([{ state: "pending", snapshot: 0, reconciled: 1 }]);
-        expect(reviewed(ledger, id)).toBe("approved");
-      } finally {
-        raw.close();
-        peer.kill("SIGKILL");
-      }
-    });
-
-    it("does not take a later process that holds the mover's pid for the mover", async () => {
-      const id = approvedRow();
-      const note = "moved to beta #0a0b0c0d";
-      ledger.reserveQueueMove({ moveId: "abandoned", id, notes: note });
-      const later = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"]);
-      const raw = new Database(dbPath);
-      try {
-        const owned = raw.query("UPDATE queue_moves SET owner = ? WHERE move_id = 'abandoned'");
-        // The pid alone, as a platform that cannot read start times records it, is a live owner.
-        owned.run(`${later.pid}:peer:`);
-        expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe("moving");
-        owned.run(`${later.pid}:peer:started before this pid was taken again`);
-        expect(ledger.reconcileQueueMoves({ id, reviewedReservation: note })).toBe(1);
-      } finally {
-        raw.close();
-        later.kill("SIGKILL");
-        await later.exited;
-      }
-    });
-
-    describe("a move the merge-base build reserved, which names no owner", () => {
-      const NOTE = "moved to beta #0a0b0c0d";
-      let raw: Database;
-      beforeEach(() => {
-        raw = new Database(dbPath);
-      });
-      afterEach(() => raw.close());
-
-      /** That build's reservation: the row rejected under the note, and its record. */
-      const legacyMove = (id: number): void => {
-        const found = ledger.getQueueRow(id)!;
-        ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: NOTE });
-        raw
-          .query(
-            "INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note) VALUES ('legacy', ?, 'pending', ?, ?, ?)",
-          )
-          .run(
-            id,
-            DAY_AGO(),
-            JSON.stringify({
-              status: found.status,
-              notes: found.notes,
-              revision: found.revision,
-            }),
-            NOTE,
-          );
-      };
-      /** That build's settlement, statement for statement. Returns whether it restored the row. */
-      const legacySettle = (id: number, imported: boolean): boolean => {
-        const settled = raw
-          .query(
-            "UPDATE queue_moves SET state = ? WHERE move_id = ? AND queue_id = ? AND state = 'pending'",
-          )
-          .run(imported ? "imported" : "failed", "legacy", id);
-        expect(settled.changes).toBeGreaterThan(0);
-        if (imported) return false;
-        const held = raw
-          .query(
-            "SELECT 1 FROM queue_moves WHERE queue_id = ? AND state IN ('imported', 'pending') LIMIT 1",
-          )
-          .get(id);
-        if (held) return false;
-        const last = raw
-          .query(
-            "SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1",
-          )
-          .get(id) as { restore_json: string | null; reserved_note: string | null };
-        if (!last?.restore_json || !last.reserved_note) return false;
-        return ledger.restoreQueueMoveIf({
-          ...JSON.parse(last.restore_json),
-          id,
-          reservedNotes: last.reserved_note,
-        });
-      };
-
-      it.each(["imports", "refuses"] as const)(
-        "is not reconciled on its age, and its server records that the destination %s",
-        (outcome) => {
-          const id = approvedRow();
-          legacyMove(id);
-          expect(
-            ledger.reconcileQueueMoves({ id, reviewedReservation: NOTE, ownMovesEnded: true }),
-          ).toBe("unowned");
-          expect(records(raw, id)).toEqual([{ state: "pending", snapshot: 1, reconciled: 0 }]);
-          expect(reviewed(ledger, id)).toBe("moving");
-
-          expect(legacySettle(id, outcome === "imports")).toBe(outcome === "refuses");
-          expect(ledger.getQueueRow(id)).toMatchObject(
-            outcome === "imports"
-              ? { status: "rejected", notes: NOTE }
-              : { status: "approved", notes: null },
-          );
-          expect(ledger.dequeueApproved({ playName: "show-hn" })).toHaveLength(
-            outcome === "imports" ? 0 : 1,
-          );
-        },
-      );
-
-      it("reconciled on a person's word that its servers stopped, still records a late import and takes back the approval made meanwhile", () => {
-        const id = approvedRow();
-        legacyMove(id);
-        expect(
-          ledger.reconcileQueueMoves({ id, reviewedReservation: NOTE, olderBuildStopped: true }),
-        ).toBe(1);
-        expect(records(raw, id)).toEqual([{ state: "pending", snapshot: 0, reconciled: 1 }]);
-        const read = { id, revision: ledger.getQueueRow(id)!.revision!, reviewedReservation: NOTE };
-        expect(ledger.approveQueueRowAsReviewed(read)).toBe("approved");
-
-        // Its server was running after all, and holds the destination's acknowledgement.
-        legacySettle(id, true);
-        expect(records(raw, id)).toEqual([{ state: "imported", snapshot: 0, reconciled: 1 }]);
-        const held = ledger.getQueueRow(id)!;
-        expect(held).toMatchObject({ status: "rejected", notes: NOTE, decision: "reject" });
-        expect(held.revision).toBeGreaterThan(read.revision);
-        expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-        expect(ledger.approveQueueRowAsReviewed(read)).toBe("changed");
-      });
-
-      it("reconciled on that word, restores no approval on its server's late refusal", () => {
-        const id = approvedRow();
-        legacyMove(id);
-        ledger.reconcileQueueMoves({ id, reviewedReservation: NOTE, olderBuildStopped: true });
-        expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-        // What the reservation found was dropped with the person's word: approving is theirs.
-        expect(legacySettle(id, false)).toBe(false);
-        expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
-        expect(reviewed(ledger, id)).toBe("approved");
-      });
-
-      it("hands a later move of that build no approval from before the person's word", () => {
-        const id = approvedRow();
-        legacyMove(id);
-        ledger.reconcileQueueMoves({ id, reviewedReservation: NOTE, olderBuildStopped: true });
-        // That build's next reservation inherits the newest record's snapshot while the note matches.
-        const later = raw
-          .query(
-            "SELECT restore_json, reserved_note FROM queue_moves WHERE queue_id = ? ORDER BY rowid DESC LIMIT 1",
-          )
-          .get(id) as { restore_json: string | null; reserved_note: string };
-        expect(later.reserved_note).toBe(ledger.getQueueRow(id)!.notes);
-        expect(later.restore_json).toBeNull();
-      });
-    });
-  });
-
   // The merge-base build's own statements: its reservation, the restore its
   // failed move runs, and its approve. None names a revision or an approval write.
   describe("an older build's failed move of an approved row", () => {
@@ -943,7 +302,7 @@ describe("Ledger.restoreQueueMoveIf", () => {
       expectRestored(before);
     });
 
-    it.each(["imported", "unresolved after two hours"])(
+    it.each(["imported", "unresolved"])(
       "keeps the row out of pending batches when a current build's move is %s",
       (outcome) => {
         const id = ledger.enqueueTarget({
@@ -954,47 +313,35 @@ describe("Ledger.restoreQueueMoveIf", () => {
         })!;
         ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
         ledger.setQueueNotes({ id, notes: "looks good" });
-        // The older build read the row approved; a current server moves it first.
+        // The older build read the row approved; a current server's move of it is recorded.
         const before = ledger.getQueueRow(id)!;
-        const other = new Ledger(dbPath);
-        try {
-          other.reserveQueueMove({
-            moveId: "current",
-            id,
-            notes: "looks good · moved to beta #9f8e7d6c",
-          });
-          if (outcome === "imported")
-            other.settleQueueMove({ moveId: "current", id, imported: true });
-          else
-            withLegacy((raw) =>
-              raw
-                .query("UPDATE queue_moves SET started_at = ? WHERE move_id = 'current'")
-                .run(new Date(Date.now() - 2 * 3600_000).toISOString()),
-            );
-        } finally {
-          other.close();
-        }
+        withLegacy((raw) =>
+          raw
+            .query(
+              "INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination) VALUES ('current', ?, 'pending', ?, NULL, ?, 'beta')",
+            )
+            .run(
+              id,
+              new Date(Date.now() - 2 * 3600_000).toISOString(),
+              "looks good · moved to beta #9f8e7d6c",
+            ),
+        );
+        if (outcome === "imported")
+          ledger.settleQueueMove({ moveId: "current", id, imported: true });
         withLegacy((raw) =>
           raw
             .query(legacyReserve)
             .run({ ...decided("rejected", "mia@example.com"), $notes: NOTE, $id: id }),
         );
-        const laterNote = "moved to gamma #aa55bb77";
-        const reserved = ledger.reserveQueueMove({ moveId: "later", id, notes: laterNote })!;
+        // No further move of this build is reserved while that one holds the row.
         expect(
-          ledger.settleQueueMove({
+          ledger.reserveQueueMove({
             moveId: "later",
+            destination: "gamma",
             id,
-            imported: false,
-            restore: {
-              id,
-              reservedNotes: laterNote,
-              status: reserved.status,
-              notes: reserved.notes,
-              revision: reserved.revision,
-            },
+            notes: "moved to gamma #aa55bb77",
           }),
-        ).toBe(false);
+        ).toBeNull();
         // Even if an older writer puts its reservation note back, its subsequent restore stays held.
         withLegacy((raw) =>
           raw
@@ -1264,8 +611,6 @@ describe("Ledger.restoreQueueMoveIf", () => {
   });
 });
 
-// PR #1117 review: the hold, the note an import leaves, a move back, the
-// reservation a restore undoes, and a row a send or a drain holds.
 /** The merge-base build's approve: it names the revision and writes its audit, as a reviewed approval. */
 const mergeBaseApprove = (raw: Database, id: number) =>
   raw
@@ -1274,265 +619,190 @@ const mergeBaseApprove = (raw: Database, id: number) =>
     )
     .run(id);
 
-describe("a move's outcome on the source row", () => {
-  const approvedRow = (): number => {
+// A move of this build: only an unapproved row moves, it ends on the
+// destination's word, and until then nothing approves the row.
+describe("a move of this build", () => {
+  const NOTE = "moved to beta #0a0b0c0d";
+  const row = (notes: string | null = null): number => {
     const id = ledger.enqueueTarget({
       playName: "show-hn",
       payload: { name: "Ada", email: "ada@example.com" },
       dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
       source: "find:show-hn",
     })!;
-    ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
+    if (notes) ledger.setQueueNotes({ id, notes });
     return id;
   };
-  it("refuses any build's approval while a move is unreported, and takes it once the move reports", () => {
-    const id = approvedRow();
-    const note = "moved to beta #0a0b0c0d";
-    ledger.reserveQueueMove({ moveId: "m", id, notes: note });
+  const approve = (id: number) =>
+    ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
+  const reserve = (id: number, moveId = "m", notes = NOTE) =>
+    ledger.reserveQueueMove({ moveId, destination: "beta", id, notes });
+  const refusal = (id: number) => ledger.moveRefusal(ledger.getQueueRow(id)!);
+  const withRaw = <T>(use: (raw: Database) => T): T => {
     const raw = new Database(dbPath);
     try {
-      expect(() => mergeBaseApprove(raw, id)).toThrow(/waits for the row's workspace move/);
-      expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-      expect(ledger.dequeueApproved({ playName: "show-hn" })).toEqual([]);
-      ledger.settleQueueMove({ moveId: "m", id, imported: false });
-      mergeBaseApprove(raw, id);
-      expect(ledger.getQueueRow(id)!.status).toBe("approved");
+      return use(raw);
     } finally {
       raw.close();
     }
+  };
+
+  it("reserves a pending row, recording where it went", () => {
+    const id = row("looks good");
+    expect(reserve(id)).toMatchObject({ status: "pending", notes: "looks good" });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
+    expect(withRaw((raw) => records(raw, id))).toEqual([{ state: "pending", destination: "beta" }]);
   });
 
-  it("an import recorded on a row another move already reserved leaves that import's note", () => {
-    const id = approvedRow();
-    const first = "moved to beta #0a0b0c0d";
-    const second = "moved to alpha #1a2b3c4d";
-    ledger.reserveQueueMove({ moveId: "first", id, notes: first });
-    const later = ledger.reserveQueueMove({ moveId: "second", id, notes: second })!;
-    ledger.settleQueueMove({ moveId: "first", id, imported: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: first });
-    ledger.settleQueueMove({
-      moveId: "second",
-      id,
-      imported: false,
-      restore: restoreOf(later, second),
+  it("refuses an approved, sent or sending row, one a drain holds, and one already moving or moved", () => {
+    const approved = row();
+    approve(approved);
+    expect(refusal(approved)).toBe("approved");
+    expect(reserve(approved)).toBeNull();
+    expect(ledger.getQueueRow(approved)!.status).toBe("approved");
+
+    const sent = row();
+    ledger.setQueueStatus({ id: sent, status: "sent" });
+    expect(refusal(sent)).toBe("sent");
+
+    // A person rejects a row whose send is under way: the send's marker stays.
+    const sending = row();
+    approve(sending);
+    ledger.claimQueueSendingMarker({ id: sending, startedAtIso: new Date().toISOString() });
+    ledger.setQueueStatus({
+      id: sending,
+      status: "rejected",
+      decidedBy: "human",
+      keepSendingMarker: true,
     });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: first });
+    expect(refusal(sending)).toBe("sending");
+    expect(reserve(sending)).toBeNull();
+
+    const drained = row();
+    withRaw((raw) =>
+      raw
+        .query("UPDATE target_queue SET drain_claimed_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), drained),
+    );
+    expect(refusal(drained)).toBe("draining");
+
+    const moving = row();
+    reserve(moving, "first");
+    expect(refusal(moving)).toBe("moving");
+    expect(reserve(moving, "second", "moved to gamma #1a2b3c4d")).toBeNull();
+
+    ledger.settleQueueMove({ moveId: "first", id: moving, imported: true });
+    expect(refusal(moving)).toBe("moved");
+    expect(reserve(moving, "third", "moved to gamma #1a2b3c4d")).toBeNull();
+  });
+
+  it("restores the row as its reservation found it when the destination refused", () => {
+    const id = row("looks good");
+    const before = ledger.getQueueRow(id)!;
+    reserve(id);
+    expect(ledger.settleQueueMove({ moveId: "m", id, imported: false, restore: true })).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      notes: "looks good",
+      decision: before.decision,
+    });
+    // The refused record goes with the next reservation.
+    reserve(id, "next");
+    expect(withRaw((raw) => records(raw, id))).toEqual([{ state: "pending", destination: "beta" }]);
+  });
+
+  it("restores nothing a person rejected during the move", () => {
+    const id = row();
+    reserve(id);
+    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: "not a fit" });
+    expect(ledger.settleQueueMove({ moveId: "m", id, imported: false, restore: true })).toBe(false);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: "not a fit" });
+  });
+
+  it("holds the source once imported, until a person reads the reservation and takes it back", () => {
+    const id = row();
+    reserve(id);
+    ledger.settleQueueMove({ moveId: "m", id, imported: true });
+    const held = ledger.getQueueRow(id)!;
+    expect(held).toMatchObject({ status: "rejected", notes: NOTE });
+    expect(approve(id)).toBe("changed");
+    expect(reviewed(ledger, id)).toBe("approved");
+    expect(refusal(id)).toBe("approved");
+  });
+
+  it("refuses any build's approval while the move has not reported, and takes it once it has", () => {
+    const id = row();
+    reserve(id);
+    expect(reviewed(ledger, id)).toBe("moving");
+    expect(() => withRaw((raw) => mergeBaseApprove(raw, id))).toThrow(
+      /waits for the row's workspace move/,
+    );
+    // Reopened by some writer: approve-all leaves it out too.
+    ledger.setQueueStatus({ id, status: "pending" });
+    expect(ledger.approveAllPending()).toBe(0);
+    expect(ledger.getQueueRow(id)!.status).toBe("pending");
+    ledger.settleQueueMove({ moveId: "m", id, imported: false });
+    expect(ledger.approveAllPending()).toBe(1);
+  });
+
+  it("refuses an approval while a send of the row is under way", () => {
+    const id = row();
+    approve(id);
+    ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() });
+    expect(approve(id)).toBe("sending");
+  });
+
+  it("an import recorded on a row another move's reservation rejected leaves that import's note", () => {
+    const id = row();
+    reserve(id);
+    // An older build's overlapping reservation rewrote the note.
+    ledger.setQueueNotes({ id, notes: "moved to gamma #1a2b3c4d" });
+    ledger.settleQueueMove({ moveId: "m", id, imported: true });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
   });
 
   it("an import recorded on a row a person rejected keeps their reason", () => {
-    const id = approvedRow();
-    ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" });
+    const id = row();
+    reserve(id);
     ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: "not a fit" });
     ledger.settleQueueMove({ moveId: "m", id, imported: true });
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: "not a fit" });
   });
 
-  it("a row moved back before its move reported stays open when the import is recorded late", () => {
-    const id = approvedRow();
-    ledger.reserveQueueMove({ moveId: "out", id, notes: "moved to beta #0a0b0c0d" });
-    // The destination hands the row back; the import route reopens it here.
-    expect(ledger.markQueueMoveReturned({ id, moveId: "out" })).toBe(true);
-    ledger.setQueueStatus({ id, status: "pending", notes: "moved from beta" });
-    ledger.settleQueueMove({ moveId: "out", id, imported: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", notes: "moved from beta" });
-    expect(reviewed(ledger, id)).toBe("approved");
-  });
-
-  it("a move back that names no pending move of the row marks nothing, and the late import still holds the row", () => {
-    const id = approvedRow();
-    const note = "moved to beta #0a0b0c0d";
-    ledger.reserveQueueMove({ moveId: "out", id, notes: note });
-    expect(ledger.markQueueMoveReturned({ id, moveId: "another" })).toBe(false);
-    ledger.setQueueStatus({ id, status: "pending", notes: "moved from beta" });
-    ledger.settleQueueMove({ moveId: "out", id, imported: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-  });
-
-  it("a refused move restores from the reservation the row still carries, not the newest record", () => {
-    const id = approvedRow();
-    const first = "moved to beta #0a0b0c0d";
-    const second = "moved to alpha #1a2b3c4d";
-    const found = ledger.reserveQueueMove({ moveId: "first", id, notes: first })!;
-    expect(found.status).toBe("approved");
-    ledger.reserveQueueMove({ moveId: "second", id, notes: second });
-    const raw = new Database(dbPath);
-    try {
-      // A second record that did not inherit the first's snapshot: it found the first's reservation.
+  it("an import recorded while a send of the row is under way leaves the send's marker", () => {
+    const id = row();
+    reserve(id);
+    withRaw((raw) =>
       raw
-        .query("UPDATE queue_moves SET restore_json = ? WHERE move_id = 'second'")
-        .run(JSON.stringify({ status: "rejected", notes: first, revision: found.revision }));
-    } finally {
-      raw.close();
-    }
-    expect(
-      ledger.settleQueueMove({ moveId: "second", id, imported: false, restore: {} as never }),
-    ).toBe(false);
-    expect(ledger.getQueueRow(id)!.status).toBe("rejected");
-    ledger.restoreQueueMoveIf({ id, reservedNotes: second, status: "rejected", notes: first });
-    expect(ledger.getQueueRow(id)!.notes).toBe(first);
-    expect(
-      ledger.settleQueueMove({ moveId: "first", id, imported: false, restore: {} as never }),
-    ).toBe(true);
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: null });
-  });
-
-  it("a returned move's late import holds neither a later move's restore nor the row's approval", () => {
-    const id = approvedRow();
-    ledger.reserveQueueMove({ moveId: "out", id, notes: "moved to beta #0a0b0c0d" });
-    ledger.markQueueMoveReturned({ id, moveId: "out" });
-    ledger.setQueueStatus({ id, status: "pending", notes: "moved from beta" });
-    ledger.settleQueueMove({ moveId: "out", id, imported: true });
-    expect(reviewed(ledger, id)).toBe("approved");
-    const next = "moved to alpha #1a2b3c4d";
-    const found = ledger.reserveQueueMove({ moveId: "next", id, notes: next })!;
-    expect(
-      ledger.settleQueueMove({
-        moveId: "next",
-        id,
-        imported: false,
-        restore: restoreOf(found, next),
-      }),
-    ).toBe(true);
-    expect(ledger.getQueueRow(id)!.status).toBe("approved");
-  });
-
-  it("refuses to reconcile a move while its destination may still commit", () => {
-    const id = approvedRow();
-    const note = "moved to beta #0a0b0c0d";
-    ledger.reserveQueueMove({ moveId: "m", id, notes: note });
-    ledger.recordQueueMoveCommitBy({ moveId: "m", commitBy: Date.now() + 60_000 });
-    const reconcile = () =>
-      ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
-    expect(reconcile()).toBe("importing");
-    ledger.recordQueueMoveCommitBy({ moveId: "m", commitBy: Date.now() - 1 });
-    expect(reconcile()).toBe(1);
-  });
-
-  it("a pending write bound to a sending marker leaves a row another sender claimed", () => {
-    const id = approvedRow();
-    const mine = "2026-12-07T10:00:00.000Z";
-    const theirs = new Date().toISOString();
-    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: theirs })).toBe(true);
-    ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine", sendingMarker: mine });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: theirs });
-    ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine", sendingMarker: theirs });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", send_started_at: null });
-  });
-
-  it("reserves a row whose sending marker a stopped sender left behind", () => {
-    const id = approvedRow();
-    const stale = new Date(Date.now() - 16 * 60_000).toISOString();
-    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: stale })).toBe(true);
-    expect(
-      ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" }),
-    ).not.toBeNull();
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: null });
-  });
-
-  it.each(["sending", "drained"] as const)(
-    "reserves no row a send or a live drain lease holds (%s)",
-    (holder) => {
-      const id = approvedRow();
-      if (holder === "sending") {
-        expect(ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() })).toBe(
-          true,
-        );
-      } else {
-        expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
-      }
-      expect(
-        ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" }),
-      ).toBeNull();
-      expect(ledger.getQueueRow(id)!.status).toBe("approved");
-      const raw = new Database(dbPath);
-      try {
-        expect(records(raw, id)).toEqual([]);
-      } finally {
-        raw.close();
-      }
-    },
-  );
-
-  it("a rejection mid-send keeps the sender's marker, so the row still cannot be moved", () => {
-    const id = approvedRow();
-    const sending = new Date().toISOString();
-    ledger.claimQueueSendingMarker({ id, startedAtIso: sending });
-    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: "not now" });
-    expect(ledger.getQueueRow(id)!.send_started_at).toBe(sending);
-    expect(
-      ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" }),
-    ).toBeNull();
-    // A stopped sender's marker goes with the rejection.
-    const stale = ledger.enqueueTarget({
-      playName: "show-hn",
-      payload: { name: "Bo" },
-      dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
-      source: "find:show-hn",
-    })!;
-    ledger.approveQueueRowAsReviewed({ id: stale, revision: ledger.getQueueRow(stale)!.revision! });
-    ledger.claimQueueSendingMarker({
-      id: stale,
-      startedAtIso: new Date(Date.now() - 16 * 60_000).toISOString(),
-    });
-    ledger.setQueueStatus({ id: stale, status: "rejected", decidedBy: "human" });
-    expect(ledger.getQueueRow(stale)!.send_started_at).toBeNull();
-  });
-
-  it("an import recorded while the row is being sent leaves the sender's marker", () => {
-    const id = approvedRow();
-    const note = "moved to beta #0a0b0c0d";
-    ledger.reserveQueueMove({ moveId: "lost", id, notes: note });
-    ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
-    reviewed(ledger, id);
-    const sending = new Date().toISOString();
-    ledger.claimQueueSendingMarker({ id, startedAtIso: sending });
-    ledger.settleQueueMove({ moveId: "lost", id, imported: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: sending });
-  });
-
-  it("a live sender's refreshed marker survives a sweep that clears a stopped one's", () => {
-    const live = approvedRow();
-    const stopped = ledger.enqueueTarget({
-      playName: "show-hn",
-      payload: { name: "Bo" },
-      dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
-      source: "find:show-hn",
-    })!;
-    ledger.approveQueueRowAsReviewed({
-      id: stopped,
-      revision: ledger.getQueueRow(stopped)!.revision!,
-    });
-    const old = new Date(Date.now() - 5 * 60_000).toISOString();
-    ledger.claimQueueSendingMarker({ id: live, startedAtIso: old });
-    ledger.claimQueueSendingMarker({ id: stopped, startedAtIso: old });
-    const now = new Date().toISOString();
-    expect(ledger.refreshQueueSendingMarker({ id: live, from: old, to: now })).toBe(true);
-    expect(ledger.refreshQueueSendingMarker({ id: live, from: old, to: now })).toBe(false);
-    const swept = ledger.sweepStaleQueueSends({ now: new Date(), maxAgeMs: 2 * 60_000 });
-    expect(swept.map((s) => s.id)).toEqual([stopped]);
-    expect(ledger.getQueueRow(live)!.send_started_at).toBe(now);
-  });
-
-  it("holds a marker fresh until the sender stops or anything else clears it", () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const id = approvedRow();
-    const claimedAt = new Date(Date.now() - 60_000).toISOString();
-    ledger.claimQueueSendingMarker({ id, startedAtIso: claimedAt });
-    const hold = holdQueueSendingMarker(ledger, id, claimedAt, 1000);
-    vi.advanceTimersByTime(1000);
-    expect(hold.marker).not.toBe(claimedAt);
-    expect(ledger.getQueueRow(id)!.send_started_at).toBe(hold.marker);
-    ledger.clearQueueSendingMarker(id);
-    vi.advanceTimersByTime(3000);
-    expect(ledger.getQueueRow(id)!.send_started_at).toBeNull();
-    hold.stop();
-  });
-
-  it("a drain's claim of a row a move reserved fails, so the drain skips it", () => {
-    const id = approvedRow();
-    ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" });
-    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() })).toBe(
-      false,
+        .query("UPDATE target_queue SET send_started_at = ? WHERE id = ?")
+        .run("2026-12-07T10:00:00.000Z", id),
     );
+    ledger.settleQueueMove({ moveId: "m", id, imported: true });
+    expect(ledger.getQueueRow(id)!.send_started_at).toBe("2026-12-07T10:00:00.000Z");
+  });
+
+  describe("the destination's word", () => {
+    it("is imported once the import is recorded, with its row", () => {
+      expect(ledger.recordQueueImport({ moveId: "a", queueId: 7 })).toBe(true);
+      expect(ledger.queueImportOutcome("a")).toEqual({ outcome: "imported", queueId: 7 });
+      expect(ledger.importedQueueId("a")).toBe(7);
+    });
+
+    it("is refused when asked first, and the import then never lands", () => {
+      expect(ledger.queueImportOutcome("b")).toEqual({ outcome: "refused", queueId: null });
+      expect(ledger.recordQueueImport({ moveId: "b", queueId: 8 })).toBe(false);
+      expect(ledger.queueImportOutcome("b").outcome).toBe("refused");
+      expect(ledger.importedQueueId("b")).toBeNull();
+    });
+
+    it("is the same from another server on the ledger, whichever asks first", () => {
+      const other = new Ledger(dbPath);
+      try {
+        expect(other.queueImportOutcome("c").outcome).toBe("refused");
+        expect(ledger.recordQueueImport({ moveId: "c", queueId: 9 })).toBe(false);
+      } finally {
+        other.close();
+      }
+    });
   });
 });

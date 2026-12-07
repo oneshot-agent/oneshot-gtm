@@ -159,10 +159,7 @@ describe("runLedgerMigrations", () => {
       "started_at",
       "restore_json",
       "reserved_note",
-      "reconciled_at",
-      "owner",
-      "returned_at",
-      "commit_by",
+      "destination",
     ]);
   });
 

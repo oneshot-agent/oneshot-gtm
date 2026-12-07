@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { currentWorkspaceName, getLedger, type QueueRow } from "@oneshot-gtm/core";
+import { getLedger, type QueueRow } from "@oneshot-gtm/core";
 
-// POST /api/queue/import on a real ledger: an import whose sender has stopped
-// waiting commits nothing, and a row moved back to the workspace that moved it
-// out ends that move, so the move's late acknowledgement rejects nothing.
+// POST /api/queue/import and /api/queue/import/outcome on a real ledger: the
+// destination records each move it imports with the row, and its answer to
+// the source's question of how a move ended is final either way.
 
 vi.mock("@oneshot-gtm/find", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/find")>("@oneshot-gtm/find")),
@@ -11,114 +11,114 @@ vi.mock("@oneshot-gtm/find", async () => ({
   ensureQueueRowOffer: async (row: QueueRow) => row,
 }));
 
-const { importQueueRowRoute, importRederiveSettled } = await import("../src/api/queue.ts");
+const { importQueueRowRoute, importRederiveSettled, queueImportOutcomeRoute } =
+  await import("../src/api/queue.ts");
 const ledger = getLedger();
 
 let serial = 0;
 const key = () => `import-commit-${++serial}@example.com`;
-const post = (body: unknown) =>
-  new Request("http://127.0.0.1:3030/api/queue/import", {
+const post = (path: string, body: unknown) =>
+  new Request(`http://127.0.0.1:3030/api/queue/${path}`, {
     method: "POST",
     headers: { host: "127.0.0.1:3030" },
     body: JSON.stringify(body),
   });
-const request = (dedupeKey: string, extra: Record<string, unknown> = {}) => ({
+const request = (dedupeKey: string, moveId: string) => ({
   playName: "show-hn",
   dedupeKey,
   source: "manual",
   payload: { name: "Ada", email: dedupeKey },
-  movedFrom: { workspace: "beta", queueId: 9 },
-  ...extra,
+  movedFrom: { workspace: "beta", queueId: 9, moveId },
 });
-const sourceRow = (dedupeKey: string): number => {
-  const id = ledger.enqueueTarget({
-    playName: "show-hn",
-    payload: { name: "Ada", email: dedupeKey },
-    dedupeKey,
-    source: "manual",
-  })!;
-  ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
-  return id;
+const imported = async (dedupeKey: string, moveId: string) => {
+  const res = await importQueueRowRoute(post("import", request(dedupeKey, moveId)));
+  await importRederiveSettled();
+  return res;
 };
+const asked = async (moveId: string) =>
+  (await (await queueImportOutcomeRoute(post("import/outcome", { moveId }))).json()) as {
+    outcome: string;
+    queueId: number | null;
+  };
 
-describe("an import past the sender's commitBy", () => {
-  it("writes no new row", async () => {
+describe("the destination of a move", () => {
+  it("answers imported, with the row, once the import landed", async () => {
     const dedupeKey = key();
-    const res = await importQueueRowRoute(post(request(dedupeKey, { commitBy: Date.now() - 1 })));
+    const res = await imported(dedupeKey, "landed");
+    expect(res.status).toBe(201);
+    const { queueId } = (await res.json()) as { queueId: number };
+    expect(await asked("landed")).toEqual({ outcome: "imported", queueId });
+  });
+
+  it("answers refused when asked first, and then never imports that move", async () => {
+    const dedupeKey = key();
+    expect(await asked("late")).toEqual({ outcome: "refused", queueId: null });
+    const res = await imported(dedupeKey, "late");
     expect(res.status).toBe(409);
     expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
   });
 
-  it("leaves a row it would reopen exactly as it was", async () => {
+  it("leaves a row it would reopen exactly as it was when the move was refused first", async () => {
     const dedupeKey = key();
-    const id = sourceRow(dedupeKey);
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey },
+      dedupeKey,
+      source: "manual",
+    })!;
     ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: "earlier" });
     const before = ledger.getQueueRow(id)!;
-    const res = await importQueueRowRoute(post(request(dedupeKey, { commitBy: Date.now() - 1 })));
-    expect(res.status).toBe(409);
+    await asked("late-reopen");
+    expect((await imported(dedupeKey, "late-reopen")).status).toBe(409);
     expect(ledger.getQueueRow(id)).toEqual(before);
   });
 
-  it("commits before it", async () => {
+  it("answers a repeated delivery of a move that landed with the same row", async () => {
     const dedupeKey = key();
-    const res = await importQueueRowRoute(
-      post(request(dedupeKey, { commitBy: Date.now() + 60_000 })),
-    );
-    expect(res.status).toBe(201);
-    await importRederiveSettled();
-    expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)?.status).toBe("pending");
+    const first = (await (await imported(dedupeKey, "twice")).json()) as { queueId: number };
+    const again = await imported(dedupeKey, "twice");
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ queueId: first.queueId, reused: true });
   });
-});
 
-describe("a row moved back before the move that took it out reported", () => {
-  /** The row as the destination sends it back: its provenance names this workspace's move. */
-  const back = (dedupeKey: string, id: number, moveId: string) =>
-    request(dedupeKey, {
-      payload: {
-        name: "Ada",
-        email: dedupeKey,
-        movedFrom: { workspace: currentWorkspaceName(), queueId: id, at: "x", moveId },
-      },
+  it("refuses to reopen a row whose own move out has not heard back", async () => {
+    const dedupeKey = key();
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey },
+      dedupeKey,
+      source: "manual",
+    })!;
+    ledger.reserveQueueMove({
+      moveId: "out",
+      destination: "beta",
+      id,
+      notes: "moved to beta #0a0b0c0d",
     });
+    const res = await imported(dedupeKey, "back");
+    expect(res.status).toBe(409);
+    expect(ledger.getQueueRow(id)!.status).toBe("rejected");
+    expect((await asked("back")).outcome).toBe("refused");
+  });
 
-  it("stays open when that move's import is recorded late", async () => {
+  it("takes a person it moved out back, releasing the hold its earlier move kept", async () => {
     const dedupeKey = key();
-    const id = sourceRow(dedupeKey);
-    ledger.reserveQueueMove({ moveId: "out", id, notes: "moved to beta #0a0b0c0d" });
-    const res = await importQueueRowRoute(post(back(dedupeKey, id, "out")));
-    expect(res.status).toBe(200);
-    await importRederiveSettled();
-    ledger.settleQueueMove({ moveId: "out", id, imported: true });
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey },
+      dedupeKey,
+      source: "manual",
+    })!;
+    ledger.reserveQueueMove({
+      moveId: "away",
+      destination: "beta",
+      id,
+      notes: "moved to beta #1a2b3c4d",
+    });
+    ledger.settleQueueMove({ moveId: "away", id, imported: true });
+    expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBe("moved");
+    expect((await imported(dedupeKey, "home")).status).toBe(200);
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", notes: "moved from beta" });
-  });
-
-  it("is still held by a move it did not come back from", async () => {
-    const dedupeKey = key();
-    const id = sourceRow(dedupeKey);
-    const note = "moved to beta #1a2b3c4d";
-    ledger.reserveQueueMove({ moveId: "out-again", id, notes: note });
-    const res = await importQueueRowRoute(post(back(dedupeKey, id, "some-other-move")));
-    expect(res.status).toBe(200);
-    await importRederiveSettled();
-    ledger.settleQueueMove({ moveId: "out-again", id, imported: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
-  });
-
-  it("is not ended by a request that did not come from this machine", async () => {
-    const dedupeKey = key();
-    const id = sourceRow(dedupeKey);
-    const note = "moved to beta #2b3c4d5e";
-    ledger.reserveQueueMove({ moveId: "out-remote", id, notes: note });
-    const res = await importQueueRowRoute(
-      new Request("https://gtm.example.ts.net/api/queue/import", {
-        method: "POST",
-        headers: { host: "gtm.example.ts.net", "tailscale-user-login": "member@example.com" },
-        body: JSON.stringify(back(dedupeKey, id, "out-remote")),
-      }),
-    );
-    expect(res.status).toBe(200);
-    await importRederiveSettled();
-    ledger.settleQueueMove({ moveId: "out-remote", id, imported: true });
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+    expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBeNull();
   });
 });
