@@ -1173,16 +1173,12 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       const unreported = "m.state = 'pending'";
       const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
       const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-      // Any build's approval that writes its own audit (`approval_write`) is
-      // left unwritten while a move of the row is unreported: the destination
-      // may hold the person already. Ignored, not aborted, so an older build's
-      // approve-all still takes its other rows. A restore without an audit is
-      // `queue_move_held`'s. A row an older build approved under such a move
-      // before this migration goes back to pending for review.
-      // An import recorded on a row another move's reservation already
-      // rejected moves the note to the move that took the person; a person's
-      // own rejection reason stays. The row's revision moves, so an approval
-      // a page read before the import refuses.
+      // Any build's audited approval is left unwritten while a move of the row
+      // is unreported (ignored, not aborted, so an older approve-all takes its
+      // other rows); a restore is `queue_move_held`'s. A row approved under such
+      // a move before this migration goes back to pending.
+      // A recorded import names its move in the row's note unless a person
+      // typed it, and moves the revision past any page read before it.
       db.exec(`
         CREATE TABLE IF NOT EXISTS ledger_identity (
           id INTEGER PRIMARY KEY CHECK (id = 1),
