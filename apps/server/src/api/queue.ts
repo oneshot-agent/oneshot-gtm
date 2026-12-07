@@ -1778,7 +1778,7 @@ export async function moveQueueRowRoute(
 /**
  * POST /api/queue/:id/move/reconcile {reviewedReservation}: a person's word
  * that the row's unreported moves are over and no workspace imported it. The
- * row stays rejected; approving it is a separate, reviewed step.
+ * row's status stays; approving it is a separate, reviewed step.
  */
 export async function reconcileQueueMoveRoute(
   req: Request,
@@ -1793,8 +1793,9 @@ export async function reconcileQueueMoveRoute(
   } catch {
     // fall through to the guard
   }
-  if (typeof reviewed !== "string" || !reviewed)
-    return jsonResponse({ error: "body must be {reviewedReservation: string}" }, 400, req);
+  // The note the person read, or null for a row that carried none.
+  if (typeof reviewed !== "string" && reviewed !== null)
+    return jsonResponse({ error: "body must be {reviewedReservation: string | null}" }, 400, req);
   if (activeQueueMoves.has(id)) {
     return jsonResponse(
       { error: `row #${id} is being moved right now; try again when the move ends` },
@@ -1807,7 +1808,7 @@ export async function reconcileQueueMoveRoute(
   const reconciled = ledger.reconcileQueueMoves({ id, reviewedReservation: reviewed });
   if (reconciled === "changed") {
     return jsonResponse(
-      { error: `row #${id} is not rejected under that move note; reload and read it again` },
+      { error: `row #${id} no longer carries that note; reload and read it again` },
       409,
       req,
     );

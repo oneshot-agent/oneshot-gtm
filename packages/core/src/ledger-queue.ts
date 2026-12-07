@@ -2228,16 +2228,18 @@ export class QueueStore {
   /**
    * A person's statement that the row's unreported moves are over and no
    * destination holds it: the one way out for a move whose server stopped or
-   * lost its answer. It counts only for the reservation they read
-   * (`reviewedReservation` is the note on the rejected row) and approves
+   * lost its answer. It counts only while the row carries the note they read
+   * (`reviewedReservation`; a later move writes its own) and approves
    * nothing. Returns how many moves it settled.
    */
-  reconcileQueueMoves(input: { id: number; reviewedReservation: string }): number | "changed" {
+  reconcileQueueMoves(input: {
+    id: number;
+    reviewedReservation: string | null;
+  }): number | "changed" {
     return this.db
       .transaction((): number | "changed" => {
         const row = this.getQueueRow(input.id);
-        if (!row || row.status !== "rejected" || row.notes !== input.reviewedReservation)
-          return "changed";
+        if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
         return this.db
           .prepare(
             "UPDATE queue_moves SET state = 'failed' WHERE queue_id = ? AND state = 'pending'",

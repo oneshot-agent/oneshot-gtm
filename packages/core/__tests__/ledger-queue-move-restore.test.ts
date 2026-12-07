@@ -461,13 +461,15 @@ describe("Ledger.restoreQueueMoveIf", () => {
       expect(reviewed(ledger, id)).toBe("approved");
     });
 
-    it("leaves a row reopened during a pending move out of an approve-all", () => {
+    it("leaves a row reopened during a pending move out of an approve-all, until the move is reconciled", () => {
       const id = approvedRow();
       ledger.reserveQueueMove({ moveId: "here", id, notes: "moved to beta #0a0b0c0d" });
       ledger.setQueueStatus({ id, status: "pending" });
       expect(ledger.approveAllPending()).toBe(0);
       expect(reviewed(ledger, id)).toBe("moving");
-      ledger.settleQueueMove({ moveId: "here", id, imported: false });
+      // The move never reports: the row is not rejected, and still has a way out.
+      const read = ledger.getQueueRow(id)!.notes;
+      expect(ledger.reconcileQueueMoves({ id, reviewedReservation: read })).toBe(1);
       expect(ledger.approveAllPending()).toBe(1);
     });
 
