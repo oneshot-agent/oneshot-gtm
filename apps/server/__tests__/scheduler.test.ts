@@ -73,7 +73,7 @@ vi.mock("../src/linkedin-client.ts", () => ({ callLinkedIn: async () => ({}) }))
 // Its delayed marker sweep reads the ledger this file does not provide.
 vi.mock("../src/queue-send-sweep.ts", () => ({
   QUEUE_SEND_SWEEP_AGE_MS: 120_000,
-  sweepQueueSends: () => {},
+  sweepQueueSends: () => sweepQueueSends(),
 }));
 
 vi.mock("@oneshot-gtm/core", () => ({
@@ -94,6 +94,7 @@ vi.mock("@oneshot-gtm/core", () => ({
   withDeadline: <T>(p: Promise<T>) => p,
 }));
 
+const sweepQueueSends = vi.fn(() => true);
 let demoModeValue = false;
 let smartleadEnabled = false;
 let bouncePollCleanValue = true;
@@ -147,6 +148,7 @@ it("sweeps LinkedIn invitation statuses on the first tick and then at most every
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date("2026-08-28T12:00:00.000Z") });
+  sweepQueueSends.mockReset().mockReturnValue(true);
   calls.runDueTriggers = 0;
   calls.nextSleepMs = 0;
   calls.eventKinds = [];
@@ -172,6 +174,23 @@ afterEach(() => {
 });
 
 describe("startScheduler", () => {
+  it("retries a failed send sweep until it succeeds or the scheduler stops", async () => {
+    sweepQueueSends.mockReturnValueOnce(false);
+    const handle = startScheduler();
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(sweepQueueSends).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sweepQueueSends).toHaveBeenCalledTimes(2);
+    handle.stop();
+
+    sweepQueueSends.mockReturnValueOnce(false);
+    const restarted = startScheduler();
+    await vi.advanceTimersByTimeAsync(121_000);
+    restarted.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sweepQueueSends).toHaveBeenCalledTimes(3);
+  });
+
   it("does not fire immediately — waits the 5s initial delay before the first tick", async () => {
     const handle = startScheduler();
     expect(calls.runDueTriggers).toBe(0);

@@ -7,7 +7,7 @@ import { getLedger, logEvent, SENDING_MARKER_REFRESH_MS } from "@oneshot-gtm/cor
  */
 export const QUEUE_SEND_SWEEP_AGE_MS = 2 * SENDING_MARKER_REFRESH_MS;
 /** Clear queue-send markers no live sender holds, logging each send a restart stranded. */
-export function sweepQueueSends(): void {
+export function sweepQueueSends(): boolean {
   try {
     const swept = getLedger().sweepStaleQueueSends({
       now: new Date(),
@@ -29,6 +29,7 @@ export function sweepQueueSends(): void {
         );
       }
     }
+    return true;
   } catch (err) {
     logEvent(
       "queue.send.sweep_failed",
@@ -36,5 +37,6 @@ export function sweepQueueSends(): void {
       "error",
     );
     process.stderr.write(`  warn: stale queue-send sweep failed: ${(err as Error).message}\n`);
+    return false;
   }
 }

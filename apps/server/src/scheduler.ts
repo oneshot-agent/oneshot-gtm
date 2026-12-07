@@ -130,7 +130,10 @@ export function startScheduler(): SchedulerHandle {
   }, 15_000);
   // The boot sweep spared markers too young to tell from a live sender's;
   // by now the previous process's have aged past that.
-  const sendSweepTimer = setTimeout(sweepQueueSends, QUEUE_SEND_SWEEP_AGE_MS + 1000);
+  let sendSweepTimer = setTimeout(runSendSweep, QUEUE_SEND_SWEEP_AGE_MS + 1000);
+  function runSendSweep(): void {
+    if (!sweepQueueSends()) sendSweepTimer = setTimeout(runSendSweep, ERROR_BACKOFF_MS);
+  }
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // 0 = never polled, so the first tick always sweeps.
