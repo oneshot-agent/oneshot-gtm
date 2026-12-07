@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  currentWorkspaceName,
   getSharedDb,
   Ledger,
   listPaymentHolds,
@@ -535,6 +536,50 @@ describe("audience influencers", () => {
       vi.useRealTimers();
       for (const hold of listPaymentHolds())
         getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
+  it("counts a direct run's post reads with no trigger reservation: one lost, one answered late", async () => {
+    const provider = vi.fn();
+    const agent = protectPayments({ personPosts: provider }, "0xWallet");
+    posts.mockImplementation(async (input, _ctx, o) => {
+      if (o?.cacheOnly) throw new Error("not cached");
+      return { result: await agent.personPosts(input), receiptId: 1 };
+    });
+    const clear = () => {
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    };
+    try {
+      provider.mockRejectedValueOnce(lost());
+      const failed = await run({ ...opts, minBuyers: 1 });
+      expect(failed.dropsByReason).toEqual({ "newsfeed failed": 1 });
+      expect(listPaymentHolds()).toMatchObject([
+        { method: "personPosts", workspace: currentWorkspaceName(), amount_usd: 0.07 },
+      ]);
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+      clear();
+
+      vi.useFakeTimers();
+      const answer = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<void>();
+      provider.mockImplementationOnce(() => {
+        started.resolve();
+        return answer.promise;
+      });
+      const done = run({ ...opts, minBuyers: 1 });
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
+      // The run is over; unrelated work still sees the purchase until its receipt posts.
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+
+      answer.resolve({ result: [], cost: 0.07 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listPaymentHolds()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      clear();
     }
   });
 

@@ -190,7 +190,9 @@ export type NewsfeedOutcome =
  * `fresh` buys again even when a capture is cached. `reservation` is for a
  * caller whose daily-spend reservation already covers this call (bounded by
  * `remainingUsd`): the day's ceiling counts that reservation, so checking it
- * again would refuse the very spend it admitted.
+ * again would refuse the very spend it admitted. `liability` keeps the
+ * purchase's estimate against the ceiling from its claim until its receipt
+ * posts, however the call ends and with or without a reservation.
  */
 export async function safePersonNewsfeed(
   url: string,
@@ -200,6 +202,7 @@ export async function safePersonNewsfeed(
     remainingUsd?: number;
     fresh?: boolean;
     reservation?: FinderSpendReservation;
+    liability?: boolean;
   } = {},
 ): Promise<NewsfeedOutcome> {
   const canonical = newsfeedSeedUrl([url]);
@@ -251,7 +254,7 @@ export async function safePersonNewsfeed(
         const buy = () =>
           (purchase = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined));
         // Around the call itself: the deadline below can abandon it before its outcome is known.
-        const live = opts.reservation
+        const live = opts.liability
           ? withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy)
           : buy();
         // The reservation goes when the purchase settles; its hold, if kept, right after.
