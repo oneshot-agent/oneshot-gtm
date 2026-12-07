@@ -472,6 +472,18 @@ describe("reconciling a move another server process reserved", () => {
     // The destination answers a connection nobody reads any more.
     imports[0]!.reply(500);
 
+    // Until the time the destination was given to commit has passed, it may still import.
+    const early = await review(id);
+    expect(early).toMatchObject({ reconcile: 409, approve: 409 });
+    expect(early.error).toMatch(/may still import/);
+    const raw = new Database(join(dir, "default", "ledger.sqlite"));
+    try {
+      raw
+        .query("UPDATE queue_moves SET commit_by = ? WHERE queue_id = ?")
+        .run(new Date(Date.now() - 1000).toISOString(), id);
+    } finally {
+      raw.close();
+    }
     expect(await review(id)).toMatchObject({ reconcile: 200 });
     // Reconciling approves nothing; the reviewed approval that follows does.
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });

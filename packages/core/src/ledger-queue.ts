@@ -397,6 +397,10 @@ const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_que
 
 /** A move no outcome is recorded for and no person has reconciled. */
 const UNREPORTED = "state = 'pending' AND reconciled_at IS NULL";
+/** A move whose destination took the person and has not handed them back. */
+const HELD_IMPORT = "state = 'imported' AND returned_at IS NULL";
+/** A sending marker older than this is a stopped sender's: the drain's own claim window. */
+const SEND_MARKER_STALE_MS = DRAIN_LEASE_SECONDS * 1000;
 
 /**
  * When the OS started `pid`, as a string that stays the same for the life of
@@ -1115,6 +1119,8 @@ export class QueueStore {
      * re-decide never inherits a stale reason. Machine decisions never set it.
      */
     decisionReason?: DecisionReason | null;
+    /** A pending write lands only while the row carries this sending marker: the writer's own claim. */
+    sendingMarker?: string;
   }): void {
     if (input.status !== "rejected" || input.decidedBy !== "human")
       return this.writeQueueStatus(input);
@@ -1217,12 +1223,13 @@ export class QueueStore {
             })
           : this.db
               .prepare(
-                `UPDATE target_queue SET status = ?, reviewed_at = NULL, send_started_at = NULL ${input.notes !== undefined ? ", notes = ?" : ""} WHERE id = ? AND status != 'sent' AND sent_at IS NULL`,
+                `UPDATE target_queue SET status = ?, reviewed_at = NULL, send_started_at = NULL ${input.notes !== undefined ? ", notes = ?" : ""} WHERE id = ? AND status != 'sent' AND sent_at IS NULL${input.sendingMarker !== undefined ? " AND send_started_at = ?" : ""}`,
               )
               .run(
                 ...(input.notes !== undefined
                   ? [input.status, input.notes, input.id]
                   : [input.status, input.id]),
+                ...(input.sendingMarker !== undefined ? [input.sendingMarker] : []),
               );
       this.throwIfSentRowGuardBlocked(result.changes, input.id, input.status);
     } else if (input.status === "rejected") {
@@ -2276,13 +2283,23 @@ export class QueueStore {
     if (/(?:^| · )moved to \S+(?: #[a-z0-9]+)?$/i.test(row.notes ?? "")) return true;
     return !!this.db
       .query(
-        `SELECT 1 FROM queue_moves WHERE queue_id = ? AND (state = 'imported' OR (${UNREPORTED})) LIMIT 1`,
+        `SELECT 1 FROM queue_moves WHERE queue_id = ? AND ((${HELD_IMPORT}) OR (${UNREPORTED})) LIMIT 1`,
       )
       .get(row.id);
   }
 
   forgetReclaimedImports(id: number): void {
     this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
+  }
+
+  /**
+   * The time the move's destination must commit by; reconciling waits for it.
+   * Null once the destination answered: its handler has ended either way.
+   */
+  recordQueueMoveCommitBy(input: { moveId: string; commitBy: number | null }): void {
+    this.db
+      .prepare("UPDATE queue_moves SET commit_by = ? WHERE move_id = ?")
+      .run(input.commitBy === null ? null : new Date(input.commitBy).toISOString(), input.moveId);
   }
 
   /**
@@ -2324,19 +2341,21 @@ export class QueueStore {
     ownMovesEnded?: boolean;
     /** Every server of a build that names no process is stopped; else `unowned` refuses. */
     olderBuildStopped?: boolean;
-  }): number | "changed" | "moving" | "unowned" {
+  }): number | "changed" | "moving" | "importing" | "unowned" {
     return this.db
-      .transaction((): number | "changed" | "moving" | "unowned" => {
+      .transaction((): number | "changed" | "moving" | "importing" | "unowned" => {
         const row = this.getQueueRow(input.id);
         if (!row || (row.notes ?? null) !== input.reviewedReservation) return "changed";
-        const owners = (
-          this.db
-            .query(`SELECT owner FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED}`)
-            .all(input.id) as Array<{ owner: string | null }>
-        ).map((move) => move.owner);
+        const moves = this.db
+          .query(`SELECT owner, commit_by FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED}`)
+          .all(input.id) as Array<{ owner: string | null; commit_by: string | null }>;
+        const owners = moves.map((move) => move.owner);
         const running = (owner: string | null): boolean =>
           owner !== null && !(owner === moveOwner() ? input.ownMovesEnded : moverEnded(owner));
         if (owners.some(running)) return "moving";
+        // A destination of this build may still commit until the time it was given.
+        if (moves.some((m) => m.commit_by !== null && Date.parse(m.commit_by) >= Date.now()))
+          return "importing";
         if (!input.olderBuildStopped && owners.includes(null)) return "unowned";
         const marked = this.db
           .prepare(`UPDATE queue_moves SET reconciled_at = ? WHERE queue_id = ? AND ${UNREPORTED}`)
@@ -2375,7 +2394,8 @@ export class QueueStore {
           found &&
           (found.status === "sent" ||
             found.sent_at != null ||
-            found.send_started_at != null ||
+            (found.send_started_at != null &&
+              Date.now() - Date.parse(found.send_started_at) < SEND_MARKER_STALE_MS) ||
             (found.drain_claimed_at != null &&
               Date.now() - Date.parse(found.drain_claimed_at) < DRAIN_LEASE_SECONDS * 1000))
         )
@@ -2455,7 +2475,7 @@ export class QueueStore {
         if (input.imported || !input.restore) return false;
         const held = this.db
           .query(
-            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND (state = 'imported' OR (${UNREPORTED})) LIMIT 1`,
+            `SELECT 1 FROM queue_moves WHERE queue_id = ? AND ((${HELD_IMPORT}) OR (${UNREPORTED})) LIMIT 1`,
           )
           .get(input.id);
         if (held) return false;

@@ -19,6 +19,7 @@ const key = () => `import-commit-${++serial}@example.com`;
 const post = (body: unknown) =>
   new Request("http://127.0.0.1:3030/api/queue/import", {
     method: "POST",
+    headers: { host: "127.0.0.1:3030" },
     body: JSON.stringify(body),
   });
 const request = (dedupeKey: string, extra: Record<string, unknown> = {}) => ({
@@ -100,6 +101,24 @@ describe("a row moved back before the move that took it out reported", () => {
     expect(res.status).toBe(200);
     await importRederiveSettled();
     ledger.settleQueueMove({ moveId: "out-again", id, imported: true });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
+  });
+
+  it("is not ended by a request that did not come from this machine", async () => {
+    const dedupeKey = key();
+    const id = sourceRow(dedupeKey);
+    const note = "moved to beta #2b3c4d5e";
+    ledger.reserveQueueMove({ moveId: "out-remote", id, notes: note });
+    const res = await importQueueRowRoute(
+      new Request("https://gtm.example.ts.net/api/queue/import", {
+        method: "POST",
+        headers: { host: "gtm.example.ts.net", "tailscale-user-login": "member@example.com" },
+        body: JSON.stringify(back(dedupeKey, id, "out-remote")),
+      }),
+    );
+    expect(res.status).toBe(200);
+    await importRederiveSettled();
+    ledger.settleQueueMove({ moveId: "out-remote", id, imported: true });
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: note });
   });
 });

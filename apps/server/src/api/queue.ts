@@ -1,4 +1,4 @@
-import { currentMember } from "../members.ts";
+import { currentMember, isHostRequest } from "../members.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { draftAngleFor, parseDraftAngle } from "./_draft-angle.ts";
 import { toDraftVersionView } from "./_draft-versions.ts";
@@ -1585,7 +1585,9 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
     reopened = ledger.transaction(() => {
       if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy")
         return "busy";
+      // Only a server on this machine hands a row back; a member's request cannot end a move.
       if (
+        isHostRequest(req) &&
         returning?.workspace === currentWorkspaceName() &&
         returning.queueId === existing.id &&
         typeof returning.moveId === "string"
@@ -1676,7 +1678,10 @@ export async function moveQueueRowRoute(
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
-  if (row.status === "sent" || row.sent_at != null || row.send_started_at != null) {
+  // A sending marker older than the drain window is a stopped sender's, and the reservation clears it.
+  const sending =
+    row.send_started_at != null && Date.now() - Date.parse(row.send_started_at) < DRAIN_LEASE_MS;
+  if (row.status === "sent" || row.sent_at != null || sending) {
     return jsonResponse({ error: "row already sent from here; it cannot move" }, 409, req);
   }
   let payload: unknown;
@@ -1766,6 +1771,7 @@ export async function moveQueueRowRoute(
       toWorkspace: workspace,
       commitBy: Date.now() + IMPORT_COMMIT_MS,
     };
+    ledger.recordQueueMoveCommitBy({ moveId, commitBy: request.commitBy! });
     let imported: ImportQueueRowResult;
     try {
       // Once dispatched, an absent acknowledgement can mean the destination already committed.
@@ -1776,6 +1782,8 @@ export async function moveQueueRowRoute(
         body: JSON.stringify(request),
         signal: AbortSignal.timeout(IMPORT_WAIT_MS),
       });
+      // An answer of any kind means the destination's handler has ended.
+      ledger.recordQueueMoveCommitBy({ moveId, commitBy: null });
       const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
         error?: string;
       };
@@ -1889,6 +1897,15 @@ export async function reconcileQueueMoveRoute(
     return jsonResponse(
       {
         error: `another server of this workspace started a move of row #${id} and is still running, so the move may yet report; reconcile it on that server, or after that server has stopped`,
+      },
+      409,
+      req,
+    );
+  }
+  if (reconciled === "importing") {
+    return jsonResponse(
+      {
+        error: `a move of row #${id} handed the person to its destination moments ago, which may still import them; try again in a few seconds`,
       },
       409,
       req,

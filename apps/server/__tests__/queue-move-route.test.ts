@@ -110,6 +110,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       getQueueRow: () => row,
       findProspectByEmail: () => undefined,
       setQueueStatus,
+      recordQueueMoveCommitBy: () => {},
       reserveQueueMove: ({ moveId: _moveId, ...input }: Record<string, unknown>) => {
         unsettled++;
         const found = row ? { ...row } : null;

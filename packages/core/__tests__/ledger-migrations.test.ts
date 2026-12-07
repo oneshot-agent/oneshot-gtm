@@ -162,6 +162,7 @@ describe("runLedgerMigrations", () => {
       "reconciled_at",
       "owner",
       "returned_at",
+      "commit_by",
     ]);
   });
 

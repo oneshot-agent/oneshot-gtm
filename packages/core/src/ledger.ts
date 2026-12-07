@@ -2664,6 +2664,8 @@ export class Ledger {
     member?: string | null;
     /** The founder's structured reason (#813); see QueueStore.setQueueStatus. */
     decisionReason?: DecisionReason | null;
+    /** @see ledger-queue.ts#QueueStore.setQueueStatus */
+    sendingMarker?: string;
   }): void {
     let storedFitReason: string | null = null;
     if (input.status === "approved" && input.decidedBy !== "machine") {
@@ -3167,6 +3169,11 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.reserveQueueMove */
   reserveQueueMove(input: Parameters<QueueStore["reserveQueueMove"]>[0]): QueueRow | null {
     return this.queue.reserveQueueMove(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.recordQueueMoveCommitBy */
+  recordQueueMoveCommitBy(input: { moveId: string; commitBy: number | null }): void {
+    this.queue.recordQueueMoveCommitBy(input);
   }
 
   /** @see ledger-queue.ts#QueueStore.markQueueMoveReturned */

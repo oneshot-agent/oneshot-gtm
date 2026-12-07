@@ -1375,6 +1375,59 @@ describe("a move's outcome on the source row", () => {
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: null });
   });
 
+  it("a returned move's late import holds neither a later move's restore nor the row's approval", () => {
+    const id = approvedRow();
+    ledger.reserveQueueMove({ moveId: "out", id, notes: "moved to beta #0a0b0c0d" });
+    ledger.markQueueMoveReturned({ id, moveId: "out" });
+    ledger.setQueueStatus({ id, status: "pending", notes: "moved from beta" });
+    ledger.settleQueueMove({ moveId: "out", id, imported: true });
+    expect(reviewed(ledger, id)).toBe("approved");
+    const next = "moved to alpha #1a2b3c4d";
+    const found = ledger.reserveQueueMove({ moveId: "next", id, notes: next })!;
+    expect(
+      ledger.settleQueueMove({
+        moveId: "next",
+        id,
+        imported: false,
+        restore: restoreOf(found, next),
+      }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+  });
+
+  it("refuses to reconcile a move while its destination may still commit", () => {
+    const id = approvedRow();
+    const note = "moved to beta #0a0b0c0d";
+    ledger.reserveQueueMove({ moveId: "m", id, notes: note });
+    ledger.recordQueueMoveCommitBy({ moveId: "m", commitBy: Date.now() + 60_000 });
+    const reconcile = () =>
+      ledger.reconcileQueueMoves({ id, reviewedReservation: note, ownMovesEnded: true });
+    expect(reconcile()).toBe("importing");
+    ledger.recordQueueMoveCommitBy({ moveId: "m", commitBy: Date.now() - 1 });
+    expect(reconcile()).toBe(1);
+  });
+
+  it("a pending write bound to a sending marker leaves a row another sender claimed", () => {
+    const id = approvedRow();
+    const mine = "2026-12-07T10:00:00.000Z";
+    const theirs = new Date().toISOString();
+    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: theirs })).toBe(true);
+    ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine", sendingMarker: mine });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: theirs });
+    ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine", sendingMarker: theirs });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", send_started_at: null });
+  });
+
+  it("reserves a row whose sending marker a stopped sender left behind", () => {
+    const id = approvedRow();
+    const stale = new Date(Date.now() - 16 * 60_000).toISOString();
+    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: stale })).toBe(true);
+    expect(
+      ledger.reserveQueueMove({ moveId: "m", id, notes: "moved to beta #0a0b0c0d" }),
+    ).not.toBeNull();
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: null });
+  });
+
   it.each(["sending", "drained"] as const)(
     "reserves no row a send or a live drain lease holds (%s)",
     (holder) => {

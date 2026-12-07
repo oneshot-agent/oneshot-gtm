@@ -1170,8 +1170,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "queue_moves", "reconciled_at", "TEXT");
       addColumnIfMissing(db, "queue_moves", "owner", "TEXT");
       addColumnIfMissing(db, "queue_moves", "returned_at", "TEXT");
+      // `commit_by`: the time the destination was told to commit by.
+      addColumnIfMissing(db, "queue_moves", "commit_by", "TEXT");
       const unreported = "m.state = 'pending' AND m.reconciled_at IS NULL";
-      installMoveHold(db, `(m.state = 'imported' OR (${unreported}))`);
+      installMoveHold(db, `((m.state = 'imported' AND m.returned_at IS NULL) OR (${unreported}))`);
       const unsent = "id = NEW.queue_id AND status != 'sent' AND sent_at IS NULL";
       const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
       // Any build's approval that writes its own audit (`approval_write`) is

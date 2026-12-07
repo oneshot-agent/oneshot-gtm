@@ -122,6 +122,18 @@ function localOwner(): CurrentMember {
     : { email: null, name: null, role: "owner" };
 }
 
+/** Whether the request was made on this machine directly: loopback, no identity, nothing forwarded. */
+export function isHostRequest(req: Request): boolean {
+  const hostname = hostnameOf(req.headers.get("host"));
+  return (
+    hostname !== null &&
+    isLoopbackHostname(hostname) &&
+    req.headers.get(IDENTITY_HEADER) === null &&
+    !forwardedUnderLoopbackHost(req) &&
+    !PROXY_HEADERS.some((h) => req.headers.has(h))
+  );
+}
+
 /** The member a request acts as, or null when it is nobody's. */
 export function currentMember(req: Request): CurrentMember | null {
   const hostname = hostnameOf(req.headers.get("host"));

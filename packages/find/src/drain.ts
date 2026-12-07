@@ -184,16 +184,21 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       // still approved and unsent, keeps a move from reserving it until the
       // send settles (`reserveQueueMove` refuses a marked row).
       const claimedAt = new Date().toISOString();
-      if (
-        !opts.dryRun &&
-        !ledger.claimQueueSendingMarker({
-          id: row.id,
-          startedAtIso: claimedAt,
-          staleCutoffIso: new Date(Date.now() - DRAIN_SEND_MARKER_MS).toISOString(),
-        })
-      ) {
-        outcome.drained--;
-        continue;
+      if (!opts.dryRun) {
+        let claimed: boolean;
+        try {
+          claimed = claimRow(row, claimedAt);
+        } catch (err) {
+          outcome.errors.push({
+            id: row.id,
+            message: ((err as Error).message ?? "claim failed").slice(0, 200),
+          });
+          continue;
+        }
+        if (!claimed) {
+          outcome.drained--;
+          continue;
+        }
       }
       try {
         // Read before the row is drafted: a setup saved meanwhile leaves it stale.
@@ -259,7 +264,13 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           if (draft.needsReview && !draft.sent && !opts.dryRun) {
             // Leaving it approved would re-draft or re-send the same refused
             // note on every drain; pending keeps the flags in front of the founder.
-            ledger.setQueueStatus({ id: row.id, status: "pending", decidedBy: "machine" });
+            // Only while this drain's claim holds: a later drain may own the row now.
+            ledger.setQueueStatus({
+              id: row.id,
+              status: "pending",
+              decidedBy: "machine",
+              sendingMarker: claimedAt,
+            });
           }
           if (draft.sent && !opts.dryRun) {
             ledger.setQueueStatus({ id: row.id, status: "sent" });
@@ -290,7 +301,17 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         }
       } finally {
         // A sent row's marker went with its `sent` write; any other is released.
-        if (!opts.dryRun) ledger.clearQueueSendingMarker(row.id, claimedAt);
+        // A release that fails leaves the marker to go stale, never to be bypassed.
+        if (!opts.dryRun) {
+          try {
+            ledger.clearQueueSendingMarker(row.id, claimedAt);
+          } catch (err) {
+            outcome.errors.push({
+              id: row.id,
+              message: ((err as Error).message ?? "release failed").slice(0, 200),
+            });
+          }
+        }
       }
     }
   } finally {
@@ -301,6 +322,30 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     outcome.sent = rows.filter((row) => firstTouchSender(channelOf(row.channel)) === "api").length; // would-be-sent (no actual send in dryRun)
 
   return outcome;
+
+  /**
+   * Claim the row's sending marker, and keep it only while the row is the one
+   * the batch read: dispatch routes and drafts from that read.
+   */
+  function claimRow(row: QueueRow, claimedAt: string): boolean {
+    if (
+      !ledger.claimQueueSendingMarker({
+        id: row.id,
+        startedAtIso: claimedAt,
+        staleCutoffIso: new Date(Date.now() - DRAIN_SEND_MARKER_MS).toISOString(),
+      })
+    )
+      return false;
+    const fresh = ledger.getQueueRow(row.id);
+    if (
+      fresh &&
+      (fresh.revision ?? null) === (row.revision ?? null) &&
+      fresh.channel === row.channel
+    )
+      return true;
+    ledger.clearQueueSendingMarker(row.id, claimedAt);
+    return false;
+  }
 }
 
 /**
