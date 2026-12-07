@@ -55,6 +55,58 @@ export class LinkedInSendAttemptStore {
   }
 
   /**
+   * Before a send under `key` goes out: the connection it goes to. A retry
+   * under the same key, or a recovery of it, uses this connection, never
+   * another one: OneShot's one-send-per-key holds per wallet.
+   */
+  noteDispatch(key: string, sender: { workspace: string; accountId: string }): void {
+    const base = linkedInSendBaseKey(key);
+    this.db
+      .prepare(
+        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_key, sender_workspace,
+           sender_account_id, updated_at)
+         VALUES(?, 0, ?, ?, ?, datetime('now'))
+         ON CONFLICT(base_key) DO UPDATE SET sender_key = excluded.sender_key,
+           sender_workspace = excluded.sender_workspace,
+           sender_account_id = excluded.sender_account_id, updated_at = excluded.updated_at`,
+      )
+      .run(base, key, sender.workspace, sender.accountId);
+  }
+
+  /**
+   * A send under `key` was refused before it was submitted: it went nowhere,
+   * so its connection no longer holds the key.
+   */
+  releaseDispatch(key: string): void {
+    this.db
+      .prepare(
+        `UPDATE linkedin_send_attempts SET sender_key = NULL, sender_workspace = NULL,
+           sender_account_id = NULL, updated_at = datetime('now')
+         WHERE base_key = ? AND sender_key = ?`,
+      )
+      .run(linkedInSendBaseKey(key), key);
+  }
+
+  /** The connection a send under exactly `key` went to (noteDispatch), or null. */
+  dispatchSender(key: string): { workspace: string; accountId: string } | null {
+    const row = this.db
+      .query<
+        {
+          sender_key: string | null;
+          sender_workspace: string | null;
+          sender_account_id: string | null;
+        },
+        [string]
+      >(
+        "SELECT sender_key, sender_workspace, sender_account_id FROM linkedin_send_attempts WHERE base_key = ?",
+      )
+      .get(linkedInSendBaseKey(key));
+    return row?.sender_key === key && row.sender_workspace && row.sender_account_id
+      ? { workspace: row.sender_workspace, accountId: row.sender_account_id }
+      : null;
+  }
+
+  /**
    * After a send under `key` threw: when the error proves its job failed
    * (`isFailedLinkedInSend`), the next send uses a new key. True when it moved.
    */

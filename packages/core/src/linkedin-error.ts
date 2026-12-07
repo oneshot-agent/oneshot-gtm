@@ -137,3 +137,20 @@ export function linkedInFailure(err: unknown): LinkedInFailure {
     upstream: text(partial.upstream_reason) ?? text(e.upstreamReason) ?? null,
   };
 }
+
+/**
+ * The code of a LinkedIn send this side refused before anything reached
+ * OneShot (the account cannot send, or the text is out of bounds): nothing
+ * was submitted, so the send may go again from any connection.
+ */
+export const LINKEDIN_NOT_SUBMITTED = "not_submitted";
+
+/** A refusal raised before the send request: see LINKEDIN_NOT_SUBMITTED. */
+export function linkedInNotSubmitted(message: string): Error {
+  return Object.assign(new Error(message), { code: LINKEDIN_NOT_SUBMITTED });
+}
+
+/** Whether an error proves a LinkedIn send was refused before it was submitted. */
+export function isLinkedInNotSubmitted(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === LINKEDIN_NOT_SUBMITTED;
+}

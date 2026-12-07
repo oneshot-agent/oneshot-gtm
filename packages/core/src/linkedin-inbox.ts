@@ -1554,6 +1554,20 @@ export function linkedInAccountSelectionBlocker(): "ambiguous" | "missing" | "di
     : null;
 }
 
+/** Reconnecting under another wallet preserves member identity, even after removing the old connection. */
+export function sameLinkedInMember(
+  a: { workspace: string; accountId: string },
+  b: { workspace: string; accountId: string },
+): boolean {
+  if (a.workspace === b.workspace && a.accountId === b.accountId) return true;
+  const accounts = getLinkedInInboxStore().accounts();
+  const memberOf = (x: { workspace: string; accountId: string }) =>
+    accounts.find((r) => r.workspace === x.workspace && r.account.id === x.accountId)?.account
+      .member_urn;
+  const member = memberOf(a);
+  return Boolean(member) && member === memberOf(b);
+}
+
 /** The workspace's sender and its owning workspace (whose wallet makes the call). */
 export function linkedInOutreachAccount(): {
   workspace: string;

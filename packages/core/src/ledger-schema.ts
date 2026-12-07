@@ -1175,6 +1175,18 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       });
     },
   },
+  {
+    // The connection a LinkedIn send under the current key went to, written
+    // before the request (ledger-linkedin-attempts.ts): a retry or a recovery
+    // of a send that may have gone out stays with that wallet and account.
+    version: 51,
+    name: "linkedin-send-dispatch-sender",
+    up: (db) => {
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_key", "TEXT");
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_workspace", "TEXT");
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_account_id", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

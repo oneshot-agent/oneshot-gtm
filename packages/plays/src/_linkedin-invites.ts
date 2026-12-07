@@ -8,6 +8,7 @@ import {
   linkedInInviteTimeoutDays,
   linkedInOutreachAccount,
   logEvent,
+  sameLinkedInMember,
   sqliteToIso,
   type SequenceEventRecord,
 } from "@oneshot-gtm/core";
@@ -157,7 +158,7 @@ export function inviteKnownAccepted(invite: LiveLinkedInInvite | null): boolean 
   return Boolean(invite && (invite.acceptedAt || invite.alreadyConnected));
 }
 
-/** The account a message to this prospect goes out from. */
+/** Recovery must retain the dispatching wallet; another connection cannot own its job. */
 export function linkedInSenderFor(
   prospectId: number,
   playName: string,
@@ -170,6 +171,18 @@ export function linkedInSenderFor(
   )
     return null;
   return selected;
+}
+
+/** New follow-ups may use a replacement connection of the inviting member. */
+export function linkedInFollowUpSenderFor(
+  prospectId: number,
+  playName: string,
+): { workspace: string; accountId: string } | null {
+  const strict = linkedInSenderFor(prospectId, playName);
+  if (strict) return strict;
+  const selected = linkedInOutreachAccount();
+  const sentBy = liveLinkedInInvite(prospectId, playName)?.sentBy;
+  return selected && sentBy && sameLinkedInMember(sentBy, selected) ? selected : null;
 }
 
 /**

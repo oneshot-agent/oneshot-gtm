@@ -373,16 +373,20 @@ function buildPending(input: {
     queueId: null,
   };
   if (payload.kind === "linkedin_message") {
-    // The account the dispatch sent from.
-    const sender = linkedInSenderFor(cadence.prospect_id, cadence.play_name);
+    // The key the latest send went under, and the account it went to: the
+    // one recorded at dispatch, else the invite's own connection.
+    const attempts = getLedger().linkedInSendAttempts;
+    const idempotencyKey = attempts.key(
+      cadenceLinkedInMessageKey(workspace, cadence.prospect_id, cadence.play_name, stepIndex),
+    );
+    const sender =
+      attempts.dispatchSender(idempotencyKey) ??
+      linkedInSenderFor(cadence.prospect_id, cadence.play_name);
     if (!sender) return null;
     return {
       ...base,
       kind: "message",
-      // The key the latest send went under.
-      idempotencyKey: getLedger().linkedInSendAttempts.key(
-        cadenceLinkedInMessageKey(workspace, cadence.prospect_id, cadence.play_name, stepIndex),
-      ),
+      idempotencyKey,
       accountWorkspace: sender.workspace,
       accountId: sender.accountId,
       detail: { text: payload.text, label: input.label },
