@@ -259,6 +259,35 @@ describe("audience influencers", () => {
     expect(ledger.listAudienceBuyers(true).map((p) => p.id)).toEqual([accepted, replied]);
   });
 
+  it("ignores dossier post URLs when resolving a buyer's own X profile", async () => {
+    buyer("profile", {
+      source_profile_url: "https://linkedin.com/in/profile",
+      dossier_json: JSON.stringify({
+        person: {
+          articles: [{ url: "https://x.com/other/status/123" }],
+          social_profiles: [{ url: "https://twitter.com/Profile" }],
+        },
+      }),
+    });
+    buyer("postonly", {
+      source_profile_url: null,
+      dossier_json: JSON.stringify({
+        person: { articles: ["https://twitter.com/other/status/456"] },
+      }),
+    });
+    buyer("source", {
+      dossier_json: JSON.stringify({ person: { twitter: "different" } }),
+    });
+    await run(opts);
+    expect(following.mock.calls.map(([input]) => input.socialMediaUrl)).toEqual([
+      "https://x.com/buyerone",
+      "https://x.com/buyertwo",
+      "https://x.com/buyerthree",
+      "https://x.com/profile",
+      "https://x.com/source",
+    ]);
+  });
+
   it("buys following lists only for human or legacy replies when engagedOnly is enabled", async () => {
     const kinds = ["auto", "unsubscribe", "auto_permanent", "human", null] as const;
     const ids = kinds.map((kind) => {

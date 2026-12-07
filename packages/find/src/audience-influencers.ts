@@ -1,4 +1,5 @@
 import {
+  canonicalXProfileUrl,
   findEmail,
   getLedger,
   newsfeedPostsFrom,
@@ -53,10 +54,10 @@ function buyerHandle(p: ProspectRecord): string | null {
   if (source) return source.toLowerCase();
   const visit = (value: unknown, key = ""): string | null => {
     if (typeof value === "string") {
-      if (
-        /^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(value) ||
-        /^(twitter|x)(Url|_url|Handle|_handle)?$/i.test(key)
-      ) {
+      if (/^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(value)) {
+        return xHandleFrom(canonicalXProfileUrl(value))?.toLowerCase() ?? null;
+      }
+      if (/^(twitter|x)(Url|_url|Handle|_handle)?$/i.test(key)) {
         return xHandleFrom(value)?.toLowerCase() ?? null;
       }
       return null;
