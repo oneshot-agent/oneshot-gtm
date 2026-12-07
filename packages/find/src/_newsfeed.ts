@@ -168,7 +168,8 @@ export function _resetNewsfeed(): void {
   openedAt = null;
 }
 
-export interface NewsfeedReservation {
+export interface FinderSpendReservation {
+  expiresAtMs: number;
   hold(live: Promise<unknown>): void;
 }
 
@@ -197,7 +198,7 @@ export async function safePersonNewsfeed(
     cacheOnly?: boolean;
     remainingUsd?: number;
     fresh?: boolean;
-    reservation?: NewsfeedReservation;
+    reservation?: FinderSpendReservation;
   } = {},
 ): Promise<NewsfeedOutcome> {
   const canonical = newsfeedSeedUrl([url]);
@@ -241,6 +242,9 @@ export async function safePersonNewsfeed(
 
   return serialized(async (hold) => {
     for (let attempt = 0; ; attempt++) {
+      if (opts.reservation && Date.now() >= opts.reservation.expiresAtMs) {
+        return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+      }
       try {
         const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
         opts.reservation?.hold(live);

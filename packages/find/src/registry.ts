@@ -51,7 +51,7 @@ import { researchNewQueueRows } from "./_product-research.ts";
 import { researchNewQueueRowPeople } from "./_person-research.ts";
 import { offerNewQueueRows } from "./queue-offer.ts";
 
-import type { NewsfeedReservation } from "./_newsfeed.ts";
+import type { FinderSpendReservation } from "./_newsfeed.ts";
 
 export interface TriggerSpec {
   name: string;
@@ -76,7 +76,7 @@ export interface TriggerSpec {
   ) => { ready: true } | { ready: false; reason: string };
   run: (
     config: Record<string, unknown>,
-    reservation?: NewsfeedReservation,
+    reservation?: FinderSpendReservation,
   ) => Promise<FinderResult>;
 }
 
@@ -84,7 +84,7 @@ export interface TriggerSpec {
 export async function runFinderWithProductResearch(
   spec: TriggerSpec,
   config: Record<string, unknown>,
-  reservation?: NewsfeedReservation,
+  reservation?: FinderSpendReservation,
 ): Promise<FinderResult> {
   const ledger = getLedger();
   const afterId = ledger.latestQueueId();
@@ -189,17 +189,22 @@ function reserveTriggerSpend(
   spec: TriggerSpec,
   config: Record<string, unknown>,
 ):
-  | { granted: true; release: () => void; newsfeed?: NewsfeedReservation }
+  | { granted: true; release: () => void; finderSpend?: FinderSpendReservation }
   | { granted: false; reason: string } {
   if (isSpendFreeRun(spec, config)) return { granted: true, release: () => {} };
-  const reserved = tryReserveDailySpend(estimatedTriggerSpendUsd(config));
+  const estimate =
+    spec.name === "audience-influencers"
+      ? audienceInfluencersMaxCost(config["maxCostUsd"])
+      : estimatedTriggerSpendUsd(config);
+  const reserved = tryReserveDailySpend(estimate);
   if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
 
   // Serialized newsfeed purchases never overlap. The last purchase can outlive the finder.
   let lastPurchase: Promise<unknown> | undefined;
   return {
     granted: true,
-    newsfeed: {
+    finderSpend: {
+      expiresAtMs: reserved.expiresAtMs,
       hold: (live) => {
         lastPurchase = live;
       },
@@ -1293,9 +1298,9 @@ export const TRIGGERS: TriggerSpec[] = [
       "Ranks X accounts by how many distinct workspace buyers follow them. Buyers are ICP-pass prospects; buyers.engagedOnly requires a reply or accepted LinkedIn invite, buyers.max defaults to 150. minBuyers: 3; minFollowers: 5000; maxFollowers: 150000; limit: 25; maxCostUsd: 10. Drops buyers, duplicates, bots, organisations and accounts without original post text in the last 60 days. Routes to influencer: bio email first, then name/domain lookup, otherwise a manual X DM. The trigger or workspace channel list is applied before any paid call: without email no lookup or email row, with x listed before email every row is an X DM, without x a candidate with no email is dropped. With neither list set, X fallback is enabled. dryRun: true spends and queues nothing. Off by default.",
     run: (cfg, reservation) =>
       runAudienceInfluencersFinder({
-        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun" | "newsfeedReservation">),
+        ...(cfg as Omit<AudienceInfluencersOpts, "dryRun" | "spendReservation">),
         dryRun: cfg["dryRun"] === true,
-        newsfeedReservation: reservation,
+        spendReservation: reservation,
       }),
   },
   {
@@ -1840,7 +1845,7 @@ export async function runTriggerNow(
   const scope = newPlatformScope();
   try {
     const result = await inPlatformScope(scope, () =>
-      runFinderWithProductResearch(spec, runConfig, reservation.newsfeed),
+      runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
     );
     const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs);
     recordRunDone(name, result, startedAt, Date.now() - startedAt);
@@ -2010,7 +2015,7 @@ export async function runDueTriggers(
     const scope = newPlatformScope();
     try {
       const result = await inPlatformScope(scope, () =>
-        runFinderWithProductResearch(spec, runConfig, reservation.newsfeed),
+        runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
       );
       const durationMs = Date.now() - startedAt;
       const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs);

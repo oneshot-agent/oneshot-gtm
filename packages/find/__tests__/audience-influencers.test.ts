@@ -58,7 +58,7 @@ beforeEach(() => {
   ledger = new Ledger(":memory:");
   vi.resetAllMocks();
   _resetNewsfeed();
-  reserve.mockReturnValue({ granted: true, release: () => {} });
+  reserve.mockReturnValue({ granted: true, expiresAtMs: Date.now() + 60_000, release: () => {} });
   for (const handle of ["buyerone", "buyertwo", "buyerthree"]) buyer(handle);
   following.mockResolvedValue(feed([user("writer")]));
   posts.mockResolvedValue({
@@ -434,9 +434,14 @@ describe("audience influencers", () => {
     const name = "audience-influencers";
     for (const maxCostUsd of [undefined, null, -1, "invalid", 0.04]) {
       const expected = maxCostUsd === 0.04 ? 0.04 : 10;
-      ledger.upsertTrigger({ name, enabled: true, configJson: JSON.stringify({ maxCostUsd }) });
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify({ maxCostUsd, maxSpendPerRun: -9 }),
+      });
       reserve.mockImplementation((amount) => ({
         granted: amount <= 1,
+        expiresAtMs: Date.now() + 60_000,
         reason: "daily ceiling",
         release: () => {},
       }));
@@ -518,13 +523,54 @@ describe("audience influencers", () => {
     }
   });
 
+  it("stops starting paid work once the trigger hold expires", async () => {
+    vi.useFakeTimers();
+    try {
+      const expiresAtMs = Date.now() + 60_000;
+      reserve.mockReturnValue({ granted: true, expiresAtMs, release: () => {} });
+      following.mockImplementation(() => {
+        vi.setSystemTime(expiresAtMs);
+        return feed([user("writer")]);
+      });
+      const result = await runTriggerNow("audience-influencers");
+      expect(result.result?.halted).toBe("spend reservation expired");
+      expect(following).toHaveBeenCalledTimes(1);
+      expect(model).not.toHaveBeenCalled();
+      expect(posts).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks expiry again after a cache miss, just before buying posts", async () => {
+    vi.useFakeTimers();
+    try {
+      const expiresAtMs = Date.now() + 60_000;
+      reserve.mockReturnValue({ granted: true, expiresAtMs, release: () => {} });
+      posts.mockImplementation((_input, _ctx, options) => {
+        expect(options?.cacheOnly).toBe(true);
+        vi.setSystemTime(expiresAtMs);
+        throw new Error("not cached");
+      });
+      const result = await runTriggerNow("audience-influencers");
+      expect(result.result?.halted).toBe("newsfeed spend-ceiling");
+      expect(posts).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("holds the trigger reservation past the post deadline until billing settles", async () => {
     vi.useFakeTimers();
     const released = vi.fn();
     const live = Promise.withResolvers<never>();
     const started = Promise.withResolvers<void>();
     try {
-      reserve.mockReturnValue({ granted: true, release: released });
+      reserve.mockReturnValue({
+        granted: true,
+        expiresAtMs: Date.now() + 60_000,
+        release: released,
+      });
       posts.mockImplementation((_input, _ctx, options) => {
         if (options?.cacheOnly) throw new Error("not cached");
         started.resolve();

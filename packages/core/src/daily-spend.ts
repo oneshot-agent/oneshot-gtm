@@ -118,7 +118,7 @@ export function spendCeilingReason(status: DailySpendStatus): string {
 }
 
 export type SpendReservationOutcome =
-  | { granted: true; release: () => void; status: DailySpendStatus }
+  | { granted: true; expiresAtMs: number; release: () => void; status: DailySpendStatus }
   | { granted: false; reason: string; status: DailySpendStatus };
 
 /**
@@ -169,6 +169,7 @@ export function tryReserveDailySpend(
   let released = false;
   return {
     granted: true,
+    expiresAtMs: Math.floor(now.getTime() / 1000) * 1000 + SPEND_RESERVATION_STALE_MS,
     status,
     release: () => {
       if (released) return; // idempotent. A finally + an explicit release must not double-delete

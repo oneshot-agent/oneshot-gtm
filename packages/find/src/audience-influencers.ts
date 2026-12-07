@@ -12,7 +12,7 @@ import { isDudDomain } from "./_findemail-prescreen.ts";
 import {
   NEWSFEED_COST_ESTIMATE_USD,
   safePersonNewsfeed,
-  type NewsfeedReservation,
+  type FinderSpendReservation,
 } from "./_newsfeed.ts";
 import { dropReason } from "./_x-score.ts";
 import type { XUser } from "./_x-types.ts";
@@ -29,7 +29,7 @@ export interface AudienceInfluencersOpts extends RunOpts {
   minBuyers?: number;
   minFollowers?: number;
   maxFollowers?: number;
-  newsfeedReservation?: NewsfeedReservation;
+  spendReservation?: FinderSpendReservation;
 }
 
 export interface AudienceInfluencersResult extends FinderResult {
@@ -188,6 +188,10 @@ export async function runAudienceInfluencersFinder(
     else result.droppedLowSignal!++;
   };
   const budget = (estimate: number) => {
+    if (opts.spendReservation && Date.now() >= opts.spendReservation.expiresAtMs) {
+      result.halted = "spend reservation expired";
+      return false;
+    }
     if (result.costUsd + estimate <= maxCost + 1e-9) return true;
     result.halted = `max-cost cap (${maxCost})`;
     return false;
@@ -325,7 +329,7 @@ export async function runAudienceInfluencersFinder(
     if (!budget(NEWSFEED_COST_ESTIMATE_USD)) break;
     const feed = await safePersonNewsfeed(`https://x.com/${handle}`, CONTEXT, {
       remainingUsd: maxCost - result.costUsd,
-      ...(opts.newsfeedReservation ? { reservation: opts.newsfeedReservation } : {}),
+      ...(opts.spendReservation ? { reservation: opts.spendReservation } : {}),
     });
     if (feed.status === "skipped") {
       drop(`newsfeed ${feed.reason}`);
