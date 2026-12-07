@@ -247,13 +247,16 @@ export async function safePersonNewsfeed(
         return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
       }
       try {
-        const buy = () => personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
+        let purchase!: ReturnType<typeof personNewsfeed>;
+        const buy = () =>
+          (purchase = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined));
         // Around the call itself: the deadline below can abandon it before its outcome is known.
         const live = opts.reservation
           ? withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy)
           : buy();
-        opts.reservation?.hold(live);
-        hold(live);
+        // The reservation goes when the purchase settles; its hold, if kept, right after.
+        opts.reservation?.hold(purchase);
+        hold(purchase);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);
         return captured(out);

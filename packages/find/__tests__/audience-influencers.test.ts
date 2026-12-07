@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getSharedDb,
   Ledger,
+  listPaymentHolds,
   loadConfig,
-  PaymentHeldError,
+  protectPayments,
   resolvePaymentHold,
   saveConfig,
 } from "@oneshot-gtm/core";
@@ -59,6 +60,7 @@ function buyer(handle: string, extra = {}) {
   ledger.setProspectIcpVerdict(id, "pass", "buyer");
   return id;
 }
+const lost = () => Object.assign(new Error("socket hang up"), { name: "FetchError" });
 const queued = () => ledger.listPendingQueueAfterId(0).filter((r) => r.play_name === "influencer");
 const payloads = () => queued().map((r) => JSON.parse(r.payload_json));
 beforeEach(() => {
@@ -464,34 +466,75 @@ describe("audience influencers", () => {
     });
   });
 
-  it("keeps an unresolved purchase in the day's spend until its hold is resolved", async () => {
-    const shared = getSharedDb();
-    const held = (name: string, localRefusal = false) => {
-      shared.claimPayment(name, "wallet", "personFollowers", name);
-      return new PaymentHeldError(name, undefined, { executionUncertain: true, localRefusal });
-    };
+  it("keeps a purchase with no known outcome in the spend after the run, until its hold is resolved", async () => {
+    const followers = vi.fn();
+    const feedPosts = vi.fn();
+    // The production guard under the finder's wrappers, on the real shared database.
+    const agent = protectPayments(
+      { personFollowers: followers, personPosts: feedPosts },
+      "0xWallet",
+    );
+    following.mockImplementation((input) => agent.personFollowers(input));
+    posts.mockImplementation(async (input, _ctx, o) => {
+      if (o?.cacheOnly) throw new Error("not cached");
+      return agent.personPosts(input);
+    });
     try {
-      following
-        .mockRejectedValueOnce(held("following-uncertain"))
-        .mockRejectedValueOnce(held("following-refused", true));
+      followers.mockRejectedValueOnce(lost()).mockResolvedValue(feed([user("writer")]));
       const result = await run(opts);
-      expect(result.dropsByReason).toEqual({ "following failed": 2, "min buyers": 1 });
-      // Only the call that reached the provider may have been charged.
+      expect(result.dropsByReason).toEqual({ "following failed": 1, "min buyers": 1 });
+      // The two answered reads left nothing behind; the lost one outlives the run.
+      expect(listPaymentHolds()).toHaveLength(1);
       expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.04);
 
-      posts.mockImplementation(async (_input, _ctx, o) => {
-        throw o?.cacheOnly ? new Error("not cached") : held("posts-uncertain");
-      });
+      feedPosts.mockRejectedValue(lost());
       const spendReservation = { isActive: () => true, hold: () => {} };
       const read = await run({ ...opts, minBuyers: 1, spendReservation });
-      expect(read.dropsByReason).toEqual({ "newsfeed failed": 1 });
+      // The held read is refused unsent and counted once.
+      expect(read.dropsByReason).toEqual({ "following failed": 1, "newsfeed failed": 1 });
+      expect(followers).toHaveBeenCalledTimes(5);
       expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.11);
 
-      resolvePaymentHold("following-uncertain", "provider reported no charge");
-      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+      const tomorrow = new Date(Date.now() + 86_400_000);
+      expect(dailySpendStatus(tomorrow).reservedUsd).toBeCloseTo(0.11);
+      const held = listPaymentHolds().find((h) => h.method === "personFollowers")!;
+      resolvePaymentHold(held.key, "provider reported no charge");
+      expect(dailySpendStatus(tomorrow).reservedUsd).toBeCloseTo(0.07);
     } finally {
-      for (const name of ["following-uncertain", "following-refused", "posts-uncertain"])
-        shared.releasePayment(name, name);
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
+  it("keeps a post read abandoned at its deadline counted until its receipt posts", async () => {
+    vi.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const started = Promise.withResolvers<void>();
+    const provider = (_input: unknown) => {
+      started.resolve();
+      return answer.promise;
+    };
+    const agent = protectPayments({ personPosts: provider }, "0xWallet");
+    posts.mockImplementation(async (input, _ctx, o) => {
+      if (o?.cacheOnly) throw new Error("not cached");
+      return { result: await agent.personPosts(input), receiptId: 1 };
+    });
+    try {
+      const spendReservation = { isActive: () => true, hold: () => {} };
+      const done = run({ ...opts, minBuyers: 1, spendReservation });
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
+      // The run is over and the purchase is still out.
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+
+      answer.resolve({ result: [], cost: 0.07 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listPaymentHolds()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
     }
   });
 

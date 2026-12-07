@@ -282,9 +282,13 @@ describe("dailySpendStatus / tryReserveDailySpend — midnight-boundary behavior
   });
 });
 
+const lost = () => Object.assign(new Error("socket hang up"), { name: "FetchError" });
+const broken = () => {
+  throw new Error("disk I/O error");
+};
+
 describe("a purchase with no known outcome", () => {
   const DAY_MS = 24 * 3600 * 1000;
-  const lost = () => Object.assign(new Error("socket hang up"), { name: "FetchError" });
   let sent = 0;
   let outcome: () => Promise<unknown>;
   // The production guard over a stand-in provider, on the real shared database.
@@ -382,16 +386,14 @@ describe("a purchase with no known outcome", () => {
     await expect(unposted).rejects.toThrow("ledger write failed");
     expect(dailySpendStatus().reservedUsd).toBe(0.04);
 
-    outcome = () => Promise.reject(Object.assign(new Error("bad input"), { name: "ValidationError" }));
+    outcome = () =>
+      Promise.reject(Object.assign(new Error("bad input"), { name: "ValidationError" }));
     await expect(buy("d")).rejects.toThrow("bad input");
     expect(listPaymentHolds()).toHaveLength(1);
     expect(dailySpendStatus().reservedUsd).toBe(0.04);
   });
 
   it("is never dropped when the shared database fails", async () => {
-    const broken = () => {
-      throw new Error("disk I/O error");
-    };
     // No record of the liability, no call.
     vi.spyOn(SharedDb.prototype, "claimPayment").mockImplementationOnce(broken);
     outcome = () => Promise.reject(lost());
