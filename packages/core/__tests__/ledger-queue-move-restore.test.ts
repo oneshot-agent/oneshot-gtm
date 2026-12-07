@@ -277,6 +277,39 @@ describe("Ledger.restoreQueueMoveIf", () => {
       }
     });
 
+    it("restores the approval the first reservation found when the earlier move fails before the later one", () => {
+      const id = approvedRow();
+      const other = new Ledger(dbPath);
+      try {
+        const found = ledger.reserveQueueMove({
+          moveId: "here",
+          id,
+          notes: "moved to beta #0a0b0c0d",
+        })!;
+        const later = other.reserveQueueMove({
+          moveId: "there",
+          id,
+          notes: "moved to alpha #1a2b3c4d",
+        })!;
+        expect(later.status).toBe("rejected");
+        const here = restoreOf(found, "moved to beta #0a0b0c0d");
+        expect(ledger.settleQueueMove({ moveId: "here", id, imported: false, restore: here })).toBe(
+          false,
+        );
+        expect(
+          other.settleQueueMove({
+            moveId: "there",
+            id,
+            imported: false,
+            restore: restoreOf(later, "moved to alpha #1a2b3c4d"),
+          }),
+        ).toBe(true);
+        expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", notes: null });
+      } finally {
+        other.close();
+      }
+    });
+
     it("retains a successful import across another reservation while the first move is pending", () => {
       const id = approvedRow();
       const first = ledger.reserveQueueMove({
