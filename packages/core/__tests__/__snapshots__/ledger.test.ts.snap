@@ -1154,7 +1154,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           queue_id INTEGER NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'failed')),
           started_at TEXT NOT NULL
-        , restore_json TEXT, reserved_note TEXT)",
+        , restore_json TEXT, reserved_note TEXT, reconciled_at TEXT)",
       "tbl_name": "queue_moves",
       "type": "table",
     },
@@ -1477,6 +1477,16 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       UPDATE target_queue SET status = OLD.status, notes = OLD.notes, decision = OLD.decision, reviewed_at = OLD.reviewed_at, decided_at = OLD.decided_at, decided_by = OLD.decided_by, decided_by_member = OLD.decided_by_member, decision_reason = OLD.decision_reason, send_started_at = OLD.send_started_at, approval_write = OLD.approval_write, revision = OLD.revision, approved_revision = NULL WHERE id = OLD.id;
     END",
       "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_move_reconciled_kept",
+      "sql": "CREATE TRIGGER queue_move_reconciled_kept BEFORE DELETE ON queue_moves
+        WHEN OLD.state = 'failed' AND OLD.reconciled_at IS NOT NULL
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END",
+      "tbl_name": "queue_moves",
       "type": "trigger",
     },
     {
