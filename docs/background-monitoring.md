@@ -134,6 +134,7 @@ Per-run caps bound one run. They do not stop several finders from overspending a
 - Once reached, finders and batches stop with a named reason, `daily spend ceiling reached`, shown on the trigger cards and in `doctor`. Approved rows stay approved.
 - A single send you make by hand is never blocked. That is a decision, and the ceiling is for what runs without one.
 - It resets at local midnight. Unset means no limit.
+- An `audience-influencers` purchase whose outcome is unknown counts at its estimate, as reserved spend, until `payments resolve` clears its hold or the day ends.
 
 The [learning jobs](./learning.md) reserve against the same ceiling.
 
