@@ -2314,10 +2314,8 @@ export class QueueStore {
    * A person's word that the row's unreported moves are over and no workspace
    * holds it, counted only while the row carries the note they read. Age proves
    * nothing, so `moving` refuses while a process that reserved one still runs.
-   * It approves nothing. Each move stays pending, so a mover that ran after all
-   * still records its outcome, but every snapshot of the row is dropped: no
-   * reservation made before the person's word restores an approval after it.
-   * Returns how many it marked.
+   * It approves nothing. Each move stays pending, so a late mover still records
+   * its outcome; the row's snapshots are dropped. Returns how many it marked.
    */
   reconcileQueueMoves(input: {
     id: number;
