@@ -70,6 +70,16 @@ const restoreOf = (found: ReturnType<Ledger["getQueueRow"]>, reservedNotes: stri
   revision: found!.revision!,
 });
 
+/** The approval a page showing the row as it is now would send. */
+const reviewed = (from: Ledger, id: number) => {
+  const row = from.getQueueRow(id)!;
+  return from.approveQueueRowAsReviewed({
+    id,
+    revision: row.revision!,
+    reviewedReservation: row.notes,
+  });
+};
+
 describe("Ledger.restoreQueueMoveIf", () => {
   it("puts status and notes back while the row still carries the reservation note", () => {
     const id = reserved("looks good", "approved");
@@ -392,15 +402,6 @@ describe("Ledger.restoreQueueMoveIf", () => {
       })!;
       ledger.approveQueueRowAsReviewed({ id, revision: ledger.getQueueRow(id)!.revision! });
       return id;
-    };
-    /** The approval a page showing the row as it is now would send. */
-    const reviewed = (from: Ledger, id: number) => {
-      const row = from.getQueueRow(id)!;
-      return from.approveQueueRowAsReviewed({
-        id,
-        revision: row.revision!,
-        reviewedReservation: row.notes,
-      });
     };
 
     it("is refused while any server's move is pending, and an import that lands keeps the source held", () => {
