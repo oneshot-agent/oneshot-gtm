@@ -416,7 +416,7 @@ describe("audience influencers", () => {
 
   it("reserves the resolved finder budget for both Run now and watch", async () => {
     for (const spec of TRIGGERS) {
-      ledger.upsertTrigger({ name: spec.name, enabled: false });
+      ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
     }
     const name = "audience-influencers";
     for (const maxCostUsd of [undefined, null, -1, "invalid", 0.04]) {
