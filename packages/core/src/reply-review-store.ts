@@ -46,23 +46,32 @@ export class ReplyReviewStore {
   private row(key: string): Row | null {
     return this.db.query<Row, [string]>("SELECT * FROM review_threads WHERE key=?").get(key);
   }
+  /** Original ownership is retained even when another connection captures the outbound. */
+  confirmedSends(key: string): ReplySendState[] {
+    return this.db
+      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
+      .all(key)
+      .map((r) => JSON.parse(r.data) as ReplySendState)
+      .filter((s) => s.status === "sent");
+  }
   get(key: string, now = Date.now()): ReplyThread | null {
     const row = this.row(key);
     if (!row) return null;
     const t = JSON.parse(row.data) as ReplyThread;
     // A confirmed send is visible immediately, even before the provider's next capture.
-    const sent = this.db
-      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
-      .all(key)
-      .map((r) => JSON.parse(r.data) as ReplySendState)
-      .filter((s) => s.status === "sent" && s.sentAt);
+    const sent = this.confirmedSends(key);
     for (const s of sent) {
+      // Untimed confirmations remain send state, not synthetic provider messages.
+      if (!s.sentAt || !Number.isFinite(Date.parse(s.sentAt))) continue;
       if (
         !t.messages.some(
           (m) =>
             m.direction === "outbound" &&
             m.body.trim() === s.body.trim() &&
-            Math.abs(Date.parse(m.at) - Date.parse(s.sentAt!)) < 60_000,
+            !m.deleted &&
+            (t.channel === "linkedin"
+              ? Date.parse(m.at) === Date.parse(s.sentAt!)
+              : Math.abs(Date.parse(m.at) - Date.parse(s.sentAt!)) < 60_000),
         )
       )
         t.messages.push({
@@ -118,6 +127,14 @@ export class ReplyReviewStore {
         if (!old && t.archivedAt) this.setState(t.key, "archive", humanReplyIds(t));
       })
       .immediate();
+  }
+  /** Older imported replies can be unseen even when they precede the hide cutoff. */
+  hasUnobservedReplies(key: string): boolean {
+    const row = this.row(key);
+    const thread = this.get(key);
+    if (!row || !thread) return true;
+    const observed = new Set(JSON.parse(row.observed) as string[]);
+    return humanReplyIds(thread).some((id) => !observed.has(id));
   }
   setState(key: string, action: ReplyStateRequest["action"], observed: string[], now = Date.now()) {
     return this.db
