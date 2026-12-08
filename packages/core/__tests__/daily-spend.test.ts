@@ -437,6 +437,23 @@ describe("unsettled lookup spend", () => {
 });
 
 describe("tryReserveDailySpend — blocked-path reporting", () => {
+  it("preserves a one-time admission read failure even when status recovers", () => {
+    mockCfg = { dailySpendCeilingUsd: 1 };
+    vi.spyOn(getSharedDb(), "paymentHolds").mockImplementationOnce(() => {
+      throw new Error("shared database unavailable");
+    });
+    const result = tryReserveDailySpend(0.04);
+    expect(result).toMatchObject({
+      granted: false,
+      reason: "daily spend ceiling reached (unresolved payments could not be read)",
+      status: { unresolvedUnreadable: true, ceilingReached: true, remainingUsd: 0 },
+    });
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+    const retry = tryReserveDailySpend(0.04);
+    expect(retry.granted).toBe(true);
+    if (retry.granted) retry.release();
+  });
+
   it.each([null, 1])(
     "does not orphan a reservation when shared status fails (ceiling %s)",
     (ceiling) => {

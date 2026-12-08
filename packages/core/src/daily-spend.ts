@@ -174,15 +174,22 @@ export function tryReserveDailySpend(
 
   // With no ceiling, there is no reservation race. Reserve
   // directly so `reservedUsd` still reports accurately, same as before.
-  const id =
-    ceilingUsd == null
-      ? ledger.reserveSpend(amountUsd)
-      : ledger.reserveSpendIfUnderCeiling({
-          sinceIso: todayStartSqliteUtc(now),
-          reservationsSinceIso: activeReservationsSince(now),
-          ceilingUsd,
-          amountUsd,
-        });
+  let id: number | null = null;
+  let admissionUnreadable = false;
+  try {
+    id =
+      ceilingUsd == null
+        ? ledger.reserveSpend(amountUsd)
+        : ledger.reserveSpendIfUnderCeiling({
+            sinceIso: todayStartSqliteUtc(now),
+            reservationsSinceIso: activeReservationsSince(now),
+            ceilingUsd,
+            amountUsd,
+          });
+  } catch (error) {
+    if (!(error instanceof PaymentLiabilityUnavailableError)) throw error;
+    admissionUnreadable = true;
+  }
 
   let status: DailySpendStatus;
   try {
@@ -191,6 +198,9 @@ export function tryReserveDailySpend(
     // The caller has no release handle until status and admission both succeed.
     if (id != null) ledger.releaseSpendReservation(id);
     throw error;
+  }
+  if (admissionUnreadable) {
+    status = { ...status, unresolvedUnreadable: true, ceilingReached: true, remainingUsd: 0 };
   }
   if (id == null || status.unresolvedUnreadable) {
     if (id != null) ledger.releaseSpendReservation(id);

@@ -120,13 +120,7 @@ export function reserveSpendIfUnderCeiling(
   },
 ): number | null {
   const txn = db.transaction((): number | null => {
-    let reservedUsd: number;
-    try {
-      reservedUsd = reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso);
-    } catch (error) {
-      if (error instanceof PaymentLiabilityUnavailableError) return null;
-      throw error;
-    }
+    const reservedUsd = reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso);
     const effectiveUsd = reservedUsd + opts.postedSpendUsd(opts.sinceIso);
     // Compare in integer cents: receipts are REALs and three $0.10 calls
     // sum to 0.30000000000000004, which would read as over a $0.30 ceiling.
