@@ -383,3 +383,23 @@ it("does not collapse a distinct confirmed send into a nearby equal-body outboun
   expect(review.get(current)?.messages.some((m) => m.at === "2026-12-01T10:00:20Z")).toBe(false);
   expect((await list()).threads.map((t) => t.key)).toEqual([current]);
 });
+
+it("retains an untimed confirmation without suppressing a replacement reply", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  await list();
+  const review = getReplyReviewStore();
+  const saved = review.saveDrafts(removed, draft(), null);
+  const pending = review.beginSend(
+    removed,
+    { id: "untimed", status: "pending", body: "Answer", generationId: saved.id, variant: "direct" },
+    saved.revision,
+  );
+  review.updateSend(removed, { ...pending, status: "sent" });
+  const result = await list();
+  expect(result.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
+  expect(result.threads.every((t) => t.needsReply)).toBe(true);
+  expect(result.threads.flatMap((t) => t.messages).some((m) => m.id.startsWith("sent:"))).toBe(
+    false,
+  );
+});

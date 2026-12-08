@@ -237,12 +237,15 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     const confirmed = review.confirmedSends(oldKey);
     // Only this authorized collection may use the old key's confirmation. Never
     // persist its text or state under a key whose assignment can change independently.
-    if (current && confirmed.length) {
+    const timed = confirmed.filter(
+      (send) => send.sentAt && Number.isFinite(Date.parse(send.sentAt)),
+    );
+    if (current && timed.length) {
       answeredThrough.set(
         currentKey,
         Math.max(
           answeredThrough.get(currentKey) ?? 0,
-          ...confirmed.map((send) => Date.parse(send.sentAt!)),
+          ...timed.map((send) => Date.parse(send.sentAt!)),
         ),
       );
     }
@@ -251,6 +254,7 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
         (m) => !m.id.startsWith("sent:") && !m.deleted && m.direction === "outbound",
       ) ?? [];
     const uncovered = confirmed.some((send) => {
+      if (!send.sentAt || !Number.isFinite(Date.parse(send.sentAt))) return true;
       const index = captured.findIndex(
         (m) => m.body === send.body && Date.parse(m.at) === Date.parse(send.sentAt!),
       );

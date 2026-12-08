@@ -52,7 +52,7 @@ export class ReplyReviewStore {
       .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
       .all(key)
       .map((r) => JSON.parse(r.data) as ReplySendState)
-      .filter((s) => s.status === "sent" && s.sentAt);
+      .filter((s) => s.status === "sent");
   }
   get(key: string, now = Date.now()): ReplyThread | null {
     const row = this.row(key);
@@ -61,6 +61,8 @@ export class ReplyReviewStore {
     // A confirmed send is visible immediately, even before the provider's next capture.
     const sent = this.confirmedSends(key);
     for (const s of sent) {
+      // Untimed confirmations remain send state, not synthetic provider messages.
+      if (!s.sentAt || !Number.isFinite(Date.parse(s.sentAt))) continue;
       if (
         !t.messages.some(
           (m) =>
