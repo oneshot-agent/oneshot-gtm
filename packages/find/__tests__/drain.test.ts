@@ -43,6 +43,8 @@ const ledgerStub = {
     () => true,
   ),
   clearQueueSendingMarker: vi.fn(),
+  ledgerFile: () => ":memory:",
+  inTransaction: <T>(fn: () => T): T => fn(),
   /** The row as the ledger holds it at the claim: by default, as the batch read it. */
   getQueueRow: vi.fn<(id: number) => QueueRow | null>(),
 };

@@ -145,11 +145,14 @@ describe("sendEmail do-not-contact backstop", () => {
   });
 });
 
+const TICKET = { ledger: "unused", queueId: 1, marker: "m" };
+
 describe("sendEmail ownership fence", () => {
   it("sends nothing for a sender whose claim was taken over, before any routing", async () => {
     const err = await withSendFence(
-      () => false,
+      TICKET,
       () => sendEmail(INPUT, CTX),
+      () => false,
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SendClaimLostError);
     expect(getSenderAssignment).not.toHaveBeenCalled();
@@ -160,12 +163,13 @@ describe("sendEmail ownership fence", () => {
   it("asks the fence at the send itself, not when the fence was set up", async () => {
     let owned = true;
     const sending = withSendFence(
-      () => owned,
+      TICKET,
       async () => {
         // The sender stalls (drafting) and loses its claim before it reaches the provider.
         await new Promise((r) => setTimeout(r, 5));
         return sendEmail(INPUT, CTX);
       },
+      () => owned,
     );
     owned = false;
     await expect(sending).rejects.toBeInstanceOf(SendClaimLostError);

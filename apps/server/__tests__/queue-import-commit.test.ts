@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Database } from "bun:sqlite";
 import { getLedger, type QueueRow } from "@oneshot-gtm/core";
 
 // POST /api/queue/import and /api/queue/import/outcome on a real ledger: the
@@ -139,7 +140,21 @@ describe("the destination of a move", () => {
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBeNull();
   });
 
-  it("keeps the hold of a move to a workspace other than the one the person came back from", async () => {
+  it("refuses an import sent to another ledger under this workspace's name", async () => {
+    const dedupeKey = key();
+    const res = await importQueueRowRoute(
+      post("import", { ...request(dedupeKey, "other-ledger"), toLedger: "not-this-one" }),
+    );
+    expect(res.status).toBe(409);
+    expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
+    const ok = await importQueueRowRoute(
+      post("import", { ...request(dedupeKey, "this-ledger"), toLedger: ledger.ledgerIdentity() }),
+    );
+    expect(ok.status).toBe(201);
+    await importRederiveSettled();
+  });
+
+  it("refuses a return while a move to another workspace still holds the person", async () => {
     const dedupeKey = key();
     const id = ledger.enqueueTarget({
       playName: "show-hn",
@@ -148,15 +163,46 @@ describe("the destination of a move", () => {
       source: "manual",
     })!;
     ledger.reserveQueueMove({
-      moveId: "to-gamma",
+      moveId: "to-gamma-held",
       destination: "gamma",
       destinationLedger: "G",
       id,
-      notes: "moved to gamma #2b3c4d5e",
+      notes: "moved to gamma #3c4d5e6f",
     });
-    ledger.settleQueueMove({ moveId: "to-gamma", id, imported: true });
-    // An import that names beta as where the person came from.
-    expect((await imported(dedupeKey, "from-beta")).status).toBe(200);
+    ledger.settleQueueMove({ moveId: "to-gamma-held", id, imported: true });
+    const before = ledger.getQueueRow(id);
+    const res = await imported(dedupeKey, "from-beta-held");
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/gamma, which still holds/);
+    expect(ledger.getQueueRow(id)).toEqual(before);
+  });
+
+  it("releases a move recorded before moves named their destination, by its own note", async () => {
+    const dedupeKey = key();
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey },
+      dedupeKey,
+      source: "manual",
+    })!;
+    ledger.setQueueStatus({
+      id,
+      status: "rejected",
+      decidedBy: "human",
+      notes: "moved to beta #4d5e6f7a",
+    });
+    const raw = new Database(ledger.ledgerFile());
+    try {
+      raw
+        .query(
+          "INSERT INTO queue_moves (move_id, queue_id, state, started_at, reserved_note) VALUES (?, ?, 'imported', ?, ?)",
+        )
+        .run(`legacy-${id}`, id, new Date().toISOString(), "moved to beta #4d5e6f7a");
+    } finally {
+      raw.close();
+    }
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBe("moved");
+    expect((await imported(dedupeKey, "legacy-home")).status).toBe(200);
+    expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBeNull();
   });
 });

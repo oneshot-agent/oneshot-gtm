@@ -11,14 +11,21 @@ const state = vi.hoisted(() => ({
   prospectMeta: null as Record<string, unknown> | null,
   statuses: [] as string[],
 }));
+let sendMarker: string | null = null;
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   isDraining: () => false,
   getLedger: () => ({
-    getQueueRow: () => row(),
+    // The row carries the marker this send claimed, as the ledger's would.
+    getQueueRow: () => ({ ...row(), send_started_at: sendMarker }),
     findProspectByEmail: () => null,
     getProspectById: () => null,
-    claimQueueSendingMarker: () => true,
+    claimQueueSendingMarker: (input: { startedAtIso: string }) => {
+      sendMarker = input.startedAtIso;
+      return true;
+    },
+    ledgerFile: () => ":memory:",
+    inTransaction: <T>(fn: () => T): T => fn(),
     clearQueueSendingMarker: () => {},
     setQueueStatus: (input: { status: string }) => state.statuses.push(input.status),
     setQueueDraft: () => {},

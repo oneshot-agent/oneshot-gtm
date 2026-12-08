@@ -37,6 +37,7 @@ const versionCloses: Array<[number, string]> = [];
 const enrolled: Array<Record<string, unknown>> = [];
 const linkedInCalls: Array<Record<string, unknown>> = [];
 
+let marker: string | null = null;
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
   return {
@@ -45,8 +46,13 @@ vi.mock("@oneshot-gtm/core", async () => {
     isDraining: () => false,
     linkedInOutreachAccount: () => ({ workspace: "alpha", accountId: "acct-1" }),
     getLedger: () => ({
-      getQueueRow: () => ({ ...row }),
-      claimQueueSendingMarker: () => true,
+      // The row carries the marker this send claimed, as the ledger's would.
+      getQueueRow: () => ({ ...row, send_started_at: marker }),
+      claimQueueSendingMarker: (input: { startedAtIso: string }) => {
+        marker = input.startedAtIso;
+        return true;
+      },
+      ledgerFile: () => ":memory:",
       clearQueueSendingMarker: () => {},
       upsertProspect: () => 42,
       inTransaction: <T>(fn: () => T): T => fn(),

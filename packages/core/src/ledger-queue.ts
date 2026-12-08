@@ -1130,6 +1130,7 @@ export class QueueStore {
       // off-ICP at send time. The machine verdict is kept under
       // `icpOverride` for audit; the reason says who overrode what. Machine
       // approvals never override.
+      // An approval an unreported move leaves unwritten writes no override either.
       // The override moves the revision, as every write to the payload here
       // does: the ledger takes a payload changed under an unmoved revision for
       // an older build's, and withdraws the approval. It is written before the
@@ -1144,7 +1145,8 @@ export class QueueStore {
                  '$.icpVerdict', 'pass',
                  '$.icpVerdictReason', 'human override: ' ||
                    COALESCE(CASE WHEN json_extract(payload_json, '$.icpVerdict') = 'reject' THEN json_extract(payload_json, '$.icpVerdictReason') ELSE $storedFitReason END, 'person gate rejected'))
-             WHERE id = $id AND status != 'sent' AND sent_at IS NULL AND ${overrides}`;
+             WHERE id = $id AND status != 'sent' AND sent_at IS NULL AND ${overrides}
+               AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = $id AND m.${UNREPORTED})`;
       const result =
         input.status === "approved"
           ? this.revising(() => {
@@ -2247,11 +2249,30 @@ export class QueueStore {
       this.db.prepare("DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported'").run(id);
       return;
     }
-    this.db
-      .prepare(
-        "DELETE FROM queue_moves WHERE queue_id = ? AND state = 'imported' AND destination = ?",
+    for (const move of this.importedMoves(id)) {
+      if (move.destination === destination) {
+        this.db.prepare("DELETE FROM queue_moves WHERE move_id = ?").run(move.moveId);
+      }
+    }
+  }
+
+  /**
+   * The row's imported moves, each with the workspace it went to: the column,
+   * or, for a move recorded before it, the workspace its own reservation note
+   * names (`moved to <workspace> #<8 hex>`, written by the move route). Null
+   * when neither says.
+   */
+  importedMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+    const rows = this.db
+      .query(
+        "SELECT move_id AS moveId, destination, reserved_note AS note FROM queue_moves WHERE queue_id = ? AND state = 'imported'",
       )
-      .run(id, destination);
+      .all(id) as Array<{ moveId: string; destination: string | null; note: string | null }>;
+    return rows.map(({ moveId, destination, note }) => ({
+      moveId,
+      destination:
+        destination ?? /(?:^|\s·\s)moved to (\S+) #[0-9a-f]{8}$/.exec(note ?? "")?.[1] ?? null,
+    }));
   }
 
   /** Which of `ids` a move holds that has not reported. */

@@ -2533,6 +2533,11 @@ export interface ImportQueueRowRequest {
    * refuses with 409; a sender from an older build omits it and is not checked.
    */
   toWorkspace?: string;
+  /**
+   * The destination ledger's token the sender read before reserving: a
+   * receiver whose ledger is another (a recreated workspace) refuses with 409.
+   */
+  toLedger?: string;
 }
 
 /** POST /api/queue/import/outcome. A destination's final word on a move. */

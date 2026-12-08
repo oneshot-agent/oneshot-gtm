@@ -1560,6 +1560,14 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   const ledger = getLedger();
   const dedupeKey = body.dedupeKey.trim();
   const moveId = typeof body.movedFrom.moveId === "string" ? body.movedFrom.moveId : null;
+  // The sender settles only on the ledger it read: another one under this name takes nothing.
+  if (body.toLedger !== undefined && body.toLedger !== ledger.ledgerIdentity()) {
+    return jsonResponse(
+      { error: `this server's ledger is not the one the move was sent to; nothing was written` },
+      409,
+      req,
+    );
+  }
   // Each write below runs under the write lock and starts by asking whether
   // this move already landed or was refused: a repeated or late delivery then
   // edits nothing. An import refused here is recorded refused, so a later
@@ -1633,6 +1641,15 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
       if (ledger.hasPendingMove(existing.id))
         throw new Refused(
           `row #${existing.id} is being moved out of this workspace; try again once that move reports`,
+        );
+      // Another workspace this row's moves handed the person to still holds them.
+      const elsewhere = ledger
+        .importedMoves(existing.id)
+        .filter((m) => m.destination !== movedFrom.workspace)
+        .map((m) => m.destination ?? "another workspace");
+      if (elsewhere.length > 0)
+        throw new Refused(
+          `row #${existing.id} was moved to ${[...new Set(elsewhere)].join(", ")}, which still holds the person; move them from there`,
         );
       if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy")
         throw new Refused(
@@ -1861,6 +1878,7 @@ export async function moveQueueRowRoute(
     payload: portable,
     movedFrom: { workspace: currentWorkspaceName(), queueId: found.id, moveId },
     toWorkspace: workspace,
+    toLedger: destinationLedger,
   };
   let res: Response;
   let out: Partial<ImportQueueRowResult> & { error?: string };
@@ -2019,23 +2037,26 @@ export async function rejectQueueRoute(
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
   // Rejecting would clear the marker of a send that is still running, and an
-  // unmarked, unapproved row can be moved. A marker past the window the drain
-  // takes for a stopped sender's (`SEND_STALE_MS`) no longer holds the row.
-  if (row.send_started_at != null && Date.now() - Date.parse(row.send_started_at) < SEND_STALE_MS) {
+  // unmarked, unapproved row can be moved. Checked in the write itself. A
+  // marker past `SEND_STALE_MS` no longer holds the row; a sender that only
+  // stalled is stopped at the provider by its own claim check.
+  const written = ledger.rejectUnlessSending(
+    {
+      id,
+      decidedBy: "human",
+      member: currentMember(req)?.email ?? null,
+      ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
+      ...(parsed.reason !== undefined ? { notes: parsed.reason } : {}),
+    },
+    new Date(Date.now() - SEND_STALE_MS).toISOString(),
+  );
+  if (!written) {
     return jsonResponse(
       { error: `row #${id} is being sent right now; reject it once the send ends` },
       409,
       req,
     );
   }
-  ledger.setQueueStatus({
-    id,
-    status: "rejected",
-    decidedBy: "human",
-    member: currentMember(req)?.email ?? null,
-    ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
-    ...(parsed.reason !== undefined ? { notes: parsed.reason } : {}),
-  });
   return jsonResponse({ ok: true }, 200, req);
 }
 
@@ -2655,6 +2676,28 @@ export function queueDraftVersionsRoute(req: Request, params: Record<string, str
  * the row back to pending, so /queue shows why on every later read and the
  * founder can fix the row and resend. Never silently dropped.
  */
+/**
+ * Run a send's own write of its outcome only while the row still carries the
+ * send's claim, checked in the same transaction: a sender that lost the row
+ * leaves it, and its draft, to the one that took it. Returns whether it ran.
+ */
+function whileClaimed(
+  ledger: ReturnType<typeof getLedger>,
+  id: number,
+  claimedAt: string | undefined,
+  write: () => void,
+): boolean {
+  if (claimedAt === undefined) {
+    write();
+    return true;
+  }
+  return ledger.inTransaction(() => {
+    if (ledger.getQueueRow(id)?.send_started_at !== claimedAt) return false;
+    write();
+    return true;
+  });
+}
+
 function holdRefusedDraft(
   ledger: ReturnType<typeof getLedger>,
   input: {
@@ -2669,6 +2712,20 @@ function holdRefusedDraft(
 ): void {
   const { id, parsed } = input;
   try {
+    whileClaimed(ledger, id, input.claimedAt, () => holdDraft(ledger, input, parsed));
+  } catch {
+    // The refusal itself stands; only its persistence failed.
+    ledger.clearQueueSendingMarker(id, input.claimedAt);
+  }
+}
+
+function holdDraft(
+  ledger: ReturnType<typeof getLedger>,
+  input: { id: number; subject: string; body: string; flags: string[] },
+  parsed: Partial<LastDraft>,
+): void {
+  const { id } = input;
+  {
     ledger.setQueueDraft({
       id,
       draft: {
@@ -2696,9 +2753,6 @@ function holdRefusedDraft(
       sentBy: "human",
     });
     ledger.setQueueStatus({ id, status: "pending", decidedBy: "human" });
-  } catch {
-    // The refusal itself stands; only its persistence failed.
-    ledger.clearQueueSendingMarker(id, input.claimedAt);
   }
 }
 
@@ -2795,6 +2849,7 @@ export async function sendDraftRoute(
   // Every release below is of this claim only: a later sender's stays theirs,
   // and the provider is called only while this claim still holds the row.
   const claimedAt = new Date().toISOString();
+  const sendClaim = { ledger: ledger.ledgerFile(), queueId: id, marker: claimedAt };
   const ownsSend = (): boolean => ledger.getQueueRow(id)?.send_started_at === claimedAt;
   const claimed = ledger.claimQueueSendingMarker({
     id,
@@ -2846,19 +2901,22 @@ export async function sendDraftRoute(
       });
     }
     try {
-      const out = await withSendFence(ownsSend, () =>
-        sendLinkedInInvite({
-          row: { id, playName: row.play_name, payload, notes: row.notes },
-          note: body,
-          sender: {
-            accountId: account.accountId,
-            workspace: account.workspace,
-            call: (operation) => callLinkedIn(account.workspace, operation),
-          },
-          workspace: currentWorkspaceName(),
-          evidenceClause:
-            typeof parsed.evidenceClause === "boolean" ? parsed.evidenceClause : undefined,
-        }),
+      const out = await withSendFence(
+        sendClaim,
+        () =>
+          sendLinkedInInvite({
+            row: { id, playName: row.play_name, payload, notes: row.notes },
+            note: body,
+            sender: {
+              accountId: account.accountId,
+              workspace: account.workspace,
+              call: (operation) => callLinkedIn(account.workspace, operation),
+            },
+            workspace: currentWorkspaceName(),
+            evidenceClause:
+              typeof parsed.evidenceClause === "boolean" ? parsed.evidenceClause : undefined,
+          }),
+        ownsSend,
       );
       if (!out.sent) {
         if (out.guard) {
@@ -2926,57 +2984,60 @@ export async function sendDraftRoute(
   const sendFlags: string[] = [];
   let result: Awaited<ReturnType<typeof sendDraftedEmail>>;
   try {
-    result = await withSendFence(ownsSend, () =>
-      sendDraftedEmail({
-        playName: row.play_name,
-        to: email,
-        draft: { subject, body },
-        flags: sendFlags,
-        prospectMeta: {
-          businessAddress: extractBusinessAddress(payload),
-          businessAddressSource: str("businessAddressSource") ?? row.source,
-          name: str("name") ?? str("founderName"),
-          email,
-          // The play's own map first, when it has one: a blank or stale
-          // `company` on a multiplier payload must not displace the
-          // organization, which the letter's eligibility reads as the company.
-          company: playFields.company !== undefined ? playFields.company : str("company"),
-          // Falls back to twitter/github URL. The column is the de-facto
-          // social-profile URL (mirrors the play's own prospectMeta).
-          linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
-          phone: str("phone"),
-          source: playFields.source ?? row.play_name,
-          // Read generically so any finder that sets it gets it persisted.
-          source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
-          // Stamped on the payload by the person-level ICP gate in the finders.
-          title: str("title"),
-        },
-        // The verdict from that same gate. Read generically, like `title`, so
-        // approving a row on /queue enforces and records it exactly as an
-        // unattended play run does.
-        ...(str("icpVerdict") === "pass" ||
-        str("icpVerdict") === "reject" ||
-        str("icpVerdict") === "unclear"
-          ? {
-              icp: {
-                verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
-                reason: str("icpVerdictReason"),
-              },
-            }
-          : {}),
-        // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
-        // step-0 readers depend on them. Plus the row's offer and the reviewed
-        // draft's angle, the fields an unattended run records: every follow-up
-        // restates the offer the intro opened with.
-        metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
-        dryRun: false,
-        // This route IS the review-then-send override for `contacted-elsewhere`.
-        allowContactedElsewhere: true,
-        // Not for a weak offer: the founder releases that on the offer itself.
-        ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
-        // Nor for an address at none of their companies: released on the row.
-        ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
-      }),
+    result = await withSendFence(
+      sendClaim,
+      () =>
+        sendDraftedEmail({
+          playName: row.play_name,
+          to: email,
+          draft: { subject, body },
+          flags: sendFlags,
+          prospectMeta: {
+            businessAddress: extractBusinessAddress(payload),
+            businessAddressSource: str("businessAddressSource") ?? row.source,
+            name: str("name") ?? str("founderName"),
+            email,
+            // The play's own map first, when it has one: a blank or stale
+            // `company` on a multiplier payload must not displace the
+            // organization, which the letter's eligibility reads as the company.
+            company: playFields.company !== undefined ? playFields.company : str("company"),
+            // Falls back to twitter/github URL. The column is the de-facto
+            // social-profile URL (mirrors the play's own prospectMeta).
+            linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
+            phone: str("phone"),
+            source: playFields.source ?? row.play_name,
+            // Read generically so any finder that sets it gets it persisted.
+            source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
+            // Stamped on the payload by the person-level ICP gate in the finders.
+            title: str("title"),
+          },
+          // The verdict from that same gate. Read generically, like `title`, so
+          // approving a row on /queue enforces and records it exactly as an
+          // unattended play run does.
+          ...(str("icpVerdict") === "pass" ||
+          str("icpVerdict") === "reject" ||
+          str("icpVerdict") === "unclear"
+            ? {
+                icp: {
+                  verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
+                  reason: str("icpVerdictReason"),
+                },
+              }
+            : {}),
+          // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
+          // step-0 readers depend on them. Plus the row's offer and the reviewed
+          // draft's angle, the fields an unattended run records: every follow-up
+          // restates the offer the intro opened with.
+          metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
+          dryRun: false,
+          // This route IS the review-then-send override for `contacted-elsewhere`.
+          allowContactedElsewhere: true,
+          // Not for a weak offer: the founder releases that on the offer itself.
+          ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
+          // Nor for an address at none of their companies: released on the row.
+          ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
+        }),
+      ownsSend,
     );
   } catch (err) {
     // Release the marker so a retry needn't wait for the cold-boot sweep.
@@ -3006,11 +3067,14 @@ export async function sendDraftRoute(
     );
   }
   if (!result.sent) {
-    try {
-      ledger.clearQueueSendingMarker(id, claimedAt);
-    } catch {
-      /* sweeper safety net */
-    }
+    // The refusal is recorded under this send's claim, which it keeps until then.
+    const release = (): void => {
+      try {
+        ledger.clearQueueSendingMarker(id, claimedAt);
+      } catch {
+        /* sweeper safety net */
+      }
+    };
     // Deliberate dedup skip: mark the row rejected with the reason so it
     // leaves the actionable queue instead of inviting endless re-clicks.
     const dedup = sendFlags.find((f) => f === "already-contacted" || f === "already-enrolled");
@@ -3019,7 +3083,10 @@ export async function sendDraftRoute(
         dedup === "already-contacted"
           ? "already contacted via another play"
           : "already sent this play";
-      ledger.setQueueStatus({ id, status: "rejected", notes: `auto: ${reason} — not re-sent` });
+      whileClaimed(ledger, id, claimedAt, () =>
+        ledger.setQueueStatus({ id, status: "rejected", notes: `auto: ${reason} — not re-sent` }),
+      );
+      release();
       return done(
         "ok",
         jsonResponse({ error: `${reason} — not re-sent`, skipped: true, reason: dedup }, 409, req),
@@ -3038,6 +3105,7 @@ export async function sendDraftRoute(
         body,
         flags: [...flags.filter((f) => f !== LIVE_ELSEWHERE_FLAG), LIVE_ELSEWHERE_FLAG],
       });
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -3053,6 +3121,7 @@ export async function sendDraftRoute(
     }
     if (sendFlags.includes("off-icp")) {
       const hold = emailFitHold(payload);
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -3067,6 +3136,7 @@ export async function sendDraftRoute(
       );
     }
     if (sendFlags.includes(EMAIL_MISMATCH_FLAG)) {
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -3081,6 +3151,7 @@ export async function sendDraftRoute(
       );
     }
     if (sendFlags.includes(WEAK_OFFER_FLAG)) {
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -3094,6 +3165,7 @@ export async function sendDraftRoute(
         ),
       );
     }
+    release();
     return done("error", jsonResponse({ error: "send did not complete" }, 500, req));
   }
 
@@ -3170,24 +3242,33 @@ async function sendKnownConnectionRow(
       // Read before the note is drafted: a setup saved meanwhile leaves it stale.
       const configKey = queueDraftConfigKey(row.play_name, row.channel);
       const note = await draftLinkedInNote(firstTouch);
-      ledger.setQueueDraft({
-        id,
-        draft: {
-          subject: note.subject,
-          body: note.body,
-          flags: note.flags,
-          sent: false,
-          receiptIds: [],
-          dryRun: true,
-          ...(note.voiceKey ? { voiceKey: note.voiceKey } : {}),
-          ...(note.learningKey ? { learningKey: note.learningKey } : {}),
-          ...(note.evidenceClause !== undefined ? { evidenceClause: note.evidenceClause } : {}),
-          ...(note.writer ? { writer: note.writer } : {}),
-          configKey,
-        },
-        discardReason: "redraft",
+      const kept = whileClaimed(ledger, id, claimedAt, () => {
+        ledger.setQueueDraft({
+          id,
+          draft: {
+            subject: note.subject,
+            body: note.body,
+            flags: note.flags,
+            sent: false,
+            receiptIds: [],
+            dryRun: true,
+            ...(note.voiceKey ? { voiceKey: note.voiceKey } : {}),
+            ...(note.learningKey ? { learningKey: note.learningKey } : {}),
+            ...(note.evidenceClause !== undefined ? { evidenceClause: note.evidenceClause } : {}),
+            ...(note.writer ? { writer: note.writer } : {}),
+            configKey,
+          },
+          discardReason: "redraft",
+        });
+        ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine" });
       });
-      ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine" });
+      if (!kept) {
+        return jsonResponse(
+          { error: "another sender took this row over; nothing was sent from here" },
+          409,
+          req,
+        );
+      }
       return jsonResponse(
         {
           error:

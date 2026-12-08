@@ -21,6 +21,8 @@ vi.mock("@oneshot-gtm/core", async () => ({
     findProspectByEmail: () => (state.stored ? { id: 7 } : null),
     getProspectById: () => state.stored,
     claimQueueSendingMarker: () => true,
+    ledgerFile: () => ":memory:",
+    inTransaction: <T>(fn: () => T): T => fn(),
     clearQueueSendingMarker: () => state.cleared++,
   }),
 }));

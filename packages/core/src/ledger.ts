@@ -2700,6 +2700,25 @@ export class Ledger {
     this.queue.setQueueStatus({ ...input, storedFitReason });
   }
 
+  /**
+   * A person's rejection, refused while a send claimed at or after
+   * `sendingSinceIso` holds the row: the check and the write share one write
+   * lock, so no claim lands between them. Returns whether it was written.
+   */
+  rejectUnlessSending(
+    input: Omit<Parameters<Ledger["setQueueStatus"]>[0], "status">,
+    sendingSinceIso: string,
+  ): boolean {
+    return this.db
+      .transaction((): boolean => {
+        const row = this.queue.getQueueRow(input.id);
+        if (row?.send_started_at != null && row.send_started_at >= sendingSinceIso) return false;
+        this.setQueueStatus({ ...input, status: "rejected" });
+        return true;
+      })
+      .immediate();
+  }
+
   /** @see ledger-queue.ts#QueueStore.claimQueueSendingMarker */
   claimQueueSendingMarker(input: {
     id: number;
@@ -3190,6 +3209,11 @@ export class Ledger {
     return this.queue.pendingQueueMoves(id);
   }
 
+  /** The file this ledger lives in: where another process reads a send's claim. */
+  ledgerFile(): string {
+    return this.path;
+  }
+
   /** @see ledger-queue.ts#QueueStore.ledgerIdentity */
   ledgerIdentity(): string {
     return this.queue.ledgerIdentity();
@@ -3218,6 +3242,11 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.forgetReclaimedImports */
   forgetReclaimedImports(id: number, destination?: string): void {
     this.queue.forgetReclaimedImports(id, destination);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.importedMoves */
+  importedMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+    return this.queue.importedMoves(id);
   }
 
   /** @see ledger-queue.ts#QueueStore.queueIdsWithPendingMoves */

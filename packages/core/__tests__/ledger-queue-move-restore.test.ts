@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
 import { LEDGER_MIGRATIONS, recordLegacyWriteCount } from "../src/ledger-schema.ts";
+import { ticketStillOwned } from "../src/send-fence.ts";
 
 // Issue #983: a failed cross-workspace move puts the source row back through
 // one compare-and-set UPDATE keyed on the note its reservation wrote. A row a
@@ -844,6 +845,50 @@ describe("a move of this build", () => {
     } finally {
       again.close();
     }
+  });
+
+  it("writes no fit override for an approval an unreported move leaves unwritten", () => {
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: {
+        name: "Ada",
+        email: "ada@example.com",
+        icpVerdict: "reject",
+        icpVerdictReason: "role",
+      },
+      dedupeKey: `k-${Math.random().toString(36).slice(2)}`,
+      source: "find:show-hn",
+    })!;
+    reserve(id);
+    ledger.setQueueStatus({ id, status: "pending" });
+    const before = ledger.getQueueRow(id)!.payload_json;
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", payload_json: before });
+  });
+
+  it("refuses a person's rejection while a send holds the row, in the same write", () => {
+    const id = row();
+    approve(id);
+    const at = new Date().toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: at });
+    const since = new Date(Date.now() - 15 * 60_000).toISOString();
+    expect(ledger.rejectUnlessSending({ id, decidedBy: "human" }, since)).toBe(false);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: at });
+    expect(
+      ledger.rejectUnlessSending({ id, decidedBy: "human" }, new Date().toISOString() + "z"),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: null });
+  });
+
+  it("answers a send's claim from the ledger file another process reads", () => {
+    const id = row();
+    approve(id);
+    const at = new Date().toISOString();
+    ledger.claimQueueSendingMarker({ id, startedAtIso: at });
+    const ticket = { ledger: ledger.ledgerFile(), queueId: id, marker: at };
+    expect(ticketStillOwned(ticket)).toBe(true);
+    ledger.clearQueueSendingMarker(id, at);
+    expect(ticketStillOwned(ticket)).toBe(false);
   });
 
   describe("the destination's word", () => {

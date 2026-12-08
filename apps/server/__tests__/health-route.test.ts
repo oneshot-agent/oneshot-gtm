@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetInflight, beginDraining, beginSend, endSend } from "@oneshot-gtm/core";
+import { Database } from "bun:sqlite";
+import { __resetInflight, beginDraining, beginSend, endSend, getLedger } from "@oneshot-gtm/core";
 import { health } from "../src/api/health.ts";
 
 function req(): Request {
@@ -42,5 +43,23 @@ describe("health route — in-flight send count for the restart guard", () => {
     endSend();
     const idle = (await health(req()).json()) as { inFlightSends: number };
     expect(idle.inFlightSends).toBe(0);
+  });
+});
+
+describe("health route — the ledger token a move's source binds to", () => {
+  it("answers promptly with the token while another connection holds the write lock", async () => {
+    const ledger = getLedger();
+    const token = ledger.ledgerIdentity();
+    const writer = new Database(ledger.ledgerFile());
+    writer.exec("BEGIN IMMEDIATE");
+    try {
+      const started = Date.now();
+      const body = (await health(req()).json()) as { ledger?: string; queueMoveReports?: boolean };
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(body).toMatchObject({ queueMoveReports: true, ledger: token });
+    } finally {
+      writer.exec("ROLLBACK");
+      writer.close();
+    }
   });
 });

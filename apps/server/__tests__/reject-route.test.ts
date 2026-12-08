@@ -21,6 +21,11 @@ vi.mock("@oneshot-gtm/core", async () => {
       setQueueStatus: (input: Record<string, unknown>) => {
         statusCalls.push(input);
       },
+      // As the ledger does: the rejection is the same write, refused only while a send holds the row.
+      rejectUnlessSending: (input: Record<string, unknown>) => {
+        statusCalls.push({ ...input, status: "rejected" });
+        return true;
+      },
     }),
   };
 });

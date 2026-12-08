@@ -121,6 +121,11 @@ vi.mock("@oneshot-gtm/core", async () => {
       getQueueRow: () => row,
       findProspectByEmail: () => undefined,
       setQueueStatus,
+      // As the ledger does: refused only while a send holds the row.
+      rejectUnlessSending: (input: Record<string, unknown>) => {
+        setQueueStatus({ ...input, status: "rejected" });
+        return true;
+      },
       moveRefusal,
       // Asked how a move ended, the stubbed destination never answers in this file.
       pendingQueueMoves: () => (unsettled > 0 ? [{ moveId: "m", destination: "alpha" }] : []),

@@ -210,8 +210,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           draft = opts.dryRun
             ? await dispatchOneTarget(opts, row)
             : await withSendFence(
-                () => stillClaimed(row.id, claimedAt),
+                { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
                 () => dispatchOneTarget(opts, row),
+                () => stillClaimed(row.id, claimedAt),
               );
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
@@ -241,74 +242,88 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         }
 
         try {
-          // An unsent draft lands only while this drain's claim holds: a drain
-          // that outlived its marker leaves the row and its draft history to
-          // the sender that took it over. A sent one is recorded as it went out.
-          if (!opts.dryRun && !draft.sent && !stillClaimed(row.id, claimedAt)) {
+          const persist = (): void => {
+            ledger.setQueueDraft({
+              id: row.id,
+              draft: {
+                subject: draft.subject,
+                body: draft.body,
+                flags: draft.flags,
+                sent: draft.sent,
+                receiptIds: draft.receiptIds,
+                dryRun: opts.dryRun,
+                ...(draft.enrichmentFailed ? { enrichmentFailed: true } : {}),
+                ...(draft.angle ? { angle: draft.angle } : {}),
+                ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
+                ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
+                ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+                ...(draft.askKey ? { askKey: draft.askKey } : {}),
+                ...(draft.evidenceClause !== undefined
+                  ? { evidenceClause: draft.evidenceClause }
+                  : {}),
+                ...(draft.writer ? { writer: draft.writer } : {}),
+                ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
+                // An unsent draft carries the config it was written under.
+                ...(!draft.sent ? { configKey } : {}),
+              },
+              // Drain sends are unattended: the founder approved the row, never
+              // this draft: recorded as `auto_sent`, apart from reviewed sends.
+              sentBy: "machine",
+            });
+            if (draft.needsReview && !draft.sent && !opts.dryRun) {
+              // Leaving it approved would re-draft or re-send the same refused
+              // note on every drain; pending keeps the flags in front of the founder.
+              // Only while this drain's claim holds: a later drain may own the row now.
+              ledger.setQueueStatus({
+                id: row.id,
+                status: "pending",
+                decidedBy: "machine",
+                sendingMarker: claimedAt,
+              });
+            }
+            if (draft.sent && !opts.dryRun) {
+              ledger.setQueueStatus({ id: row.id, status: "sent" });
+              const prospectId = draft.prospectId ?? backfillProspectId(row);
+              if (prospectId != null) {
+                try {
+                  ledger.setQueueProspectId(row.id, prospectId);
+                } catch {
+                  // best-effort backfill. A schema mismatch shouldn't break the drain
+                }
+              }
+              outcome.sent++;
+            }
+            if (draft.hold && !opts.dryRun) {
+              outcome.held = {
+                ...outcome.held,
+                [draft.hold]: (outcome.held?.[draft.hold] ?? 0) + 1,
+              };
+            }
+            if (draft.guard && !opts.dryRun) {
+              outcome.skipped = {
+                ...outcome.skipped,
+                [draft.guard]: (outcome.skipped?.[draft.guard] ?? 0) + 1,
+              };
+            }
+          };
+          // An unsent draft lands only while this drain's claim holds, checked
+          // in the write that saves it: a drain that outlived its marker leaves
+          // the row and its draft history to the sender that took it over. A
+          // sent one is recorded as it went out.
+          const kept =
+            opts.dryRun || draft.sent
+              ? (persist(), true)
+              : ledger.inTransaction(() => {
+                  if (!stillClaimed(row.id, claimedAt)) return false;
+                  persist();
+                  return true;
+                });
+          if (!kept) {
             outcome.errors.push({
               id: row.id,
               message: "another sender took the row over; this drain's draft was not kept",
             });
             continue;
-          }
-          ledger.setQueueDraft({
-            id: row.id,
-            draft: {
-              subject: draft.subject,
-              body: draft.body,
-              flags: draft.flags,
-              sent: draft.sent,
-              receiptIds: draft.receiptIds,
-              dryRun: opts.dryRun,
-              ...(draft.enrichmentFailed ? { enrichmentFailed: true } : {}),
-              ...(draft.angle ? { angle: draft.angle } : {}),
-              ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
-              ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
-              ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
-              ...(draft.askKey ? { askKey: draft.askKey } : {}),
-              ...(draft.evidenceClause !== undefined
-                ? { evidenceClause: draft.evidenceClause }
-                : {}),
-              ...(draft.writer ? { writer: draft.writer } : {}),
-              ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
-              // An unsent draft carries the config it was written under.
-              ...(!draft.sent ? { configKey } : {}),
-            },
-            // Drain sends are unattended: the founder approved the row, never
-            // this draft: recorded as `auto_sent`, apart from reviewed sends.
-            sentBy: "machine",
-          });
-          if (draft.needsReview && !draft.sent && !opts.dryRun) {
-            // Leaving it approved would re-draft or re-send the same refused
-            // note on every drain; pending keeps the flags in front of the founder.
-            // Only while this drain's claim holds: a later drain may own the row now.
-            ledger.setQueueStatus({
-              id: row.id,
-              status: "pending",
-              decidedBy: "machine",
-              sendingMarker: claimedAt,
-            });
-          }
-          if (draft.sent && !opts.dryRun) {
-            ledger.setQueueStatus({ id: row.id, status: "sent" });
-            const prospectId = draft.prospectId ?? backfillProspectId(row);
-            if (prospectId != null) {
-              try {
-                ledger.setQueueProspectId(row.id, prospectId);
-              } catch {
-                // best-effort backfill. A schema mismatch shouldn't break the drain
-              }
-            }
-            outcome.sent++;
-          }
-          if (draft.hold && !opts.dryRun) {
-            outcome.held = { ...outcome.held, [draft.hold]: (outcome.held?.[draft.hold] ?? 0) + 1 };
-          }
-          if (draft.guard && !opts.dryRun) {
-            outcome.skipped = {
-              ...outcome.skipped,
-              [draft.guard]: (outcome.skipped?.[draft.guard] ?? 0) + 1,
-            };
           }
         } catch (err) {
           outcome.errors.push({
