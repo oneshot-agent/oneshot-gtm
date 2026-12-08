@@ -19,6 +19,10 @@ const following = vi.fn(),
   model = vi.fn();
 const deepResearch = vi.fn();
 const reserve = vi.fn();
+vi.mock("../../core/src/ledger.ts", async () => ({
+  ...(await vi.importActual<typeof import("../../core/src/ledger.ts")>("../../core/src/ledger.ts")),
+  getLedger: () => ledger,
+}));
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   getLedger: () => ledger,
@@ -782,46 +786,154 @@ describe("audience influencers", () => {
     },
   );
 
-  it("keeps an uncertain following purchase against the ceiling after the trigger finishes", async () => {
-    const config = loadConfig();
-    saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });
-    const provider = vi.fn().mockRejectedValue(
-      Object.assign(new Error("unknown settlement"), {
-        name: "SettlementAmbiguousError",
-        settlementId: "following-settlement",
-      }),
-    );
-    const agent = protectPayments({ personFollowers: provider }, "test-wallet");
-    following.mockImplementation((input) => agent.personFollowers(input));
-    reserve.mockImplementation((amount: number) => realReserve(amount));
-    ledger.upsertTrigger({
-      name: "audience-influencers",
-      enabled: true,
-      configJson: JSON.stringify({ maxCostUsd: 0.04 }),
-    });
-    try {
-      expect((await runTriggerNow("audience-influencers")).fired).toBe(true);
-      expect(provider).toHaveBeenCalledTimes(1);
-      expect(dailySpendStatus()).toMatchObject({
-        spentUsd: 0,
-        reservedUsd: 0.04,
-        effectiveUsd: 0.04,
+  it.each(["now", "watch"])(
+    "covers another finder's live payment reservation from %s",
+    async (source) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 1.01 });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      for (const spec of TRIGGERS)
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      const name = "hiring-signal";
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify({
+          roles: ["Engineer"],
+          yourClaim: "Less manual work",
+          maxCostUsd: 1,
+          productResearch: false,
+        }),
       });
-      const second = realReserve(0.04);
-      if (second.granted) second.release();
-      expect(second.granted).toBe(false);
-      resolvePaymentHold(
-        listPaymentHolds()[0]!.key,
-        listPaymentHolds()[0]!.claim_token,
-        "Confirmed no charge",
+      const observed: Array<{ reserved: number; admitted: boolean }> = [];
+      const provider = protectPayments(
+        {
+          personPosts: async () => {
+            const reserved = dailySpendStatus().reservedUsd;
+            const other = realReserve(0.01);
+            observed.push({ reserved, admitted: other.granted });
+            if (other.granted) other.release();
+            throw new Error("unknown outcome");
+          },
+        },
+        "test-wallet",
       );
-      expect(dailySpendStatus().effectiveUsd).toBe(0);
-    } finally {
-      for (const hold of listPaymentHolds())
-        resolvePaymentHold(hold.key, hold.claim_token, "Test cleanup");
-      saveConfig(config);
-    }
+      const spec = TRIGGERS.find((t) => t.name === name)!;
+      const run = vi.spyOn(spec, "run").mockImplementation(async () => {
+        await expect(provider.personPosts()).rejects.toMatchObject({ name: "PaymentHeldError" });
+        return { source: name, candidates: 0, enqueued: 0, costUsd: 0.07 };
+      });
+      try {
+        const result =
+          source === "now"
+            ? await runTriggerNow(name)
+            : (await runDueTriggers()).find((r) => r.name === name)!;
+        expect(result.result).toMatchObject({ costUsd: 0.07 });
+        expect(observed).toEqual([{ reserved: 1, admitted: true }]);
+        expect(dailySpendStatus().reservedUsd).toBe(0.07);
+      } finally {
+        run.mockRestore();
+        for (const hold of listPaymentHolds())
+          getSharedDb().releasePayment(hold.key, hold.claim_token);
+        saveConfig(config);
+      }
+    },
+  );
+
+  it("keeps a successful direct post read held until its receipt is written", async () => {
+    const result = { request_id: "direct-post", result: [], cost: 0.07 };
+    const provider = protectPayments(
+      { personPosts: vi.fn().mockResolvedValue(result) },
+      "test-wallet",
+    );
+    posts.mockImplementation(async (_input, _ctx, options) => {
+      if (options?.cacheOnly) throw new Error("not cached");
+      const out = await provider.personPosts();
+      expect(listPaymentHolds()).toMatchObject([{ method: "personPosts", amount_usd: 0.07 }]);
+      const receiptId = ledger.recordReceipt({
+        playName: "test",
+        callType: "research.newsfeed",
+        costUsd: out.cost,
+        signedReceipt: out,
+        oneshotRequestId: out.request_id,
+      });
+      return { result: out, receiptId };
+    });
+    await run({ ...opts, minBuyers: 1 });
+    expect(posts).toHaveBeenCalled();
+    expect(listPaymentHolds()).toEqual([]);
+    expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.07, reservedUsd: 0 });
   });
+
+  it.each(["charged", "refused"])(
+    "keeps a second trigger purchase gated until reconciliation: %s",
+    async (outcome) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });
+      const provider = vi.fn().mockRejectedValue(
+        Object.assign(new Error("unknown settlement"), {
+          name: "SettlementAmbiguousError",
+          settlementId: "following-settlement",
+        }),
+      );
+      const agent = protectPayments({ personFollowers: provider }, "test-wallet");
+      following.mockImplementation(async (input) => {
+        const out = await agent.personFollowers(input);
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.following",
+          costUsd: 0.04,
+          oneshotRequestId: "second-trigger-purchase",
+        });
+        return out;
+      });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      ledger.upsertTrigger({
+        name: "audience-influencers",
+        enabled: true,
+        configJson: JSON.stringify({ maxCostUsd: 0.04 }),
+      });
+      try {
+        expect((await runTriggerNow("audience-influencers")).fired).toBe(true);
+        expect(provider).toHaveBeenCalledTimes(1);
+        expect(dailySpendStatus()).toMatchObject({
+          spentUsd: 0,
+          reservedUsd: 0.04,
+          effectiveUsd: 0.04,
+        });
+        expect(ledger.getTrigger("audience-influencers")?.running_started_at).toBeNull();
+        ledger.setProspectIcpVerdict(
+          ledger.findProspectByEmail("buyerone@example.com")!.id,
+          "reject",
+          "not selected",
+        );
+        expect((await runTriggerNow("audience-influencers")).fired).toBe(false);
+        expect(provider).toHaveBeenCalledTimes(1);
+        const hold = listPaymentHolds()[0]!;
+        if (outcome === "charged") {
+          ledger.recordReceipt({
+            playName: "test",
+            callType: "research.following",
+            costUsd: 0.04,
+            oneshotRequestId: "first-trigger-purchase",
+          });
+        }
+        resolvePaymentHold(hold.key, hold.claim_token, outcome);
+        expect(dailySpendStatus().effectiveUsd).toBe(outcome === "charged" ? 0.04 : 0);
+        provider.mockResolvedValue(feed([]));
+        expect((await runTriggerNow("audience-influencers")).fired).toBe(outcome === "refused");
+        expect(provider).toHaveBeenCalledTimes(outcome === "refused" ? 2 : 1);
+        if (outcome === "refused") {
+          expect(provider.mock.calls[0]![0]).not.toEqual(provider.mock.calls[1]![0]);
+          expect(dailySpendStatus()).toMatchObject({ reservedUsd: 0, spentUsd: 0.04 });
+        }
+      } finally {
+        for (const hold of listPaymentHolds())
+          resolvePaymentHold(hold.key, hold.claim_token, "Test cleanup");
+        saveConfig(config);
+      }
+    },
+  );
 
   it("a replaced trigger cannot start another purchase or clear its successor", async () => {
     const name = "audience-influencers";
