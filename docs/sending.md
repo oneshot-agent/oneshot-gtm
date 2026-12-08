@@ -148,9 +148,18 @@ oneshot-gtm payments resolve HOLD_KEY --claim-token CLAIM_TOKEN --note "OneShot 
 
 Releasing a hold permits a subsequent attempt; it does not itself purchase or send anything.
 
-If a purchase is confirmed complete but its hold remains (for example, local cleanup failed), verify the domain/address state with `oneshot-gtm domains list` and retain the completed result/receipt locally. Resolve `HOLD_KEY` with its inspected `--claim-token` and a note identifying the completed result; this atomically records the reconciliation and clears the hold. Do not replay the completed purchase. Domain purchases share a hold key across quotes, so clearing a reconciled completed purchase permits a later, separately reviewed address purchase for the same domain.
+For a confirmed charge with no local receipt, select the originating workspace and post the provider's confirmed amount before resolving the hold:
 
-Before enabling paid audience finding on an existing install, stop all older server, scheduler and CLI processes and upgrade them together. Older builds neither attribute payment holds nor include them in admission. Inspect existing holds before restarting automation: a hold with no ledger identity or estimate cannot be assigned a budget safely from the old record alone. Reconcile those operations with the provider and retain confirmed receipts in the originating workspace before resolving their inspected claims. Do not mix builds or roll back with paid automation running; stop it and reconcile outstanding purchases first.
+```sh
+oneshot-gtm --workspace sales payments record HOLD_KEY --claim-token CLAIM_TOKEN --request-id REQUEST_ID --cost-usd 0.07 --play influencer --call-type research.newsfeed --note "Provider confirmed completed post lookup"
+oneshot-gtm payments resolve HOLD_KEY --claim-token CLAIM_TOKEN --note "Confirmed charge recorded in the originating ledger"
+```
+
+`payments record` writes a receipt counted in today's posted spend and links it to the inspected claim, replacing its estimate. It keeps the hold against replay. Repeating the same record command counts the charge once; a conflicting existing amount or request is refused for inspection. Select the same ledger even if its registration name changed. For a legacy hold without `ledger_identity`, first establish the originating workspace from your provider records, then pass `--confirm-origin`; names alone cannot prove ownership. A receipt retained as a separate file does not count toward the ceiling.
+
+If a purchase is confirmed complete but its hold remains (for example, local cleanup failed), verify the domain/address state with `oneshot-gtm domains list` and record any missing confirmed charge with `payments record`. Resolve `HOLD_KEY` with its inspected `--claim-token` and a note identifying the completed result; this atomically records the reconciliation and clears the hold. Do not replay the completed purchase. Domain purchases share a hold key across quotes, so clearing a reconciled completed purchase permits a later, separately reviewed address purchase for the same domain.
+
+Before enabling paid audience finding on an existing install, stop all older server, scheduler and CLI processes and upgrade them together. Older builds neither attribute payment holds nor include them in admission. Inspect existing holds before restarting automation: a hold with no ledger identity or estimate cannot be assigned a budget safely from the old record alone. Reconcile those operations with the provider and post confirmed charges with `payments record --confirm-origin` in the originating workspace before resolving their inspected claims. Do not mix builds or roll back with paid automation running; stop it and reconcile outstanding purchases first.
 
 OneShot replies require a persisted `sendRequestId` for each intended reply. The reply composer supplies it and retains it across edits and retries; both the payment hold and SDK idempotency key use that ID rather than editable message text.
 

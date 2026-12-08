@@ -91,6 +91,58 @@ export interface ReceiptCompaction {
 export class ReceiptStore {
   constructor(private readonly db: Database) {}
 
+  recordReconciledPayment(input: {
+    claimToken: string;
+    requestId: string;
+    costUsd: number;
+    playName: string;
+    callType: string;
+    note: string;
+  }): number {
+    return this.db
+      .transaction(() => {
+        const existing = this.db
+          .query<
+            {
+              id: number;
+              cost_usd: number | null;
+              oneshot_request_id: string | null;
+              payment_claim_token: string | null;
+            },
+            [string, string]
+          >(
+            "SELECT id, cost_usd, oneshot_request_id, payment_claim_token FROM receipts WHERE payment_claim_token = ? OR oneshot_request_id = ?",
+          )
+          .all(input.claimToken, input.requestId);
+        if (
+          existing.length > 1 ||
+          existing.some(
+            (row) =>
+              row.cost_usd !== input.costUsd ||
+              row.oneshot_request_id !== input.requestId ||
+              (row.payment_claim_token != null && row.payment_claim_token !== input.claimToken),
+          )
+        )
+          throw new Error(
+            "Conflicting receipt already recorded; inspect the ledger before reconciling",
+          );
+        const id =
+          existing[0]?.id ??
+          this.recordReceipt({
+            playName: input.playName,
+            callType: input.callType,
+            costUsd: input.costUsd,
+            oneshotRequestId: input.requestId,
+            memo: input.note,
+          });
+        this.db
+          .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
+          .run(input.claimToken, id);
+        return id;
+      })
+      .immediate();
+  }
+
   recordReceipt(input: {
     playName: string;
     callType: string;

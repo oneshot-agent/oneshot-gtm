@@ -3,6 +3,7 @@ import {
   buySendingDomain,
   listPaymentHolds,
   resolvePaymentHold,
+  recordPaymentReceipt,
 } from "@oneshot-gtm/core";
 import {
   capGroupKey,
@@ -399,4 +400,24 @@ export async function commandPaymentsResolve(
   ok(
     "Payment hold resolved. The operation may be attempted again; nothing was sent or purchased by this command.",
   );
+}
+
+export async function commandPaymentsRecord(
+  key: string,
+  opts: {
+    claimToken: string;
+    requestId: string;
+    costUsd: string;
+    play: string;
+    callType: string;
+    note: string;
+    confirmOrigin?: boolean;
+  },
+): Promise<void> {
+  const id = recordPaymentReceipt(key, {
+    ...opts,
+    costUsd: opts.costUsd.trim() ? Number(opts.costUsd) : Number.NaN,
+    playName: opts.play,
+  });
+  ok(`Receipt ${id} recorded. The payment hold remains until explicitly resolved.`);
 }
