@@ -3,6 +3,7 @@ import { registerDirectMailCommand } from "./commands/direct-mail.ts";
 import {
   commandLinkedInContinueCadences,
   commandLinkedInImportTouched,
+  commandLinkedInReattribute,
   commandLinkedInReconcile,
 } from "./commands/linkedin.ts";
 import {
@@ -500,6 +501,13 @@ linkedin
   )
   .option("--write", "record the outcomes (default: print what would be recorded)")
   .action(runOrFail((opts: { write?: boolean }) => commandLinkedInReconcile(opts)));
+linkedin
+  .command("reattribute")
+  .description(
+    "Record LinkedIn replies in chats no profile matched but a cadence sent into, stopping that prospect's cadences. Prints only unless --write. Sends nothing.",
+  )
+  .option("--write", "record the replies (default: print what would be recorded)")
+  .action(runOrFail((opts: { write?: boolean }) => commandLinkedInReattribute(opts)));
 linkedin
   .command("continue-cadences")
   .description(

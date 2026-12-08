@@ -1,4 +1,5 @@
 import {
+  attributeLinkedInChatsBySends,
   currentWorkspaceName,
   demoMode,
   getLinkedInInboxStore,
@@ -178,6 +179,8 @@ async function capture(force: boolean) {
         for (const t of store.threads(a.key)) {
           store.saveConversation(a.key, t.conversation, matches);
         }
+        // A chat no profile matched is still the prospect's a cadence sent into it for.
+        attributeLinkedInChatsBySends(store, { write: true });
         store.deliverAll(store.threads(a.key), matches);
       } catch (e) {
         a.error = a.error ?? (e as Error).message;

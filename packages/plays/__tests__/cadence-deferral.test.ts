@@ -138,6 +138,8 @@ vi.mock("@oneshot-gtm/core", async () => {
       },
       findProspectByEmail: () => null,
       listCallsForProspect: () => [],
+      // No LinkedIn history: the pre-send LinkedIn reply check finds nothing.
+      listSequenceEventsForProspect: () => [],
       listSequenceEventsForProspectPlay: () => [
         { step_index: 0, status: "sent", metadata_json: JSON.stringify({}) },
       ],

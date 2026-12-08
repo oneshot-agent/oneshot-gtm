@@ -152,8 +152,11 @@ async function resolveMessage(
   }
   if (cadence) {
     if (!ledger.hasSentSequenceEvent(cadence.prospectId, cadence.playName, cadence.stepIndex)) {
-      // A reply went into a conversation the cadence already has.
-      const conversationId = p.kind === "message" ? linkedInMessageConversationId(result) : null;
+      // A reply went into a conversation the cadence already has, recorded when it was sent.
+      const conversationId =
+        p.kind === "message"
+          ? linkedInMessageConversationId(result)
+          : str(p.detail["conversationId"]);
       recordLinkedInMessageSent({
         ...cadence,
         text: str(p.detail["text"]) ?? "",

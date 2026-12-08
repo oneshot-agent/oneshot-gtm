@@ -39,6 +39,7 @@ import {
   tagOutcomeValue,
   trackSend,
   triggerAngleRefresh,
+  unrecordedLinkedInReplies,
   voiceCall,
   angleBlockFromJson,
   type BounceKind,
@@ -2131,6 +2132,41 @@ export async function runCadenceStepForProspect(
       };
     }
   }
+  // A LinkedIn reply the inbox has not attributed yet (its chat carries no
+  // public profile) still stops the cadence, on every channel: the step
+  // records it and sends nothing. Stored inbox only, no provider call. A
+  // preview only reports it.
+  {
+    const replies = unrecordedLinkedInReplies(ledger, opts.prospectId);
+    const last = replies.at(-1);
+    if (last) {
+      if (!opts.dryRun) {
+        let fresh = false;
+        for (const r of replies) {
+          const recorded = ledger.recordLinkedInReply({
+            prospectId: opts.prospectId,
+            accountKey: r.accountKey,
+            source: "oneshot-linkedin",
+            externalEventId: `${r.accountKey}:${r.message.id}`,
+            occurredAt: r.message.sent_at,
+            body: r.message.text,
+          });
+          fresh ||= !recorded.duplicate;
+        }
+        if (fresh) triggerAngleRefresh(opts.prospectId);
+        logEvent("cadence.step.linkedin_reply_found", {
+          play: opts.playName,
+          replies: replies.length,
+        });
+      }
+      return {
+        action: "skipped",
+        payload: null,
+        receiptIds: [],
+        note: `stopped: replied on LinkedIn ${last.message.sent_at.slice(0, 10)}`,
+      };
+    }
+  }
   // Suppression check ahead of drafting: sendEmail would refuse anyway, but
   // only after paying for a draft, and its throw would misreport a permanent
   // failure as "send failed · retrying".
@@ -3659,7 +3695,13 @@ async function dispatchStepImpl(input: {
           playName: input.playName,
           stepIndex: input.stepIndex,
           queueId: null,
-          detail: { text: sentText, label: input.label ?? null },
+          detail: {
+            text: sentText,
+            label: input.label ?? null,
+            ...(kind === "reply" && conversation
+              ? { conversationId: conversation.conversationId }
+              : {}),
+          },
         });
         throw new LinkedInSendPendingError(job.requestId, idempotencyKey);
       }
@@ -3700,8 +3742,15 @@ async function dispatchStepImpl(input: {
       throw err;
     }
     // A first message opens a conversation; missing from the result, the
-    // next inbox sync finds it.
-    const conversationId = kind === "message" ? linkedInMessageConversationId(sent) : null;
+    // next inbox sync finds it. A reply went into a known one. Either way the
+    // chat is recorded: the inbox attributes a reply in it by this send.
+    const conversationId =
+      kind === "message"
+        ? linkedInMessageConversationId(sent)
+        : (conversation?.conversationId ??
+          (typeof pending?.detail["conversationId"] === "string"
+            ? pending.detail["conversationId"]
+            : null));
     recordLinkedInMessageSent({
       prospectId: input.prospectId,
       playName: input.playName,

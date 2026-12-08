@@ -748,6 +748,12 @@ describe("a cadence reply into the conversation it already has", () => {
     expect(kinds().filter((k) => k === "message")).toEqual([]);
     expect(sentKeys("reply")).toEqual([MESSAGE_KEY(), `${MESSAGE_KEY()}:r1`]);
     expect(messageEvents()).toHaveLength(1);
+    // The chat it went into is recorded: a reply there is attributed by this send.
+    expect(JSON.parse(messageEvents()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+      accountWorkspace: "alpha",
+    });
   });
 
   it("past the deadline is pending, and the sweep records it from the job without replying", async () => {
@@ -775,6 +781,10 @@ describe("a cadence reply into the conversation it already has", () => {
     expect(calls[0]).toMatchObject({ kind: "wait", requestId: "job-r" });
     expect(calls.some((c) => SENDS.has(c.kind as string))).toBe(false);
     expect(messageEvents()).toHaveLength(1);
+    expect(JSON.parse(messageEvents()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+    });
     expect(liState()).toMatchObject({ current_step: 1, last_send_error: null });
     expect(ledger.linkedInPending.list()).toEqual([]);
   });

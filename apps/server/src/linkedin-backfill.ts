@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  attributeLinkedInChatsBySends,
   verifiedLinkedInProfileKey,
   getLinkedInInboxStore,
   getReplyReviewStore,
@@ -464,6 +465,7 @@ function replay(accountKey: string, matches: ReturnType<typeof linkedInMatches>)
   store.reconcileReplacementHistory(accountKey);
   for (const t of store.threads(accountKey))
     store.saveConversation(accountKey, t.conversation, matches);
+  attributeLinkedInChatsBySends(store, { write: true });
   store.deliverAll(store.threads(accountKey), matches);
 }
 async function paidStep(

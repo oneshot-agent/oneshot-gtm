@@ -122,6 +122,12 @@ export interface LinkedInOwner {
   manual?: boolean;
   /** Taken from a removed connection's copy of the chat; a match of its own replaces it. */
   carried?: boolean;
+  /**
+   * The one prospect a cadence recorded sending into this chat
+   * (`attributeLinkedInChatsBySends`). A profile match or a manual assignment
+   * replaces it.
+   */
+  sent?: boolean;
 }
 export interface LinkedInThreadRecord {
   key: string;
@@ -285,6 +291,7 @@ export class LinkedInInboxStore {
       CREATE TABLE IF NOT EXISTS messages(account_key TEXT NOT NULL,id TEXT NOT NULL,conversation_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(account_key,id));
       CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(account_key,conversation_id);
       CREATE INDEX IF NOT EXISTS messages_by_provider ON messages(account_key,json_extract(data,'$.provider_message_id'));
+      CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(account_key,json_extract(data,'$.sender_provider_id'));
       CREATE INDEX IF NOT EXISTS conversations_by_provider ON conversations(account_key,json_extract(data,'$.conversation.provider_chat_id'));
       CREATE INDEX IF NOT EXISTS conversations_by_id ON conversations(account_key,json_extract(data,'$.conversation.id'));
       CREATE TABLE IF NOT EXISTS progress(key TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -537,7 +544,7 @@ export class LinkedInInboxStore {
           ? previous.owner
           : found.length === 1
             ? { workspace: found[0]!.workspace, prospectId: found[0]!.prospectId }
-            : previous?.owner?.carried
+            : previous?.owner?.carried || previous?.owner?.sent
               ? previous.owner
               : null;
         const row: LinkedInThreadRecord = {
@@ -679,6 +686,24 @@ export class LinkedInInboxStore {
         JSON.stringify({ workspace: owner.workspace, prospectId: owner.prospectId, carried: true }),
         key,
       );
+  }
+  /**
+   * Gives a chat the prospect a cadence sent into it for. Only a chat with no
+   * owner, or one already owned this way, takes it: a profile match, a manual
+   * assignment or a carried owner stays.
+   */
+  setSentOwner(key: string, owner: Pick<LinkedInOwner, "workspace" | "prospectId">) {
+    return (
+      this.db
+        .query(
+          `UPDATE conversations SET data=json_set(data,'$.owner',json(?)) WHERE key=?
+            AND (json_extract(data,'$.owner') IS NULL OR json_extract(data,'$.owner.sent'))`,
+        )
+        .run(
+          JSON.stringify({ workspace: owner.workspace, prospectId: owner.prospectId, sent: true }),
+          key,
+        ).changes > 0
+    );
   }
   /** Returns the id each message is kept under, by its incoming id (a provider-id match keeps the old one). */
   saveMessages(
@@ -852,6 +877,16 @@ export class LinkedInInboxStore {
         "SELECT data FROM messages WHERE account_key=? AND conversation_id=?",
       )
       .all(accountKey, conversationId)
+      .map((r) => JSON.parse(r.data) as LinkedInMessage)
+      .toSorted((a, b) => a.sent_at.localeCompare(b.sent_at) || a.id.localeCompare(b.id));
+  }
+  /** Every message one person sent on this account, in any chat, oldest first. */
+  messagesFrom(accountKey: string, senderProviderId: string): LinkedInMessage[] {
+    return this.db
+      .query<{ data: string }, [string, string]>(
+        "SELECT data FROM messages WHERE account_key=? AND json_extract(data,'$.sender_provider_id')=?",
+      )
+      .all(accountKey, senderProviderId)
       .map((r) => JSON.parse(r.data) as LinkedInMessage)
       .toSorted((a, b) => a.sent_at.localeCompare(b.sent_at) || a.id.localeCompare(b.id));
   }
@@ -1392,8 +1427,9 @@ export class LinkedInInboxStore {
     for (const m of inbound) {
       const targets = this.messageMatches(t.accountKey, t.conversation, m, matches);
       // Manual ownership remains authoritative for attribution. It does not hide other verified matches.
+      // A chat our cadence sent into is that prospect's until a profile match replaces the owner.
       if (
-        t.owner?.manual &&
+        (t.owner?.manual || t.owner?.sent) &&
         !targets.some(
           (x) => x.workspace === t.owner!.workspace && x.prospectId === t.owner!.prospectId,
         )

@@ -1,0 +1,353 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+
+// A chat whose participants carry only provider ids matches no prospect by
+// profile. The cadence recorded the chat it sent into, so a reply there is
+// still that prospect's and stops their cadence.
+
+const registry = vi.hoisted(() => ({ list: [] as [string, { home: string }][] }));
+vi.mock("../src/workspaces.ts", async () => ({
+  ...(await vi.importActual<typeof import("../src/workspaces.ts")>("../src/workspaces.ts")),
+  listWorkspaces: () => registry.list,
+}));
+const { Ledger } = await import("../src/ledger.ts");
+const { configDir } = await import("../src/config.ts");
+const { LinkedInInboxStore, linkedInMatches } = await import("../src/linkedin-inbox.ts");
+const { attributeLinkedInChatsBySends, reattributeLinkedInReplies, unrecordedLinkedInReplies } =
+  await import("../src/linkedin-sent-owners.ts");
+
+type LedgerType = InstanceType<typeof Ledger>;
+type Store = InstanceType<typeof LinkedInInboxStore>;
+
+const LIVE = "wallet:acct-live";
+const OLD = "wallet:acct-old";
+const PEER = "ACoAAPeerProviderId0001";
+const OTHER_PEER = "ACoAAOtherProviderId002";
+const PLAY = "design-partner";
+const later = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+
+interface Workspace {
+  name: string;
+  home: string;
+  ledger: LedgerType;
+}
+let workspaces: Workspace[] = [];
+let store: Store;
+
+function workspace(name: string): Workspace {
+  const home = join(configDir(), `${name}-${randomUUID()}`);
+  mkdirSync(home, { recursive: true });
+  const ws = { name, home, ledger: new Ledger(join(home, "ledger.sqlite")) };
+  workspaces.push(ws);
+  registry.list.push([name, { home }]);
+  return ws;
+}
+
+function prospect(ws: Workspace, name: string, slug: string): number {
+  const id = ws.ledger.upsertProspect({
+    name,
+    email: null,
+    linkedin_url: `https://www.linkedin.com/in/${slug}`,
+  });
+  ws.ledger.enrollCadence({ prospectId: id, playName: PLAY, nextDueAt: later(60 * 24) });
+  return id;
+}
+
+/** The cadence's LinkedIn step as the send records it. */
+function sentInto(
+  ws: Workspace,
+  prospectId: number,
+  conversationId: string | null,
+  accountId = "acct-live",
+  body = "Hi Dana, what are you building right now?",
+) {
+  ws.ledger.recordSequenceEvent({
+    prospectId,
+    playName: PLAY,
+    stepIndex: 1,
+    channel: "linkedin",
+    status: "sent",
+    metadata: {
+      subject: "LinkedIn message",
+      body,
+      ...(conversationId ? { conversationId, accountId, accountWorkspace: ws.name } : {}),
+    },
+  });
+}
+
+function account(key: string, removed = false) {
+  const [wallet, id] = key.split(":") as [string, string];
+  store.saveAccount({
+    key,
+    wallet,
+    workspace: "alpha",
+    account: {
+      id,
+      member_urn: "member-1",
+      status: "connected",
+      allowed_actions: ["read", "reply"],
+    } as never,
+    sync: null,
+    checkedAt: null,
+    error: null,
+    ...(removed ? { removedAt: "2026-12-08T00:00:00Z" } : {}),
+  });
+}
+
+interface ChatOptions {
+  peer?: string;
+  /** A public profile URL for the peer; by default only a provider-id URL syncs. */
+  profileUrl?: string;
+  outbound?: string;
+  inbound?: { text: string; at: string; deleted?: boolean }[];
+}
+function chat(accountKey: string, id: string, o: ChatOptions = {}) {
+  const peer = o.peer ?? PEER;
+  store.saveConversation(
+    accountKey,
+    {
+      id,
+      provider_chat_id: `${id}-provider`,
+      name: "Dana Lee",
+      attendees: [
+        {
+          is_self: false,
+          provider_id: peer,
+          name: "Dana Lee",
+          profile_url: o.profileUrl ?? `https://www.linkedin.com/in/${peer}`,
+        },
+      ],
+      attendees_synced: true,
+      type: 0,
+    } as never,
+    linkedInMatches(),
+  );
+  store.saveMessages(accountKey, [
+    {
+      id: `${id}-out`,
+      conversation_id: id,
+      direction: "outbound",
+      sender_provider_id: "ACoAASelfProviderId0001",
+      text: o.outbound ?? "Hi Dana, what are you building right now?",
+      sent_at: later(1),
+      attachments: [],
+    },
+    ...(o.inbound ?? [{ text: "An agent runtime. Happy to talk.", at: later(5) }]).map((m, i) => ({
+      id: `${id}-in-${i}`,
+      conversation_id: id,
+      direction: "inbound",
+      sender_provider_id: peer,
+      text: m.text,
+      sent_at: m.at,
+      deleted: m.deleted ?? false,
+      attachments: [],
+    })),
+  ] as never);
+}
+
+/** What a sync of these connections does after saving their chats. */
+function sync(accountKeys = [LIVE]) {
+  const matches = linkedInMatches();
+  for (const t of store.threads()) store.saveConversation(t.accountKey, t.conversation, matches);
+  attributeLinkedInChatsBySends(store, { write: true });
+  store.deliverAll(
+    store.threads().filter((t) => accountKeys.includes(t.accountKey)),
+    matches,
+  );
+}
+
+const status = (ws: Workspace, id: number) => ws.ledger.getCadence(id, PLAY)?.status;
+const replies = (ws: Workspace, id: number) =>
+  ws.ledger
+    .listChannelEventsForProspect(id)
+    .filter((e) => e.channel === "linkedin" && e.event_type === "reply");
+
+beforeEach(() => {
+  registry.list = [];
+  workspaces = [];
+  store = new LinkedInInboxStore(join(configDir(), `inbox-${randomUUID()}.sqlite`));
+  account(LIVE);
+});
+afterEach(() => {
+  store.close();
+  for (const ws of workspaces) ws.ledger.close();
+});
+
+it("a reply in a chat known only by the cadence's own send stops the cadence", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "chat-1");
+  sentInto(alpha, dana, "chat-1");
+  // No profile matches a provider-id URL.
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toBeNull();
+
+  sync();
+
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toEqual({
+    workspace: "alpha",
+    prospectId: dana,
+    sent: true,
+  });
+  expect(status(alpha, dana)).toBe("replied");
+  expect(replies(alpha, dana).map((e) => e.external_event_id)).toEqual([`${LIVE}:chat-1-in-0`]);
+  // The person's provider id now resolves to the prospect's profile.
+  expect(store.identity(LIVE, PEER)?.profile).toBe("linkedin.com/in/dana-lee");
+});
+
+it("a reply on a removed connection's copy, paired with the live copy, stops the cadence once", () => {
+  account(OLD, true);
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const reply = { text: "Building an agent runtime, you?", at: later(5) };
+  chat(OLD, "old-chat", { inbound: [reply] });
+  chat(LIVE, "live-chat", { inbound: [reply] });
+  // The send went out on the connection since removed.
+  sentInto(alpha, dana, "old-chat", "acct-old");
+
+  sync();
+
+  const owner = { workspace: "alpha", prospectId: dana, sent: true };
+  expect(store.thread(`linkedin:${OLD}:old-chat`)!.owner).toEqual(owner);
+  expect(store.thread(`linkedin:${LIVE}:live-chat`)!.owner).toEqual(owner);
+  expect(status(alpha, dana)).toBe("replied");
+  // Recorded from the live copy only.
+  expect(replies(alpha, dana).map((e) => e.external_event_id)).toEqual([`${LIVE}:live-chat-in-0`]);
+});
+
+it("a template text shared with another chat attributes nothing", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  const note = "Saw you in the spring cohort. Would be good to connect.";
+  chat(LIVE, "dana-chat", { outbound: note, inbound: [] });
+  sentInto(alpha, dana, "dana-chat", "acct-live", note);
+  // Sam got the same note as an invite: no chat was recorded for it.
+  sentInto(alpha, sam, null, "acct-live", note);
+  chat(LIVE, "sam-chat", { peer: OTHER_PEER, outbound: note });
+
+  sync();
+
+  expect(store.thread(`linkedin:${LIVE}:sam-chat`)!.owner).toBeNull();
+  expect(status(alpha, sam)).toBe("active");
+  expect(replies(alpha, sam)).toEqual([]);
+});
+
+it("two prospects recorded for one chat attribute neither", () => {
+  const alpha = workspace("alpha");
+  const beta = workspace("beta");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const other = prospect(beta, "Dana Lee", "dana-lee-2");
+  chat(LIVE, "chat-1");
+  sentInto(alpha, dana, "chat-1");
+  sentInto(beta, other, "chat-1");
+
+  sync();
+
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toBeNull();
+  expect(status(alpha, dana)).toBe("active");
+  expect(status(beta, other)).toBe("active");
+});
+
+it("a profile match replaces the owner the send gave", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "chat-1", { inbound: [] });
+  sentInto(alpha, dana, "chat-1");
+  sync();
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toMatchObject({ prospectId: dana });
+
+  // The participants sync again, now with a public profile: it is Sam's.
+  chat(LIVE, "chat-1", { peer: OTHER_PEER, profileUrl: "https://www.linkedin.com/in/sam-park" });
+  sync();
+
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toEqual({
+    workspace: "alpha",
+    prospectId: sam,
+  });
+  expect(status(alpha, sam)).toBe("replied");
+  expect(status(alpha, dana)).toBe("active");
+});
+
+it("reattribute lists without writing; with write it records once", () => {
+  account(OLD, true);
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  // Only the removed connection holds this chat: nothing syncs it any more.
+  chat(OLD, "old-chat");
+  sentInto(alpha, dana, "old-chat", "acct-old");
+
+  const listed = [
+    {
+      workspace: "alpha",
+      prospectId: dana,
+      name: "Dana Lee",
+      replies: 1,
+      alreadyReplied: false,
+      cadences: 1,
+      threadKeys: [`linkedin:${OLD}:old-chat`],
+    },
+  ];
+  expect(reattributeLinkedInReplies({ store })).toEqual(listed);
+  expect(store.thread(`linkedin:${OLD}:old-chat`)!.owner).toBeNull();
+  expect(store.identity(OLD, PEER)).toBeNull();
+  expect(status(alpha, dana)).toBe("active");
+  expect(replies(alpha, dana)).toEqual([]);
+
+  expect(reattributeLinkedInReplies({ store, write: true })).toEqual(listed);
+  expect(status(alpha, dana)).toBe("replied");
+  expect(replies(alpha, dana)).toHaveLength(1);
+
+  expect(reattributeLinkedInReplies({ store, write: true })).toEqual([]);
+  expect(replies(alpha, dana)).toHaveLength(1);
+});
+
+it("finds an unrecorded reply before a send, preferring the live copy", () => {
+  account(OLD, true);
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const reply = { text: "Building an agent runtime, you?", at: later(5) };
+  chat(OLD, "old-chat", { inbound: [reply] });
+  // The live copy has no participants synced: found by the sender's provider id.
+  store.saveMessages(LIVE, [
+    {
+      id: "live-in-0",
+      conversation_id: "live-chat",
+      direction: "inbound",
+      sender_provider_id: PEER,
+      text: reply.text,
+      sent_at: reply.at,
+      attachments: [],
+    },
+  ] as never);
+  sentInto(alpha, dana, "old-chat", "acct-old");
+
+  const found = unrecordedLinkedInReplies(alpha.ledger, dana, store);
+  expect(found.map((r) => [r.accountKey, r.message.id])).toEqual([[LIVE, "live-in-0"]]);
+
+  alpha.ledger.recordLinkedInReply({
+    prospectId: dana,
+    accountKey: LIVE,
+    source: "oneshot-linkedin",
+    externalEventId: `${LIVE}:live-in-0`,
+    occurredAt: reply.at,
+  });
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+});
+
+it("ignores deleted and automatic messages, and replies older than the first LinkedIn step", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "chat-1", {
+    inbound: [
+      { text: "Thanks for reaching out last year.", at: "2025-01-01T00:00:00.000Z" },
+      { text: "I am out of the office until Monday.", at: later(5) },
+      { text: "Sounds good", at: later(6), deleted: true },
+    ],
+  });
+  sentInto(alpha, dana, "chat-1");
+
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+});
