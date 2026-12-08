@@ -58,11 +58,22 @@ const importedLegacy = (queueId: number, dedupeKey: string) =>
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 /** A move begun now: after this ledger was first opened, so one it answers for. */
 const begunNow = () => new Date().toISOString();
-/** A source asking about its move, with when it began; `startedAt` null for a build that does not say. */
-const asked = async (moveId: string, startedAt: string | null = begunNow()) =>
+/**
+ * A source asking about its move, with when it began and the server session it
+ * sent the move to; each is null for a build that does not say.
+ */
+const asked = async (
+  moveId: string,
+  startedAt: string | null = begunNow(),
+  session: string | null = ledger.ledgerSession(),
+) =>
   (await (
     await queueImportOutcomeRoute(
-      post("import/outcome", { moveId, ...(startedAt ? { startedAt } : {}) }),
+      post("import/outcome", {
+        moveId,
+        ...(startedAt ? { startedAt } : {}),
+        ...(session ? { session } : {}),
+      }),
     )
   ).json()) as {
     outcome: string;
@@ -81,6 +92,7 @@ describe("the destination of a move", () => {
       outcome: "imported",
       queueId,
       ledger: ledger.ledgerIdentity(),
+      session: ledger.ledgerSession(),
     });
   });
 
@@ -98,6 +110,20 @@ describe("the destination of a move", () => {
     expect(await asked("begun-earlier", null)).toMatchObject({ outcome: "unknown" });
     expect((await imported(dedupeKey, "begun-earlier")).status).toBe(201);
     expect(await asked("begun-earlier", null)).toMatchObject({ outcome: "imported" });
+  });
+
+  it("answers unknown, and records nothing, to a source that sent the move to another server session or names none", async () => {
+    const dedupeKey = key();
+    expect(await asked("other-session", begunNow(), "an-earlier-session")).toMatchObject({
+      outcome: "unknown",
+      queueId: null,
+    });
+    expect(await asked("other-session", begunNow(), null)).toMatchObject({ outcome: "unknown" });
+    // Nothing was recorded, so the import still lands, and any source is then told so.
+    expect((await imported(dedupeKey, "other-session")).status).toBe(201);
+    expect(await asked("other-session", begunNow(), "an-earlier-session")).toMatchObject({
+      outcome: "imported",
+    });
   });
 
   it("leaves a row it would reopen exactly as it was when the move was refused first", async () => {
@@ -283,27 +309,20 @@ describe("the destination of a move", () => {
       outcome: "imported",
       queueId,
       ledger: ledger.ledgerIdentity(),
+      session: ledger.ledgerSession(),
     });
   });
 
-  it("answers refused for an older build's move it does not hold, and then never imports it", async () => {
+  it("answers refused for an older build's move only after taking its import and not landing it, and then never imports it", async () => {
     const dedupeKey = key();
-    // The ledger held a row before the move began.
-    const earlier = ledger.enqueueTarget({
-      playName: "show-hn",
-      payload: { name: "Grace", email: key() },
-      dedupeKey: key(),
-      source: "manual",
-    })!;
-    const raw = new Database(ledger.ledgerFile());
-    try {
-      raw
-        .query("UPDATE target_queue SET found_at = datetime('now', '-1 hour') WHERE id = ?")
-        .run(earlier);
-    } finally {
-      raw.close();
-    }
-    expect(await askedLegacy(32, dedupeKey, begunNow())).toMatchObject({
+    const startedAt = begunNow();
+    await new Promise((done) => setTimeout(done, 5));
+    // The import arrives and its write fails: that build's source hears a server error.
+    vi.spyOn(ledger, "enqueueTarget").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    await expect(importedLegacy(32, dedupeKey)).rejects.toThrow("database is locked");
+    expect(await askedLegacy(32, dedupeKey, startedAt)).toMatchObject({
       outcome: "refused",
       queueId: null,
     });
@@ -316,12 +335,36 @@ describe("the destination of a move", () => {
     await importRederiveSettled();
   });
 
-  it("answers unknown for an older build's move begun before it held any row, and records nothing", async () => {
+  it("answers unknown for an older build's move whose import it never took, so one another server still holds can land", async () => {
     const dedupeKey = key();
-    const before = "2000-01-01T00:00:00.000Z";
-    expect(await askedLegacy(34, dedupeKey, before)).toMatchObject({ outcome: "unknown" });
-    expect((await importedLegacy(34, dedupeKey)).status).toBe(201);
-    await importRederiveSettled();
+    // The ledger held rows before the move began, and has kept its import count since.
+    expect(await askedLegacy(34, dedupeKey, begunNow())).toMatchObject({ outcome: "unknown" });
+    expect(ledger.legacyImportRefused({ workspace: "beta", queueId: 34 })).toBe(false);
+    // An older build's server sharing this ledger writes the row it was handed: it asks nothing first.
+    const queueId = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey, movedFrom: { workspace: "beta", queueId: 34 } },
+      dedupeKey,
+      source: "manual",
+      notes: "moved from beta",
+    });
+    expect(queueId).not.toBeNull();
+    expect(await askedLegacy(34, dedupeKey, begunNow())).toMatchObject({
+      outcome: "imported",
+      queueId,
+    });
+  });
+
+  it("answers unknown for an older build's move begun after the import it failed to land", async () => {
+    const dedupeKey = key();
+    vi.spyOn(ledger, "enqueueTarget").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    await expect(importedLegacy(35, dedupeKey)).rejects.toThrow("database is locked");
+    await new Promise((done) => setTimeout(done, 5));
+    // A later move of that row: the import this server failed was an earlier move's.
+    expect(await askedLegacy(35, dedupeKey, begunNow())).toMatchObject({ outcome: "unknown" });
+    expect(ledger.legacyImportRefused({ workspace: "beta", queueId: 35 })).toBe(false);
   });
 
   it("takes a reported move only with its id and the ledger it is meant for", async () => {

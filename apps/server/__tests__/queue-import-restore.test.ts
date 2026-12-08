@@ -73,6 +73,7 @@ it("a ledger put back from a backup taken before an import does not answer for t
     outcome: "unknown",
     queueId: null,
     ledger: token,
+    session: restored.ledger.ledgerSession(),
   });
   // Nothing was recorded by asking, and a source that names no start time is told the same.
   expect(await restored.ask({ moveId })).toMatchObject({ outcome: "unknown" });
@@ -81,7 +82,11 @@ it("a ledger put back from a backup taken before an import does not answer for t
   // A move begun after the ledger was put back is answered as ever.
   await new Promise((done) => setTimeout(done, 5));
   expect(
-    await restored.ask({ moveId: "begun-after", startedAt: new Date().toISOString() }),
+    await restored.ask({
+      moveId: "begun-after",
+      startedAt: new Date().toISOString(),
+      session: restored.ledger.ledgerSession(),
+    }),
   ).toMatchObject({ outcome: "refused", queueId: null });
   restored.ledger.close();
 }, 60_000);
@@ -198,7 +203,11 @@ it("a ledger put back with the file beside it lost answers for no move begun bef
   expect(restored.ledger.importedQueueId(moveId)).toBeNull();
   await new Promise((done) => setTimeout(done, 5));
   expect(
-    await restored.ask({ moveId: "begun-after", startedAt: new Date().toISOString() }),
+    await restored.ask({
+      moveId: "begun-after",
+      startedAt: new Date().toISOString(),
+      session: restored.ledger.ledgerSession(),
+    }),
   ).toMatchObject({ outcome: "refused" });
   restored.ledger.close();
 }, 60_000);
@@ -217,4 +226,64 @@ it("a ledger put back a second time still does not answer for the move it lost",
   expect(await twice.ask({ moveId, startedAt })).toMatchObject({ outcome: "unknown" });
   expect(twice.ledger.importedQueueId(moveId)).toBeNull();
   twice.ledger.close();
+}, 60_000);
+
+it("a ledger put back together with the file beside it, both from before an import, does not answer for that move", async () => {
+  vi.stubEnv("ONESHOT_GTM_HOME", mkdtempSync(join(tmpdir(), "oneshot-restore-")));
+  const live = await server();
+  const token = live.ledger.ledgerIdentity();
+  // What the source read from the destination's health answer before it sent the move.
+  const session = live.ledger.ledgerSession();
+  const since = live.ledger.restoredAt();
+  const backup = `${live.file}.backup`;
+  const raw = new Database(live.file);
+  try {
+    raw.exec(`VACUUM INTO '${backup}'`);
+  } finally {
+    raw.close();
+  }
+  copyFileSync(`${live.file}.imports`, `${backup}.imports`);
+
+  // The move begins after the time both copies vouch from.
+  await new Promise((done) => setTimeout(done, 5));
+  const startedAt = new Date().toISOString();
+  const moveId = "landed-then-lost-with-a-matching-count";
+  const dedupeKey = `${moveId}@example.com`;
+  const res = await live.importMovedQueueRowRoute(
+    post("import/v2", {
+      playName: "show-hn",
+      dedupeKey,
+      source: "manual",
+      payload: { name: "Ada", email: dedupeKey },
+      movedFrom: { workspace: "beta", queueId: 9, moveId },
+      toLedger: token,
+    }),
+  );
+  expect(res.status).toBe(201);
+  await live.importRederiveSettled();
+  live.ledger.close();
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(live.file + suffix, { force: true });
+  copyFileSync(backup, live.file);
+  copyFileSync(`${backup}.imports`, `${live.file}.imports`);
+
+  // Nothing on disk shows the ledger was put back: token, count and time all match.
+  const restored = await server();
+  expect(restored.ledger.ledgerIdentity()).toBe(token);
+  expect(restored.ledger.restoredAt()).toBe(since);
+  expect(Date.parse(startedAt)).toBeGreaterThan(Date.parse(since!));
+  expect(restored.ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeNull();
+  expect(restored.ledger.ledgerSession()).not.toBe(session);
+  expect(await restored.ask({ moveId, startedAt, session })).toEqual({
+    outcome: "unknown",
+    queueId: null,
+    ledger: token,
+    session: restored.ledger.ledgerSession(),
+  });
+  const recorded = new Database(restored.file, { readonly: true });
+  try {
+    expect(recorded.query("SELECT move_id FROM queue_imports").all()).toEqual([]);
+  } finally {
+    recorded.close();
+  }
+  restored.ledger.close();
 }, 60_000);

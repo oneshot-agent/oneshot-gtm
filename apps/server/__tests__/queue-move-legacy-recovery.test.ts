@@ -9,15 +9,21 @@ import { Ledger } from "@oneshot-gtm/core";
 // upgrade. Two server processes on two workspace ledgers: the source runs the
 // production check route, which asks the destination's production outcome
 // route over HTTP, found through the workspace registry. Nothing answers for
-// the destination but its own ledger, and no move is aged by hand.
+// the destination but its own ledger, and no move is aged by hand. The
+// destination says a move never landed only when its own running server took
+// that row's import and did not land it: nothing else shows that it is the
+// ledger the move went to, or that no other server still holds the import.
 
 const QUEUE_ROUTE = new URL("../src/api/queue.ts", import.meta.url).pathname;
 const IMPORT_WAIT_MS = 10_000;
 
 // The destination's server: the paths a source and an older build's import reach.
 // The imported row's re-derive runs in the background and finds every provider offline.
-const destinationServer = `import { importQueueRowRoute, queueImportOutcomeRoute } from ${JSON.stringify(QUEUE_ROUTE)};
+// Like the dashboard, it has its ledger open before it serves.
+const destinationServer = `import { getLedger } from "@oneshot-gtm/core";
+  import { importQueueRowRoute, queueImportOutcomeRoute } from ${JSON.stringify(QUEUE_ROUTE)};
   globalThis.fetch = async () => Response.json({ error: "offline" }, { status: 503 });
+  getLedger();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -45,16 +51,46 @@ let source: Ledger;
 let destination: Ledger;
 let server: ReturnType<typeof Bun.spawn>;
 let port: number;
-/** The rows the older build moved: before the destination could vouch, never landed, and landed. */
-let rows: { early: number; lost: number; landed: number };
+/** Another ledger, with rows and an import count of its own, whose server also answers as alpha. */
+let other: Ledger;
+let otherServer: ReturnType<typeof Bun.spawn>;
+let otherPort: number;
+/**
+ * The rows the older build moved: before the destination could vouch, failed at
+ * the destination, still held by another of its servers, landed, and landed
+ * before the workspace's name pointed at another ledger.
+ */
+let rows: { early: number; failed: number; held: number; landed: number; renamed: number };
 
-const env = (workspace: string) => ({
+const env = (workspace: string, home = workspace) => ({
   ...process.env,
-  ONESHOT_GTM_HOME: join(dir, workspace),
+  ONESHOT_GTM_HOME: join(dir, home),
   ONESHOT_GTM_WORKSPACES: dir,
   ONESHOT_GTM_WORKSPACE: workspace,
   PORT: "3030",
 });
+/** Point the workspace name alpha at the server on `alphaPort`. */
+const register = (alphaPort: number, home: string) =>
+  writeFileSync(
+    join(dir, "registry.json"),
+    JSON.stringify({
+      default: "default",
+      workspaces: {
+        default: { home: join(dir, "default"), port: 3030, createdAt: "2026-12-01T00:00:00Z" },
+        alpha: { home: join(dir, home), port: alphaPort, createdAt: "2026-12-01T00:00:00Z" },
+      },
+    }),
+  );
+/** A destination server process on `home`, answering as alpha; resolves to its port. */
+async function serve(home: string) {
+  const child = Bun.spawn([process.execPath, "-e", destinationServer], {
+    env: env("alpha", home),
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const first = await (child.stdout as ReadableStream<Uint8Array>).getReader().read();
+  return { child, port: Number(new TextDecoder().decode(first.value).trim()) };
+}
 const person = (id: number) => `legacy-${id}@example.com`;
 
 /** The older build's reservation of a pending row: it names no destination and no ledger. */
@@ -125,21 +161,36 @@ function move(id: number) {
   }
 }
 
+/** When the source recorded that the row's move began. */
+function startedAt(id: number): string {
+  const raw = new Database(join(dir, "default", "ledger.sqlite"), { readonly: true });
+  try {
+    const found = raw.query("SELECT started_at FROM queue_moves WHERE queue_id = ?").get(id);
+    return (found as { started_at: string }).started_at;
+  } finally {
+    raw.close();
+  }
+}
+
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "oneshot-legacy-move-"));
-  for (const ws of ["default", "alpha"]) mkdirSync(join(dir, ws), { recursive: true });
+  for (const ws of ["default", "alpha", "alpha-other"])
+    mkdirSync(join(dir, ws), { recursive: true });
   source = new Ledger(join(dir, "default", "ledger.sqlite"));
-  const held = () => new Ledger(join(dir, "alpha", "ledger.sqlite"));
-  destination = held();
-  destination.enqueueTarget({
-    playName: "show-hn",
-    payload: { name: "Grace", email: "held-before@example.com" },
-    dedupeKey: "held-before@example.com",
-    source: "manual",
-  });
-  destination.close();
+  const held = (home = "alpha") => new Ledger(join(dir, home, "ledger.sqlite"));
+  for (const home of ["alpha", "alpha-other"]) {
+    destination = held(home);
+    destination.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Grace", email: "held-before@example.com" },
+      dedupeKey: "held-before@example.com",
+      source: "manual",
+    });
+    destination.close();
+  }
+  other = held("alpha-other");
 
   // Moved while the destination held a row, but before the count beside its ledger
   // was lost: opened again, it vouches for its imports only from then on.
@@ -148,39 +199,41 @@ beforeAll(async () => {
   await pause(20);
   rmSync(join(dir, "alpha", "ledger.sqlite.imports"));
   destination = held();
-  server = Bun.spawn([process.execPath, "-e", destinationServer], {
-    env: env("alpha"),
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  const first = await (server.stdout as ReadableStream<Uint8Array>).getReader().read();
-  port = Number(new TextDecoder().decode(first.value).trim());
-  writeFileSync(
-    join(dir, "registry.json"),
-    JSON.stringify({
-      default: "default",
-      workspaces: {
-        default: { home: join(dir, "default"), port: 3030, createdAt: "2026-12-01T00:00:00Z" },
-        alpha: { home: join(dir, "alpha"), port, createdAt: "2026-12-01T00:00:00Z" },
-      },
-    }),
-  );
+  ({ child: server, port } = await serve("alpha"));
+  ({ child: otherServer, port: otherPort } = await serve("alpha-other"));
+  register(port, "alpha");
 
-  // Moved once the destination held a row and an import count it has kept since.
+  // Moved once each ledger held a row and an import count it has kept since.
   await pause(20);
-  const lost = reserveAsOlderBuild(person(2));
+  const failed = reserveAsOlderBuild(person(2));
+  // Its import reaches the destination's server while another writer holds the ledger:
+  // the write gives up, and the older build hears a server error and records nothing.
+  const writer = new Database(join(dir, "alpha", "ledger.sqlite"));
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    expect((await olderImport(failed)).status).toBe(500);
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+  const heldElsewhere = reserveAsOlderBuild(person(4));
   const landed = reserveAsOlderBuild(person(3));
   expect((await olderImport(landed)).status).toBe(201);
-  rows = { early, lost, landed };
+  const renamed = reserveAsOlderBuild(person(5));
+  expect((await olderImport(renamed)).status).toBe(201);
+  rows = { early, failed, held: heldElsewhere, landed, renamed };
   // A check asks only about a move older than its mover's own wait for the answer.
   await pause(IMPORT_WAIT_MS + 100);
 }, 60_000);
 
 afterAll(async () => {
-  server?.kill("SIGKILL");
-  await server?.exited;
+  for (const child of [server, otherServer]) {
+    child?.kill("SIGKILL");
+    await child?.exited;
+  }
   source?.close();
   destination?.close();
+  other?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -198,8 +251,9 @@ describe("an older build's move whose answer was lost, checked from the source",
     });
   }, 60_000);
 
-  it("is recorded failed and the source row restored when the destination shows it never landed, and the late import is refused", async () => {
-    const id = rows.lost;
+  it("is recorded failed and the source row restored when the destination's server took the import and did not land it, and the late import is refused", async () => {
+    const id = rows.failed;
+    expect(destination.getQueueRowByDedupe("show-hn", person(2))).toBeNull();
     expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
     expect(move(id)).toEqual({ state: "failed", destination: null, destination_ledger: null });
     expect(source.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
@@ -208,6 +262,54 @@ describe("an older build's move whose answer was lost, checked from the source",
     expect(late.status).toBe(409);
     expect(((await late.json()) as { error: string }).error).toMatch(/answered as not imported/);
     expect(destination.getQueueRowByDedupe("show-hn", person(2))).toBeNull();
+  }, 60_000);
+
+  it("stays reserved while an older build's server sharing the destination ledger may still write the import, and is recorded imported once it has", async () => {
+    const id = rows.held;
+    // The answering server never took this import: another server of the workspace holds it.
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
+    expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+    expect(source.getQueueRow(id)).toMatchObject({
+      status: "rejected",
+      notes: "moved to alpha #0a0b0c0d",
+    });
+    expect(destination.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
+    // That server's write, as the older build makes it: the row, with no question asked first.
+    const written = destination.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: person(4), movedFrom: { workspace: "default", queueId: id } },
+      dedupeKey: person(4),
+      source: "manual",
+      notes: "moved from default",
+    });
+    expect(written).not.toBeNull();
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
+    expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
+    expect(source.getQueueRow(id)).toMatchObject({
+      status: "rejected",
+      notes: "moved to alpha #0a0b0c0d",
+    });
+  }, 60_000);
+
+  it("stays reserved while the workspace's name points at another ledger, whatever rows and import count that one holds", async () => {
+    const id = rows.renamed;
+    register(otherPort, "alpha-other");
+    try {
+      expect(other.getQueueRowByDedupe("show-hn", "held-before@example.com")).not.toBeNull();
+      expect(Date.parse(other.restoredAt()!)).toBeLessThan(Date.parse(startedAt(id)));
+      expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
+      expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+      expect(source.getQueueRow(id)).toMatchObject({
+        status: "rejected",
+        notes: "moved to alpha #0a0b0c0d",
+      });
+      expect(other.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
+    } finally {
+      register(port, "alpha");
+    }
+    // The ledger the move went to holds the person.
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
+    expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
   }, 60_000);
 
   it("stays reserved when the move began before the destination could vouch for its imports, and nothing is recorded", async () => {

@@ -63,6 +63,8 @@ const params = (id: number) => ({ id: String(id) });
 const ledger = getLedger();
 /** The destination workspace's answer to a source asking how a move ended; null: no answer. */
 let moveOutcome: "imported" | "refused" | "unknown" | null = null;
+/** The destination server's open ledger handle, as its answer names it. */
+let moveSession = "other-session";
 /** What each source asked the destination about a move. */
 let moveAsks: unknown[] = [];
 /**
@@ -73,11 +75,20 @@ const destination = (answer: () => Response | Promise<Response>) =>
   vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.endsWith("/api/health"))
-      return Response.json({ queueMoveReports: true, ledger: "other-ledger" });
+      return Response.json({
+        queueMoveReports: true,
+        ledger: "other-ledger",
+        ledgerSession: "other-session",
+      });
     if (url.endsWith("/api/queue/import/outcome")) moveAsks.push(JSON.parse(String(init?.body)));
     if (url.endsWith("/api/queue/import/outcome"))
       return moveOutcome
-        ? Response.json({ outcome: moveOutcome, queueId: null, ledger: "other-ledger" })
+        ? Response.json({
+            outcome: moveOutcome,
+            queueId: null,
+            ledger: "other-ledger",
+            session: moveSession,
+          })
         : Response.json({ error: "busy" }, { status: 503 });
     return answer();
   });
@@ -132,6 +143,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   moveOutcome = null;
+  moveSession = "other-session";
   moveAsks = [];
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -420,7 +432,12 @@ it("a destination that cannot say how a move ended, as a ledger put back from a 
   const [move] = read("SELECT move_id, started_at FROM queue_moves WHERE queue_id = ?", id);
   // The destination is told when the move began: it answers only for moves it could not have lost.
   expect(moveAsks).toEqual([
-    { moveId: move!["move_id"], toWorkspace: "other", startedAt: move!["started_at"] },
+    {
+      moveId: move!["move_id"],
+      toWorkspace: "other",
+      startedAt: move!["started_at"],
+      session: "other-session",
+    },
   ]);
   const raw = new Database(join(configDir(), "ledger.sqlite"));
   try {
@@ -443,6 +460,54 @@ it("a destination that cannot say how a move ended, as a ledger put back from a 
   expect(approval.status).toBe(409);
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
 });
+it.each([
+  ["restarted since, as on a ledger put back from a backup with every file beside it", "restarted"],
+  ["on a build that names no session", undefined],
+] as const)(
+  "a destination server %s cannot tell the source that a move never landed",
+  async (_what, session) => {
+    const id = row();
+    vi.stubGlobal(
+      "fetch",
+      destination(() => Response.json({}, { status: 500 })),
+    );
+    // The same ledger answers refused, from another open handle than the move was sent to.
+    moveOutcome = "refused";
+    moveSession = session as string;
+    expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(
+      500,
+    );
+    expect(
+      read("SELECT state, destination_session FROM queue_moves WHERE queue_id = ?", id),
+    ).toEqual([{ state: "pending", destination_session: "other-session" }]);
+    const raw = new Database(join(configDir(), "ledger.sqlite"));
+    try {
+      raw
+        .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+        .run(new Date(Date.now() - 60_000).toISOString(), id);
+    } finally {
+      raw.close();
+    }
+    const held = ledger.getQueueRow(id)!;
+    const checked = await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id));
+    expect(await checked.json()).toMatchObject({ unreported: 1 });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+    const approval = await queue.approveQueueRoute(
+      req({ revision: held.revision, reviewedReservation: held.notes }, "/api/queue", owner),
+      params(id),
+    );
+    expect(approval.status).toBe(409);
+
+    // That it landed is on the ledger itself: any session of it is believed.
+    moveOutcome = "imported";
+    expect(
+      await (await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id))).json(),
+    ).toMatchObject({ unreported: 0 });
+    expect(read("SELECT state FROM queue_moves WHERE queue_id = ?", id)).toEqual([
+      { state: "imported" },
+    ]);
+  },
+);
 it.each([
   ["refused", "failed", "pending"],
   ["imported", "imported", "rejected"],

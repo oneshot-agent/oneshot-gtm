@@ -161,6 +161,7 @@ describe("runLedgerMigrations", () => {
       "reserved_note",
       "destination",
       "destination_ledger",
+      "destination_session",
     ]);
   });
 
