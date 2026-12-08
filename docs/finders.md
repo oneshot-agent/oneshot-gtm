@@ -69,6 +69,8 @@ With `play: "design-partner-loi"` and `jobTitles`, a person with a wanted title 
 
 A paid call whose outcome is unresolved drops that business, and the run carries on. Three new unresolved outcomes in one run halt it; unrelated successful calls and already-held refusals do not clear that count. An unresolved location search stops further spending and still saves the cursor after the last location that answered. With `locationsPerRun`, the cursor advances past the last location that answered. If Phoenix answers and Tucson fails, the next run starts with Tucson. Without `locationsPerRun`, no cursor is saved. Completed paid calls count toward `maxCostUsd` even if a later call leaves an unresolved outcome. `oneshot-gtm payments list` shows the holds to reconcile.
 
+A local people-search or enrichment deadline stops further purchases immediately: the underlying call may still settle. The reported run cost covers completed receipts only; the paid cache records a late receipt or unresolved hold when that call finishes. Successful location observations are saved before advancing the cursor, including when a later location halts the run.
+
 A finder you keep rejecting pauses itself. When fewer than 10% of its reviewed rows were approved over 30 days, with at least 100 reviewed, scheduled runs skip it. `find watch --ignore-approval-rate` runs it anyway.
 
 ## Audience influencers

@@ -1,3 +1,4 @@
+import { rethrowPendingPaid } from "./_pending-paid.ts";
 import {
   ENRICH_DEADLINE_MS,
   enrichProfile,
@@ -114,6 +115,7 @@ export async function enrichVerifiedContact(
       receiptId: enriched.receiptId || null,
     };
   } catch (err) {
+    if (opts.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile");
     if (opts.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
     // A failure the cache remembers is not a new one.
     if (!isCachedPaidFailure(err)) {

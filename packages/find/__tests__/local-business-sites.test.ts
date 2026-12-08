@@ -906,6 +906,27 @@ describe("local engine — a paid call left unresolved", () => {
     expect(cursor()).toEqual({ next: 1 });
   });
 
+  it("persists sites from answered locations even when the next search halts", async () => {
+    placesFor = (loc) => [biz({ domain: "shared.example", address: loc })];
+    localThrows = (loc) => (loc === "Tucson, AZ" ? unresolved("location") : null);
+    await run({ minSites: 2 });
+    expect(peopleSearchCalls).toHaveLength(0);
+    expect(cursor()).toEqual({ next: 1 });
+    localThrows = () => null;
+    await run({ minSites: 2, locationsPerRun: 1 });
+    expect(peopleSearchCalls).toHaveLength(1);
+    expect(enqueued).toHaveLength(1);
+  });
+
+  it("halts purchases as soon as a paid call outlives its deadline", async () => {
+    const { PendingPaidOperationError } = await import("../src/_pending-paid.ts");
+    peopleThrows = () => new PendingPaidOperationError("peopleSearch");
+    const out = await run();
+    expect(peopleSearchCalls).toHaveLength(1);
+    expect(findEmailCalls).toHaveLength(0);
+    expect(out.halted).toMatch(/still outstanding/);
+  });
+
   it("keeps the new-hold count across paid probes followed by already-held verification", async () => {
     placesFor = () =>
       ["a", "held1", "b", "held2", "c", "d"].map((id) => biz({ id, domain: `${id}.example` }));

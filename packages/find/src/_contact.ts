@@ -679,6 +679,7 @@ async function qualifyViaLinkedIn(
   let unavailable = false;
   if (!linkedinUrl && args.fullName) {
     linkedinUrl = await findLinkedInUrl({
+      propagatePaymentHolds: args.propagatePaymentHolds,
       onUnavailable: () => {
         unavailable = true;
       },

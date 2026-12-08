@@ -1,3 +1,4 @@
+import { rethrowPendingPaid } from "./_pending-paid.ts";
 import {
   ENRICH_DEADLINE_MS,
   enrichProfile,
@@ -153,6 +154,7 @@ export async function qualifyPostEnrich(input: {
     boughtTitle = readTitle(enriched.result.profile);
     recordResolutionOutcome(false);
   } catch (err) {
+    if (input.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile");
     if (input.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
     recordResolutionOutcome(isTransientToolError(err));
     logEvent(

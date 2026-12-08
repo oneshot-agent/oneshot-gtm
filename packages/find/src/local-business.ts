@@ -1,3 +1,4 @@
+import { PendingPaidOperationError } from "./_pending-paid.ts";
 import { createHash } from "node:crypto";
 import {
   getLedger,
@@ -1270,6 +1271,11 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       await work(c);
       return !result.halted;
     } catch (err) {
+      if (err instanceof PendingPaidOperationError) {
+        result.droppedEnrichment++;
+        result.halted = `${err.operation} still outstanding: stop purchases until it settles; reported cost excludes the pending receipt`;
+        return false;
+      }
       if (!isSettlementAmbiguous(err)) throw err;
       if (isLocalPaymentRefusal(err)) {
         result.droppedEnrichment++;
@@ -1408,7 +1414,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     }
   }
 
-  if (groups && !stop) {
+  if (groups) {
     // A group may show one site per metro, so the sites remembered from
     // earlier runs' locations count too.
     const now = Date.now();
@@ -1432,6 +1438,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     // Biggest groups first: the limit is spent on them.
     ranked.sort((a, b) => b.sites.size - a.sites.size);
     for (const { group, sites } of ranked) {
+      if (stop) break;
       if (sites.size < minSites!) {
         // Off-ICP by size, so counted with the ICP drops, but never stored
         // as rejected: a site seen later can still qualify the domain.
@@ -1552,6 +1559,8 @@ async function personAtDomain(
   const probe = await safePeopleSearch(
     { companyDomains: [domain], limit: DOMAIN_PROBE_LIMIT },
     { playName: PLAY_NAME },
+    undefined,
+    { stopOnDeadline: true },
   );
   let costUsd = probe.result.cost ?? 0;
   onCost(costUsd);
@@ -1568,6 +1577,8 @@ async function personAtDomain(
         offset: DOMAIN_PROBE_LIMIT,
       },
       { playName: PLAY_NAME },
+      undefined,
+      { stopOnDeadline: true },
     );
     costUsd += rest.result.cost ?? 0;
     onCost(rest.result.cost ?? 0);
@@ -1624,6 +1635,8 @@ async function titledPersonAtDomain(
     const search = await safePeopleSearch(
       { companyDomains: [domain], jobTitles: titles, limit: DOMAIN_TITLE_SEARCH_LIMIT },
       { playName: PLAY_NAME },
+      undefined,
+      { stopOnDeadline: true },
     );
     costUsd += search.result.cost ?? 0;
     onCost(search.result.cost ?? 0);
