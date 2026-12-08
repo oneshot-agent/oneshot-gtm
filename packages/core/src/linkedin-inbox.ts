@@ -1577,21 +1577,21 @@ export function supersededLinkedInThreadKeys(
   accounts: LinkedInAccountRecord[],
   threads: LinkedInThreadRecord[],
   readMessages: (thread: LinkedInThreadRecord) => LinkedInMessage[],
-): Set<string> {
+): Map<string, string> {
   const byAccount = new Map(accounts.map((a) => [a.key, a]));
   const histories = new Map<string, LinkedInMessage[]>();
   const history = (t: LinkedInThreadRecord) => {
     if (!histories.has(t.key)) histories.set(t.key, readMessages(t));
     return histories.get(t.key)!;
   };
-  const hidden = new Set<string>();
+  const hidden = new Map<string, string>();
   for (const old of threads) {
     const account = byAccount.get(old.accountKey);
     const chat = old.conversation.provider_chat_id;
     if (!account?.removedAt || !account.account.member_urn || !chat) continue;
     const saved = history(old);
     if (!saved.length) continue;
-    const replacement = threads.some((current) => {
+    const replacement = threads.find((current) => {
       const a = byAccount.get(current.accountKey);
       if (!a || a.removedAt || a.account.member_urn !== account.account.member_urn) return false;
       if (current.conversation.provider_chat_id !== chat) return false;
@@ -1604,13 +1604,20 @@ export function supersededLinkedInThreadKeys(
         return false;
       const messages = history(current);
       if (!messages.some((m) => m.direction === "inbound" && !m.deleted)) return false;
-      const copied = new Set(messages.map(savedLinkedInMessageKey).filter(Boolean));
+      // Each saved row needs its own replacement, even when two bodies match.
+      const copied = new Map<string, number>();
+      for (const m of messages) {
+        const key = savedLinkedInMessageKey(m);
+        if (key) copied.set(key, (copied.get(key) ?? 0) + 1);
+      }
       return saved.every((m) => {
         const key = savedLinkedInMessageKey(m);
-        return key !== null && copied.has(key);
+        if (key === null || !copied.get(key)) return false;
+        copied.set(key, copied.get(key)! - 1);
+        return true;
       });
     });
-    if (replacement) hidden.add(old.key);
+    if (replacement) hidden.set(old.key, replacement.key);
   }
   return hidden;
 }

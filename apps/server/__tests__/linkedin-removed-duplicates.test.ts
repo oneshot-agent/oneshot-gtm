@@ -7,6 +7,11 @@ import type { RepliesResult } from "@oneshot-gtm/shared-types";
 vi.mock("../src/linkedin-client.ts", () => ({ callLinkedIn: vi.fn() }));
 vi.mock("../src/api/inbox.ts", () => ({
   listInboxRoute: async () => Response.json({ replies: [], conversations: [], hasMore: false }),
+  draftReplyRoute: vi.fn(),
+  saveDraftRoute: vi.fn(),
+  steerRoute: vi.fn(),
+  archiveInboxConversationRoute: vi.fn(),
+  sendReplyRoute: vi.fn(),
 }));
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
@@ -15,6 +20,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
 }));
 const { getLinkedInInboxStore, getReplyReviewStore } = await import("@oneshot-gtm/core");
 const { collectReplies } = await import("../src/api/replies-view.ts");
+const { replyStateRoute } = await import("../src/api/replies.ts");
 
 const store = getLinkedInInboxStore();
 const list = (): Promise<RepliesResult> =>
@@ -75,7 +81,7 @@ const needsReply = (r: RepliesResult) => r.threads.filter((t) => t.needsReply).l
 
 beforeEach(() => {
   store.db.exec(
-    "DELETE FROM accounts;DELETE FROM conversations;DELETE FROM messages;DELETE FROM progress;DELETE FROM identities;",
+    "DELETE FROM accounts;DELETE FROM conversations;DELETE FROM messages;DELETE FROM progress;DELETE FROM identities;DELETE FROM message_intents;",
   );
   getReplyReviewStore().db.exec(
     "DELETE FROM review_threads;DELETE FROM review_sends;DELETE FROM review_leases",
@@ -161,4 +167,89 @@ it("does not collapse a different provider conversation for the same member", as
   expect((await list()).threads.map((t) => t.key).toSorted()).toEqual(
     [removed, current].toSorted(),
   );
+});
+
+it("carries a locally confirmed send into the replacement until capture imports it", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  getReplyReviewStore()
+    .db.query("INSERT INTO review_sends VALUES(?,?,?)")
+    .run(
+      "confirmed",
+      removed,
+      JSON.stringify({
+        id: "confirmed",
+        status: "sent",
+        body: "Yes, next week works.",
+        sentAt: "2026-12-01T11:00:00Z",
+      }),
+    );
+  const r = await list();
+  expect(r.threads.map((t) => t.key)).toEqual([current]);
+  expect(r.threads[0]!.messages.at(-1)).toMatchObject({
+    id: "sent:confirmed",
+    body: "Yes, next week works.",
+  });
+  expect(r.threads[0]!.needsReply).toBe(false);
+  const cached = getReplyReviewStore().get(current)!;
+  expect(cached.messages.at(-1)?.id).toBe("sent:confirmed");
+  expect(cached.contextVersion).toBe(r.threads[0]!.contextVersion);
+  expect(cached.needsReply).toBe(false);
+  expect(store.messages("wallet-new:new", "new-chat")).toHaveLength(1);
+});
+
+it("refreshes the hidden key so stale archive acknowledgments see the new reply", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  await list();
+  const current = seed("new", "member-a");
+  for (const id of ["old", "new"])
+    store.saveMessages(`wallet-${id}:${id}`, [
+      {
+        id: `${id}-later`,
+        conversation_id: `${id}-chat`,
+        direction: "inbound",
+        sender_provider_id: "peer",
+        text: "Another question",
+        sent_at: "2026-12-01T12:00:00Z",
+        attachments: [],
+      },
+    ] as never);
+  expect((await list()).threads.map((t) => t.key)).toEqual([current]);
+  expect(
+    getReplyReviewStore()
+      .get(removed)!
+      .messages.map((m) => m.id),
+  ).toContain("old-later");
+});
+
+it("requires separate replacement rows for identical saved messages", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  const first = store.messages("wallet-old:old", "old-chat")[0]!;
+  store.saveMessages("wallet-old:old", [{ ...first, id: "old-second-identical" }]);
+  expect((await list()).threads.map((t) => t.key).toSorted()).toEqual(
+    [removed, current].toSorted(),
+  );
+});
+
+it("retains an unchecked intent warning until the replacement carries its own warning", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  const label = {
+    intent: "interested" as const,
+    reason: "Needs a human check",
+    confidence: 0.4,
+    probabilities: null,
+    classifier: "test",
+    costMicros: 0,
+    review: true,
+  };
+  store.setMessageIntent("wallet-old:old", "old-message", label, { copy: false });
+  const before = await list();
+  expect(before.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
+  expect(before.threads.find((t) => t.key === removed)?.intentReview).toBe(true);
+  store.setMessageIntent("wallet-new:new", "new-message", label, { copy: false });
+  const after = await list();
+  expect(after.threads.map((t) => t.key)).toEqual([current]);
+  expect(after.threads[0]!.intentReview).toBe(true);
 });
