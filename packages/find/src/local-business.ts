@@ -13,9 +13,11 @@ import { isCircuitOpen } from "./_breaker.ts";
 import {
   icpFields,
   pickNamedPerson,
+  pickNamedPersonRow,
   type QualifiedContact,
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
+import { wasHeld } from "./_held.ts";
 import { isOperatingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
@@ -870,7 +872,7 @@ const MAX_EVIDENCE_CITIES = 3;
 const DOMAIN_TITLE_SEARCH_LIMIT = 5;
 /**
  * Rows the first domain-wide people search asks for. It is paid per row
- * asked, and a short answer is the domain's whole index.
+ * asked; a short answer still need not cover the domain's whole index.
  */
 const DOMAIN_PROBE_LIMIT = 3;
 /** Rows a domain-wide search reads in all: the probe, then one page after it. */
@@ -1074,6 +1076,16 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   const fallbackBusinessType = industries.join(" / ");
   const capReached = () => opts.maxCostUsd != null && result.costUsd >= opts.maxCostUsd;
 
+  const addCost = (cost: number) => {
+    result.costUsd += cost;
+  };
+  let domainFailures = 0;
+  const domainOutcome = (failed: boolean) => {
+    domainFailures = failed ? domainFailures + 1 : 0;
+    if (domainFailures >= MAX_FAILURES_IN_A_ROW)
+      result.halted = "peopleSearch failed repeatedly — see logs";
+  };
+
   /** One business (or group) through the gates and into the queue. */
   const work = async (c: LocalCandidate): Promise<void> => {
     const { name, domain, dedupeKey, businessType, city } = c;
@@ -1143,8 +1155,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       // A routed row is written to a named role: the wanted titles first.
       route ? jobTitles : [],
       opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
+      addCost,
     );
-    result.costUsd += found.costUsd;
+    if (!found.held) domainOutcome(found.failed);
     if (found.failed) {
       result.droppedEnrichment++;
       return;
@@ -1164,21 +1177,13 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         );
         return;
       }
-      // Named people, none of whom runs the business: dropped before any
-      // paid email lookup, and remembered so the next rotation skips it.
+      // Search pages are samples, not proof that no operator exists.
       result.droppedRole = (result.droppedRole ?? 0) + 1;
-      persistRoleRejection({
-        playName: PLAY_NAME,
-        dedupeKey,
-        payload: { name, company: name, title: null, businessType },
-        source: SOURCE,
-        reason: `no owner, manager or operating title among ${found.named} people at ${domain}`,
-        dryRun: opts.dryRun,
-      });
       return;
     }
     const contact: QualifiedContact = await resolveVerifyEnrichQualify({
       ...spine,
+      onCost: addCost,
       fullName: found.person.fullName,
       knownEmail: found.person.bestWorkEmail,
       linkedinUrlHint: found.person.linkedinUrl,
@@ -1190,7 +1195,6 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         evidence,
       },
     });
-    result.costUsd += contact.costUsd;
     if (!contact.ok) {
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
@@ -1259,9 +1263,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
    */
   const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
     try {
+      const before = result.costUsd;
       await work(c);
-      uncertainInARow = 0;
-      return true;
+      if (result.costUsd > before) uncertainInARow = 0;
+      return !result.halted;
     } catch (err) {
       if (!isSettlementAmbiguous(err)) throw err;
       uncertainInARow++;
@@ -1505,7 +1510,7 @@ function wantedTitleMatch(rows: PersonResult[], titles: string[]): DomainPerson 
 function rowKey(row: PersonResult): string {
   return (
     row.linkedin_url?.trim().toLowerCase() ||
-    `${row.full_name ?? ""}|${row.title ?? ""}`.trim().toLowerCase()
+    `${domainPerson(row)?.fullName ?? ""}|${row.title ?? ""}`.trim().toLowerCase()
   );
 }
 
@@ -1520,14 +1525,23 @@ async function personAtDomain(
   domain: string,
   wanted: string[],
   budgetUsd: number | null,
-): Promise<{ person: DomainPerson | null; named: number; costUsd: number; failed: boolean }> {
+  onCost: (cost: number) => void,
+): Promise<{
+  person: DomainPerson | null;
+  named: number;
+  costUsd: number;
+  failed: boolean;
+  held?: boolean;
+}> {
   const spent = (costUsd: number) => budgetUsd != null && costUsd >= budgetUsd;
   const probe = await safePeopleSearch(
     { companyDomains: [domain], limit: DOMAIN_PROBE_LIMIT },
     { playName: PLAY_NAME },
   );
   let costUsd = probe.result.cost ?? 0;
-  if (probe.result.status === "error") return { person: null, named: 0, costUsd, failed: true };
+  onCost(costUsd);
+  if (probe.result.status === "error")
+    return { person: null, named: 0, costUsd, failed: true, held: wasHeld(probe) };
   const rows = [...((probe.result.results ?? []) as PersonResult[])];
   // Rows the server returned against a full read's limit, repeats included.
   let returned = 0;
@@ -1541,7 +1555,9 @@ async function personAtDomain(
       { playName: PLAY_NAME },
     );
     costUsd += rest.result.cost ?? 0;
-    if (rest.result.status === "error") return { person: null, named: 0, costUsd, failed: true };
+    onCost(rest.result.cost ?? 0);
+    if (rest.result.status === "error")
+      return { person: null, named: 0, costUsd, failed: true, held: wasHeld(rest) };
     const more = (rest.result.results ?? []) as PersonResult[];
     returned = rows.length + more.length;
     // A server that ignores `offset` repeats the probe: keep each person once.
@@ -1562,14 +1578,14 @@ async function personAtDomain(
       domain,
       wanted,
       budgetUsd == null ? null : budgetUsd - costUsd,
+      onCost,
     );
     costUsd += more.costUsd;
-    if (more.failed) return { person: null, named, costUsd, failed: true };
+    if (more.failed) return { person: null, named, costUsd, failed: true, held: more.held };
     if (more.person) return { person: more.person, named, costUsd, failed: false };
   }
   const operating = rows.filter((r) => isOperatingTitle(r.title));
-  const picked = pickNamedPerson(operating);
-  const row = picked && operating.find((r) => domainPerson(r)?.fullName === picked.fullName);
+  const row = pickNamedPersonRow(operating);
   return { person: row ? domainPerson(row) : null, named, costUsd, failed: false };
 }
 
@@ -1584,7 +1600,8 @@ async function titledPersonAtDomain(
   domain: string,
   jobTitles: string[],
   budgetUsd: number | null,
-): Promise<{ person: DomainPerson | null; costUsd: number; failed: boolean }> {
+  onCost: (cost: number) => void,
+): Promise<{ person: DomainPerson | null; costUsd: number; failed: boolean; held?: boolean }> {
   let costUsd = 0;
   for (let i = 0; i < jobTitles.length; i += MAX_TITLES_PER_SEARCH) {
     if (budgetUsd != null && costUsd >= budgetUsd) break;
@@ -1594,7 +1611,9 @@ async function titledPersonAtDomain(
       { playName: PLAY_NAME },
     );
     costUsd += search.result.cost ?? 0;
-    if (search.result.status === "error") return { person: null, costUsd, failed: true };
+    onCost(search.result.cost ?? 0);
+    if (search.result.status === "error")
+      return { person: null, costUsd, failed: true, held: wasHeld(search) };
     const person = wantedTitleMatch((search.result.results ?? []) as PersonResult[], titles);
     if (person) return { person, costUsd, failed: false };
   }

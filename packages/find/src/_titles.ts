@@ -47,5 +47,9 @@ const OPERATING_TITLE =
 
 /** Does `title` name someone who runs the business (see `OPERATING_TITLE`)? */
 export function isOperatingTitle(title: string | null | undefined): boolean {
-  return typeof title === "string" && OPERATING_TITLE.test(title);
+  if (typeof title !== "string") return false;
+  if (/\b(?:assistant|support|advisor|adviser|secretary)\s+(?:to|for)\b/i.test(title)) return false;
+  let normalized = title.toLowerCase();
+  for (const [pattern, short] of TITLE_ALIASES) normalized = normalized.replace(pattern, short);
+  return OPERATING_TITLE.test(normalized);
 }

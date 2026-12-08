@@ -24,6 +24,8 @@ interface StubLocal {
 }
 interface StubPerson {
   full_name?: string;
+  first_name?: string;
+  last_name?: string;
   title?: string;
   best_work_email?: string;
   linkedin_url?: string;
@@ -42,6 +44,11 @@ let placesFor: (location: string) => StubLocal[] = () => [];
 let failingLocations = new Set<string>();
 let peopleFor: (input: Record<string, unknown>) => StubPerson[] = () => [];
 let peopleCost = 0;
+let peopleThrows: (input: Record<string, unknown>) => Error | null = () => null;
+let peopleFails = false;
+let peopleHeld = false;
+let findEmailCost = 0;
+let verifyThrows: Error | null = null;
 /** findEmail fails on the platform (a contact-resolution outage). */
 let findEmailFails = false;
 /** What findEmail throws for a domain, as the payment guard does on an unresolved call. */
@@ -72,6 +79,14 @@ vi.mock("../src/_sdk-safe.ts", () => ({
   },
   safePeopleSearch: async (input: Record<string, unknown>) => {
     peopleSearchCalls.push(input);
+    const thrown = peopleThrows(input);
+    if (thrown) throw thrown;
+    if (peopleFails || peopleHeld) {
+      return markHeld(peopleHeld, {
+        result: { status: "error", results: [], cost: 0 },
+        receiptId: 0,
+      });
+    }
     // The index answers a page: `limit` rows from `offset`.
     const offset = (input["offset"] as number | undefined) ?? 0;
     const results = peopleFor(input).slice(offset, offset + (input["limit"] as number));
@@ -92,12 +107,13 @@ vi.mock("../src/_sdk-safe.ts", () => ({
       return { result: { status: "error", found: false, cost: 0 }, receiptId: 0 };
     }
     return {
-      result: { found: true, email: `found@${input.companyDomain}`, cost: 0 },
+      result: { found: true, email: `found@${input.companyDomain}`, cost: findEmailCost },
       receiptId: 2,
     };
   },
   safeVerifyEmail: async (input: { email: string }) => {
     verifyEmailCalls.push(input.email);
+    if (verifyThrows) throw verifyThrows;
     return { result: { deliverable: true, cost: 0 }, receiptId: 3 };
   },
 }));
@@ -143,6 +159,7 @@ vi.mock("@oneshot-gtm/core", async () => {
 });
 
 const { PaymentHeldError } = await import("@oneshot-gtm/core");
+const { markHeld } = await import("../src/_held.ts");
 const { _resetBreaker } = await import("../src/_breaker.ts");
 const {
   runLocalBusinessFinder,
@@ -196,6 +213,11 @@ beforeEach(() => {
   failingLocations = new Set();
   peopleFor = () => [];
   peopleCost = 0;
+  peopleThrows = () => null;
+  peopleFails = false;
+  peopleHeld = false;
+  findEmailCost = 0;
+  verifyThrows = null;
   findEmailFails = false;
   findEmailThrows = () => null;
   _resetBreaker();
@@ -210,7 +232,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 describe("local engine helpers", () => {
   it("tells a title that runs a business from one that only works there", async () => {
     const { isOperatingTitle } = await import("../src/_titles.ts");
-    for (const t of ["Owner", "Co-Owner", "Office Manager", "COO", "Director of Operations"]) {
+    for (const t of [
+      "Owner",
+      "Co-Owner",
+      "Office Manager",
+      "COO",
+      "Director of Operations",
+      "SVP, Sales",
+      "EVP, Finance",
+      "AVP, Operations",
+    ]) {
       expect(isOperatingTitle(t)).toBe(true);
     }
     for (const t of ["Hygienist", "Assistant", "Receptionist", "Technician", "", null]) {
@@ -614,13 +645,50 @@ describe("local engine — design-partner-loi with jobTitles", () => {
     expect(verifyEmailCalls).toHaveLength(0);
     expect(out.enqueued).toBe(0);
     expect(out.droppedRole).toBe(1);
-    // Stored as rejected, so the next rotation does not pay for it again.
-    expect(enqueued).toHaveLength(1);
-    expect(enqueued[0]).toMatchObject({
-      playName: "free-pilot",
-      dedupeKey: "free-pilot:local:desertair.example",
-      initialStatus: "rejected",
-    });
+    // A sampled page cannot prove that the domain has no operator.
+    expect(enqueued).toHaveLength(0);
+    peopleFor = () => [{ full_name: "Later Owner", title: "Owner" }];
+    expect((await run()).enqueued).toBe(1);
+  });
+
+  it("keeps the selected row when two operators share a name", async () => {
+    peopleFor = () => [
+      { full_name: "Pat Lin", title: "Manager" },
+      {
+        full_name: "Pat Lin",
+        title: "Owner",
+        best_work_email: "owner@desertair.example",
+        linkedin_url: "https://linkedin.com/in/owner",
+      },
+    ];
+    await run({ jobTitles: [] });
+    expect(verifyEmailCalls).toEqual(["owner@desertair.example"]);
+    expect(findEmailCalls).toHaveLength(0);
+  });
+
+  it("keeps distinct fallback names when a page repeats placeholder full names", async () => {
+    peopleFor = () => [
+      ...staff(3),
+      { full_name: "None", first_name: "First", last_name: "Owner", title: "Owner" },
+      {
+        full_name: "None",
+        first_name: "Second",
+        last_name: "Owner",
+        title: "Owner",
+        best_work_email: "second@desertair.example",
+      },
+    ];
+    await run({ jobTitles: [] });
+    expect(verifyEmailCalls).toEqual(["second@desertair.example"]);
+    expect(enqueued[0]!.payload["name"]).toBe("Second Owner");
+  });
+
+  it("does not mistake an assistant to a director for an operator", async () => {
+    peopleFor = () => [{ full_name: "Pat Lin", title: "Assistant to the Director" }];
+    const out = await run({ jobTitles: [] });
+    expect(out.droppedRole).toBe(1);
+    expect(findEmailCalls).toHaveLength(0);
+    expect(enqueued).toHaveLength(0);
   });
 
   it("drops it without the route too: no one-off pick of whoever is named", async () => {
@@ -677,7 +745,7 @@ describe("local engine — design-partner-loi with jobTitles", () => {
 });
 
 describe("local engine — a paid call left unresolved", () => {
-  const run = () =>
+  const run = (over: Record<string, unknown> = {}) =>
     runLocalBusinessFinder({
       dryRun: false,
       engine: "local",
@@ -685,6 +753,7 @@ describe("local engine — a paid call left unresolved", () => {
       locations: METROS,
       yourEdge: "x",
       locationsPerRun: 2,
+      ...over,
     });
   const unresolved = (domain: string) =>
     new PaymentHeldError(`find-${domain}`, undefined, { executionUncertain: true });
@@ -728,6 +797,78 @@ describe("local engine — a paid call left unresolved", () => {
     // Phoenix was read; Tucson was never searched.
     expect(searchedLocations()).toEqual(["Phoenix, AZ"]);
     expect(cursor()).toEqual({ next: 1 });
+  });
+
+  it("does not reset unresolved calls on intervening queue duplicates", async () => {
+    placesFor = () =>
+      ["a", "dup1", "b", "dup2", "c", "d"].map((id) =>
+        biz({ id, domain: `${id}.example`, address: id }),
+      );
+    knownKeys.add("free-pilot:local:dup1");
+    knownKeys.add("free-pilot:local:dup2");
+    findEmailThrows = (domain) => unresolved(domain);
+    const out = await run();
+    expect(out.droppedDuplicate).toBe(2);
+    expect(findEmailCalls.map((c) => c.companyDomain)).toEqual([
+      "a.example",
+      "b.example",
+      "c.example",
+    ]);
+    expect(out.halted).toMatch(/3 paid calls in a row left unresolved/);
+  });
+
+  it("counts completed search and lookup spend when verification throws", async () => {
+    peopleCost = 0.01;
+    findEmailCost = 0.04;
+    verifyThrows = unresolved("verify");
+    const out = await run({ maxCostUsd: 0.065 });
+    expect(out.costUsd).toBeCloseTo(0.07);
+    expect(findEmailCalls).toHaveLength(1);
+    expect(out.halted).toBe("max-cost cap (0.065)");
+  });
+
+  it("stops at the cap before buying a second people page", async () => {
+    peopleCost = 0.04;
+    peopleFor = () => staff(10);
+    peopleThrows = (input) => (input["offset"] ? unresolved("page") : null);
+    const out = await run({ maxCostUsd: 0.05 });
+    expect(out.costUsd).toBeCloseTo(0.06);
+    expect(peopleSearchCalls).toHaveLength(1);
+    expect(out.halted).toBe("max-cost cap (0.05)");
+  });
+
+  it("retains probe spend before a later unresolved page and next business", async () => {
+    peopleCost = 0.02;
+    peopleFor = () => staff(10);
+    peopleThrows = (input) => (input["offset"] ? unresolved("page") : null);
+    const out = await run({ maxCostUsd: 0.055 });
+    expect(out.costUsd).toBeCloseTo(0.06);
+    expect(peopleSearchCalls).toHaveLength(3);
+    expect(out.halted).toBe("max-cost cap (0.055)");
+  });
+
+  it("does not count successful contact and people costs twice", async () => {
+    peopleCost = 0.01;
+    findEmailCost = 0.04;
+    const out = await run({ locationsPerRun: 1 });
+    expect(out.costUsd).toBeCloseTo(0.12);
+    expect(out.enqueued).toBe(2);
+  });
+
+  it("halts repeated domain search failures without a play route", async () => {
+    placesFor = () => ["a", "b", "c", "d"].map((id) => biz({ id, domain: `${id}.example` }));
+    peopleFails = true;
+    const out = await run();
+    expect(peopleSearchCalls).toHaveLength(3);
+    expect(out.halted).toMatch(/peopleSearch failed repeatedly/);
+  });
+
+  it("does not count held refusals as domain search outages", async () => {
+    placesFor = () => ["a", "b", "c", "d"].map((id) => biz({ id, domain: `${id}.example` }));
+    peopleHeld = true;
+    const out = await run({ locationsPerRun: 1 });
+    expect(peopleSearchCalls).toHaveLength(4);
+    expect(out.halted).toBeUndefined();
   });
 
   it("still stops on any other error", async () => {

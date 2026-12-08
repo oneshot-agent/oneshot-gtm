@@ -92,6 +92,7 @@ async function resolvePrimaryContact(args: {
    */
   skipVerify?: boolean;
   unusableEmails?: Set<string>;
+  onCost?: (costUsd: number) => void;
 }): Promise<ContactResolution> {
   const ctx: CallContext = { playName: args.playName };
   if (args.decisionContext) ctx.decisionContext = args.decisionContext;
@@ -131,6 +132,7 @@ async function resolvePrimaryContact(args: {
         ctx,
       );
       costUsd += people.result.cost ?? 0;
+      args.onCost?.(people.result.cost ?? 0);
       // A held lookup is skipped. It never reached OneShot, so the breaker
       // hears nothing either way.
       if (wasHeld(people)) return { ok: false, reason: "not-found", costUsd };
@@ -160,6 +162,7 @@ async function resolvePrimaryContact(args: {
       if (fullName) findInput.fullName = fullName;
       const found = await safeFindEmail(findInput, ctx);
       costUsd += found.result.cost ?? 0;
+      args.onCost?.(found.result.cost ?? 0);
       // status:"error" = the safe wrapper caught a throw (platform/transport
       // failure), NOT a genuine "no email for this person". Don't treat as a
       // verdict; feed the breaker and defer. status:"invalid" = the SDK
@@ -189,6 +192,7 @@ async function resolvePrimaryContact(args: {
   if (isCircuitOpen()) return { ok: false, reason: "platform-error", costUsd };
   const verified = await safeVerifyEmail({ email }, ctx);
   costUsd += verified.result.cost ?? 0;
+  args.onCost?.(verified.result.cost ?? 0);
   if (wasHeld(verified))
     return { ok: false, reason: "undeliverable", attemptedEmail: email, costUsd };
   if (verified.result.status === "error") {
@@ -304,6 +308,7 @@ export async function resolveViaProfileFallback(
       live.catch(() => undefined);
       const enriched = await withDeadline(live, ENRICH_DEADLINE_MS, "enrichProfile");
       costUsd += enriched.result.cost ?? 0;
+      args.onCost?.(enriched.result.cost ?? 0);
       recordResolutionOutcome(false);
       profile = enriched.result.profile ?? null;
     } catch (err) {
@@ -356,6 +361,7 @@ export async function resolveViaProfileFallback(
       live.catch(() => undefined);
       const dr = await withDeadline(live, RESEARCH_DEADLINE_MS, "deepResearchPerson");
       costUsd += dr.result.cost ?? 0;
+      args.onCost?.(dr.result.cost ?? 0);
       recordResolutionOutcome(false);
       email = workEmailFrom(dr.result.result?.enrichment);
     } catch (err) {
@@ -461,32 +467,44 @@ function usableName(value: unknown): string {
 export function pickNamedPerson(
   results: PersonResult[] | null | undefined,
 ): { fullName: string; title: string | null; bestWorkEmail: string | null } | null {
+  const row = pickNamedPersonRow(results);
+  return row ? namedPerson(row) : null;
+}
+
+function namedPerson(p: PersonResult) {
+  const fullName =
+    usableName(p.full_name) ||
+    usableName([p.first_name, p.last_name].map(usableName).filter(Boolean).join(" "));
+  if (!fullName) return null;
+  return {
+    fullName,
+    title: typeof p.title === "string" && p.title.trim() ? p.title.trim() : null,
+    bestWorkEmail:
+      typeof p.best_work_email === "string" && p.best_work_email.trim()
+        ? p.best_work_email.trim()
+        : null,
+  };
+}
+
+/** Preserve the ranked row's identity when names collide. */
+export function pickNamedPersonRow(
+  results: PersonResult[] | null | undefined,
+): PersonResult | null {
   if (!Array.isArray(results)) return null;
-  const named = results.flatMap((p) => {
-    if (!p || typeof p !== "object") return [];
-    const full =
-      usableName(p.full_name) ||
-      usableName([p.first_name, p.last_name].map(usableName).filter(Boolean).join(" "));
-    if (!full) return [];
-    return [
-      {
-        fullName: full,
-        title: typeof p.title === "string" && p.title.trim() ? p.title.trim() : null,
-        bestWorkEmail:
-          typeof p.best_work_email === "string" && p.best_work_email.trim()
-            ? p.best_work_email.trim()
-            : null,
-      },
-    ];
+  const named = results.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const person = namedPerson(row);
+    return person ? [{ row, ...person }] : [];
   });
   const owners = named.filter((p) => p.title && DECISION_OWNER_TITLE.test(p.title));
   return (
-    owners.find((p) => p.bestWorkEmail) ??
-    owners[0] ??
-    named.find((p) => p.bestWorkEmail) ??
-    named.find((p) => p.title) ??
-    named[0] ??
-    null
+    (
+      owners.find((p) => p.bestWorkEmail) ??
+      owners[0] ??
+      named.find((p) => p.bestWorkEmail) ??
+      named.find((p) => p.title) ??
+      named[0]
+    )?.row ?? null
   );
 }
 
@@ -607,6 +625,8 @@ export async function resolveVerifyEnrichQualify(args: {
    * the trigger's `channels`, else the workspace's, else email only.
    */
   channels?: OutreachChannel[];
+  /** Book completed spend even if a later stage throws. */
+  onCost?: (costUsd: number) => void;
 }): Promise<QualifiedContact> {
   let costUsd = 0;
   // Why email was ruled out, reported if no later channel works either.
@@ -664,6 +684,7 @@ async function qualifyViaLinkedIn(
       disambiguators: args.person.company ? [args.person.company] : [],
       accumCost: (c) => {
         costUsd += c ?? 0;
+        args.onCost?.(c ?? 0);
       },
       errKindPrefix: args.errKindPrefix ?? args.playName,
     });
@@ -689,6 +710,7 @@ async function qualifyViaLinkedIn(
     errKindPrefix: args.errKindPrefix ?? args.playName,
   });
   costUsd += gate.costUsd;
+  args.onCost?.(gate.costUsd);
   if (gate.action === "reject") return { ok: false, reason: "role", detail: gate.reason, costUsd };
   if (gate.action === "defer") return { ok: false, reason: "platform-error", costUsd };
   return {
@@ -724,6 +746,7 @@ async function qualifyViaX(
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
   });
+  args.onCost?.(gate.costUsd);
   if (gate.action === "reject") {
     return { ok: false, reason: "role", detail: gate.reason, costUsd: gate.costUsd };
   }
@@ -758,6 +781,7 @@ async function qualifyViaEmail(
     allowMissingFullName: args.allowMissingFullName,
     skipVerify: args.skipVerify,
     githubIdentity: args.githubIdentity,
+    onCost: args.onCost,
   };
   let contact = await resolveAndVerifyContact(contactArgs);
   // No company domain, but a profile we hold may name one (or a work email).
@@ -775,6 +799,7 @@ async function qualifyViaEmail(
     errKindPrefix: args.errKindPrefix ?? args.playName,
   });
   costUsd += enr.costUsd;
+  args.onCost?.(enr.costUsd);
 
   const gate = await qualifyPostEnrich({
     icp: args.icp,
@@ -789,6 +814,7 @@ async function qualifyViaEmail(
     errKindPrefix: args.errKindPrefix ?? args.playName,
   });
   costUsd += gate.costUsd;
+  args.onCost?.(gate.costUsd);
 
   if (gate.action === "reject") {
     return {
