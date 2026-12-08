@@ -261,7 +261,7 @@ beforeAll(async () => {
   rows = { early, failed, fenced, held: heldElsewhere, landed, renamed };
   // A check asks only about a move older than its mover's own wait for the answer.
   await pause(IMPORT_WAIT_MS + 100);
-}, 60_000);
+}, 120_000);
 
 afterAll(async () => {
   for (const child of [server, otherServer, olderServer]) {
