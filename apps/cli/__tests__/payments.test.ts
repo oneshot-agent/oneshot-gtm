@@ -1,7 +1,12 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   Ledger,
+  SharedDb,
+  sharedDbPath,
   dailySpendStatus,
   getSharedDb,
   listPaymentHolds,
@@ -158,3 +163,62 @@ it("fills a domain receipt's missing cost once before resolving its cleanup hold
   expect(listPaymentHolds()).toEqual([]);
   expect(dailySpendStatus().spentUsd).toBe(12);
 });
+
+it.each([false, true])(
+  "records a migrated legacy claim before resolution (token column already exists: %s)",
+  async (hasTokenColumn) => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-payment-"));
+    vi.stubEnv("ONESHOT_GTM_SHARED", dir);
+    try {
+      const raw = new Database(sharedDbPath());
+      raw.exec(`CREATE TABLE payment_holds (
+        key TEXT PRIMARY KEY, wallet TEXT NOT NULL, method TEXT NOT NULL,
+        settlement_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ${hasTokenColumn ? ", claim_token TEXT NOT NULL DEFAULT ''" : ""}
+      )`);
+      raw.run("INSERT INTO payment_holds(key, wallet, method) VALUES (?, ?, ?)", [
+        "legacy-one",
+        "wallet",
+        "personFollowers",
+      ]);
+      raw.run("INSERT INTO payment_holds(key, wallet, method) VALUES (?, ?, ?)", [
+        "legacy-two",
+        "wallet",
+        "personPosts",
+      ]);
+      raw.close();
+      const holds = listPaymentHolds();
+      const hold = holds.find((row) => row.key === "legacy-one")!;
+      const opts = { ...confirmed, claimToken: hold.claim_token, confirmOrigin: true };
+      await commandPaymentsRecord(hold.key, opts);
+      expect(hold.claim_token).not.toBe("");
+      expect(new Set(holds.map((row) => row.claim_token)).size).toBe(2);
+      const reopened = new SharedDb(sharedDbPath());
+      try {
+        expect(reopened.paymentHolds()).toEqual(holds);
+      } finally {
+        reopened.close();
+      }
+      await commandPaymentsRecord(hold.key, opts);
+      expect(ledger.countReceipts()).toBe(1);
+      expect(dailySpendStatus().spentUsd).toBe(0.03);
+      expect(listPaymentHolds()).toEqual(holds);
+      await commandPaymentsResolve(hold.key, {
+        claimToken: hold.claim_token,
+        note: "Charge recorded",
+      });
+      getSharedDb().claimPayment(hold.key, "wallet", "personFollowers", "replacement");
+      await expect(commandPaymentsRecord(hold.key, opts)).rejects.toThrow("Payment hold changed");
+      await expect(
+        commandPaymentsResolve(hold.key, { claimToken: hold.claim_token, note: "Stale review" }),
+      ).rejects.toThrow("Payment hold changed");
+      expect(listPaymentHolds().find((row) => row.key === hold.key)?.claim_token).toBe(
+        "replacement",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      getSharedDb();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

@@ -477,6 +477,14 @@ export class SharedDb {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);
       }
+      const legacyHolds = this.db
+        .query<{ key: string }, []>("SELECT key FROM payment_holds WHERE claim_token = ''")
+        .all();
+      for (const hold of legacyHolds)
+        this.db.run("UPDATE payment_holds SET claim_token = ? WHERE key = ? AND claim_token = ''", [
+          randomUUID(),
+          hold.key,
+        ]);
       // A phone row's write: a later check or delete acts only on the row it read.
       const phoneCols = this.db
         .query<{ name: string }, []>("PRAGMA table_info(member_phones)")
