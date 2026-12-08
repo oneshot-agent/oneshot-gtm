@@ -58,7 +58,7 @@ const queueColumns = (raw?: Database): string[] => {
  */
 const beforeApprovalGuards = (raw: Database): void => {
   raw.exec(
-    "DROP TRIGGER queue_move_held; DROP TRIGGER queue_move_held_direct; DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct; DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write",
+    "DROP TRIGGER queue_move_unreported_approval; DROP TRIGGER queue_move_held; DROP TRIGGER queue_move_held_direct; DROP TRIGGER queue_move_restore; DROP TRIGGER queue_move_restore_direct; DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct; DROP TRIGGER queue_approval_revision; DROP TRIGGER queue_approval_withdrawn; DROP TRIGGER queue_approval_outlived; DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct; ALTER TABLE target_queue DROP COLUMN approved_revision; ALTER TABLE target_queue DROP COLUMN approval_write",
   );
   for (const column of APPROVAL_COLUMNS) expect(queueColumns(raw)).not.toContain(column);
 };
@@ -337,7 +337,7 @@ describe("an approval that names a revision", () => {
     const raw = new Database(dbPath);
     beforeApprovalGuards(raw);
     raw.exec(
-      "DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
+      "DROP TRIGGER queue_move_imported; DROP TRIGGER queue_revision_insert; DROP TRIGGER queue_revision_delete; DROP INDEX idx_queue_revision; DROP TABLE queue_revision; ALTER TABLE target_queue DROP COLUMN revision; PRAGMA user_version = 37",
     );
     raw.close();
     adoptLedgerBunRelease(dbPath);

@@ -584,6 +584,18 @@ function QueuePage() {
     },
     onError: (err) => toast.error(`couldn't move · ${err.message}`),
   });
+  const checkMove = useMutation({
+    mutationFn: (id: number) => api.checkQueueMove(id),
+    onSuccess: (res) => {
+      if (res.unreported > 0)
+        toast.message("the destination has not answered yet", {
+          description: "The row stays reserved until it does.",
+        });
+      else toast.success("the move has ended; review the row again");
+      void qc.invalidateQueries({ queryKey: ["queue"] });
+    },
+    onError: (err) => toast.error(`couldn't check the move · ${err.message}`),
+  });
   const reject = useMutation({
     mutationFn: (vars: { id: number; reason: string; decisionReason?: DecisionReason }) =>
       api.rejectQueue(vars.id, vars.reason, vars.decisionReason),
@@ -1078,6 +1090,7 @@ function QueuePage() {
                     })
                   }
                   onMove={(workspace) => move.mutate({ id: row.id, workspace })}
+                  onCheckMove={() => checkMove.mutate(row.id)}
                   moveTargets={targets}
                   onReject={() => {
                     const s = masked
@@ -1092,7 +1105,9 @@ function QueuePage() {
                       privacy: masked,
                     });
                   }}
-                  busy={approve.isPending || reject.isPending || move.isPending}
+                  busy={
+                    approve.isPending || reject.isPending || move.isPending || checkMove.isPending
+                  }
                 />
               ))}
               {/* One page at a time (QUEUE_PAGE_SIZE), the next read on
@@ -1365,6 +1380,7 @@ export function QueueRow({
   onApprove,
   onReject,
   onMove,
+  onCheckMove,
   moveTargets: targets,
   busy,
 }: {
@@ -1384,6 +1400,8 @@ export function QueueRow({
   onReject: () => void;
   /** Hand the row to another workspace (components/queue/MoveToWorkspace.tsx). */
   onMove: (workspace: string) => void;
+  /** Ask the destination of the row's unreported move how it ended. Never part of approving. */
+  onCheckMove: () => void;
   /** The other workspaces on this machine; empty hides the move button. */
   moveTargets: MoveTarget[];
   busy: boolean;
@@ -1625,10 +1643,22 @@ export function QueueRow({
                 reject
               </Button>
             )}
-            {(row.status === "pending" ||
-              row.status === "approved" ||
-              row.status === "rejected") && (
-              <MoveToWorkspace targets={targets} disabled={busy} onMove={onMove} />
+            {row.moveUnreported ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={onCheckMove}
+                title="Ask the workspace this row was moved to whether it took the person. Its answer is final: an import that has not landed by then never will."
+                className="whitespace-nowrap"
+                {...readOnly}
+              >
+                check move
+              </Button>
+            ) : (
+              (row.status === "pending" || row.status === "rejected") && (
+                <MoveToWorkspace targets={targets} disabled={busy} onMove={onMove} />
+              )
             )}
           </div>
         </td>

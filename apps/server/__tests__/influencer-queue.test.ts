@@ -235,7 +235,7 @@ describe("an influencer queue row", () => {
     }
   });
 
-  it("an import refused because a drain claimed the row after the import read it keeps the row's draft", async () => {
+  it("an import refused because a drain claimed the row keeps the row's draft", async () => {
     const payload = { name: "Dana Lee", handle: "dana_lee" };
     const id = ledger.enqueueTarget({
       playName: "influencer",
@@ -245,13 +245,8 @@ describe("an influencer queue row", () => {
     })!;
     ledger.setQueueStatus({ id, status: "approved" });
     ledger.setQueueDraft({ id, draft });
-    // Another process's drain claims the row between the import's read and its write.
-    const read = ledger.getQueueRowByDedupe.bind(ledger);
-    vi.spyOn(ledger, "getQueueRowByDedupe").mockImplementationOnce((play, key) => {
-      const row = read(play, key);
-      expect(ledger.dequeueApproved({ playName: "influencer" })).toHaveLength(1);
-      return row;
-    });
+    // A drain claimed the row; the import reads it under the same write lock it writes with.
+    expect(ledger.dequeueApproved({ playName: "influencer" })).toHaveLength(1);
     const claimed = () => ledger.getQueueRow(id)!;
 
     const refused = await importQueueRowRoute(
@@ -418,8 +413,26 @@ describe("an approval is bound to the row the reviewer saw", () => {
     expect(ledger.getQueueRow(id)!.reviewed_at).not.toBeNull();
   });
 
-  it("an import that replaces an approved row's payload on the same channel withdraws the approval in that write", async () => {
+  it("an import that replaces an approved row's payload on the same channel withdraws the approval", async () => {
     const { id, payload } = approvedEmailRow();
+    const res = await importQueueRowRoute(
+      post("import", {
+        playName: "influencer",
+        dedupeKey: `email:${payload.email}`,
+        source: "manual",
+        payload: { ...payload, name: "Dana R. Lee" },
+        movedFrom: { workspace: "beta", queueId: 9 },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", last_draft_json: null });
+    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ name: "Dana R. Lee" });
+    notDrainable(id);
+  });
+
+  it("an import stopped before its status write leaves the approved row as it was, payload and all", async () => {
+    const { id, payload } = approvedEmailRow();
+    const before = ledger.getQueueRow(id)!;
     // The server stops after the payload write, before the route's status write.
     vi.spyOn(ledger, "setQueueStatus").mockImplementation(() => {
       throw new Error("server stopped");
@@ -435,9 +448,8 @@ describe("an approval is bound to the row the reviewer saw", () => {
         }),
       ),
     ).rejects.toThrow("server stopped");
-    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "email", last_draft_json: null });
-    expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({ name: "Dana R. Lee" });
-    notDrainable(id);
+    vi.mocked(ledger.setQueueStatus).mockRestore();
+    expect(ledger.getQueueRow(id)).toEqual(before);
   });
 
   it("approve-all leaves rows changed or found after the page was read, and refuses a page that names no revision", async () => {

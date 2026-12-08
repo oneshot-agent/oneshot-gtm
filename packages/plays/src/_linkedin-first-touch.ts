@@ -18,6 +18,7 @@ import {
   awaitLinkedInJob,
   isLinkedInSendPending,
   LinkedInSendPendingError,
+  SendClaimLostError,
   startLinkedInSend,
   accountInviteLimits,
   heldInviteSlot,
@@ -590,6 +591,7 @@ export async function sendLinkedInInvite(
     idempotencyKey,
     claim,
     slot,
+    fresh: true,
     // A key that already ran answers with its original job, polled here.
     job: async () =>
       awaitLinkedInJob(
@@ -622,6 +624,8 @@ async function settleInvite(
     claim: { confirm: () => void; release: () => void };
     slot: InviteSlot;
     job: () => Promise<LinkedInJobOutcome>;
+    /** This call took the profile claim and slot; a resumed invite may already be out. */
+    fresh?: boolean;
   },
 ): Promise<LinkedInInviteOutcome> {
   const { note, profile, claim, slot } = ctx;
@@ -662,6 +666,13 @@ async function settleInvite(
     result = job.result as { invitation_id?: string; status?: string };
   } catch (err) {
     if (isLinkedInSendPending(err)) throw err;
+    // Stopped before the provider: nothing went out, so what this call took goes back.
+    if (err instanceof SendClaimLostError && ctx.fresh) {
+      slot.release();
+      claim.release();
+      settled();
+      throw err;
+    }
     // A failed job: the next invite for this row goes under a new key.
     ledger.linkedInSendAttempts.noteFailed(ctx.idempotencyKey, err);
     const capped = cappedMaybeSent(err);

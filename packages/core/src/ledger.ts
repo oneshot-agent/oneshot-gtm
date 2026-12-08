@@ -198,6 +198,7 @@ import { LinkedInPendingSendStore } from "./ledger-linkedin-pending.ts";
 import { LinkedInSendAttemptStore } from "./ledger-linkedin-attempts.ts";
 import { canonicalLinkedInProfileKey, ProspectStore } from "./ledger-prospects.ts";
 import {
+  type PendingQueueMove,
   prospectHasReplied as queueProspectHasReplied,
   QueueStore,
   queueShowIsExact,
@@ -400,6 +401,8 @@ export class Ledger {
 
   private db: Database;
   private path: string;
+  /** `path` resolved when the ledger opened, whatever the working directory becomes. */
+  private readonly absolutePath: string;
   private receipts: ReceiptStore;
   private cache: LedgerCache;
   private inbox: InboxStore;
@@ -435,6 +438,7 @@ export class Ledger {
 
   constructor(path: string = DEFAULT_DB_PATH, options: { sharedPeoplePath?: string } = {}) {
     this.path = path;
+    this.absolutePath = resolve(path);
     // Owner-only file, WAL, synchronous=NORMAL, enforced foreign keys, and a
     // busy timeout so a concurrent writer (a background send and a request
     // both opening the ledger, or parallel test workers migrating a shared
@@ -2669,6 +2673,8 @@ export class Ledger {
     member?: string | null;
     /** The founder's structured reason (#813); see QueueStore.setQueueStatus. */
     decisionReason?: DecisionReason | null;
+    /** @see ledger-queue.ts#QueueStore.setQueueStatus */
+    sendingMarker?: string;
   }): void {
     let storedFitReason: string | null = null;
     if (input.status === "approved" && input.decidedBy !== "machine") {
@@ -2697,6 +2703,25 @@ export class Ledger {
     this.queue.setQueueStatus({ ...input, storedFitReason });
   }
 
+  /**
+   * A person's rejection, refused while a send claimed at or after
+   * `sendingSinceIso` holds the row: the check and the write share one write
+   * lock, so no claim lands between them. Returns whether it was written.
+   */
+  rejectUnlessSending(
+    input: Omit<Parameters<Ledger["setQueueStatus"]>[0], "status">,
+    sendingSinceIso: string,
+  ): boolean {
+    return this.db
+      .transaction((): boolean => {
+        const row = this.queue.getQueueRow(input.id);
+        if (row?.send_started_at != null && row.send_started_at >= sendingSinceIso) return false;
+        this.setQueueStatus({ ...input, status: "rejected" });
+        return true;
+      })
+      .immediate();
+  }
+
   /** @see ledger-queue.ts#QueueStore.claimQueueSendingMarker */
   claimQueueSendingMarker(input: {
     id: number;
@@ -2706,8 +2731,8 @@ export class Ledger {
     return this.queue.claimQueueSendingMarker(input);
   }
 
-  clearQueueSendingMarker(id: number): void {
-    this.queue.clearQueueSendingMarker(id);
+  clearQueueSendingMarker(id: number, startedAtIso?: string): void {
+    this.queue.clearQueueSendingMarker(id, startedAtIso);
   }
 
   /** @see ledger-queue.ts#QueueStore.sweepStaleQueueSends */
@@ -2739,6 +2764,10 @@ export class Ledger {
   /**
    * A person's approval of the row their page showed: `revision` is the one it
    * carried, compared under the write lock. A row changed since is left alone.
+   * `moving` refuses a row whose workspace move has not reported its outcome:
+   * its destination may still import the person, whatever the reviewer read.
+   * `sending` refuses a row a send is under way for: approving it changes nothing
+   * that send does, and would drop the marker that keeps a move off the row.
    */
   approveQueueRowAsReviewed(input: {
     id: number;
@@ -2746,12 +2775,14 @@ export class Ledger {
     reviewedReservation?: string | null;
     member?: string | null;
     decisionReason?: DecisionReason | null;
-  }): "approved" | "changed" {
+  }): "approved" | "changed" | "moving" | "sending" {
     const { revision, reviewedReservation, ...decision } = input;
     return this.db
-      .transaction((): "approved" | "changed" => {
+      .transaction((): "approved" | "changed" | "moving" | "sending" => {
         const row = this.queue.getQueueRow(input.id);
         if (!row || (row.revision ?? 0) !== revision) return "changed";
+        if (this.queue.hasPendingMove(input.id)) return "moving";
+        if (row.send_started_at != null) return "sending";
         const moved = this.queue.isMoveReservation(row);
         if (moved && (reviewedReservation === undefined || reviewedReservation !== row.notes))
           return "changed";
@@ -3169,6 +3200,65 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.reserveQueueMove */
   reserveQueueMove(input: Parameters<QueueStore["reserveQueueMove"]>[0]): QueueRow | null {
     return this.queue.reserveQueueMove(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.moveRefusal */
+  moveRefusal(row: QueueRow): ReturnType<QueueStore["moveRefusal"]> {
+    return this.queue.moveRefusal(row);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.pendingQueueMoves */
+  pendingQueueMoves(id: number): PendingQueueMove[] {
+    return this.queue.pendingQueueMoves(id);
+  }
+
+  /**
+   * The file this ledger lives in, as an absolute path: another process (a
+   * LinkedIn worker running from another workspace's home) reads a send's
+   * claim there.
+   */
+  ledgerFile(): string {
+    return this.absolutePath;
+  }
+
+  /** @see ledger-queue.ts#QueueStore.ledgerIdentity */
+  ledgerIdentity(): string {
+    return this.queue.ledgerIdentity();
+  }
+
+  /** @see ledger-queue.ts#QueueStore.recordQueueImport */
+  recordQueueImport(input: { moveId: string; queueId: number }): boolean {
+    return this.queue.recordQueueImport(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.importedQueueId */
+  importedQueueId(moveId: string): number | null {
+    return this.queue.importedQueueId(moveId);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.queueImportOutcome */
+  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
+    return this.queue.queueImportOutcome(moveId);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.hasPendingMove */
+  hasPendingMove(id: number): boolean {
+    return this.queue.hasPendingMove(id);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.forgetReclaimedImports */
+  forgetReclaimedImports(id: number, destination?: string): void {
+    this.queue.forgetReclaimedImports(id, destination);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.importedMoves */
+  importedMoves(id: number): Array<{ moveId: string; destination: string | null }> {
+    return this.queue.importedMoves(id);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.queueIdsWithPendingMoves */
+  queueIdsWithPendingMoves(ids: readonly number[]): Set<number> {
+    return this.queue.queueIdsWithPendingMoves(ids);
   }
 
   /** @see ledger-queue.ts#QueueStore.settleQueueMove */

@@ -1,3 +1,4 @@
+import { assertSendClaim, SendClaimLostError } from "./send-fence.ts";
 import {
   protectPayments,
   isSettlementAmbiguous,
@@ -595,6 +596,8 @@ async function keyedSend(args: {
     content: SendContent,
   ) => Promise<SendOut & { messageId: string | null; subject?: string }>;
 }): Promise<KeyedOut> {
+  // Ahead of the claim, so a send that lost its row records no attempt.
+  assertSendClaim(`email to ${args.input.to}`);
   const store = getLedger().outboundSends;
   const claim = store.claim({
     key: args.key,
@@ -656,7 +659,11 @@ async function keyedSend(args: {
       to: claimedTo,
     };
   } catch (err) {
-    if (err instanceof ThreadUnavailableError || args.isDefinite(err)) {
+    if (
+      err instanceof ThreadUnavailableError ||
+      err instanceof SendClaimLostError ||
+      args.isDefinite(err)
+    ) {
       store.mark(args.key, "failed", {
         error: ((err as Error).message ?? "").slice(0, 200),
         advanceProviderKey:
@@ -945,6 +952,8 @@ async function sendEmailViaGmailOnce(
     );
   }
   const { emailAddress } = await getGmailProfile(account);
+  // The profile read awaited: ask again, right at the send.
+  assertSendClaim(`email to ${input.to}`);
   const sent = await sendGmailMessage(
     {
       to: input.to,
@@ -1088,6 +1097,8 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
+  // The last check before the provider, synchronous with the dispatch below.
+  assertSendClaim(`email to ${input.to}`);
   const { identity, reservationId } = resolveSenderSlot(input.to);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else

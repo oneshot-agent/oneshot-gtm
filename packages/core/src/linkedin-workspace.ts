@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { ENV_ONLY_SECRET_KEYS, SECRET_KEYS } from "./config.ts";
 import { linkedInError } from "./linkedin-error.ts";
 import { linkedInSdk, type LinkedInOperation } from "./linkedin-sdk.ts";
+import { currentSendClaim, SendClaimLostError } from "./send-fence.ts";
 import { currentWorkspaceName } from "./shared-db.ts";
 import { resolveWorkspaceHome } from "./workspaces.ts";
 
@@ -22,10 +23,13 @@ export async function callLinkedInAs<T>(
     try {
       return (await linkedInSdk(operation)) as T;
     } catch (e) {
+      if (e instanceof SendClaimLostError) throw e;
       const error = linkedInError(e);
       throw Object.assign(new Error(error.message), error);
     }
   }
+  // A fenced send carries its claim to the worker, which asks it right at the send.
+  const claim = currentSendClaim();
   const home = resolveWorkspaceHome(workspace);
   const source = join(import.meta.dir, "linkedin-worker.ts");
   const worker = existsSync(source) ? source : join(import.meta.dir, "linkedin-worker.mjs");
@@ -43,7 +47,7 @@ export async function callLinkedInAs<T>(
     stdout: "pipe",
     stderr: "pipe",
   });
-  child.stdin.write(JSON.stringify(operation));
+  child.stdin.write(JSON.stringify(claim ? { ...operation, sendClaim: claim } : operation));
   child.stdin.end();
   const timeout = setTimeout(() => child.kill(), 45_000);
   try {
@@ -69,6 +73,7 @@ export async function callLinkedInAs<T>(
     } catch {
       throw new Error("LinkedIn workspace worker stopped before returning a result");
     }
+    if (data.name === "SendClaimLostError") throw new SendClaimLostError(data.error ?? "");
     if (code || data.error)
       throw Object.assign(new Error(data.error ?? "LinkedIn worker failed"), {
         name: data.name ?? "Error",

@@ -46,6 +46,8 @@ vi.mock("@oneshot-gtm/core", async () => {
     getLedger: () => ({
       getQueueRow: () => ({ ...row }),
       claimQueueSendingMarker: () => true,
+      ledgerFile: () => ":memory:",
+      inTransaction: <T>(fn: () => T): T => fn(),
       clearQueueSendingMarker: () => {},
       upsertProspect: () => 42,
       recordLinkedInInviteEvent: (input: Record<string, unknown>) => {

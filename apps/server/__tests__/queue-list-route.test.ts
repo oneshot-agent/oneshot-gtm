@@ -12,6 +12,8 @@ const rowReads: number[][] = [];
 let nextRows: unknown[] = [];
 let triggerConfig = JSON.stringify({ yourEdge: "current trigger edge" });
 let configOrder: "ranked" | "newest" = "newest";
+/** Rows a move holds that has not heard back from its destination. */
+const heldIds = new Set<number>();
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -42,6 +44,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       queueCountsByPlay: () => ({ "luma-events": 2 }),
       queueCounts: () => ({ pending: 0, approved: 220, rejected: 0, sent: 0, expired: 0 }),
       approvedCountsByPlay: () => ({ "luma-events": 145, "repo-interest": 35 }),
+      queueIdsWithPendingMoves: (ids: number[]) => new Set(ids.filter((id) => heldIds.has(id))),
       countPendingOfferSkips: () => 0,
       queueRevision: () => 7,
     }),
@@ -59,6 +62,26 @@ describe("listQueueRoute", () => {
   it("returns per-play approved counts", async () => {
     const out = await body("http://x/api/queue");
     expect(out["approvedByPlay"]).toEqual({ "luma-events": 145, "repo-interest": 35 });
+  });
+
+  it("marks only a row an unreported move holds, so the page offers to check it", async () => {
+    const saved = nextRows;
+    nextRows = [
+      { ...queueRow(null), id: 501 },
+      { ...queueRow(null), id: 502 },
+    ];
+    heldIds.add(501);
+    try {
+      const rows = (await body("http://x/api/queue"))["rows"] as Array<{
+        id: number;
+        moveUnreported?: boolean;
+      }>;
+      expect(rows.find((r) => r.id === 501)?.moveUnreported).toBe(true);
+      expect(rows.find((r) => r.id === 502)?.moveUnreported).toBeUndefined();
+    } finally {
+      heldIds.clear();
+      nextRows = saved;
+    }
   });
 
   it("passes an explicit ?ids= pick through to the row query", async () => {

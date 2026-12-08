@@ -159,6 +159,8 @@ describe("runLedgerMigrations", () => {
       "started_at",
       "restore_json",
       "reserved_note",
+      "destination",
+      "destination_ledger",
     ]);
   });
 

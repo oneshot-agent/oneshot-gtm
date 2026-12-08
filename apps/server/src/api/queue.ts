@@ -8,6 +8,8 @@ import {
   isPersonResearchDossier,
   personRecordFromResearch,
   channelOf,
+  SendClaimLostError,
+  withSendFence,
   communityThread,
   communityProfile,
   isCommunityPlatform,
@@ -39,6 +41,8 @@ import {
   type QueueListFilters,
   type ProspectRecord,
   type QueueOfferSkipFilter,
+  type Ledger,
+  type PendingQueueMove,
   type QueueRow,
   type QueueSearchOpts,
   type QueueSearchRow,
@@ -108,6 +112,7 @@ import {
   type ImportQueueRowRequest,
   type ImportQueueRowResult,
   type MoveQueueRowResult,
+  type QueueImportOutcome,
   type DrainRequest,
   type DrainResult,
   type LastDraft,
@@ -1219,6 +1224,9 @@ export function listQueueRoute(req: Request): Response {
   } catch (error) {
     return jsonResponse({ error: (error as Error).message }, 400, req);
   }
+  // Rows a move holds until its destination answers: the page offers to ask it.
+  const unreported = getLedger().queueIdsWithPendingMoves(views.map((v) => v.id));
+  for (const view of views) if (unreported.has(view.id)) view.moveUnreported = true;
   const playCountArgs: Pick<QueueListFilters, "status" | "offerSkip"> = {};
   if (filters.status) playCountArgs.status = filters.status;
   if (filters.offerSkip) playCountArgs.offerSkip = filters.offerSkip;
@@ -1334,35 +1342,30 @@ export async function approveQueueRoute(
     member: currentMember(req)?.email ?? null,
     ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
   });
+  if (outcome === "moving") {
+    // Asking settles the move for good, so an approval never asks: the person moving it, or
+    // POST /move/check, does.
+    return jsonResponse(
+      {
+        error: `a move of row #${id} to another workspace has not heard back from it; the row stays reserved until that workspace answers (POST /api/queue/${id}/move/check)`,
+      },
+      409,
+      req,
+    );
+  }
+  if (outcome === "sending") {
+    return jsonResponse(
+      { error: `row #${id} is being sent right now; reload once the send ends` },
+      409,
+      req,
+    );
+  }
   if (outcome === "changed") {
     return jsonResponse(
       { error: `row #${id} changed after this page read it; reload and review it again` },
       409,
       req,
     );
-  }
-  // The founder's approval is the latest decision on a row a move holds: it
-  // supersedes a reject made during the move, and a later move that
-  // re-reserves the row puts it back approved if every hand-over fails
-  // (#983). A note the founder typed meanwhile is kept, the marker is not.
-  const moving = activeQueueMoves.get(id);
-  if (moving) {
-    const approved = ledger.getQueueRow(id)!;
-    const notes = approved.notes ?? null;
-    moving.rejected = false;
-    moving.previous = {
-      status: "approved",
-      revision: approved.revision ?? 0,
-      member: currentMember(req)?.email ?? null,
-      notes: notes === moving.reserved ? moving.previous.notes : notes,
-      previousDecision: {
-        reviewed_at: approved.reviewed_at ?? null,
-        decision: approved.decision ?? null,
-        decided_at: approved.decided_at ?? null,
-        decided_by: approved.decided_by ?? null,
-        decision_reason: approved.decision_reason ?? null,
-      },
-    };
   }
   // Recent posts are bought on approval, in the background: the response
   // never waits on them, and a failed capture never fails the approval.
@@ -1372,8 +1375,12 @@ export async function approveQueueRoute(
   return jsonResponse({ ok: true }, 200, req);
 }
 
-/** `dequeueApproved`'s default lease: a row claimed more recently than this is mid-drain. */
-const DRAIN_LEASE_MS = 15 * 60 * 1000;
+/**
+ * A sending marker older than this is a stopped sender's: the drain's lease
+ * and its own reclaim window (`DRAIN_SEND_MARKER_MS`), so neither a Send click
+ * nor a rejection takes over a drain's send that is still running.
+ */
+const SEND_STALE_MS = 15 * 60 * 1000;
 
 /** An earlier move's marker at the end of a note, with or without its id (rows moved before #983). */
 const MOVE_MARK_SUFFIX = /(?:^|\s·\s)moved to \S+(?: #[a-z0-9]+)?$/i;
@@ -1479,6 +1486,24 @@ async function offerImportedRow(queueId: number): Promise<void> {
   }
 }
 
+/** An import refused before it wrote anything; `withdrawn`: its source was already told so. */
+class Refused extends Error {
+  constructor(reason: string) {
+    super(
+      reason === "withdrawn"
+        ? "the move's source already asked and was told it failed; nothing was written"
+        : reason,
+    );
+  }
+}
+
+/** A delivery of a move that already landed, as `queueId`. */
+class Landed extends Error {
+  constructor(readonly queueId: number) {
+    super("already imported");
+  }
+}
+
 /**
  * POST /api/queue/import. The destination side of a move. Another workspace's
  * server on this machine hands over a row; only loopback callers get here
@@ -1487,8 +1512,24 @@ async function offerImportedRow(queueId: number): Promise<void> {
  * and verdicts stripped (queue-portable.ts). A rejected/expired row this
  * workspace already holds for the same play + dedupe key is re-opened rather
  * than refused. That is how a prospect comes back after a move away.
+ * A move with an id is recorded with its row in the same write, so the
+ * source can ask how it ended (`queueImportOutcomeRoute`).
  */
-export async function importQueueRowRoute(req: Request): Promise<Response> {
+export function importQueueRowRoute(req: Request): Promise<Response> {
+  return importRow(req, false);
+}
+
+/**
+ * POST /api/queue/import/v2: a move's import under the reporting protocol. It
+ * requires the move's id and the destination ledger it was meant for, and
+ * lives at a path an older build does not serve, so an older receiver can
+ * never write a row the source will later ask about.
+ */
+export function importMovedQueueRowRoute(req: Request): Promise<Response> {
+  return importRow(req, true);
+}
+
+async function importRow(req: Request, reported: boolean): Promise<Response> {
   let body: unknown;
   try {
     body = await req.json();
@@ -1532,89 +1573,247 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   const notes = `moved from ${movedFrom.workspace}`;
   const ledger = getLedger();
   const dedupeKey = body.dedupeKey.trim();
-  const inserted = ledger.enqueueTarget({
-    playName,
-    payload,
-    dedupeKey,
-    source: body.source,
-    ...(thread ? { channel: thread.platform } : {}),
-    notes,
-  });
+  const moveId = typeof body.movedFrom.moveId === "string" ? body.movedFrom.moveId : null;
+  if (reported && (!moveId || typeof body.toLedger !== "string")) {
+    return jsonResponse(
+      { error: "a reported move names its moveId and the ledger it is for (toLedger)" },
+      400,
+      req,
+    );
+  }
+  // The sender settles only on the ledger it read: another one under this name takes nothing.
+  if (body.toLedger !== undefined && body.toLedger !== ledger.ledgerIdentity()) {
+    return jsonResponse(
+      { error: `this server's ledger is not the one the move was sent to; nothing was written` },
+      409,
+      req,
+    );
+  }
+  // Each write below runs under the write lock and starts by asking whether
+  // this move already landed or was refused: a repeated or late delivery then
+  // edits nothing. An import refused here is recorded refused, so a later
+  // delivery of the same move cannot land after its source restored the row.
+  const record = (queueId: number): void => {
+    if (moveId && !ledger.recordQueueImport({ moveId, queueId })) throw new Refused("withdrawn");
+  };
+  const landed = (): void => {
+    const earlier = moveId ? ledger.importedQueueId(moveId) : null;
+    if (earlier != null) throw new Landed(earlier);
+  };
+  const answer = (err: unknown): Response => {
+    if (err instanceof Landed) {
+      const out: ImportQueueRowResult = { queueId: err.queueId, reused: true };
+      return jsonResponse(out, 200, req);
+    }
+    if (!(err instanceof Refused)) throw err;
+    // The ledger's word on the move, not this delivery's: another may have landed it.
+    const word = moveId ? ledger.queueImportOutcome(moveId) : null;
+    if (word?.outcome === "imported" && word.queueId != null) {
+      const out: ImportQueueRowResult = { queueId: word.queueId, reused: true };
+      return jsonResponse(out, 200, req);
+    }
+    return jsonResponse({ error: err.message }, 409, req);
+  };
+  let inserted: number | null;
+  try {
+    inserted = ledger.inTransaction(() => {
+      landed();
+      const id = ledger.enqueueTarget({
+        playName,
+        payload,
+        dedupeKey,
+        source: body.source,
+        ...(thread ? { channel: thread.platform } : {}),
+        notes,
+      });
+      if (id != null) record(id);
+      return id;
+    });
+  } catch (err) {
+    return answer(err);
+  }
   if (inserted != null) {
     startImportRederive(inserted);
     const out: ImportQueueRowResult = { queueId: inserted, reused: false };
     return jsonResponse(out, 201, req);
   }
   // Unique (play_name, dedupe_key): this workspace already has the person on
-  // this play. Re-open it unless it actually went out from here.
-  const existing = ledger.getQueueRowByDedupe(playName, dedupeKey);
-  if (!existing) return jsonResponse({ error: "could not enqueue the row" }, 500, req);
-  if (existing.status === "sent" || existing.sent_at != null || existing.send_started_at != null) {
-    return jsonResponse(
-      { error: `already sent to this person from this workspace (row #${existing.id})` },
-      409,
-      req,
-    );
-  }
-  // Draft first, status last: a draft written here against an older
-  // payload/edge must not be sendable verbatim, and if the process dies
-  // between these writes the row is left rejected with no draft (harmless)
-  // rather than pending with a stale one that a later approval could send.
+  // this play. Re-open it unless it actually went out from here, is being
+  // sent, or is held by this workspace's own move out that has not heard back
+  // (the person may already be in a third workspace). All read under the lock
+  // that reopens it.
+  // Draft, then status, in that one transaction: a draft written here against
+  // an older payload/edge must not be sendable verbatim.
   // A row whose channel follows its payload cannot change it under a live
-  // drain lease, and the payload is refused with it. The lease is read and the
-  // draft dropped under one write lock, so a drain that claims the row after
-  // `existing` was read still leaves a refused import's row exactly as it was.
-  if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy") {
-    return jsonResponse(
-      { error: `row #${existing.id} is being drafted right now; try again in a few minutes` },
-      409,
-      req,
-    );
+  // drain lease, and the payload is refused with it.
+  // The person is back from where an earlier move took them: that move holds the row no longer.
+  let reopened: number;
+  try {
+    reopened = ledger.inTransaction(() => {
+      landed();
+      const existing = ledger.getQueueRowByDedupe(playName, dedupeKey);
+      if (!existing) throw new Refused("could not enqueue the row");
+      if (
+        existing.status === "sent" ||
+        existing.sent_at != null ||
+        existing.send_started_at != null
+      )
+        throw new Refused(`already sent to this person from this workspace (row #${existing.id})`);
+      if (ledger.hasPendingMove(existing.id))
+        throw new Refused(
+          `row #${existing.id} is being moved out of this workspace; try again once that move reports`,
+        );
+      // Another workspace this row's moves handed the person to still holds them.
+      const elsewhere = ledger
+        .importedMoves(existing.id)
+        .filter((m) => m.destination !== movedFrom.workspace)
+        .map((m) => m.destination ?? "another workspace");
+      if (elsewhere.length > 0)
+        throw new Refused(
+          `row #${existing.id} was moved to ${[...new Set(elsewhere)].join(", ")}, which still holds the person; move them from there`,
+        );
+      if (ledger.updateQueuePayload({ id: existing.id, payload, clearDraft: true }) === "busy")
+        throw new Refused(
+          `row #${existing.id} is being drafted right now; try again in a few minutes`,
+        );
+      ledger.forgetReclaimedImports(existing.id, movedFrom.workspace);
+      ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
+      record(existing.id);
+      return existing.id;
+    });
+  } catch (err) {
+    return answer(err);
   }
-  ledger.setQueueStatus({ id: existing.id, status: "pending", notes });
-  startImportRederive(existing.id);
-  const out: ImportQueueRowResult = { queueId: existing.id, reused: true };
+  startImportRederive(reopened);
+  const out: ImportQueueRowResult = { queueId: reopened, reused: true };
   return jsonResponse(out, 200, req);
 }
 
-// Each server owns one workspace ledger. Overlapping moves share a reservation:
-// restore the original snapshot only after all settle and none imported the row.
-// Another process's moves of the row are known only from the ledger
-// (`settleQueueMove`), which refuses the restore while any of them imported
-// the row or may still.
-// `reserved` is the latest move's note (its token): the restore is a
-// compare-and-set on it, so it never lands on a row some other writer (a move
-// this map did not see, the founder's own edit) changed meanwhile (#983).
-// `rejected` is set by a founder's reject made during the move: it can leave
-// both the status and the note as the reservation wrote them, so the note
-// alone cannot tell it apart, and the restore is skipped. A founder's approve
-// after it clears the flag and becomes the snapshot a later restore writes.
-const activeQueueMoves = new Map<
-  number,
-  {
-    pending: number;
-    imported: boolean;
-    rejected: boolean;
-    reserved: string;
-    previous: Pick<QueueRow, "status" | "notes"> & {
-      /** The row's revision at capture: a restored approval covers that content only. */
-      revision: number;
-      member: string | null;
-      previousDecision: Pick<
-        QueueRow,
-        "reviewed_at" | "decision" | "decided_at" | "decided_by" | "decision_reason"
-      >;
-    };
+/**
+ * POST /api/queue/import/outcome {moveId, toWorkspace}: the destination's
+ * final word on a move, for its source. `imported` (with the row) when the
+ * import landed; otherwise `refused`, recorded so that it never lands after.
+ */
+export async function queueImportOutcomeRoute(req: Request): Promise<Response> {
+  let body: { moveId?: unknown; toWorkspace?: unknown } = {};
+  try {
+    body = ((await req.json()) as typeof body | null) ?? {};
+  } catch {
+    // fall through to the guard
   }
->();
+  if (typeof body.moveId !== "string" || !body.moveId) {
+    return jsonResponse({ error: "body must be {moveId: string, toWorkspace?: string}" }, 400, req);
+  }
+  if (body.toWorkspace !== undefined && body.toWorkspace !== currentWorkspaceName()) {
+    return jsonResponse(
+      { error: `this server is workspace "${currentWorkspaceName()}", not the move's destination` },
+      409,
+      req,
+    );
+  }
+  const ledger = getLedger();
+  const out: QueueImportOutcome = {
+    ...ledger.queueImportOutcome(body.moveId),
+    ledger: ledger.ledgerIdentity(),
+  };
+  return jsonResponse(out, 200, req);
+}
+
+/**
+ * How long a move waits for the destination's answer. Without one it stays
+ * reported as nothing: the source asks the destination (`settleQueueMoves`).
+ */
+const IMPORT_WAIT_MS = 10_000;
+
+/** The `/api/health` field a destination that answers `queueImportOutcomeRoute` carries. */
+export const QUEUE_MOVE_REPORTS = "queueMoveReports";
+
+/**
+ * The ledger token of the server on `port` when it can report a move's
+ * outcome; null for an older build, which cannot.
+ */
+async function reportingLedger(port: number): Promise<string | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    const out = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const ledger = out?.["ledger"];
+    return res.ok && out?.[QUEUE_MOVE_REPORTS] === true && typeof ledger === "string" && ledger
+      ? ledger
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ask the destinations of the row's unreported moves how each ended and settle
+ * on the answers. Asking is final (an import not landed yet never will), so a
+ * move younger than its own wait is left to its mover. Only the ledger a move
+ * went to is believed. Returns how many of the row's moves are still unreported.
+ */
+export async function settleQueueMoves(id: number): Promise<number> {
+  const ledger = getLedger();
+  for (const move of ledger.pendingQueueMoves(id)) {
+    if (Date.now() - Date.parse(move.startedAt) < IMPORT_WAIT_MS) continue;
+    await settleQueueMoveOutcome(id, move);
+  }
+  return ledger.pendingQueueMoves(id).length;
+}
+
+/** Ask one move's destination how it ended and settle it on that word; null when it does not say. */
+async function settleQueueMoveOutcome(
+  id: number,
+  move: PendingQueueMove,
+): Promise<QueueImportOutcome | null> {
+  if (!move.destination || !move.destinationLedger) return null;
+  const target = resolveOtherWorkspace(move.destination);
+  if (!target.ok) return null;
+  let out: Partial<QueueImportOutcome> | null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${target.entry.port}/api/queue/import/outcome`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ moveId: move.moveId, toWorkspace: move.destination }),
+      signal: AbortSignal.timeout(IMPORT_WAIT_MS),
+    });
+    out = (await res.json().catch(() => null)) as Partial<QueueImportOutcome> | null;
+    if (!res.ok) return null;
+  } catch {
+    return null;
+  }
+  if (out?.ledger !== move.destinationLedger) return null;
+  if (out.outcome !== "imported" && out.outcome !== "refused") return null;
+  getLedger().settleQueueMove({
+    moveId: move.moveId,
+    id,
+    imported: out.outcome === "imported",
+    restore: out.outcome === "refused",
+  });
+  return { outcome: out.outcome, queueId: out.queueId ?? null, ledger: out.ledger };
+}
+
+/** The answer a move gets when its row cannot move now. */
+const MOVE_REFUSED: Record<NonNullable<ReturnType<Ledger["moveRefusal"]>>, string> = {
+  sent: "row already sent from here; it cannot move",
+  approved: "row is approved here; reject it first, then move it",
+  sending: "row is being sent right now; it cannot move",
+  draining: "row is being drained right now; try again in a few minutes",
+  moving:
+    "an earlier move of this row has not heard back from its destination; it settles once that workspace answers (POST /api/queue/<id>/move/check)",
+  moved: "row was already moved to another workspace; move it from there",
+};
 
 /**
  * POST /api/queue/:id/move {workspace}: hand this row to another workspace.
- * The destination is started if it is not running, the row is imported
- * through its own API, and only then is the row here rejected with a
- * `moved to <workspace> #<id>` note so it never drafts from this workspace
- * again.
- * A sent or in-flight row cannot move (it is already a conversation here).
+ * Only a row that is not approved, sent or being sent moves, so no send of
+ * this workspace can be under way for it. The destination is started if it is
+ * not running and must be a build that reports a move's outcome. The row is
+ * reserved here (`rejected` under a `moved to <workspace> #<id>` note) and
+ * then imported through the destination's API. The move ends on the
+ * destination's word only: its answer, or, when that is lost, its reply to
+ * `settleQueueMoves`; until then the row stays reserved and cannot be approved.
  */
 export async function moveQueueRowRoute(
   req: Request,
@@ -1633,135 +1832,110 @@ export async function moveQueueRowRoute(
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
-  if (row.status === "sent" || row.sent_at != null || row.send_started_at != null) {
-    return jsonResponse({ error: "row already sent from here; it cannot move" }, 409, req);
+  const refusal = ledger.moveRefusal(row);
+  if (refusal) {
+    return jsonResponse({ error: MOVE_REFUSED[refusal].replace("<id>", String(id)) }, 409, req);
   }
-  let payload: unknown;
-  try {
-    payload = JSON.parse(row.payload_json);
-  } catch {
-    return jsonResponse({ error: "row payload is not valid JSON" }, 400, req);
+  if (!portableOf(row)) {
+    return jsonResponse({ error: "row payload is not a JSON object" }, 400, req);
   }
-  const portable = portableQueuePayload(payload);
-  if (!portable) return jsonResponse({ error: "row payload is not an object" }, 400, req);
-  // A drain that has leased this row is mid-send: its play.run is awaiting
-  // and will stamp `sent` when it lands. Moving underneath it would hand the
-  // destination a person this workspace is emailing right now.
-  if (row.drain_claimed_at && Date.now() - Date.parse(row.drain_claimed_at) < DRAIN_LEASE_MS) {
+
+  // The destination must exist, not be us, run, and be able to report.
+  const target = resolveOtherWorkspace(workspace);
+  if (!target.ok) return jsonResponse({ error: target.error }, target.status, req);
+  const dest = await ensureWorkspaceRunning(workspace);
+  if (!dest.ok) return jsonResponse({ error: dest.error }, dest.status, req);
+  const destinationLedger = await reportingLedger(dest.port);
+  if (!destinationLedger) {
     return jsonResponse(
-      { error: "row is being drained right now; try again in a few minutes" },
+      {
+        error: `${workspace} runs an older build that cannot report whether it imported a row; update it before moving rows there`,
+      },
       409,
       req,
     );
   }
 
-  // The destination must exist and not be us before anything is written.
-  const target = resolveOtherWorkspace(workspace);
-  if (!target.ok) return jsonResponse({ error: target.error }, target.status, req);
-
-  // Reserve the row before anything is awaited: `rejected` is the one status
-  // neither the drain (`dequeueApproved` takes `approved` only) nor send-draft
-  // will touch, so nothing can send it while the destination starts up and
-  // imports. Restored only if every overlapping hand-over fails, and only
-  // while the row still carries the note this reservation wrote (#983).
-  const note = moveNote(row.notes, workspace, randomBytes(4).toString("hex"));
-  const moveId = randomUUID();
-  let canRestore = true;
   // A move is a routing decision, never a fit judgment about the person.
-  // The snapshot a failed move restores is the row as this reservation found
-  // it, not as read above: another process may have moved it in between.
-  const found =
-    ledger.reserveQueueMove({
-      moveId,
-      id,
-      decidedBy: "human",
-      member: currentMember(req)?.email ?? null,
-      decisionReason: "other",
-      notes: note,
-    }) ?? row;
-  const moves = activeQueueMoves.get(id) ?? {
-    pending: 0,
-    imported: false,
-    rejected: false,
-    reserved: "",
-    previous: {
-      status: found.status,
-      revision: found.revision ?? 0,
-      notes: found.notes,
-      member: found.decided_by_member ?? null,
-      previousDecision: {
-        reviewed_at: found.reviewed_at ?? null,
-        decision: found.decision ?? null,
-        decided_at: found.decided_at ?? null,
-        decided_by: found.decided_by ?? null,
-        decision_reason: found.decision_reason ?? null,
+  const token = randomBytes(4).toString("hex");
+  const moveId = randomUUID();
+  const found = ledger.reserveQueueMove({
+    moveId,
+    destination: workspace,
+    destinationLedger,
+    id,
+    decidedBy: "human",
+    member: currentMember(req)?.email ?? null,
+    decisionReason: "other",
+    // From the row as reserved: a reason given while the destination started stays.
+    noteFor: (reserved) => moveNote(reserved.notes, workspace, token),
+  });
+  if (!found) {
+    const now = ledger.getQueueRow(id);
+    const why = now ? ledger.moveRefusal(now) : null;
+    return jsonResponse(
+      {
+        error: why
+          ? MOVE_REFUSED[why].replace("<id>", String(id))
+          : `row #${id} changed; reload it`,
       },
-    },
+      409,
+      req,
+    );
+  }
+  const refused = (): void => {
+    ledger.settleQueueMove({ moveId, id, imported: false, restore: true });
   };
-  moves.pending++;
-  moves.reserved = note;
-  activeQueueMoves.set(id, moves);
-
+  // The person as the reservation found them, not as read before the awaits.
+  const portable = portableOf(found);
+  if (!portable) {
+    refused();
+    return jsonResponse({ error: "row payload is not a JSON object" }, 400, req);
+  }
+  const request: ImportQueueRowRequest = {
+    playName: found.play_name,
+    dedupeKey: found.dedupe_key,
+    source: found.source ?? "manual",
+    payload: portable,
+    movedFrom: { workspace: currentWorkspaceName(), queueId: found.id, moveId },
+    toWorkspace: workspace,
+    toLedger: destinationLedger,
+  };
+  let res: Response;
+  let out: Partial<ImportQueueRowResult> & { error?: string };
   try {
-    const dest = await ensureWorkspaceRunning(workspace);
-    if (!dest.ok) {
-      return jsonResponse({ error: dest.error }, dest.status, req);
-    }
+    res = await fetch(`http://127.0.0.1:${dest.port}/api/queue/import/v2`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(IMPORT_WAIT_MS),
+    });
+    out = (await res.json().catch(() => ({}))) as typeof out;
+  } catch (err) {
+    // No answer: ask the destination for its word, which is final either way.
+    return unsettled(`could not reach its server — ${(err as Error).message}`, 502);
+  }
+  const queueId = out?.queueId;
+  if (res.ok && typeof queueId === "number" && Number.isSafeInteger(queueId) && queueId > 0) {
+    ledger.settleQueueMove({ moveId, id, imported: true });
+    return moved(queueId, out.reused === true);
+  }
+  const error = out?.error ?? `import failed (${res.status})`;
+  const status = res.status >= 400 && res.status < 600 ? res.status : 502;
+  // An explicit refusal wrote nothing; any other answer is the destination's to settle.
+  if ((res.status === 400 || res.status === 409) && typeof out?.error === "string") {
+    refused();
+    return jsonResponse({ error: `${workspace}: ${error}` }, status, req);
+  }
+  return unsettled(error, status);
 
-    const request: ImportQueueRowRequest = {
-      playName: row.play_name,
-      dedupeKey: row.dedupe_key,
-      source: row.source ?? "manual",
-      payload: portable,
-      movedFrom: { workspace: currentWorkspaceName(), queueId: row.id },
-      toWorkspace: workspace,
-    };
-    let imported: ImportQueueRowResult;
-    try {
-      // Once dispatched, an absent acknowledgement can mean the destination already committed.
-      canRestore = false;
-      const res = await fetch(`http://127.0.0.1:${dest.port}/api/queue/import`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(request),
-        signal: AbortSignal.timeout(10_000),
-      });
-      const out = (await res.json().catch(() => ({}))) as Partial<ImportQueueRowResult> & {
-        error?: string;
-      };
-      if (
-        !res.ok ||
-        typeof out?.queueId !== "number" ||
-        !Number.isSafeInteger(out.queueId) ||
-        out.queueId <= 0
-      ) {
-        canRestore = (res.status === 400 || res.status === 409) && typeof out?.error === "string";
-        return jsonResponse(
-          { error: `${workspace}: ${out?.error ?? `import failed (${res.status})`}` },
-          res.status >= 400 && res.status < 600 ? res.status : 502,
-          req,
-        );
-      }
-      moves.imported = true;
-      ledger.settleQueueMove({ moveId, id, imported: true });
-
-      imported = { queueId: out.queueId, reused: out.reused === true };
-    } catch (err) {
-      return jsonResponse(
-        { error: `${workspace}: could not reach its server — ${(err as Error).message}` },
-        502,
-        req,
-      );
-    }
-
-    // The destination holds the row. If a send that was already in flight
-    // landed meanwhile (the `sent` write ignores status), say so rather than
-    // pretend: the person was emailed from here AND is now queued there.
+  function moved(queueId: number, reused: boolean): Response {
+    // A send from here that a stopped sender's marker no longer kept off the row.
     const after = ledger.getQueueRow(id);
     if (after && (after.status === "sent" || after.sent_at != null)) {
       return jsonResponse(
         {
-          error: `sent from here while moving; ${workspace} now holds them as pending (row #${imported.queueId}) — reject it there`,
+          error: `sent from here while moving; ${workspace} now holds them as pending (row #${queueId}) — reject it there`,
         },
         409,
         req,
@@ -1769,23 +1943,51 @@ export async function moveQueueRowRoute(
     }
     const result: MoveQueueRowResult = {
       ok: true,
-      destination: { name: workspace, port: dest.port, ...imported },
+      destination: { name: workspace, port: dest.ok ? dest.port : 0, queueId, reused },
     };
     return jsonResponse(result, 200, req);
-  } finally {
-    const last = --moves.pending === 0;
-    if (last) activeQueueMoves.delete(id);
-    if (canRestore) {
-      ledger.settleQueueMove({
-        moveId,
-        id,
-        imported: false,
-        ...(last && !moves.imported && !moves.rejected
-          ? { restore: { id, reservedNotes: moves.reserved, ...moves.previous } }
-          : {}),
-      });
-    }
   }
+
+  /** Ask the destination how this move ended; it succeeded if it says imported. */
+  async function unsettled(error: string, status: number): Promise<Response> {
+    const word = await settleQueueMoveOutcome(id, {
+      moveId,
+      destination: workspace,
+      destinationLedger,
+      startedAt: "",
+    });
+    if (word?.outcome === "imported" && word.queueId != null) return moved(word.queueId, false);
+    const waiting = word
+      ? ""
+      : `; the row stays reserved until ${workspace} answers (POST /api/queue/${id}/move/check)`;
+    return jsonResponse({ error: `${workspace}: ${error}${waiting}` }, status, req);
+  }
+}
+
+/** The part of the row's payload that travels with the person; null when it is no JSON object. */
+function portableOf(row: QueueRow): Record<string, unknown> | null {
+  try {
+    return portableQueuePayload(JSON.parse(row.payload_json));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POST /api/queue/:id/move/check: ask the destinations of the row's
+ * unreported moves how they ended, and settle the ones that answer.
+ */
+export async function checkQueueMoveRoute(
+  req: Request,
+  params: Record<string, string>,
+): Promise<Response> {
+  const id = Number.parseInt(params["id"] ?? "", 10);
+  if (!Number.isFinite(id)) return jsonResponse({ error: "bad id" }, 400, req);
+  if (!getLedger().getQueueRow(id)) {
+    return jsonResponse({ error: `row #${id} not found` }, 404, req);
+  }
+  const unreported = await settleQueueMoves(id);
+  return jsonResponse({ ok: true, unreported }, 200, req);
 }
 
 /**
@@ -1855,18 +2057,27 @@ export async function rejectQueueRoute(
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
-  ledger.setQueueStatus({
-    id,
-    status: "rejected",
-    decidedBy: "human",
-    member: currentMember(req)?.email ?? null,
-    ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
-    ...(parsed.reason !== undefined ? { notes: parsed.reason } : {}),
-  });
-  // The founder's rejection is the latest decision: a move still in flight
-  // must not put the row back when it fails (#983).
-  const moving = activeQueueMoves.get(id);
-  if (moving) moving.rejected = true;
+  // Rejecting would clear the marker of a send that is still running, and an
+  // unmarked, unapproved row can be moved. Checked in the write itself. A
+  // marker past `SEND_STALE_MS` no longer holds the row; a sender that only
+  // stalled is stopped at the provider by its own claim check.
+  const written = ledger.rejectUnlessSending(
+    {
+      id,
+      decidedBy: "human",
+      member: currentMember(req)?.email ?? null,
+      ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
+      ...(parsed.reason !== undefined ? { notes: parsed.reason } : {}),
+    },
+    new Date(Date.now() - SEND_STALE_MS).toISOString(),
+  );
+  if (!written) {
+    return jsonResponse(
+      { error: `row #${id} is being sent right now; reject it once the send ends` },
+      409,
+      req,
+    );
+  }
   return jsonResponse({ ok: true }, 200, req);
 }
 
@@ -2058,7 +2269,8 @@ export async function approveAllRoute(req: Request): Promise<Response> {
     scheduleNewsfeedOnApproval(pendingIds);
     schedulePhoneOnApproval(pendingIds);
   }
-  // Rows of the batch left pending: changed or found after the page was read.
+  // Rows of the batch left pending: changed or found after the page was read,
+  // or held by a move that has not reported.
   return jsonResponse({ approved: n, changed: Math.max(0, pendingIds.length - n) }, 200, req);
 }
 
@@ -2485,6 +2697,28 @@ export function queueDraftVersionsRoute(req: Request, params: Record<string, str
  * the row back to pending, so /queue shows why on every later read and the
  * founder can fix the row and resend. Never silently dropped.
  */
+/**
+ * Run a send's own write of its outcome only while the row still carries the
+ * send's claim, checked in the same transaction: a sender that lost the row
+ * leaves it, and its draft, to the one that took it. Returns whether it ran.
+ */
+function whileClaimed(
+  ledger: ReturnType<typeof getLedger>,
+  id: number,
+  claimedAt: string | undefined,
+  write: () => void,
+): boolean {
+  if (claimedAt === undefined) {
+    write();
+    return true;
+  }
+  return ledger.inTransaction(() => {
+    if (ledger.getQueueRow(id)?.send_started_at !== claimedAt) return false;
+    write();
+    return true;
+  });
+}
+
 function holdRefusedDraft(
   ledger: ReturnType<typeof getLedger>,
   input: {
@@ -2493,10 +2727,26 @@ function holdRefusedDraft(
     subject: string;
     body: string;
     flags: string[];
+    /** The send's own claim: only it is released. */
+    claimedAt?: string;
   },
 ): void {
   const { id, parsed } = input;
   try {
+    whileClaimed(ledger, id, input.claimedAt, () => holdDraft(ledger, input, parsed));
+  } catch {
+    // The refusal itself stands; only its persistence failed.
+    ledger.clearQueueSendingMarker(id, input.claimedAt);
+  }
+}
+
+function holdDraft(
+  ledger: ReturnType<typeof getLedger>,
+  input: { id: number; subject: string; body: string; flags: string[] },
+  parsed: Partial<LastDraft>,
+): void {
+  const { id } = input;
+  {
     ledger.setQueueDraft({
       id,
       draft: {
@@ -2524,9 +2774,6 @@ function holdRefusedDraft(
       sentBy: "human",
     });
     ledger.setQueueStatus({ id, status: "pending", decidedBy: "human" });
-  } catch {
-    // The refusal itself stands; only its persistence failed.
-    ledger.clearQueueSendingMarker(id);
   }
 }
 
@@ -2617,14 +2864,18 @@ export async function sendDraftRoute(
     );
   }
 
-  // Atomic claim of the sending marker. Stale cutoff matches the cadence-send
-  // window (5 min); past that, a fresh click can reclaim. Cleared on success
-  // by setQueueStatus('sent'); explicitly in the catch on failure.
-  const QUEUE_SEND_MAX_AGE_MS = 5 * 60 * 1000;
+  // Atomic claim of the sending marker. Past `SEND_STALE_MS` a fresh click can
+  // reclaim it. Cleared on success by setQueueStatus('sent'); explicitly in the
+  // catch on failure.
+  // Every release below is of this claim only: a later sender's stays theirs,
+  // and the provider is called only while this claim still holds the row.
+  const claimedAt = new Date().toISOString();
+  const sendClaim = { ledger: ledger.ledgerFile(), queueId: id, marker: claimedAt };
+  const ownsSend = (): boolean => ledger.getQueueRow(id)?.send_started_at === claimedAt;
   const claimed = ledger.claimQueueSendingMarker({
     id,
-    startedAtIso: new Date().toISOString(),
-    staleCutoffIso: new Date(Date.now() - QUEUE_SEND_MAX_AGE_MS).toISOString(),
+    startedAtIso: claimedAt,
+    staleCutoffIso: new Date(Date.now() - SEND_STALE_MS).toISOString(),
   });
   if (!claimed) {
     return jsonResponse(
@@ -2637,7 +2888,7 @@ export async function sendDraftRoute(
   // raced immediately after the claim is observed before provider dispatch.
   const claimedRow = ledger.getQueueRow(id);
   if (claimedRow?.status !== "approved") {
-    ledger.clearQueueSendingMarker(id);
+    ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: "row changed while sending; refresh and retry" }, 409, req);
   }
 
@@ -2653,33 +2904,46 @@ export async function sendDraftRoute(
   if (channelOf(row.channel) === "linkedin") {
     const account = linkedInOutreachAccount();
     if (!account) {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
       return jsonResponse({ error: "connect LinkedIn on /setup before sending invites" }, 409, req);
     }
     // Read again at send: someone a recent profile read shows as connected
     // gets no request, whatever the draft was.
     const connection = knownConnection(linkedInProfileOf(payload));
     if (connection || parsed.knownConnection) {
-      return sendKnownConnectionRow(req, { id, row, parsed, payload, account, connection });
+      return sendKnownConnectionRow(req, {
+        id,
+        row,
+        parsed,
+        payload,
+        account,
+        connection,
+        claimedAt,
+      });
     }
     try {
-      const out = await sendLinkedInInvite({
-        row: { id, playName: row.play_name, payload, notes: row.notes },
-        note: body,
-        sender: {
-          accountId: account.accountId,
-          workspace: account.workspace,
-          call: (operation) => callLinkedIn(account.workspace, operation),
-        },
-        workspace: currentWorkspaceName(),
-        evidenceClause:
-          typeof parsed.evidenceClause === "boolean" ? parsed.evidenceClause : undefined,
-      });
+      const out = await withSendFence(
+        sendClaim,
+        () =>
+          sendLinkedInInvite({
+            row: { id, playName: row.play_name, payload, notes: row.notes },
+            note: body,
+            sender: {
+              accountId: account.accountId,
+              workspace: account.workspace,
+              call: (operation) => callLinkedIn(account.workspace, operation),
+            },
+            workspace: currentWorkspaceName(),
+            evidenceClause:
+              typeof parsed.evidenceClause === "boolean" ? parsed.evidenceClause : undefined,
+          }),
+        ownsSend,
+      );
       if (!out.sent) {
         if (out.guard) {
-          holdRefusedDraft(ledger, { id, parsed, subject, body, flags: out.flags });
+          holdRefusedDraft(ledger, { id, parsed, subject, body, flags: out.flags, claimedAt });
         } else {
-          ledger.clearQueueSendingMarker(id);
+          ledger.clearQueueSendingMarker(id, claimedAt);
         }
         return jsonResponse({ error: out.flags.join("; "), flags: out.flags }, 409, req);
       }
@@ -2710,8 +2974,9 @@ export async function sendDraftRoute(
         req,
       );
     } catch (err) {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
       const message = (err as Error).message ?? "LinkedIn invite failed";
+      if (err instanceof SendClaimLostError) return jsonResponse({ error: message }, 409, req);
       return jsonResponse({ error: message }, isSendDeferred(err) ? 429 : 502, req);
     }
   }
@@ -2740,62 +3005,71 @@ export async function sendDraftRoute(
   const sendFlags: string[] = [];
   let result: Awaited<ReturnType<typeof sendDraftedEmail>>;
   try {
-    result = await sendDraftedEmail({
-      playName: row.play_name,
-      to: email,
-      draft: { subject, body },
-      flags: sendFlags,
-      prospectMeta: {
-        businessAddress: extractBusinessAddress(payload),
-        businessAddressSource: str("businessAddressSource") ?? row.source,
-        name: str("name") ?? str("founderName"),
-        email,
-        // The play's own map first, when it has one: a blank or stale
-        // `company` on a multiplier payload must not displace the
-        // organization, which the letter's eligibility reads as the company.
-        company: playFields.company !== undefined ? playFields.company : str("company"),
-        // Falls back to twitter/github URL. The column is the de-facto
-        // social-profile URL (mirrors the play's own prospectMeta).
-        linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
-        phone: str("phone"),
-        source: playFields.source ?? row.play_name,
-        // Read generically so any finder that sets it gets it persisted.
-        source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
-        // Stamped on the payload by the person-level ICP gate in the finders.
-        title: str("title"),
-      },
-      // The verdict from that same gate. Read generically, like `title`, so
-      // approving a row on /queue enforces and records it exactly as an
-      // unattended play run does.
-      ...(str("icpVerdict") === "pass" ||
-      str("icpVerdict") === "reject" ||
-      str("icpVerdict") === "unclear"
-        ? {
-            icp: {
-              verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
-              reason: str("icpVerdictReason"),
-            },
-          }
-        : {}),
-      // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
-      // step-0 readers depend on them. Plus the row's offer and the reviewed
-      // draft's angle, the fields an unattended run records: every follow-up
-      // restates the offer the intro opened with.
-      metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
-      dryRun: false,
-      // This route IS the review-then-send override for `contacted-elsewhere`.
-      allowContactedElsewhere: true,
-      // Not for a weak offer: the founder releases that on the offer itself.
-      ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
-      // Nor for an address at none of their companies: released on the row.
-      ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
-    });
+    result = await withSendFence(
+      sendClaim,
+      () =>
+        sendDraftedEmail({
+          playName: row.play_name,
+          to: email,
+          draft: { subject, body },
+          flags: sendFlags,
+          prospectMeta: {
+            businessAddress: extractBusinessAddress(payload),
+            businessAddressSource: str("businessAddressSource") ?? row.source,
+            name: str("name") ?? str("founderName"),
+            email,
+            // The play's own map first, when it has one: a blank or stale
+            // `company` on a multiplier payload must not displace the
+            // organization, which the letter's eligibility reads as the company.
+            company: playFields.company !== undefined ? playFields.company : str("company"),
+            // Falls back to twitter/github URL. The column is the de-facto
+            // social-profile URL (mirrors the play's own prospectMeta).
+            linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
+            phone: str("phone"),
+            source: playFields.source ?? row.play_name,
+            // Read generically so any finder that sets it gets it persisted.
+            source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
+            // Stamped on the payload by the person-level ICP gate in the finders.
+            title: str("title"),
+          },
+          // The verdict from that same gate. Read generically, like `title`, so
+          // approving a row on /queue enforces and records it exactly as an
+          // unattended play run does.
+          ...(str("icpVerdict") === "pass" ||
+          str("icpVerdict") === "reject" ||
+          str("icpVerdict") === "unclear"
+            ? {
+                icp: {
+                  verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
+                  reason: str("icpVerdictReason"),
+                },
+              }
+            : {}),
+          // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
+          // step-0 readers depend on them. Plus the row's offer and the reviewed
+          // draft's angle, the fields an unattended run records: every follow-up
+          // restates the offer the intro opened with.
+          metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
+          dryRun: false,
+          // This route IS the review-then-send override for `contacted-elsewhere`.
+          allowContactedElsewhere: true,
+          // Not for a weak offer: the founder releases that on the offer itself.
+          ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
+          // Nor for an address at none of their companies: released on the row.
+          ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
+        }),
+      ownsSend,
+    );
   } catch (err) {
     // Release the marker so a retry needn't wait for the cold-boot sweep.
     try {
-      ledger.clearQueueSendingMarker(id);
+      ledger.clearQueueSendingMarker(id, claimedAt);
     } catch {
       /* sweeper safety net */
+    }
+    // Another sender took the row over while this one was preparing: nothing went out.
+    if (err instanceof SendClaimLostError) {
+      return done("ok", jsonResponse({ error: err.message }, 409, req));
     }
     // Daily caps exhausted, not a failure; row stays approved.
     if (isSendDeferred(err)) {
@@ -2814,11 +3088,14 @@ export async function sendDraftRoute(
     );
   }
   if (!result.sent) {
-    try {
-      ledger.clearQueueSendingMarker(id);
-    } catch {
-      /* sweeper safety net */
-    }
+    // The refusal is recorded under this send's claim, which it keeps until then.
+    const release = (): void => {
+      try {
+        ledger.clearQueueSendingMarker(id, claimedAt);
+      } catch {
+        /* sweeper safety net */
+      }
+    };
     // Deliberate dedup skip: mark the row rejected with the reason so it
     // leaves the actionable queue instead of inviting endless re-clicks.
     const dedup = sendFlags.find((f) => f === "already-contacted" || f === "already-enrolled");
@@ -2827,7 +3104,10 @@ export async function sendDraftRoute(
         dedup === "already-contacted"
           ? "already contacted via another play"
           : "already sent this play";
-      ledger.setQueueStatus({ id, status: "rejected", notes: `auto: ${reason} — not re-sent` });
+      whileClaimed(ledger, id, claimedAt, () =>
+        ledger.setQueueStatus({ id, status: "rejected", notes: `auto: ${reason} — not re-sent` }),
+      );
+      release();
       return done(
         "ok",
         jsonResponse({ error: `${reason} — not re-sent`, skipped: true, reason: dedup }, 409, req),
@@ -2840,11 +3120,13 @@ export async function sendDraftRoute(
       const live = liveCadenceElsewhere({ email, linkedinUrl: str("linkedinUrl") });
       holdRefusedDraft(ledger, {
         id,
+        claimedAt,
         parsed,
         subject,
         body,
         flags: [...flags.filter((f) => f !== LIVE_ELSEWHERE_FLAG), LIVE_ELSEWHERE_FLAG],
       });
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -2860,6 +3142,7 @@ export async function sendDraftRoute(
     }
     if (sendFlags.includes("off-icp")) {
       const hold = emailFitHold(payload);
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -2874,6 +3157,7 @@ export async function sendDraftRoute(
       );
     }
     if (sendFlags.includes(EMAIL_MISMATCH_FLAG)) {
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -2888,6 +3172,7 @@ export async function sendDraftRoute(
       );
     }
     if (sendFlags.includes(WEAK_OFFER_FLAG)) {
+      release();
       return done(
         "ok",
         jsonResponse(
@@ -2901,6 +3186,7 @@ export async function sendDraftRoute(
         ),
       );
     }
+    release();
     return done("error", jsonResponse({ error: "send did not complete" }, 500, req));
   }
 
@@ -2965,34 +3251,45 @@ async function sendKnownConnectionRow(
     payload: Record<string, unknown>;
     account: { accountId: string; workspace: string };
     connection: KnownConnection | null;
+    /** The send's own claim: only it is released. */
+    claimedAt: string;
   },
 ): Promise<Response> {
   const ledger = getLedger();
-  const { id, row, parsed } = input;
+  const { id, row, parsed, claimedAt } = input;
   const firstTouch = { id, playName: row.play_name, payload: input.payload, notes: row.notes };
   try {
     if (!input.connection) {
       // Read before the note is drafted: a setup saved meanwhile leaves it stale.
       const configKey = queueDraftConfigKey(row.play_name, row.channel);
       const note = await draftLinkedInNote(firstTouch);
-      ledger.setQueueDraft({
-        id,
-        draft: {
-          subject: note.subject,
-          body: note.body,
-          flags: note.flags,
-          sent: false,
-          receiptIds: [],
-          dryRun: true,
-          ...(note.voiceKey ? { voiceKey: note.voiceKey } : {}),
-          ...(note.learningKey ? { learningKey: note.learningKey } : {}),
-          ...(note.evidenceClause !== undefined ? { evidenceClause: note.evidenceClause } : {}),
-          ...(note.writer ? { writer: note.writer } : {}),
-          configKey,
-        },
-        discardReason: "redraft",
+      const kept = whileClaimed(ledger, id, claimedAt, () => {
+        ledger.setQueueDraft({
+          id,
+          draft: {
+            subject: note.subject,
+            body: note.body,
+            flags: note.flags,
+            sent: false,
+            receiptIds: [],
+            dryRun: true,
+            ...(note.voiceKey ? { voiceKey: note.voiceKey } : {}),
+            ...(note.learningKey ? { learningKey: note.learningKey } : {}),
+            ...(note.evidenceClause !== undefined ? { evidenceClause: note.evidenceClause } : {}),
+            ...(note.writer ? { writer: note.writer } : {}),
+            configKey,
+          },
+          discardReason: "redraft",
+        });
+        ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine" });
       });
-      ledger.setQueueStatus({ id, status: "pending", decidedBy: "machine" });
+      if (!kept) {
+        return jsonResponse(
+          { error: "another sender took this row over; nothing was sent from here" },
+          409,
+          req,
+        );
+      }
       return jsonResponse(
         {
           error:
@@ -3028,7 +3325,7 @@ async function sendKnownConnectionRow(
         });
         ledger.setQueueStatus({ id, status: "pending", decidedBy: "human" });
       } else {
-        ledger.clearQueueSendingMarker(id);
+        ledger.clearQueueSendingMarker(id, claimedAt);
       }
       return jsonResponse({ error: out.flags.join("; "), flags: out.flags }, 409, req);
     }
@@ -3062,7 +3359,7 @@ async function sendKnownConnectionRow(
     });
     return jsonResponse({ ok: true, prospectId: out.prospectId, status: out.status }, 200, req);
   } catch (err) {
-    ledger.clearQueueSendingMarker(id);
+    ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: (err as Error).message ?? "LinkedIn send failed" }, 502, req);
   }
 }

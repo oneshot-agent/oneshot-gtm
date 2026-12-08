@@ -1,3 +1,4 @@
+import { assertSendClaim } from "./send-fence.ts";
 import { getAgent, buildAuditOpts } from "./oneshot.ts";
 import { demoMode } from "./demo.ts";
 import { getLedger } from "./ledger.ts";
@@ -219,6 +220,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       // schemas reject (an upstream SDK issue). wait:false returns the job at
       // once: OneShot paces sends per account, so a job can outlive the
       // worker's limit, and the caller polls it with "wait" (awaitLinkedInJob).
+      assertSendClaim("LinkedIn message");
       const result = await agent.tool("linkedin/message", {
         account_id: operation.accountId,
         profile: operation.profile,
@@ -270,6 +272,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
           "Reconnect this LinkedIn account with permission to send invitations",
         );
       // Without the SDK's `timeout`, and not waited on, as for "message".
+      assertSendClaim("LinkedIn invite");
       const result = await agent.tool("linkedin/invite", {
         account_id: operation.accountId,
         profile: operation.profile,

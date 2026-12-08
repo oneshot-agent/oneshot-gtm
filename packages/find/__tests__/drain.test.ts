@@ -39,6 +39,14 @@ const ledgerStub = {
   setQueueStatus: vi.fn(),
   setQueueProspectId: vi.fn(),
   findProspectByEmail: vi.fn(() => null),
+  claimQueueSendingMarker: vi.fn<(input: { id: number; startedAtIso: string }) => boolean>(
+    () => true,
+  ),
+  clearQueueSendingMarker: vi.fn(),
+  ledgerFile: () => ":memory:",
+  inTransaction: <T>(fn: () => T): T => fn(),
+  /** The row as the ledger holds it at the claim: by default, as the batch read it. */
+  getQueueRow: vi.fn<(id: number) => QueueRow | null>(),
 };
 
 const runStackConsolidationMock = vi.fn();
@@ -64,6 +72,8 @@ vi.mock("@oneshot-gtm/core", async () => ({
   overlayOfferAngles: (
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).overlayOfferAngles,
+  withSendFence: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
+    .withSendFence,
   isSendDeferred: (err: unknown) => err instanceof Error && err.name === "SendDeferredError",
   isLinkedInSendPending: (err: unknown) =>
     err instanceof Error && err.name === "LinkedInSendPendingError",
@@ -131,6 +141,22 @@ beforeEach(() => {
   ledgerStub.setQueueStatus.mockReset();
   ledgerStub.setQueueProspectId.mockReset();
   ledgerStub.findProspectByEmail.mockReset().mockReturnValue(null);
+  ledgerStub.claimQueueSendingMarker.mockReset().mockReturnValue(true);
+  ledgerStub.clearQueueSendingMarker.mockReset();
+  // The row as the batch read it, carrying the marker of the last claim on it that held.
+  ledgerStub.getQueueRow.mockReset().mockImplementation((id) => {
+    const read = ledgerStub.dequeueApproved.mock.results
+      .flatMap((r) => (r.type === "return" ? r.value : []))
+      .find((r) => r.id === id);
+    if (!read) return null;
+    const { calls, results } = ledgerStub.claimQueueSendingMarker.mock;
+    let marker: string | null = null;
+    calls.forEach(([claim], i) => {
+      const result = results[i];
+      if (claim.id === id && result?.type === "return" && result.value) marker = claim.startedAtIso;
+    });
+    return { ...read, send_started_at: marker };
+  });
   runStackConsolidationMock.mockReset();
   runXAmplifyDmMock.mockReset();
   vi.mocked(tryReserveDailySpendMock).mockReset();
@@ -194,6 +220,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       id: 41,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
   });
 
@@ -212,6 +239,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       id: 42,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
   });
 
@@ -236,6 +264,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       id: 43,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
   });
 
@@ -260,6 +289,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       id: 44,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
   });
 
@@ -284,10 +314,148 @@ describe("drainQueue per-target dispatch + persistence", () => {
       id: 40,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
     expect(ledgerStub.setQueueStatus).not.toHaveBeenCalledWith(
       expect.objectContaining({ status: "sent" }),
     );
+  });
+
+  it("claims each row's sending marker just before its send, skips a row it cannot claim, and releases the rest", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+    // Row 10 was moved, rejected or sent after the batch was read.
+    ledgerStub.claimQueueSendingMarker.mockImplementation(({ id }) => id !== 10);
+    runStackConsolidationMock.mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "clean body", flags: [], sent: true, receiptIds: [101] }],
+    });
+
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+
+    expect(out).toMatchObject({ drained: 1, sent: 1, errors: [] });
+    expect(runStackConsolidationMock).toHaveBeenCalledTimes(1);
+    expect(runStackConsolidationMock.mock.calls[0]![0]).toMatchObject({ queueId: 20 });
+    expect(ledgerStub.setQueueDraft).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 20, status: "sent" });
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalledWith(expect.objectContaining({ id: 10 }));
+    // Only the claim this drain made is released, never another sender's.
+    const claimed = ledgerStub.claimQueueSendingMarker.mock.calls.find(([c]) => c.id === 20)![0];
+    expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(
+      20,
+      (claimed as { startedAtIso: string }).startedAtIso,
+    );
+    expect(ledgerStub.clearQueueSendingMarker).not.toHaveBeenCalledWith(10, expect.anything());
+  });
+
+  it.each([
+    ["channel", { channel: "x" }],
+    ["content", { revision: 9 }],
+  ] as const)(
+    "skips a row whose %s changed after the batch read it, and releases the claim",
+    async (_what, change) => {
+      const stale = row(40);
+      ledgerStub.dequeueApproved.mockReturnValue([stale]);
+      // The re-read carries this drain's own marker: only the change decides.
+      ledgerStub.getQueueRow.mockImplementation(() => ({
+        ...stale,
+        ...change,
+        send_started_at: ledgerStub.claimQueueSendingMarker.mock.calls.at(-1)![0].startedAtIso,
+      }));
+      const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+      expect(out).toMatchObject({ drained: 0, sent: 0, errors: [] });
+      expect(runStackConsolidationMock).not.toHaveBeenCalled();
+      expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(40, expect.any(String));
+    },
+  );
+
+  it("records a claim that throws against its row and drains the rest", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(50), row(60)]);
+    ledgerStub.claimQueueSendingMarker.mockImplementation(({ id }) => {
+      if (id === 50) throw new Error("database is locked");
+      return true;
+    });
+    runStackConsolidationMock.mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "clean body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out.errors).toEqual([{ id: 50, message: "database is locked" }]);
+    expect(out.sent).toBe(1);
+  });
+
+  it("keeps a send's result when releasing its marker throws", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(70)]);
+    ledgerStub.clearQueueSendingMarker.mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    runStackConsolidationMock.mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "clean body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out.sent).toBe(1);
+    expect(out.errors).toEqual([{ id: 70, message: "disk I/O error" }]);
+  });
+
+  it("releases its claim when the re-read after it throws", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(90)]);
+    ledgerStub.getQueueRow.mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out.errors).toEqual([{ id: 90, message: "database is locked" }]);
+    expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(90, expect.any(String));
+    expect(runStackConsolidationMock).not.toHaveBeenCalled();
+  });
+
+  it("never reaches the provider once a stalled drain's claim was taken over", async () => {
+    const { assertSendClaim } =
+      await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const provider = vi.fn();
+    ledgerStub.dequeueApproved.mockReturnValue([row(97)]);
+    runStackConsolidationMock.mockImplementationOnce(async () => {
+      // Drafting stalls; meanwhile another sender takes the row's claim over.
+      ledgerStub.getQueueRow.mockReturnValue({ ...row(97), send_started_at: "someone else" });
+      assertSendClaim("email to s97@x.dev"); // the provider boundary in core
+      provider();
+      return { drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [1] }] };
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(provider).not.toHaveBeenCalled();
+    expect(out.sent).toBe(0);
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalledWith({ id: 97, status: "sent" });
+    expect(out.errors[0]).toMatchObject({
+      id: 97,
+      message: expect.stringMatching(/another sender/),
+    });
+  });
+
+  it("keeps no unsent draft once another sender took the row over", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(95)]);
+    runStackConsolidationMock.mockImplementationOnce(async () => {
+      // The drain outlived its claim: another sender holds the row now.
+      ledgerStub.getQueueRow.mockReturnValue({ ...row(95), send_started_at: "someone else" });
+      return {
+        drafted: [{ subject: "s", body: "b", flags: ["weak-offer"], sent: false, receiptIds: [] }],
+      };
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(ledgerStub.setQueueDraft).not.toHaveBeenCalled();
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalled();
+    expect(out.errors).toEqual([{ id: 95, message: expect.stringMatching(/took the row over/) }]);
+  });
+
+  it("drafts nothing for a row whose marker another sender holds by the time of its re-read", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(96)]);
+    ledgerStub.getQueueRow.mockReturnValue({ ...row(96), send_started_at: "someone else" });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out.drained).toBe(0);
+    expect(runStackConsolidationMock).not.toHaveBeenCalled();
+  });
+
+  it("releases its marker on a row whose send threw", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(30)]);
+    runStackConsolidationMock.mockRejectedValueOnce(new Error("boom"));
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out.errors).toEqual([{ id: 30, message: "boom" }]);
+    expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(30, expect.any(String));
   });
 
   it("setQueueDraft for every row (sent + held); setQueueStatus only on actual sends", async () => {
@@ -635,6 +803,7 @@ describe("drainQueue LinkedIn rows", () => {
         id: 30,
         status: "pending",
         decidedBy: "machine",
+        sendingMarker: expect.any(String),
       });
       const saved = ledgerStub.setQueueDraft.mock.calls.at(-1)![0] as {
         draft: { configKey?: string; sent: boolean };
@@ -690,6 +859,7 @@ describe("drainQueue LinkedIn rows", () => {
       id: 30,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
   });
 
@@ -718,6 +888,7 @@ describe("drainQueue LinkedIn rows", () => {
       id: 30,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
   });
 
@@ -779,6 +950,7 @@ describe("drainQueue LinkedIn rows", () => {
       id: 30,
       status: "pending",
       decidedBy: "machine",
+      sendingMarker: expect.any(String),
     });
     const saved = ledgerStub.setQueueDraft.mock.calls.at(-1)![0] as { draft: { flags: string[] } };
     expect(saved.draft.flags).toEqual(["linkedin-email-required"]);
@@ -810,6 +982,7 @@ describe("drainQueue LinkedIn rows", () => {
         id,
         status: "pending",
         decidedBy: "machine",
+        sendingMarker: expect.any(String),
       });
     }
     const flags = ledgerStub.setQueueDraft.mock.calls.map(

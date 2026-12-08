@@ -1,4 +1,6 @@
-import { activeSendCount, currentWorkspaceName, isDraining } from "@oneshot-gtm/core";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { activeSendCount, configDir, currentWorkspaceName, isDraining } from "@oneshot-gtm/core";
 import { jsonResponse } from "../server.ts";
 
 /**
@@ -19,8 +21,37 @@ export function health(req: Request): Response {
       workspace: currentWorkspaceName(),
       inFlightSends: activeSendCount(),
       draining: isDraining(),
+      // This build answers a move's source on how the move ended (queue.ts),
+      // from the ledger this token names; without one, no move is sent here.
+      queueMoveReports: true,
+      ...ledgerToken(),
     },
     200,
     req,
   );
+}
+
+let token: string | undefined;
+/**
+ * The ledger's token, or nothing when it cannot be read: liveness never
+ * depends on it. Read once, straight from the file and read-only, so a
+ * probe never waits on the ledger's write lock.
+ */
+function ledgerToken(): { ledger?: string } {
+  if (token === undefined) {
+    try {
+      const db = new Database(join(configDir(), "ledger.sqlite"), { readonly: true });
+      try {
+        const row = db.query("SELECT token FROM ledger_identity WHERE id = 1").get() as {
+          token: string;
+        } | null;
+        token = row?.token;
+      } finally {
+        db.close();
+      }
+    } catch {
+      return {};
+    }
+  }
+  return token ? { ledger: token } : {};
 }

@@ -317,6 +317,7 @@ describe("queue.tsx fixed-props render fixture", () => {
         onApprove: () => undefined,
         onReject: () => undefined,
         onMove: () => undefined,
+        onCheckMove: () => undefined,
         moveTargets: [],
         busy: false,
       }),
@@ -345,6 +346,7 @@ describe("queue.tsx fixed-props render fixture", () => {
           onApprove: () => undefined,
           onReject: () => undefined,
           onMove: () => undefined,
+          onCheckMove: () => undefined,
           moveTargets: [],
           busy: false,
         }),
@@ -377,6 +379,7 @@ describe("queue.tsx fixed-props render fixture", () => {
           onApprove: () => undefined,
           onReject: () => undefined,
           onMove: () => undefined,
+          onCheckMove: () => undefined,
           moveTargets: [],
           busy: false,
         }),
@@ -397,6 +400,29 @@ describe("queue.tsx fixed-props render fixture", () => {
       expect(renderStatus(status)).not.toMatch(/approve<\/button>/);
     }
     expect(renderStatus("expired", true)).not.toMatch(/approve<\/button>/);
+
+    // A row a move has not heard back about offers to ask its destination.
+    const held = renderToStaticMarkup(
+      createElement(QueueRow, {
+        row: { ...row, status: "rejected", moveUnreported: true },
+        ranked: false,
+        zebra: false,
+        expanded: false,
+        selected: false,
+        anySelected: false,
+        onToggleSelect: () => undefined,
+        onToggle: () => undefined,
+        generating: false,
+        onApprove: () => undefined,
+        onReject: () => undefined,
+        onMove: () => undefined,
+        onCheckMove: () => undefined,
+        moveTargets: [],
+        busy: false,
+      }),
+    );
+    expect(held).toMatch(/check move<\/button>/);
+    expect(renderStatus("rejected")).not.toContain("check move");
   });
 });
 

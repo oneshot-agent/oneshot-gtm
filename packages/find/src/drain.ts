@@ -2,6 +2,7 @@ import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
   isSendDeferred,
+  withSendFence,
   isLinkedInSendPending,
   tryReserveDailySpend,
   type LinkedInGuardReason,
@@ -179,95 +180,170 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
-      // Read before the row is drafted: a setup saved meanwhile leaves it stale.
-      const configKey = queueDraftConfigKey(row.play_name, row.channel);
-      let draft: DrainDraft;
-      try {
-        draft = await dispatchOneTarget(opts, row);
-      } catch (err) {
-        // Daily caps exhausted: leave this row (and the rest of the batch)
-        // approved with their reviewed drafts intact. The 15-min drain lease
-        // expires and tomorrow's drain picks them up with fresh capacity.
-        // Writing the "(error)" stub here would stomp a founder-reviewed draft.
-        if (isSendDeferred(err)) {
-          outcome.deferred += rows.length - r;
-          break;
-        }
-        const msg = ((err as Error).message ?? "play failed").slice(0, 200);
-        // An invite OneShot accepted and had not finished: its reviewed draft
-        // stays and the row stays approved. The LinkedIn sweep records the
-        // outcome; a later drain checks the same job and never invites twice.
-        if (isLinkedInSendPending(err)) {
-          outcome.errors.push({ id: row.id, message: msg });
+      // The batch was read up to a lease ago: a row moved, rejected or sent
+      // since is skipped. The sending marker, claimed only while the row is
+      // still approved and unsent, keeps a move from reserving it until the
+      // send settles (`reserveQueueMove` refuses a marked row).
+      const claimedAt = new Date().toISOString();
+      if (!opts.dryRun) {
+        let claimed: boolean;
+        try {
+          claimed = claimRow(row, claimedAt);
+        } catch (err) {
+          outcome.errors.push({
+            id: row.id,
+            message: ((err as Error).message ?? "claim failed").slice(0, 200),
+          });
           continue;
         }
-        draft = {
-          subject: "(error)",
-          body: "",
-          flags: [`error: ${msg}`],
-          sent: false,
-          receiptIds: [],
-        };
-        outcome.errors.push({ id: row.id, message: msg });
+        if (!claimed) {
+          outcome.drained--;
+          continue;
+        }
       }
-
       try {
-        ledger.setQueueDraft({
-          id: row.id,
-          draft: {
-            subject: draft.subject,
-            body: draft.body,
-            flags: draft.flags,
-            sent: draft.sent,
-            receiptIds: draft.receiptIds,
-            dryRun: opts.dryRun,
-            ...(draft.enrichmentFailed ? { enrichmentFailed: true } : {}),
-            ...(draft.angle ? { angle: draft.angle } : {}),
-            ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
-            ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
-            ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
-            ...(draft.askKey ? { askKey: draft.askKey } : {}),
-            ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
-            ...(draft.writer ? { writer: draft.writer } : {}),
-            ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
-            // An unsent draft carries the config it was written under.
-            ...(!draft.sent ? { configKey } : {}),
-          },
-          // Drain sends are unattended: the founder approved the row, never
-          // this draft: recorded as `auto_sent`, apart from reviewed sends.
-          sentBy: "machine",
-        });
-        if (draft.needsReview && !draft.sent && !opts.dryRun) {
-          // Leaving it approved would re-draft or re-send the same refused
-          // note on every drain; pending keeps the flags in front of the founder.
-          ledger.setQueueStatus({ id: row.id, status: "pending", decidedBy: "machine" });
-        }
-        if (draft.sent && !opts.dryRun) {
-          ledger.setQueueStatus({ id: row.id, status: "sent" });
-          const prospectId = draft.prospectId ?? backfillProspectId(row);
-          if (prospectId != null) {
-            try {
-              ledger.setQueueProspectId(row.id, prospectId);
-            } catch {
-              // best-effort backfill. A schema mismatch shouldn't break the drain
-            }
+        // Read before the row is drafted: a setup saved meanwhile leaves it stale.
+        const configKey = queueDraftConfigKey(row.play_name, row.channel);
+        let draft: DrainDraft;
+        try {
+          // The provider is called only while this drain still holds the row's claim.
+          draft = opts.dryRun
+            ? await dispatchOneTarget(opts, row)
+            : await withSendFence(
+                { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
+                () => dispatchOneTarget(opts, row),
+                () => stillClaimed(row.id, claimedAt),
+              );
+        } catch (err) {
+          // Daily caps exhausted: leave this row (and the rest of the batch)
+          // approved with their reviewed drafts intact. The 15-min drain lease
+          // expires and tomorrow's drain picks them up with fresh capacity.
+          // Writing the "(error)" stub here would stomp a founder-reviewed draft.
+          if (isSendDeferred(err)) {
+            outcome.deferred += rows.length - r;
+            break;
           }
-          outcome.sent++;
-        }
-        if (draft.hold && !opts.dryRun) {
-          outcome.held = { ...outcome.held, [draft.hold]: (outcome.held?.[draft.hold] ?? 0) + 1 };
-        }
-        if (draft.guard && !opts.dryRun) {
-          outcome.skipped = {
-            ...outcome.skipped,
-            [draft.guard]: (outcome.skipped?.[draft.guard] ?? 0) + 1,
+          const msg = ((err as Error).message ?? "play failed").slice(0, 200);
+          // An invite OneShot accepted and had not finished: its reviewed draft
+          // stays and the row stays approved. The LinkedIn sweep records the
+          // outcome; a later drain checks the same job and never invites twice.
+          if (isLinkedInSendPending(err)) {
+            outcome.errors.push({ id: row.id, message: msg });
+            continue;
+          }
+          draft = {
+            subject: "(error)",
+            body: "",
+            flags: [`error: ${msg}`],
+            sent: false,
+            receiptIds: [],
           };
+          outcome.errors.push({ id: row.id, message: msg });
         }
-      } catch (err) {
-        outcome.errors.push({
-          id: row.id,
-          message: ((err as Error).message ?? "persist failed").slice(0, 200),
-        });
+
+        try {
+          const persist = (): void => {
+            ledger.setQueueDraft({
+              id: row.id,
+              draft: {
+                subject: draft.subject,
+                body: draft.body,
+                flags: draft.flags,
+                sent: draft.sent,
+                receiptIds: draft.receiptIds,
+                dryRun: opts.dryRun,
+                ...(draft.enrichmentFailed ? { enrichmentFailed: true } : {}),
+                ...(draft.angle ? { angle: draft.angle } : {}),
+                ...(draft.voiceKey ? { voiceKey: draft.voiceKey } : {}),
+                ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
+                ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
+                ...(draft.askKey ? { askKey: draft.askKey } : {}),
+                ...(draft.evidenceClause !== undefined
+                  ? { evidenceClause: draft.evidenceClause }
+                  : {}),
+                ...(draft.writer ? { writer: draft.writer } : {}),
+                ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
+                // An unsent draft carries the config it was written under.
+                ...(!draft.sent ? { configKey } : {}),
+              },
+              // Drain sends are unattended: the founder approved the row, never
+              // this draft: recorded as `auto_sent`, apart from reviewed sends.
+              sentBy: "machine",
+            });
+            if (draft.needsReview && !draft.sent && !opts.dryRun) {
+              // Leaving it approved would re-draft or re-send the same refused
+              // note on every drain; pending keeps the flags in front of the founder.
+              // Only while this drain's claim holds: a later drain may own the row now.
+              ledger.setQueueStatus({
+                id: row.id,
+                status: "pending",
+                decidedBy: "machine",
+                sendingMarker: claimedAt,
+              });
+            }
+            if (draft.sent && !opts.dryRun) {
+              ledger.setQueueStatus({ id: row.id, status: "sent" });
+              const prospectId = draft.prospectId ?? backfillProspectId(row);
+              if (prospectId != null) {
+                try {
+                  ledger.setQueueProspectId(row.id, prospectId);
+                } catch {
+                  // best-effort backfill. A schema mismatch shouldn't break the drain
+                }
+              }
+              outcome.sent++;
+            }
+            if (draft.hold && !opts.dryRun) {
+              outcome.held = {
+                ...outcome.held,
+                [draft.hold]: (outcome.held?.[draft.hold] ?? 0) + 1,
+              };
+            }
+            if (draft.guard && !opts.dryRun) {
+              outcome.skipped = {
+                ...outcome.skipped,
+                [draft.guard]: (outcome.skipped?.[draft.guard] ?? 0) + 1,
+              };
+            }
+          };
+          // An unsent draft lands only while this drain's claim holds, checked
+          // in the write that saves it: a drain that outlived its marker leaves
+          // the row and its draft history to the sender that took it over. A
+          // sent one is recorded as it went out.
+          const kept =
+            opts.dryRun || draft.sent
+              ? (persist(), true)
+              : ledger.inTransaction(() => {
+                  if (!stillClaimed(row.id, claimedAt)) return false;
+                  persist();
+                  return true;
+                });
+          if (!kept) {
+            outcome.errors.push({
+              id: row.id,
+              message: "another sender took the row over; this drain's draft was not kept",
+            });
+            continue;
+          }
+        } catch (err) {
+          outcome.errors.push({
+            id: row.id,
+            message: ((err as Error).message ?? "persist failed").slice(0, 200),
+          });
+        }
+      } finally {
+        // A sent row's marker went with its `sent` write; any other is released.
+        // A release that fails leaves the marker to go stale, never to be bypassed.
+        if (!opts.dryRun) {
+          try {
+            ledger.clearQueueSendingMarker(row.id, claimedAt);
+          } catch (err) {
+            outcome.errors.push({
+              id: row.id,
+              message: ((err as Error).message ?? "release failed").slice(0, 200),
+            });
+          }
+        }
       }
     }
   } finally {
@@ -278,7 +354,50 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     outcome.sent = rows.filter((row) => firstTouchSender(channelOf(row.channel)) === "api").length; // would-be-sent (no actual send in dryRun)
 
   return outcome;
+
+  /**
+   * Claim the row's sending marker, and keep it only while the row is the one
+   * the batch read: dispatch routes and drafts from that read.
+   */
+  function claimRow(row: QueueRow, claimedAt: string): boolean {
+    if (
+      !ledger.claimQueueSendingMarker({
+        id: row.id,
+        startedAtIso: claimedAt,
+        staleCutoffIso: new Date(Date.now() - DRAIN_SEND_MARKER_MS).toISOString(),
+      })
+    )
+      return false;
+    let fresh: QueueRow | null;
+    try {
+      fresh = ledger.getQueueRow(row.id);
+    } catch (err) {
+      ledger.clearQueueSendingMarker(row.id, claimedAt);
+      throw err;
+    }
+    if (
+      fresh &&
+      fresh.send_started_at === claimedAt &&
+      (fresh.revision ?? null) === (row.revision ?? null) &&
+      fresh.channel === row.channel
+    )
+      return true;
+    // Only this drain's own claim is released: one another sender took since is theirs.
+    ledger.clearQueueSendingMarker(row.id, claimedAt);
+    return false;
+  }
+
+  /** Whether the row still carries this drain's claim. */
+  function stillClaimed(id: number, claimedAt: string): boolean {
+    return ledger.getQueueRow(id)?.send_started_at === claimedAt;
+  }
 }
+
+/**
+ * A drain's sending marker older than this is a crashed drain's: the drain's
+ * own claim lease, so a live send keeps its row for as long as the lease would.
+ */
+const DRAIN_SEND_MARKER_MS = 15 * 60 * 1000;
 
 async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainDraft> {
   if (channelOf(row.channel) === "linkedin") return dispatchLinkedIn(opts, row);

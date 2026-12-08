@@ -133,6 +133,9 @@ import {
   withdrawInviteRoute,
   setQueueChannelRoute,
   moveQueueRowRoute,
+  checkQueueMoveRoute,
+  importMovedQueueRowRoute,
+  queueImportOutcomeRoute,
   queueDraftVersionsRoute,
   queueRowDetailRoute,
   regenerateDraftRoute,
@@ -334,6 +337,8 @@ const routes: RouteEntry[] = [
   route("GET", "/api/queue/search", searchQueueRoute),
   // Literal before param for the same reason; the destination side of a move.
   route("POST", "/api/queue/import", importQueueRowRoute),
+  route("POST", "/api/queue/import/v2", importMovedQueueRowRoute),
+  route("POST", "/api/queue/import/outcome", queueImportOutcomeRoute),
   // Literal before param: the bulk phone lookup and its count.
   route("GET", "/api/queue/find-phones", findQueuePhonesPreviewRoute),
   route("POST", "/api/queue/find-phones", findQueuePhonesRoute),
@@ -356,6 +361,7 @@ const routes: RouteEntry[] = [
   route("POST", "/api/queue/:id/withdraw-invite", withdrawInviteRoute),
   route("POST", "/api/queue/:id/channel", setQueueChannelRoute),
   route("POST", "/api/queue/:id/move", moveQueueRowRoute),
+  route("POST", "/api/queue/:id/move/check", checkQueueMoveRoute),
   route("GET", "/api/triggers", listTriggersRoute),
   route("POST", "/api/triggers/cal-no-show", calNoShowWebhookRoute),
   route("POST", "/api/triggers/signup", signupWebhookRoute),

@@ -1082,6 +1082,8 @@ export interface QueueRowView {
    * when the row's status flips to a terminal state.
    */
   isSending: boolean;
+  /** A move of this row to another workspace has not heard back from it; set by the list route. */
+  moveUnreported?: boolean;
   /**
    * Shadow-mode priority artifact, or null on manual/legacy/pre-migration
    * rows and rows whose stored artifact fails shape validation.
@@ -2524,12 +2526,27 @@ export interface ImportQueueRowRequest {
   source: string;
   /** Already stripped of workspace-specific keys by the sender; stripped again on receipt. */
   payload: Record<string, unknown>;
-  movedFrom: { workspace: string; queueId: number };
+  /** `moveId` names the sender's move; the receiver records it so the sender can ask how it ended. */
+  movedFrom: { workspace: string; queueId: number; moveId?: string };
   /**
    * The workspace the sender means to reach. A receiver that is not it
    * refuses with 409; a sender from an older build omits it and is not checked.
    */
   toWorkspace?: string;
+  /**
+   * The destination ledger's token the sender read before reserving: a
+   * receiver whose ledger is another (a recreated workspace) refuses with 409.
+   */
+  toLedger?: string;
+}
+
+/** POST /api/queue/import/outcome. A destination's final word on a move. */
+export interface QueueImportOutcome {
+  outcome: "imported" | "refused";
+  /** The row the import landed as, for `imported`. */
+  queueId: number | null;
+  /** The answering ledger's token: a source believes only the ledger its move went to. */
+  ledger: string;
 }
 
 export interface ImportQueueRowResult {

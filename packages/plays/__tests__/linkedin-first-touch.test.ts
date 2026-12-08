@@ -76,7 +76,7 @@ vi.mock("@oneshot-gtm/intel", () => ({
 
 const { draftLinkedInNote, recordKnownConnection, sendLinkedInInvite } =
   await import("../src/_linkedin-first-touch.ts");
-const { getSharedDb, isSendDeferred, _resetInviteLimitsCacheForTests } =
+const { getSharedDb, isSendDeferred, SendClaimLostError, _resetInviteLimitsCacheForTests } =
   await import("@oneshot-gtm/core");
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -316,6 +316,32 @@ describe("sendLinkedInInvite", () => {
     // Nothing was claimed: the profile is not marked as invited.
     const { getSharedDb } = await import("@oneshot-gtm/core");
     expect(getSharedDb().linkedInTouch("erin-park")).toBeNull();
+  });
+
+  it("frees the profile and the day's slot when its claim on the row was lost before the invite", async () => {
+    const fenced = sender({});
+    fenced.sender.call = async (op: unknown) => {
+      if ((op as { kind: string }).kind === "invite") {
+        throw new SendClaimLostError("LinkedIn invite: another sender took this row over");
+      }
+      return {};
+    };
+    const err = await sendLinkedInInvite({
+      row: row(),
+      note: "hi",
+      sender: fenced.sender,
+      workspace: "alpha",
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SendClaimLostError);
+    // Nothing went out: the next sender invites the profile under the same day's allowance.
+    const { sender: s } = sender({ invitation_id: "inv-1", status: "sent" });
+    const retry = await sendLinkedInInvite({
+      row: row(),
+      note: "hi",
+      sender: s,
+      workspace: "alpha",
+    });
+    expect(retry).toMatchObject({ sent: true });
   });
 
   it("frees the profile when the invite is deferred by the account cap", async () => {
