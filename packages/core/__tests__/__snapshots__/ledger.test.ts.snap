@@ -925,7 +925,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "sql": "CREATE TABLE ledger_identity (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           token TEXT NOT NULL
-        )",
+        , imports INTEGER NOT NULL DEFAULT 0, restored_at TEXT)",
       "tbl_name": "ledger_identity",
       "type": "table",
     },

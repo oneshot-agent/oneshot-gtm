@@ -497,6 +497,12 @@ export class Ledger {
     this.inbox = new InboxStore(this.db);
     this.mailboxes = new MailboxStore(this.db);
     this.queue = new QueueStore(this.db);
+    try {
+      // Found at open, so only moves begun before this process are left unanswered.
+      this.queue.restoredAt();
+    } catch {
+      // A busy ledger: the next import or question about a move looks again.
+    }
     this.drafts = new DraftVersionStore(this.db);
     this.learning = new LearningStore(this.db);
     this.icpProposals = new IcpProposalStore(this.learning);
@@ -3237,8 +3243,33 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.queueImportOutcome */
-  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
-    return this.queue.queueImportOutcome(moveId);
+  queueImportOutcome(
+    moveId: string,
+    asked?: { startedAt?: string },
+  ): ReturnType<QueueStore["queueImportOutcome"]> {
+    return this.queue.queueImportOutcome(moveId, asked);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.legacyQueueImportOutcome */
+  legacyQueueImportOutcome(
+    input: Parameters<QueueStore["legacyQueueImportOutcome"]>[0],
+  ): ReturnType<QueueStore["legacyQueueImportOutcome"]> {
+    return this.queue.legacyQueueImportOutcome(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.legacyImportRefused */
+  legacyImportRefused(from: { workspace: string; queueId: number }): boolean {
+    return this.queue.legacyImportRefused(from);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.countQueueImport */
+  countQueueImport(): void {
+    this.queue.countQueueImport();
+  }
+
+  /** @see ledger-queue.ts#QueueStore.restoredAt */
+  restoredAt(): string | null {
+    return this.queue.restoredAt();
   }
 
   /** @see ledger-queue.ts#QueueStore.hasPendingMove */

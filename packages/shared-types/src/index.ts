@@ -2540,9 +2540,12 @@ export interface ImportQueueRowRequest {
   toLedger?: string;
 }
 
-/** POST /api/queue/import/outcome. A destination's final word on a move. */
+/**
+ * POST /api/queue/import/outcome. A destination's final word on a move;
+ * `unknown` when its ledger cannot give one, which settles nothing.
+ */
 export interface QueueImportOutcome {
-  outcome: "imported" | "refused";
+  outcome: "imported" | "refused" | "unknown";
   /** The row the import landed as, for `imported`. */
   queueId: number | null;
   /** The answering ledger's token: a source believes only the ledger its move went to. */

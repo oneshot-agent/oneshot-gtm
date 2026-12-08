@@ -33,6 +33,8 @@ vi.mock("@oneshot-gtm/core", async () => {
       inTransaction: <T>(fn: () => T): T => fn(),
       importedQueueId: () => null,
       recordQueueImport: () => true,
+      countQueueImport: () => {},
+      legacyImportRefused: () => false,
       hasPendingMove: () => false,
       importedMoves: () => [],
       ledgerIdentity: () => "this-ledger",

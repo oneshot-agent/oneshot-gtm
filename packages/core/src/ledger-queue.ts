@@ -1,5 +1,7 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -395,6 +397,7 @@ const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_que
 /** A move that has not reported, as the source asks its destination about it. */
 export type PendingQueueMove = {
   moveId: string;
+  /** For a move an older build recorded, the workspace its reservation note names. */
   destination: string | null;
   destinationLedger: string | null;
   startedAt: string;
@@ -402,6 +405,17 @@ export type PendingQueueMove = {
 
 /** A move whose destination has not yet said whether it imported the row. */
 const UNREPORTED = "state = 'pending'";
+
+/** The workspace a move's reservation note names (`moved to <workspace> #<8 hex>`). */
+const notedDestination = (note: string | null): string | null =>
+  /(?:^|\s·\s)moved to (\S+) #[0-9a-f]{8}$/.exec(note ?? "")?.[1] ?? null;
+
+/** What an older build's import, which carries no move id, is recorded under. */
+const legacyMoveKey = (from: { workspace: string; queueId: number }): string =>
+  `legacy:${from.workspace}:${from.queueId}`;
+
+/** A destination's word on a move; `unknown` settles nothing. */
+type ImportOutcome = { outcome: "imported" | "refused" | "unknown"; queueId: number | null };
 
 /** Whether `pid` is a process other than this one that still runs. */
 function runsElsewhere(pid: number): boolean {
@@ -2311,8 +2325,7 @@ export class QueueStore {
       .all(id) as Array<{ moveId: string; destination: string | null; note: string | null }>;
     return rows.map(({ moveId, destination, note }) => ({
       moveId,
-      destination:
-        destination ?? /(?:^|\s·\s)moved to (\S+) #[0-9a-f]{8}$/.exec(note ?? "")?.[1] ?? null,
+      destination: destination ?? notedDestination(note),
     }));
   }
 
@@ -2420,12 +2433,18 @@ export class QueueStore {
 
   /** The row's moves that have not reported, with the workspace and ledger each went to. */
   pendingQueueMoves(id: number): PendingQueueMove[] {
-    return this.db
+    const moves = this.db
       .query(
-        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger, started_at AS startedAt
+        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger, started_at AS startedAt, reserved_note AS note
          FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY rowid`,
       )
-      .all(id) as PendingQueueMove[];
+      .all(id) as Array<PendingQueueMove & { note: string | null }>;
+    return moves.map((move) => ({
+      moveId: move.moveId,
+      destination: move.destination ?? notedDestination(move.note),
+      destinationLedger: move.destinationLedger,
+      startedAt: move.startedAt,
+    }));
   }
 
   /** This ledger's own token, which a move's source keeps to know whom it asked. */
@@ -2464,22 +2483,149 @@ export class QueueStore {
   /**
    * The destination's final word on `moveId`: `imported` when its import
    * landed, else `refused`, recorded so that the import never lands after.
-   * Under the write lock, so it and the import are ordered.
+   * Under the write lock, so it and the import are ordered. `asked` is the
+   * source's later question, with when its move began: a ledger that lost
+   * imports since then (`restoredAt`) holds no record either way, so it
+   * answers `unknown` and records nothing.
    */
-  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
+  queueImportOutcome(moveId: string, asked?: { startedAt?: string }): ImportOutcome {
+    const forgotten = asked !== undefined && this.mayHaveForgotten(asked.startedAt);
     return this.db
-      .transaction(() => {
+      .transaction((): ImportOutcome => {
+        const recorded = () =>
+          this.db
+            .query("SELECT outcome, queue_id FROM queue_imports WHERE move_id = ?")
+            .get(moveId) as { outcome: "imported" | "refused"; queue_id: number | null } | null;
+        if (forgotten && !recorded()) return { outcome: "unknown", queueId: null };
         this.db
           .prepare(
             "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
           )
           .run(moveId, new Date().toISOString());
-        const row = this.db
-          .query("SELECT outcome, queue_id FROM queue_imports WHERE move_id = ?")
-          .get(moveId) as { outcome: "imported" | "refused"; queue_id: number | null };
+        const row = recorded()!;
         return { outcome: row.outcome, queueId: row.queue_id };
       })
       .immediate();
+  }
+
+  /**
+   * The destination's word on a move an older build made, which sent no id:
+   * `imported` while this ledger holds the person on that play, whoever
+   * brought them; else `refused`, recorded so that build's import never lands
+   * after (`legacyImportRefused`). `unknown`, with nothing recorded, unless
+   * this ledger held a queue row before the move began and lost no import since.
+   */
+  legacyQueueImportOutcome(input: {
+    workspace: string;
+    queueId: number;
+    playName: string;
+    dedupeKey: string;
+    startedAt?: string;
+  }): ImportOutcome {
+    const forgotten = this.mayHaveForgotten(input.startedAt);
+    return this.db
+      .transaction((): ImportOutcome => {
+        const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
+        if (held) return { outcome: "imported", queueId: held.id };
+        // Asked by name alone: a ledger made after the move cannot be the one it went to.
+        const predates = this.db
+          .query("SELECT 1 FROM target_queue WHERE julianday(found_at) < julianday(?) LIMIT 1")
+          .get(input.startedAt ?? null);
+        if (forgotten || !predates) return { outcome: "unknown", queueId: null };
+        this.db
+          .prepare(
+            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
+          )
+          .run(legacyMoveKey(input), new Date().toISOString());
+        return { outcome: "refused", queueId: null };
+      })
+      .immediate();
+  }
+
+  /** Whether the source of an older build's move was already told that it did not land. */
+  legacyImportRefused(from: { workspace: string; queueId: number }): boolean {
+    return !!this.db
+      .query("SELECT 1 FROM queue_imports WHERE move_id = ? AND outcome = 'refused'")
+      .get(legacyMoveKey(from));
+  }
+
+  /**
+   * Count an import in its own write, and in a file beside the database that
+   * a backup of it does not carry, written before the commit: a ledger later
+   * holding fewer imports than the file was put back from a backup.
+   */
+  countQueueImport(): void {
+    const file = this.importWitness();
+    if (!file) return;
+    this.restoredAt();
+    this.db.prepare("UPDATE ledger_identity SET imports = imports + 1 WHERE id = 1").run();
+    this.writeImportWitness(file);
+  }
+
+  /**
+   * When this ledger was last found without imports it had committed: put
+   * back from a backup, or not the database that wrote the count beside it.
+   * It cannot say that a move begun before then never landed. Null when never.
+   */
+  restoredAt(): string | null {
+    const file = this.importWitness();
+    if (file && this.behindWitness(file)) {
+      // Under the write lock: an import in another process writes the file before it commits.
+      const found = this.db
+        .transaction((): boolean => {
+          if (!this.behindWitness(file)) return false;
+          this.db
+            .prepare("UPDATE ledger_identity SET restored_at = ? WHERE id = 1")
+            .run(new Date().toISOString());
+          return true;
+        })
+        .immediate();
+      // Only once the finding is committed: one rolled back must be found again.
+      if (found && !this.db.inTransaction) this.writeImportWitness(file);
+    }
+    const identity = this.db.query("SELECT restored_at FROM ledger_identity WHERE id = 1").get();
+    return (identity as { restored_at: string | null }).restored_at;
+  }
+
+  /** Whether an import of a move begun at `startedAt` may be one this ledger lost. */
+  private mayHaveForgotten(startedAt: string | undefined): boolean {
+    const restoredAt = this.restoredAt();
+    return restoredAt != null && !(Date.parse(startedAt ?? "") > Date.parse(restoredAt));
+  }
+
+  /** The import count's file beside an on-disk ledger; null for one in memory. */
+  private importWitness(): string | null {
+    const file = this.db.filename;
+    return file && file !== ":memory:" && !file.startsWith("file:")
+      ? `${resolve(file)}.imports`
+      : null;
+  }
+
+  private importCount(): { token: string; imports: number } {
+    return this.db.query("SELECT token, imports FROM ledger_identity WHERE id = 1").get() as {
+      token: string;
+      imports: number;
+    };
+  }
+
+  /** Whether the file counts imports this ledger lacks, is another ledger's, or is gone after an import. */
+  private behindWitness(file: string): boolean {
+    const own = this.importCount();
+    const seen = ((): { token?: unknown; imports?: unknown } | null => {
+      try {
+        return JSON.parse(readFileSync(file, "utf8"));
+      } catch {
+        return null;
+      }
+    })();
+    if (typeof seen?.imports !== "number") return own.imports > 0;
+    return seen.token !== own.token || seen.imports > own.imports;
+  }
+
+  private writeImportWitness(file: string): void {
+    const pending = `${file}.${process.pid}`;
+    writeFileSync(pending, JSON.stringify(this.importCount()), { mode: 0o600 });
+    renameSync(pending, file);
   }
 
   /**

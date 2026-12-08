@@ -40,6 +40,22 @@ const imported = async (dedupeKey: string, moveId: string) => {
   await importRederiveSettled();
   return res;
 };
+/** A source asking about a move an older build made of its row `queueId`, which sent no move id. */
+const askedLegacy = async (queueId: number, dedupeKey: string, startedAt: string) =>
+  (await (
+    await queueImportOutcomeRoute(
+      post("import/outcome", {
+        legacy: { workspace: "beta", queueId, playName: "show-hn", dedupeKey },
+        startedAt,
+      }),
+    )
+  ).json()) as { outcome: string; queueId: number | null };
+/** That build's import of the row: no move id. */
+const importedLegacy = (queueId: number, dedupeKey: string) =>
+  importQueueRowRoute(
+    post("import", { ...request(dedupeKey, ""), movedFrom: { workspace: "beta", queueId } }),
+  );
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const asked = async (moveId: string) =>
   (await (await queueImportOutcomeRoute(post("import/outcome", { moveId }))).json()) as {
     outcome: string;
@@ -238,6 +254,57 @@ describe("the destination of a move", () => {
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBe("moved");
     expect((await imported(dedupeKey, "legacy-home")).status).toBe(200);
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBeNull();
+  });
+
+  it("answers for an older build's move by the person: imported while it holds them", async () => {
+    const dedupeKey = key();
+    const res = await importedLegacy(31, dedupeKey);
+    expect(res.status).toBe(201);
+    await importRederiveSettled();
+    const { queueId } = (await res.json()) as { queueId: number };
+    expect(await askedLegacy(31, dedupeKey, minutesAgo(1))).toEqual({
+      outcome: "imported",
+      queueId,
+      ledger: ledger.ledgerIdentity(),
+    });
+  });
+
+  it("answers refused for an older build's move it does not hold, and then never imports it", async () => {
+    const dedupeKey = key();
+    // The ledger held a row before the move began.
+    const earlier = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Grace", email: key() },
+      dedupeKey: key(),
+      source: "manual",
+    })!;
+    const raw = new Database(ledger.ledgerFile());
+    try {
+      raw
+        .query("UPDATE target_queue SET found_at = datetime('now', '-1 hour') WHERE id = ?")
+        .run(earlier);
+    } finally {
+      raw.close();
+    }
+    expect(await askedLegacy(32, dedupeKey, minutesAgo(1))).toMatchObject({
+      outcome: "refused",
+      queueId: null,
+    });
+    const late = await importedLegacy(32, dedupeKey);
+    expect(late.status).toBe(409);
+    expect(((await late.json()) as { error: string }).error).toMatch(/answered as not imported/);
+    expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
+    // Another row of that source is not held back by it.
+    expect((await importedLegacy(33, key())).status).toBe(201);
+    await importRederiveSettled();
+  });
+
+  it("answers unknown for an older build's move begun before it held any row, and records nothing", async () => {
+    const dedupeKey = key();
+    const before = "2000-01-01T00:00:00.000Z";
+    expect(await askedLegacy(34, dedupeKey, before)).toMatchObject({ outcome: "unknown" });
+    expect((await importedLegacy(34, dedupeKey)).status).toBe(201);
+    await importRederiveSettled();
   });
 
   it("takes a reported move only with its id and the ledger it is meant for", async () => {
