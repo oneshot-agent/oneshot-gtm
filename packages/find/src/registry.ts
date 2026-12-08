@@ -93,8 +93,9 @@ export async function runFinderWithProductResearch(
     parseChannels(config["channels"]) ??
     (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
   const result = await withFinderChannels(channels, () => spec.run(config, reservation));
-  // Influencers need audience/post evidence, not the prospect product/research pipeline.
-  if (spec.name === "audience-influencers") return result;
+  // A payment halt also stops product/person research, address lookup and offer work.
+  // Influencers use their own audience/post pipeline.
+  if (result.stopPaid || spec.name === "audience-influencers") return result;
   await researchNewQueueRows({
     afterId,
     result,

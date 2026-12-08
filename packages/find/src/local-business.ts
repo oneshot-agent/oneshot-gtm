@@ -1275,6 +1275,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     } catch (err) {
       if (err instanceof PendingPaidOperationError) {
         opts.spendReservation?.hold(err.live);
+        result.stopPaid = true;
         result.droppedEnrichment++;
         result.halted = `${err.operation} still outstanding: stop purchases until it settles; reported cost excludes the pending receipt`;
         return false;
@@ -1299,6 +1300,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         "warn",
       );
       if (uncertainThisRun < MAX_FAILURES_IN_A_ROW) return true;
+      result.stopPaid = true;
       result.halted = `${uncertainThisRun} paid calls left unresolved in this run: reconcile them with 'oneshot-gtm payments list'`;
       return false;
     }
@@ -1361,6 +1363,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       );
     } catch (err) {
       if (!isSettlementAmbiguous(err)) throw err;
+      result.stopPaid = true;
       result.halted = "localSearch payment outcome unresolved; reconcile before retrying";
       stop = true;
       break;

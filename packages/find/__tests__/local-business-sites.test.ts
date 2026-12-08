@@ -31,6 +31,31 @@ interface StubPerson {
   linkedin_url?: string;
 }
 
+const postProduct = vi.fn(),
+  postPerson = vi.fn(),
+  postAddress = vi.fn(),
+  postOffer = vi.fn();
+vi.mock("../src/_product-research.ts", async () => ({
+  ...(await vi.importActual<typeof import("../src/_product-research.ts")>(
+    "../src/_product-research.ts",
+  )),
+  researchNewQueueRows: (...args: unknown[]) => postProduct(...args),
+}));
+vi.mock("../src/_person-research.ts", async () => ({
+  ...(await vi.importActual<typeof import("../src/_person-research.ts")>(
+    "../src/_person-research.ts",
+  )),
+  researchNewQueueRowPeople: (...args: unknown[]) => postPerson(...args),
+}));
+vi.mock("../src/queue-offer.ts", async () => ({
+  ...(await vi.importActual<typeof import("../src/queue-offer.ts")>("../src/queue-offer.ts")),
+  offerNewQueueRows: (...args: unknown[]) => postOffer(...args),
+}));
+vi.mock("@oneshot-gtm/plays", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays")),
+  collectQueueBusinessAddress: (...args: unknown[]) => postAddress(...args),
+}));
+
 const enqueued: EnqueuedRow[] = [];
 const researchCache = new Map<string, string>();
 const knownKeys = new Set<string>();
@@ -150,6 +175,8 @@ vi.mock("@oneshot-gtm/core", async () => {
     ...actual,
     logEvent: () => {},
     getLedger: () => ({
+      latestQueueId: () => enqueued.length,
+      listPendingQueueAfterId: () => enqueued.map((row, i) => ({ ...row, id: i + 1 })),
       isQueueDuplicate: (_play: string, dedupeKey: string) => knownKeys.has(dedupeKey),
       getProductResearchCache: (key: string) => researchCache.get(key) ?? null,
       setProductResearchCache: (key: string, value: string) => {
@@ -953,6 +980,35 @@ describe("local engine — a paid call left unresolved", () => {
     expect(out.halted).toMatch(/3 paid calls left unresolved in this run/);
     expect(out.costUsd).toBeCloseTo(0.07);
   });
+
+  it.each(["location", "candidate limit", "pending deadline"])(
+    "stops trigger post-processing after a %s payment halt despite previously queued rows",
+    async (kind) => {
+      const { runFinderWithProductResearch } = await import("../src/registry.ts");
+      const { PendingPaidOperationError } = await import("../src/_pending-paid.ts");
+      placesFor = () =>
+        ["ok", "a", "b", "c", "d"].map((id) => biz({ id, domain: `${id}.example` }));
+      if (kind === "location")
+        localThrows = (loc) => (loc === "Tucson, AZ" ? unresolved(loc) : null);
+      if (kind === "candidate limit")
+        findEmailThrows = (domain) => (domain === "ok.example" ? null : unresolved(domain));
+      if (kind === "pending deadline")
+        peopleThrows = (input) =>
+          (input["companyDomains"] as string[])[0] === "ok.example"
+            ? null
+            : new PendingPaidOperationError("peopleSearch", new Promise(() => {}));
+      const result = await runFinderWithProductResearch(
+        { name: "local-business", defaultIntervalMs: 1, defaultConfig: {}, run: () => run() },
+        { productResearch: true, maxCostUsd: 100 },
+      );
+      expect(result.enqueued).toBeGreaterThan(0);
+      expect(result.stopPaid).toBe(true);
+      expect(postProduct).not.toHaveBeenCalled();
+      expect(postAddress).not.toHaveBeenCalled();
+      expect(postPerson).not.toHaveBeenCalled();
+      expect(postOffer).not.toHaveBeenCalled();
+    },
+  );
 
   it("still stops on any other error", async () => {
     findEmailThrows = () => new Error("boom");
