@@ -151,7 +151,7 @@ Releasing a hold permits a subsequent attempt; it does not itself purchase or se
 For a confirmed charge with no local receipt, select the originating workspace and post the provider's confirmed amount before resolving the hold:
 
 ```sh
-oneshot-gtm --workspace sales payments record HOLD_KEY --claim-token CLAIM_TOKEN --request-id REQUEST_ID --cost-usd 0.07 --play influencer --call-type research.newsfeed --note "Provider confirmed completed post lookup"
+oneshot-gtm --workspace acme payments record HOLD_KEY --claim-token CLAIM_TOKEN --request-id REQUEST_ID --cost-usd 0.07 --play influencer --call-type research.newsfeed --note "Provider confirmed completed post lookup"
 oneshot-gtm payments resolve HOLD_KEY --claim-token CLAIM_TOKEN --note "Confirmed charge recorded in the originating ledger"
 ```
 
