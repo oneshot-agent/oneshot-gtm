@@ -36,7 +36,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
     if (!up) throw new Error("down");
     return new Response(JSON.stringify(healthBody), { status: 200 });
   }
-  if (url.endsWith("/api/queue/import")) {
+  if (url.endsWith("/api/queue/import/v2")) {
     importBodies.push(JSON.parse(String(init?.body)));
     return new Response(JSON.stringify(importReply.body), { status: importReply.status });
   }

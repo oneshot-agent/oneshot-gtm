@@ -401,6 +401,8 @@ export class Ledger {
 
   private db: Database;
   private path: string;
+  /** `path` resolved when the ledger opened, whatever the working directory becomes. */
+  private readonly absolutePath: string;
   private receipts: ReceiptStore;
   private cache: LedgerCache;
   private inbox: InboxStore;
@@ -436,6 +438,7 @@ export class Ledger {
 
   constructor(path: string = DEFAULT_DB_PATH, options: { sharedPeoplePath?: string } = {}) {
     this.path = path;
+    this.absolutePath = resolve(path);
     // Owner-only file, WAL, synchronous=NORMAL, enforced foreign keys, and a
     // busy timeout so a concurrent writer (a background send and a request
     // both opening the ledger, or parallel test workers migrating a shared
@@ -3209,9 +3212,13 @@ export class Ledger {
     return this.queue.pendingQueueMoves(id);
   }
 
-  /** The file this ledger lives in: where another process reads a send's claim. */
+  /**
+   * The file this ledger lives in, as an absolute path: another process (a
+   * LinkedIn worker running from another workspace's home) reads a send's
+   * claim there.
+   */
   ledgerFile(): string {
-    return this.path;
+    return this.absolutePath;
   }
 
   /** @see ledger-queue.ts#QueueStore.ledgerIdentity */

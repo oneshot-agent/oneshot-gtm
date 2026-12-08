@@ -62,4 +62,24 @@ describe("health route — the ledger token a move's source binds to", () => {
       writer.close();
     }
   });
+
+  it("reads the token from the file, never through getLedger and its write path", async () => {
+    const token = getLedger().ledgerIdentity();
+    // A fresh module, so no token is cached, under a getLedger that may not be called.
+    vi.resetModules();
+    vi.doMock("@oneshot-gtm/core", async () => ({
+      ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
+      getLedger: () => {
+        throw new Error("health must not open the ledger through getLedger");
+      },
+    }));
+    try {
+      const fresh = await import("../src/api/health.ts");
+      const body = (await fresh.health(req()).json()) as { ledger?: string };
+      expect(body.ledger).toBe(token);
+    } finally {
+      vi.doUnmock("@oneshot-gtm/core");
+      vi.resetModules();
+    }
+  });
 });

@@ -1515,7 +1515,21 @@ class Landed extends Error {
  * A move with an id is recorded with its row in the same write, so the
  * source can ask how it ended (`queueImportOutcomeRoute`).
  */
-export async function importQueueRowRoute(req: Request): Promise<Response> {
+export function importQueueRowRoute(req: Request): Promise<Response> {
+  return importRow(req, false);
+}
+
+/**
+ * POST /api/queue/import/v2: a move's import under the reporting protocol. It
+ * requires the move's id and the destination ledger it was meant for, and
+ * lives at a path an older build does not serve, so an older receiver can
+ * never write a row the source will later ask about.
+ */
+export function importMovedQueueRowRoute(req: Request): Promise<Response> {
+  return importRow(req, true);
+}
+
+async function importRow(req: Request, reported: boolean): Promise<Response> {
   let body: unknown;
   try {
     body = await req.json();
@@ -1560,6 +1574,13 @@ export async function importQueueRowRoute(req: Request): Promise<Response> {
   const ledger = getLedger();
   const dedupeKey = body.dedupeKey.trim();
   const moveId = typeof body.movedFrom.moveId === "string" ? body.movedFrom.moveId : null;
+  if (reported && (!moveId || typeof body.toLedger !== "string")) {
+    return jsonResponse(
+      { error: "a reported move names its moveId and the ledger it is for (toLedger)" },
+      400,
+      req,
+    );
+  }
   // The sender settles only on the ledger it read: another one under this name takes nothing.
   if (body.toLedger !== undefined && body.toLedger !== ledger.ledgerIdentity()) {
     return jsonResponse(
@@ -1883,7 +1904,7 @@ export async function moveQueueRowRoute(
   let res: Response;
   let out: Partial<ImportQueueRowResult> & { error?: string };
   try {
-    res = await fetch(`http://127.0.0.1:${dest.port}/api/queue/import`, {
+    res = await fetch(`http://127.0.0.1:${dest.port}/api/queue/import/v2`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(request),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
 import { LEDGER_MIGRATIONS, recordLegacyWriteCount } from "../src/ledger-schema.ts";
@@ -878,6 +878,23 @@ describe("a move of this build", () => {
       ledger.rejectUnlessSending({ id, decidedBy: "human" }, new Date().toISOString() + "z"),
     ).toBe(true);
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", send_started_at: null });
+  });
+
+  it("names its file absolutely, whatever the working directory it was opened from", () => {
+    const cwd = process.cwd();
+    const dir = dirname(dbPath);
+    process.chdir(dir);
+    // The working directory as the process sees it (macOS reports /private/var for /var).
+    const here = process.cwd();
+    let relative: Ledger | null = null;
+    try {
+      relative = new Ledger(basename(dbPath));
+      process.chdir(cwd);
+      expect(relative.ledgerFile()).toBe(resolve(here, basename(dbPath)));
+    } finally {
+      process.chdir(cwd);
+      relative?.close();
+    }
   });
 
   it("answers a send's claim from the ledger file another process reads", () => {

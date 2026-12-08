@@ -12,8 +12,12 @@ vi.mock("@oneshot-gtm/find", async () => ({
   ensureQueueRowOffer: async (row: QueueRow) => row,
 }));
 
-const { importQueueRowRoute, importRederiveSettled, queueImportOutcomeRoute } =
-  await import("../src/api/queue.ts");
+const {
+  importMovedQueueRowRoute,
+  importQueueRowRoute,
+  importRederiveSettled,
+  queueImportOutcomeRoute,
+} = await import("../src/api/queue.ts");
 const ledger = getLedger();
 
 let serial = 0;
@@ -204,5 +208,27 @@ describe("the destination of a move", () => {
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBe("moved");
     expect((await imported(dedupeKey, "legacy-home")).status).toBe(200);
     expect(ledger.moveRefusal(ledger.getQueueRow(id)!)).toBeNull();
+  });
+
+  it("takes a reported move only with its id and the ledger it is meant for", async () => {
+    const dedupeKey = key();
+    const bare = await importMovedQueueRowRoute(
+      post("import/v2", {
+        ...request(dedupeKey, "x"),
+        movedFrom: { workspace: "beta", queueId: 9 },
+      }),
+    );
+    expect(bare.status).toBe(400);
+    const noLedger = await importMovedQueueRowRoute(
+      post("import/v2", request(dedupeKey, "v2-move")),
+    );
+    expect(noLedger.status).toBe(400);
+    expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
+    const ok = await importMovedQueueRowRoute(
+      post("import/v2", { ...request(dedupeKey, "v2-move"), toLedger: ledger.ledgerIdentity() }),
+    );
+    expect(ok.status).toBe(201);
+    await importRederiveSettled();
+    expect((await asked("v2-move")).outcome).toBe("imported");
   });
 });

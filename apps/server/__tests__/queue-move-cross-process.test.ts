@@ -80,6 +80,8 @@ let outcome: "imported" | "refused" | null;
 let destinationLedger: string;
 /** When set, the source row is sent while the destination imports, as a sender no marker held would. */
 let sendDuringImport: boolean;
+/** When set, the destination answers the import as a build without the reporting protocol would. */
+let olderImport: boolean;
 
 function until(check: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + 30_000;
@@ -143,6 +145,7 @@ beforeEach(() => {
   outcome = null;
   destinationLedger = "alpha-ledger";
   sendDuringImport = false;
+  olderImport = false;
   destination = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -162,7 +165,9 @@ beforeEach(() => {
             })
           : Response.json({ error: "busy" }, { status: 503 });
       }
-      if (path !== "/api/queue/import") return new Response("not found", { status: 404 });
+      // A destination restarted on an older build serves only the old import path.
+      if (path !== "/api/queue/import/v2" || olderImport)
+        return new Response("not found", { status: 404 });
       const body = (await req.json()) as { movedFrom: { moveId: string; queueId: number } };
       const status = await new Promise<number>((reply) => {
         imports.push({ moveId: body.movedFrom.moveId, reply });
@@ -366,6 +371,17 @@ describe("moving a row to another workspace", () => {
       error: expect.stringMatching(/sent from here while moving; alpha now holds them/),
     });
     expect(moveStates(id)).toEqual([{ state: "imported" }]);
+  }, 60_000);
+
+  it("writes nothing through a destination that restarted on an older build before the import", async () => {
+    const id = pendingRow("looks good");
+    olderImport = true;
+    // Back on the current build when asked: it never saw the move, and now never will.
+    outcome = "refused";
+    const answer = await move(id);
+    expect(answer.status).toBe(404);
+    expect(imports).toHaveLength(0);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", notes: "looks good" });
   }, 60_000);
 
   it("lets only one of two processes moving the same row reserve it", async () => {
