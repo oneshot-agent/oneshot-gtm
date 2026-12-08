@@ -1243,10 +1243,11 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     version: 54,
     name: "queue-import-count",
     up: (db) => {
-      // `imports` counts the imports this ledger committed; a file beside the
-      // database holds the same count where a backup of it does not reach.
+      // `imports` counts the imports this ledger committed, from those it held
+      // when it first counted (null until then); a file beside the database
+      // holds the same count where a backup of it does not reach.
       // `restored_at` is when the two were found apart (`QueueStore.restoredAt`).
-      addColumnIfMissing(db, "ledger_identity", "imports", "INTEGER NOT NULL DEFAULT 0");
+      addColumnIfMissing(db, "ledger_identity", "imports", "INTEGER");
       addColumnIfMissing(db, "ledger_identity", "restored_at", "TEXT");
     },
   },

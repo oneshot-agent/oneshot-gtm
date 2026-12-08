@@ -2558,7 +2558,9 @@ export class QueueStore {
     const file = this.importWitness();
     if (!file) return;
     this.restoredAt();
-    this.db.prepare("UPDATE ledger_identity SET imports = imports + 1 WHERE id = 1").run();
+    this.db
+      .prepare("UPDATE ledger_identity SET imports = COALESCE(imports, 0) + 1 WHERE id = 1")
+      .run();
     this.writeImportWitness(file);
   }
 
@@ -2569,19 +2571,22 @@ export class QueueStore {
    */
   restoredAt(): string | null {
     const file = this.importWitness();
-    if (file && this.behindWitness(file)) {
+    if (file && (this.behindWitness(file) || this.importCount().imports == null)) {
       // Under the write lock: an import in another process writes the file before it commits.
-      const found = this.db
+      const changed = this.db
         .transaction((): boolean => {
-          if (!this.behindWitness(file)) return false;
+          const behind = this.behindWitness(file);
+          if (!behind && this.importCount().imports != null) return false;
           this.db
-            .prepare("UPDATE ledger_identity SET restored_at = ? WHERE id = 1")
-            .run(new Date().toISOString());
+            .prepare(
+              "UPDATE ledger_identity SET imports = COALESCE(imports, ?), restored_at = COALESCE(?, restored_at) WHERE id = 1",
+            )
+            .run(this.importsBeforeCount(), behind ? new Date().toISOString() : null);
           return true;
         })
         .immediate();
-      // Only once the finding is committed: one rolled back must be found again.
-      if (found && !this.db.inTransaction) this.writeImportWitness(file);
+      // Only once the write is committed: a finding rolled back must be found again.
+      if (changed && !this.db.inTransaction) this.writeImportWitness(file);
     }
     const identity = this.db.query("SELECT restored_at FROM ledger_identity WHERE id = 1").get();
     return (identity as { restored_at: string | null }).restored_at;
@@ -2601,11 +2606,31 @@ export class QueueStore {
       : null;
   }
 
-  private importCount(): { token: string; imports: number } {
+  /** `imports` is null until this ledger first counts (`importsBeforeCount`). */
+  private importCount(): { token: string; imports: number | null } {
     return this.db.query("SELECT token, imports FROM ledger_identity WHERE id = 1").get() as {
       token: string;
-      imports: number;
+      imports: number | null;
     };
+  }
+
+  /**
+   * The imports a ledger holds from before it counted them: each move it
+   * recorded, and each row that carries another workspace's provenance without
+   * one (an older build's import). A backup from before any of them holds fewer.
+   */
+  private importsBeforeCount(): number {
+    const held = this.db
+      .query(
+        `SELECT (SELECT COUNT(*) FROM queue_imports WHERE outcome = 'imported') +
+           (SELECT COUNT(*) FROM target_queue
+            WHERE CASE WHEN json_valid(payload_json)
+                THEN json_extract(payload_json, '$.movedFrom.workspace') END IS NOT NULL
+              AND id NOT IN (SELECT queue_id FROM queue_imports
+                WHERE outcome = 'imported' AND queue_id IS NOT NULL)) AS n`,
+      )
+      .get() as { n: number };
+    return held.n;
   }
 
   /** Whether the file counts imports this ledger lacks, is another ledger's, or is gone after an import. */
@@ -2618,8 +2643,8 @@ export class QueueStore {
         return null;
       }
     })();
-    if (typeof seen?.imports !== "number") return own.imports > 0;
-    return seen.token !== own.token || seen.imports > own.imports;
+    if (typeof seen?.imports !== "number") return (own.imports ?? 0) > 0;
+    return seen.token !== own.token || seen.imports > (own.imports ?? this.importsBeforeCount());
   }
 
   private writeImportWitness(file: string): void {

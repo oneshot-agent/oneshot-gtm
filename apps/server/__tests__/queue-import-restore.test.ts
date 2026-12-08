@@ -84,3 +84,60 @@ it("a ledger put back from a backup taken before an import does not answer for t
   ).toMatchObject({ outcome: "refused", queueId: null });
   restored.ledger.close();
 }, 60_000);
+
+/** Take a ledger file back to how the build before the import count left it: no count, no file beside it. */
+function asBeforeTheCount(file: string) {
+  const raw = new Database(file);
+  try {
+    raw.exec(
+      "ALTER TABLE ledger_identity DROP COLUMN imports; ALTER TABLE ledger_identity DROP COLUMN restored_at; PRAGMA user_version = 53",
+    );
+  } finally {
+    raw.close();
+  }
+  rmSync(`${file}.imports`, { force: true });
+}
+
+it("a ledger put back to before an import an earlier build committed does not answer for that move either", async () => {
+  const earlier = await server();
+  const token = earlier.ledger.ledgerIdentity();
+  const backup = `${earlier.file}.earlier`;
+  const raw = new Database(earlier.file);
+  try {
+    raw.exec(`VACUUM INTO '${backup}'`);
+  } finally {
+    raw.close();
+  }
+  const startedAt = new Date().toISOString();
+  const dedupeKey = "earlier-build@example.com";
+  const moveId = "landed-before-the-count";
+  const res = await earlier.importMovedQueueRowRoute(
+    post("import/v2", {
+      playName: "show-hn",
+      dedupeKey,
+      source: "manual",
+      payload: { name: "Grace", email: dedupeKey },
+      movedFrom: { workspace: "beta", queueId: 11, moveId },
+      toLedger: token,
+    }),
+  );
+  expect(res.status).toBe(201);
+  await earlier.importRederiveSettled();
+  earlier.ledger.close();
+  asBeforeTheCount(earlier.file);
+  asBeforeTheCount(backup);
+
+  // The upgrade starts the count from the imports the ledger holds: nothing was lost.
+  const upgraded = await server();
+  expect(upgraded.ledger.restoredAt()).toBeNull();
+  expect(await upgraded.ask({ moveId, startedAt })).toMatchObject({ outcome: "imported" });
+  upgraded.ledger.close();
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(upgraded.file + suffix, { force: true });
+  copyFileSync(backup, upgraded.file);
+
+  const restored = await server();
+  expect(restored.ledger.ledgerIdentity()).toBe(token);
+  expect(restored.ledger.restoredAt()).not.toBeNull();
+  expect(await restored.ask({ moveId, startedAt })).toMatchObject({ outcome: "unknown" });
+  restored.ledger.close();
+}, 60_000);
