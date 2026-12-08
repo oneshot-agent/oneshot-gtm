@@ -3,6 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../src/ledger.ts";
+import { getSharedDb, currentWorkspaceName, SharedDb, sharedDbPath } from "../src/shared-db.ts";
+import {
+  protectPayments,
+  listPaymentHolds,
+  resolvePaymentHold,
+  withPaymentSpendReservation,
+} from "../src/payment-holds.ts";
 import type { OneShotConfig } from "../src/types.ts";
 
 /**
@@ -80,6 +87,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const hold of listPaymentHolds()) getSharedDb().releasePayment(hold.key, hold.claim_token);
+  vi.unstubAllEnvs();
   ledger.close();
   for (const suffix of ["", "-wal", "-shm"]) {
     try {
@@ -127,7 +136,225 @@ describe("dailySpendStatus — aggregation", () => {
   });
 });
 
+describe("unsettled lookup spend", () => {
+  it.each([
+    ["personFollowers", 0.04, "research.following"],
+    ["personPosts", 0.07, "research.newsfeed"],
+  ] as const)(
+    "keeps %s counted after a run ends until a receipt posts",
+    async (method, cost, callType) => {
+      mockCfg = { dailySpendCeilingUsd: cost };
+      const run = tryReserveDailySpend(cost);
+      expect(run.granted).toBe(true);
+      if (!run.granted) throw new Error("reservation refused");
+      const call = vi.fn().mockRejectedValue(
+        Object.assign(new Error("polling timed out"), {
+          name: "JobTimeoutError",
+          jobId: "held-lookup",
+        }),
+      );
+      const agent = protectPayments({ [method]: call }, "test-wallet");
+      await expect(
+        withPaymentSpendReservation(run.id, () =>
+          agent[method]!({ social_media_url: "https://x.com/buyer" }),
+        ),
+      ).rejects.toMatchObject({ name: "PaymentHeldError" });
+      expect(dailySpendStatus().reservedUsd).toBe(cost);
+      run.release();
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: 0,
+        reservedUsd: cost,
+        effectiveUsd: cost,
+      });
+      expect(tryReserveDailySpend(0.01).granted).toBe(false);
+
+      const otherConnection = new Ledger(dbPath);
+      expect(
+        otherConnection.reserveSpendIfUnderCeiling({
+          sinceIso: hoursAgoSqlite(24),
+          ceilingUsd: cost,
+          amountUsd: 0.01,
+        }),
+      ).toBeNull();
+      otherConnection.close();
+      const shared = new SharedDb(sharedDbPath());
+      expect(shared.paymentHolds()).toHaveLength(1);
+      shared.close();
+      const later = new Date(Date.now() + 2 * 86400000);
+      expect(tryReserveDailySpend(0.01, later).granted).toBe(false);
+      expect(dailySpendStatus(later).reservedUsd).toBe(cost);
+
+      ledger.recordReceipt({
+        playName: "test",
+        callType,
+        costUsd: cost / 2,
+        oneshotRequestId: "held-lookup",
+      });
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: cost / 2,
+        reservedUsd: 0,
+        effectiveUsd: cost / 2,
+      });
+      resolvePaymentHold(listPaymentHolds()[0]!.key, "Receipt reconciled");
+      expect(dailySpendStatus().effectiveUsd).toBe(cost / 2);
+      expect(tryReserveDailySpend(0.01).granted).toBe(true);
+    },
+  );
+
+  it("counts uncovered liability when its own reservation is too small or expires", async () => {
+    const run = tryReserveDailySpend(0.05);
+    const unrelated = tryReserveDailySpend(1);
+    if (!run.granted || !unrelated.granted) throw new Error("reservation refused");
+    const agent = protectPayments(
+      {
+        personFollowers: vi.fn().mockRejectedValue(new Error("unknown outcome")),
+        personPosts: vi.fn().mockRejectedValue(new Error("unknown outcome")),
+      },
+      "test-wallet",
+    );
+    await withPaymentSpendReservation(run.id, async () => {
+      await expect(agent.personFollowers()).rejects.toMatchObject({ name: "PaymentHeldError" });
+      await expect(agent.personPosts()).rejects.toMatchObject({ name: "PaymentHeldError" });
+    });
+    expect(dailySpendStatus().reservedUsd).toBeCloseTo(1.11);
+    const connection = new Ledger(dbPath);
+    try {
+      expect(connection.reservedSpendUsd(hoursAgoSqlite(5))).toBeCloseTo(1.11);
+    } finally {
+      connection.close();
+    }
+    rawDb()
+      .prepare("UPDATE spend_reservations SET created_at = ? WHERE id = ?")
+      .run(hoursAgoSqlite(6), run.id);
+    expect(dailySpendStatus().reservedUsd).toBeCloseTo(1.11);
+    run.release();
+    unrelated.release();
+    expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.11);
+  });
+
+  it("uses the receipt amount when a completed lookup's hold cleanup fails", async () => {
+    const result = { request_id: "completed-lookup", cost: 0.03 };
+    const agent = protectPayments(
+      { personFollowers: vi.fn().mockResolvedValue(result) },
+      "test-wallet",
+    );
+    const release = vi.spyOn(getSharedDb(), "releasePayment").mockImplementationOnce(() => {
+      throw new Error("database locked");
+    });
+    try {
+      await expect(agent.personFollowers()).resolves.toEqual(result);
+      expect(listPaymentHolds()).toHaveLength(1);
+      ledger.recordReceipt({
+        playName: "test",
+        callType: "research.following",
+        costUsd: result.cost,
+        oneshotRequestId: result.request_id,
+      });
+      expect(dailySpendStatus()).toMatchObject({
+        spentUsd: 0.03,
+        reservedUsd: 0,
+        effectiveUsd: 0.03,
+      });
+    } finally {
+      release.mockRestore();
+    }
+  });
+
+  it.each([
+    ["personFollowers", 0.04, "research.following"],
+    ["personPosts", 0.07, "research.newsfeed"],
+  ] as const)(
+    "settles %s even when saving the request ID fails",
+    async (method, cost, callType) => {
+      mockCfg = { dailySpendCeilingUsd: cost };
+      const result = Object.freeze({ request_id: "completed-without-hold-id", cost: cost / 2 });
+      const call = vi.fn().mockResolvedValue(result);
+      const agent = protectPayments({ [method]: call }, "test-wallet");
+      const write = vi.spyOn(getSharedDb(), "holdPayment").mockImplementation(() => {
+        throw new Error("database locked");
+      });
+      try {
+        const out = await agent[method]!();
+        expect(out).toBe(result);
+        expect(listPaymentHolds()).toMatchObject([{ request_id: null }]);
+        expect(dailySpendStatus().reservedUsd).toBe(cost);
+        expect(tryReserveDailySpend(0.01).granted).toBe(false);
+        ledger.recordReceipt({
+          playName: "test",
+          callType,
+          signedReceipt: out,
+          costUsd: result.cost,
+          oneshotRequestId: result.request_id,
+        });
+        expect(dailySpendStatus()).toMatchObject({
+          spentUsd: result.cost,
+          reservedUsd: 0,
+          effectiveUsd: result.cost,
+        });
+        ledger.close();
+        ledger = new Ledger(dbPath);
+        expect(dailySpendStatus().reservedUsd).toBe(0);
+        expect(dailySpendStatus(new Date(Date.now() + 2 * 86400000)).effectiveUsd).toBe(0);
+        const next = tryReserveDailySpend(0.01);
+        expect(next.granted).toBe(true);
+        if (next.granted) next.release();
+        await expect(agent[method]!()).rejects.toMatchObject({ localPaymentRefusal: true });
+        expect(call).toHaveBeenCalledTimes(1);
+
+        resolvePaymentHold(listPaymentHolds()[0]!.key, "Receipt reconciled");
+        call.mockRejectedValue(new Error("unknown outcome"));
+        write.mockRestore();
+        await expect(agent[method]!()).rejects.toMatchObject({ name: "PaymentHeldError" });
+        expect(dailySpendStatus().reservedUsd).toBe(cost);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
+  it("releases an ambiguous charge only with its hold, in the workspace that bought it", async () => {
+    mockCfg = { dailySpendCeilingUsd: 0.04 };
+    const workspace = currentWorkspaceName();
+    const agent = protectPayments(
+      {
+        personFollowers: vi.fn().mockRejectedValue(
+          Object.assign(new Error("unknown settlement"), {
+            name: "SettlementAmbiguousError",
+            settlementId: "held-settlement",
+          }),
+        ),
+      },
+      "test-wallet",
+    );
+    await expect(agent.personFollowers()).rejects.toMatchObject({ name: "PaymentHeldError" });
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+    vi.stubEnv("ONESHOT_GTM_WORKSPACE", "other-workspace");
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+    vi.stubEnv("ONESHOT_GTM_WORKSPACE", workspace);
+    expect(tryReserveDailySpend(0.01).granted).toBe(false);
+    resolvePaymentHold(listPaymentHolds()[0]!.key, "Confirmed no charge");
+    expect(dailySpendStatus().effectiveUsd).toBe(0);
+    expect(tryReserveDailySpend(0.04).granted).toBe(true);
+  });
+});
+
 describe("tryReserveDailySpend — blocked-path reporting", () => {
+  it.each([null, 1])(
+    "does not orphan a reservation when shared status fails (ceiling %s)",
+    (ceiling) => {
+      mockCfg = { dailySpendCeilingUsd: ceiling };
+      const read = vi.spyOn(getSharedDb(), "paymentHolds").mockImplementation(() => {
+        throw new Error("shared database unavailable");
+      });
+      try {
+        expect(() => tryReserveDailySpend(0.04)).toThrow("shared database unavailable");
+      } finally {
+        read.mockRestore();
+      }
+      expect(dailySpendStatus().reservedUsd).toBe(0);
+    },
+  );
+
   it("grants a reservation and releases cleanly under the ceiling", () => {
     mockCfg = { dailySpendCeilingUsd: 10 };
     const outcome = tryReserveDailySpend(4);

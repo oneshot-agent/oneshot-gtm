@@ -106,6 +106,32 @@ const receiptsFor = (ledger: Ledger, callType: string) =>
   ledger.listReceipts({ limit: 50 }).filter((r) => r.call_type === callType);
 
 describe("following lookup", () => {
+  it("settles a retained claim through the SDK receipt wrapper, including receipt replay", async () => {
+    const write = vi.spyOn(getSharedDb(), "holdPayment").mockImplementation(() => {
+      throw new Error("database locked");
+    });
+    const existing = a.recordReceipt({
+      playName: ctx.playName,
+      callType: "research.following",
+      costUsd: 0.04,
+      oneshotRequestId: "req_following",
+    });
+    try {
+      const out = await personFollowers(
+        { socialMediaUrl: "https://x.com/receiptbuyer", type: "following" },
+        ctx,
+      );
+      expect(out.receiptId).toBe(existing);
+      expect(getSharedDb().paymentHolds()).toMatchObject([{ request_id: null }]);
+      expect(a.reservedSpendUsd("2000-01-01 00:00:00")).toBe(0);
+      expect(receiptsFor(a, "research.following")).toHaveLength(1);
+    } finally {
+      write.mockRestore();
+      for (const hold of getSharedDb().paymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
   it("shares concurrent purchases, forwards following, and records only the paid receipt", async () => {
     const input = { socialMediaUrl: "https://x.com/buyer", type: "following" as const };
     await Promise.all([personFollowers(input, ctx), personFollowers(input, ctx)]);

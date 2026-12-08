@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { getSharedDb } from "./shared-db.ts";
+import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
 import { logEvent } from "./events.ts";
 
 export function isSettlementAmbiguous(err: unknown): boolean {
@@ -109,6 +109,25 @@ const operation = new AsyncLocalStorage<string>();
 export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
   return operation.run(key, run);
 }
+const spendReservation = new AsyncLocalStorage<{ id: number; workspace: string } | undefined>();
+export function withPaymentSpendReservation<T>(
+  id: number | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return spendReservation.run(
+    id == null ? undefined : { id, workspace: currentWorkspaceName() },
+    run,
+  );
+}
+const lookupSpendEstimates: Readonly<Record<string, number>> = {
+  personFollowers: 0.04,
+  personPosts: 0.07,
+};
+// Carry the pre-dispatch claim to the workspace receipt even if shared-DB cleanup fails.
+const receiptClaims = new WeakMap<object, string>();
+export function paymentReceiptClaim(result: unknown): string | undefined {
+  return result && typeof result === "object" ? receiptClaims.get(result) : undefined;
+}
 const guarded = new Set([
   "email",
   "voice",
@@ -153,7 +172,24 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           .digest("hex");
         const db = getSharedDb();
         const claimToken = randomUUID();
-        if (!db.claimPayment(key, wallet.toLowerCase(), prop, claimToken)) {
+        const amountUsd = lookupSpendEstimates[prop];
+        const workspace = currentWorkspaceName();
+        const reservation = spendReservation.getStore();
+        if (
+          !db.claimPayment(
+            key,
+            wallet.toLowerCase(),
+            prop,
+            claimToken,
+            amountUsd == null
+              ? undefined
+              : {
+                  workspace,
+                  amountUsd,
+                  reservationId: reservation?.workspace === workspace ? reservation.id : undefined,
+                },
+          )
+        ) {
           const hold = db.paymentHolds().find((h) => h.key === key);
           throw new PaymentHeldError(key, hold?.settlement_id ?? undefined, {
             requestId: hold?.request_id ?? undefined,
@@ -176,9 +212,13 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           db.releasePayment(key, claimToken);
           throw err;
         }
+        if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
         try {
+          const requestId = (out as { request_id?: unknown } | null)?.request_id;
+          if (amountUsd != null && typeof requestId === "string")
+            db.holdPayment(key, claimToken, { requestId });
           db.releasePayment(key, claimToken);
         } catch {
           logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");

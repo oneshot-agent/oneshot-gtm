@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ReceiptRecord } from "./types.ts";
 import { toSqliteUtc } from "./time.ts";
+import { paymentReceiptClaim } from "./payment-holds.ts";
 
 /**
  * Call types whose stored result is kept whole: email.find/verify results are
@@ -109,6 +110,7 @@ export class ReceiptStore {
     /** Send-capacity reservation this receipt consumes, dropped in the same transaction (#794). */
     reservationId?: number;
   }): number {
+    const paymentClaimToken = paymentReceiptClaim(input.signedReceipt);
     // Idempotent on the job id: the SDK's idempotency replay returns the
     // ORIGINAL request_id when a timed-out/double-fired send is retried, and a
     // Gmail message id is unique per send, so a non-null request_id already in
@@ -121,6 +123,10 @@ export class ReceiptStore {
         .query("SELECT id FROM receipts WHERE oneshot_request_id = ?")
         .get(input.oneshotRequestId) as { id: number } | undefined;
       if (existing) {
+        if (paymentClaimToken)
+          this.db
+            .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
+            .run(paymentClaimToken, existing.id);
         this.dropReservation(input.reservationId);
         return existing.id;
       }
@@ -143,8 +149,8 @@ export class ReceiptStore {
         ? (decisionContext as { goalId: string }).goalId
         : null;
     const stmt = this.db.prepare(`
-      INSERT INTO receipts(play_name, call_type, cost_usd, signed_receipt, oneshot_request_id, sender_identity, memo, decision_context, goal_id)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO receipts(play_name, call_type, cost_usd, signed_receipt, oneshot_request_id, sender_identity, memo, decision_context, goal_id, payment_claim_token)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     // The receipt and the reservation it consumes change together, so a
     // concurrent reader sees the send once (as a receipt), never twice (#794).
@@ -161,6 +167,7 @@ export class ReceiptStore {
         memo,
         JSON.stringify(decisionContext),
         goalId,
+        paymentClaimToken ?? null,
       );
       this.dropReservation(input.reservationId);
       return Number(result.lastInsertRowid);

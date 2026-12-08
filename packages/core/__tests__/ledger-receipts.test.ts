@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import { Ledger } from "../src/ledger.ts";
-import { migrateLedgerSchema } from "../src/ledger-schema.ts";
+import { runLedgerMigrations } from "../src/ledger-schema.ts";
 import { ReceiptStore } from "../src/ledger-receipts.ts";
 
 let dbPath: string;
@@ -170,7 +170,7 @@ describe("ReceiptStore is a pure function of a raw Database handle (issue #616)"
 
   beforeEach(() => {
     db = new Database(":memory:");
-    migrateLedgerSchema(db);
+    runLedgerMigrations(db);
   });
 
   afterEach(() => {

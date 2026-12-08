@@ -18,6 +18,7 @@ import {
   spendCeilingReason,
   startRun,
   tryReserveDailySpend,
+  withPaymentSpendReservation,
   type TriggerRow,
 } from "@oneshot-gtm/core";
 import { type CohortEntry, runAcceleratorBatchFinder } from "./accelerator-batch.ts";
@@ -92,7 +93,9 @@ export async function runFinderWithProductResearch(
   const channels =
     parseChannels(config["channels"]) ??
     (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
-  const result = await withFinderChannels(channels, () => spec.run(config, reservation));
+  const result = await withPaymentSpendReservation(reservation?.paymentReservationId, () =>
+    withFinderChannels(channels, () => spec.run(config, reservation)),
+  );
   // Influencers need audience/post evidence, not the prospect product/research pipeline.
   if (spec.name === "audience-influencers") return result;
   await researchNewQueueRows({
@@ -197,7 +200,15 @@ function reserveTriggerSpend(
     spec.name === "audience-influencers"
       ? audienceInfluencersMaxCost(config["maxCostUsd"])
       : estimatedTriggerSpendUsd(config);
-  const reserved = tryReserveDailySpend(estimate);
+  let reserved;
+  try {
+    reserved = tryReserveDailySpend(estimate);
+  } catch (error) {
+    return {
+      granted: false,
+      reason: `daily spend admission unavailable: ${(error as Error).message ?? "unknown error"}`,
+    };
+  }
   if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
 
   // Serialized newsfeed purchases never overlap. The last purchase can outlive the finder.
@@ -205,6 +216,7 @@ function reserveTriggerSpend(
   return {
     granted: true,
     finderSpend: {
+      paymentReservationId: reserved.id,
       isActive: () =>
         Date.now() < Math.min(reserved.expiresAtMs, Date.parse(claim) + MAX_RUN_AGE_MS) &&
         getLedger().getTrigger(spec.name)?.running_started_at === claim,

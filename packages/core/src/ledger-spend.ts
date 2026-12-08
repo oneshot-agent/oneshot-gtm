@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
 
 /**
  * Daily-spend reservation persistence over a raw Database handle
@@ -28,14 +29,38 @@ export function releaseSpendReservation(db: Database, id: number): void {
   db.prepare(`DELETE FROM spend_reservations WHERE id = ?`).run(id);
 }
 
-/** Sum of currently-held reservations since `sinceIso` (the reservation cutoff). */
+/** Unexpired run reservations plus unsettled payment holds, which never expire. */
 export function reservedSpendUsd(db: Database, sinceIso: string): number {
-  const row = db
-    .query(
-      `SELECT COALESCE(SUM(amount_usd), 0) AS total FROM spend_reservations WHERE created_at >= ?`,
+  const reservations = db
+    .query<{ id: number; amount_usd: number }, [string]>(
+      "SELECT id, amount_usd FROM spend_reservations WHERE created_at >= ?",
     )
-    .get(sinceIso) as { total: number } | null;
-  return row?.total ?? 0;
+    .all(sinceIso);
+  const coverage = new Map(reservations.map((row) => [row.id, row.amount_usd]));
+  const workspace = currentWorkspaceName();
+  const posted = db.query(
+    "SELECT 1 FROM receipts WHERE oneshot_request_id = ? AND cost_usd IS NOT NULL",
+  );
+  const settledClaim = db.query(
+    "SELECT 1 FROM receipts WHERE payment_claim_token = ? AND cost_usd IS NOT NULL",
+  );
+  const heldUsd = getSharedDb()
+    .paymentHolds()
+    .reduce((sum, hold) => {
+      if (hold.workspace !== workspace || hold.amount_usd <= 0) return sum;
+      // Settlement replaces the estimate even if the retry-prevention hold remains.
+      if (hold.request_id && posted.get(hold.request_id)) return sum;
+      if (settledClaim.get(hold.claim_token)) return sum;
+      // Only this purchase's live reservation can cover it; excess liability still counts.
+      const covered = Math.min(hold.amount_usd, coverage.get(hold.spend_reservation_id ?? -1) ?? 0);
+      if (hold.spend_reservation_id != null)
+        coverage.set(
+          hold.spend_reservation_id,
+          (coverage.get(hold.spend_reservation_id) ?? 0) - covered,
+        );
+      return sum + hold.amount_usd - covered;
+    }, 0);
+  return reservations.reduce((sum, row) => sum + row.amount_usd, 0) + heldUsd;
 }
 
 /**
