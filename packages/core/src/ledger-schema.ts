@@ -1263,6 +1263,42 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "queue_imports", "session", "TEXT");
     },
   },
+  {
+    version: 56,
+    name: "queue-legacy-refusal-fence",
+    up: (db) => {
+      // A refusal told to the source of a move that sent no id
+      // (`QueueStore.legacyQueueImportOutcome`) must hold against every build
+      // on this ledger, and an older one writes the row without asking. So the
+      // ledger refuses that row's import itself, unless the writer marked it
+      // as a named move's (`asNamedImport`): a mark no commit carries, so no
+      // other connection ever reads it.
+      const moved =
+        "CASE WHEN json_valid(NEW.payload_json) THEN json_extract(NEW.payload_json, '$.movedFrom') END";
+      const source = `CASE WHEN json_valid(NEW.payload_json)
+            THEN 'legacy:' || json_extract(NEW.payload_json, '$.movedFrom.workspace')
+              || ':' || json_extract(NEW.payload_json, '$.movedFrom.queueId') END`;
+      const refused = `EXISTS (SELECT 1 FROM queue_imports
+            WHERE move_id = ${source} AND outcome = 'refused')
+          AND NOT EXISTS (SELECT 1 FROM queue_named_imports WHERE source = ${source})`;
+      const abort = `SELECT RAISE(ABORT, 'this move was already answered as not imported: move the row again from the current oneshot-gtm build');`;
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_named_imports (source TEXT PRIMARY KEY);
+        DROP TRIGGER IF EXISTS queue_legacy_refused_import;
+        CREATE TRIGGER queue_legacy_refused_import BEFORE INSERT ON target_queue
+        WHEN ${refused}
+        BEGIN
+          ${abort}
+        END;
+        DROP TRIGGER IF EXISTS queue_legacy_refused_reopen;
+        CREATE TRIGGER queue_legacy_refused_reopen BEFORE UPDATE OF payload_json ON target_queue
+        WHEN ${moved} IS NOT ${moved.replaceAll("NEW.", "OLD.")} AND ${refused}
+        BEGIN
+          ${abort}
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

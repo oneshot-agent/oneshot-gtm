@@ -1179,6 +1179,12 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
+      "name": "queue_named_imports",
+      "sql": "CREATE TABLE queue_named_imports (source TEXT PRIMARY KEY)",
+      "tbl_name": "queue_named_imports",
+      "type": "table",
+    },
+    {
       "name": "queue_revision",
       "sql": "CREATE TABLE queue_revision (
           id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -1439,6 +1445,38 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes)), 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_legacy_refused_import",
+      "sql": "CREATE TRIGGER queue_legacy_refused_import BEFORE INSERT ON target_queue
+        WHEN EXISTS (SELECT 1 FROM queue_imports
+            WHERE move_id = CASE WHEN json_valid(NEW.payload_json)
+            THEN 'legacy:' || json_extract(NEW.payload_json, '$.movedFrom.workspace')
+              || ':' || json_extract(NEW.payload_json, '$.movedFrom.queueId') END AND outcome = 'refused')
+          AND NOT EXISTS (SELECT 1 FROM queue_named_imports WHERE source = CASE WHEN json_valid(NEW.payload_json)
+            THEN 'legacy:' || json_extract(NEW.payload_json, '$.movedFrom.workspace')
+              || ':' || json_extract(NEW.payload_json, '$.movedFrom.queueId') END)
+        BEGIN
+          SELECT RAISE(ABORT, 'this move was already answered as not imported: move the row again from the current oneshot-gtm build');
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_legacy_refused_reopen",
+      "sql": "CREATE TRIGGER queue_legacy_refused_reopen BEFORE UPDATE OF payload_json ON target_queue
+        WHEN CASE WHEN json_valid(NEW.payload_json) THEN json_extract(NEW.payload_json, '$.movedFrom') END IS NOT CASE WHEN json_valid(OLD.payload_json) THEN json_extract(OLD.payload_json, '$.movedFrom') END AND EXISTS (SELECT 1 FROM queue_imports
+            WHERE move_id = CASE WHEN json_valid(NEW.payload_json)
+            THEN 'legacy:' || json_extract(NEW.payload_json, '$.movedFrom.workspace')
+              || ':' || json_extract(NEW.payload_json, '$.movedFrom.queueId') END AND outcome = 'refused')
+          AND NOT EXISTS (SELECT 1 FROM queue_named_imports WHERE source = CASE WHEN json_valid(NEW.payload_json)
+            THEN 'legacy:' || json_extract(NEW.payload_json, '$.movedFrom.workspace')
+              || ':' || json_extract(NEW.payload_json, '$.movedFrom.queueId') END)
+        BEGIN
+          SELECT RAISE(ABORT, 'this move was already answered as not imported: move the row again from the current oneshot-gtm build');
         END",
       "tbl_name": "target_queue",
       "type": "trigger",

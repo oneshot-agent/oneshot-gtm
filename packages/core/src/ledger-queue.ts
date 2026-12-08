@@ -2560,13 +2560,19 @@ export class QueueStore {
    * `imported` while this ledger holds the person on that play, whoever
    * brought them; `refused`, recorded (`legacyImportRefused`), only when this
    * handle took that row's import after the move began and did not land it.
+   * From then the ledger refuses that row's unnamed import from every build
+   * (`queue_legacy_refused_import`): an older one writes without asking.
    * Else `unknown`: asked by name alone, nothing shows that this is the ledger
    * the move went to, or that no other server still holds the import.
    */
   legacyQueueImportOutcome(input: LegacyMove & { startedAt?: string }): ImportOutcome {
     const forgotten = this.mayHaveForgotten(input.startedAt);
     const ended = this.unlanded.get(legacyAttemptKey(input));
-    const took = ended !== undefined && ended > Date.parse(input.startedAt ?? "");
+    // The ledger's own refusal reads the row's id from the import: only a whole number reads the same there.
+    const took =
+      Number.isSafeInteger(input.queueId) &&
+      ended !== undefined &&
+      ended > Date.parse(input.startedAt ?? "");
     return this.db
       .transaction((): ImportOutcome => {
         const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
@@ -2594,6 +2600,26 @@ export class QueueStore {
     return !!this.db
       .query("SELECT 1 FROM queue_imports WHERE move_id = ? AND outcome = 'refused'")
       .get(legacyMoveKey(from));
+  }
+
+  /**
+   * `write`, marked as the import of a move that named itself, which the
+   * ledger takes for a source row whose unnamed move it refused
+   * (`queue_legacy_refused_import`). The mark is gone before the write lock
+   * is, so an older build's write of that row never passes on it.
+   */
+  asNamedImport<T>(from: { workspace: string; queueId: number }, write: () => T): T {
+    const source = legacyMoveKey(from);
+    return this.db
+      .transaction((): T => {
+        this.db
+          .prepare("INSERT OR IGNORE INTO queue_named_imports (source) VALUES (?)")
+          .run(source);
+        const out = write();
+        this.db.prepare("DELETE FROM queue_named_imports WHERE source = ?").run(source);
+        return out;
+      })
+      .immediate();
   }
 
   /**

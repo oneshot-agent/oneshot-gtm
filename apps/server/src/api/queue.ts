@@ -1626,10 +1626,15 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
     }
     return jsonResponse({ error: err.message }, 409, req);
   };
+  // The ledger takes a row whose unnamed move it refused only from a move that names itself.
+  const writing = <T>(write: () => T): T =>
+    ledger.inTransaction(() => {
+      landed();
+      return moveId ? ledger.asNamedImport(movedFrom, write) : write();
+    });
   let inserted: number | null;
   try {
-    inserted = ledger.inTransaction(() => {
-      landed();
+    inserted = writing(() => {
       const id = ledger.enqueueTarget({
         playName,
         payload,
@@ -1661,8 +1666,7 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
   // The person is back from where an earlier move took them: that move holds the row no longer.
   let reopened: number;
   try {
-    reopened = ledger.inTransaction(() => {
-      landed();
+    reopened = writing(() => {
       const existing = ledger.getQueueRowByDedupe(playName, dedupeKey);
       if (!existing) throw new Refused("could not enqueue the row");
       if (

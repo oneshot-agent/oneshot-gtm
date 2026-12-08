@@ -3272,6 +3272,11 @@ export class Ledger {
     return this.queue.legacyImportRefused(from);
   }
 
+  /** @see ledger-queue.ts#QueueStore.asNamedImport */
+  asNamedImport<T>(from: { workspace: string; queueId: number }, write: () => T): T {
+    return this.queue.asNamedImport(from, write);
+  }
+
   /** @see ledger-queue.ts#QueueStore.countQueueImport */
   countQueueImport(moveId?: string | null): void {
     this.queue.countQueueImport(moveId);
