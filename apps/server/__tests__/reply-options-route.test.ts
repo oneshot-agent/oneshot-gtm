@@ -328,6 +328,86 @@ describe("reply options API", () => {
     );
     expect(review.get(t.key)?.drafts).toEqual(saved);
   });
+  it("saves a finished generation when there is nothing to protect, keeping a single email draft", async () => {
+    const t = seed();
+    t.email!.thread = { draftBody: "My own draft", sent: [], steer: "", status: "needs_decision" };
+    review.upsert("test", t);
+    const result = await (await replyGenerateRoute(req({ key: t.key }))).json();
+    expect(result).toMatchObject({ saved: true, revision: 1, generated: true });
+    const stored = review.get(t.key)!.drafts!;
+    expect(stored).toMatchObject({
+      id: result.id,
+      contextVersion: "context",
+      originals: { direct: "First", technical: "Second", warm: "Third" },
+      edits: { direct: "My own draft", technical: "Second", warm: "Third" },
+    });
+    expect(stored).not.toHaveProperty("saved");
+    // The next open takes the stored set: no second generation.
+    expect(await (await replyGenerateRoute(req({ key: t.key }))).json()).toMatchObject({
+      id: result.id,
+      saved: true,
+    });
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+  it("replaces an untouched set for an earlier state, never one with edits", async () => {
+    const t = seed();
+    const untouched = { ...drafts(), contextVersion: "earlier" };
+    untouched.edits = { ...untouched.originals };
+    review.saveDrafts(t.key, untouched, null);
+    const replaced = await (await replyGenerateRoute(req({ key: t.key }))).json();
+    expect(replaced).toMatchObject({ saved: true, revision: 2 });
+    expect(review.get(t.key)!.drafts!.edits.direct).toBe("First");
+    // Edits to protect: the result is only a suggestion and the stored set stays.
+    const edited = review.saveDrafts(t.key, { ...drafts(), contextVersion: "earlier" }, 2);
+    const suggestion = await (await replyGenerateRoute(req({ key: t.key }))).json();
+    expect(suggestion).toMatchObject({ saved: false, revision: 3 });
+    expect(review.get(t.key)!.drafts).toEqual(edited);
+  });
+  it("keeps options the founder emptied and anything saved while it ran", async () => {
+    const t = seed();
+    const cleared = { ...drafts(), contextVersion: "earlier" };
+    cleared.edits = { direct: "", technical: "Detail", warm: "Thanks" };
+    review.saveDrafts(t.key, cleared, null);
+    expect(await (await replyGenerateRoute(req({ key: t.key }))).json()).toMatchObject({
+      saved: false,
+    });
+    // A steer saved mid-generation is newer than the generation.
+    const other = seed("linkedin");
+    generate.mockImplementationOnce(async () => {
+      review.saveDrafts(
+        other.key,
+        {
+          ...drafts(),
+          generated: false,
+          edits: { direct: "", technical: "", warm: "" },
+          steer: "No pricing",
+        },
+        null,
+      );
+      return {
+        drafts: { direct: "First", technical: "Second", warm: "Third" },
+        read: "",
+        moves: {},
+        flags: { perVariant: { direct: [], technical: [], warm: [] }, set: [] },
+      };
+    });
+    expect(await (await replyGenerateRoute(req({ key: other.key }))).json()).toMatchObject({
+      saved: false,
+    });
+    expect(review.get(other.key)!.drafts).toMatchObject({ steer: "No pricing", generated: false });
+  });
+  it("waits for a generation already running and returns what it saved", async () => {
+    const t = seed();
+    const lease = review.claim(`generate:${t.key}`)!;
+    const waiting = replyGenerateRoute(req({ key: t.key }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const saved = review.saveDrafts(t.key, drafts(), null);
+    review.release(`generate:${t.key}`, lease);
+    const response = await waiting;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: saved.id, saved: true });
+    expect(generate).not.toHaveBeenCalled();
+  });
   it("improves the current edited text and never writes it over a newer save", async () => {
     const t = seed();
     review.saveDrafts(t.key, drafts(), null);
@@ -570,14 +650,16 @@ it("applies approved guidance to generation and improvement without changing sto
   review.db
     .query("INSERT INTO reply_learning_preferences VALUES(?,?,?,?,?,?)")
     .run("default", "legacy", "Legacy v1 preference", "explicit", 1, "[]");
-  const result = (await (await replyGenerateRoute(req({ key: t.key }))).json()) as ReplyDraftSet;
+  const result = (await (await replyGenerateRoute(req({ key: t.key }))).json()) as ReplyDraftSet & {
+    saved?: boolean;
+  };
   expect(result.learningVersion).toBe(learning.guidanceVersion());
   expect(result.learningKey).toMatch(/^[0-9a-f]{64}$/);
   expect(generate.mock.calls[0]![0].learnedPreferences).toEqual(["Keep language plain."]);
-  expect(review.get(t.key)!.drafts).toBeNull();
-  const saved = (await (
-    await replyDraftSaveRoute(req({ key: t.key, drafts: result, expectedRevision: null }))
-  ).json()) as ReplyDraftSet;
+  // Nothing was saved before, so the finished generation is the stored set.
+  expect(result.saved).toBe(true);
+  const saved = review.get(t.key)!.drafts!;
+  expect(saved).toMatchObject({ id: result.id, revision: 1, learningKey: result.learningKey });
   const improved = (await (
     await replyImproveRoute(
       req({

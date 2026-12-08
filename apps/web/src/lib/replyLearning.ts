@@ -39,3 +39,27 @@ export const replyDraftFingerprint = (d: ReplyDraftSet): string =>
     d.contextVersion,
     REPLY_VARIANTS.map((v) => d.improvementIds?.[v] ?? []),
   ]);
+
+/**
+ * A generation the server saved. `rebase`: the editor changed meanwhile and
+ * the stored set is untouched, so the editor's text saves over its revision.
+ * `candidate`: someone edited the stored set, so a save from this editor
+ * conflicts instead of overwriting them. `ignore`: older than what it has.
+ */
+export function savedGenerationAction(
+  result: ReplyDraftSet,
+  persisted: ReplyDraftSet | null,
+  editorClean: boolean,
+  emailDraft: string,
+): "replace" | "rebase" | "candidate" | "ignore" {
+  if (persisted && result.revision < persisted.revision) return "ignore";
+  if (editorClean) return "replace";
+  // The first option may hold the single draft written before generation.
+  const before = persisted ? (persisted.generated ? "" : persisted.edits.direct) : emailDraft;
+  const untouched = REPLY_VARIANTS.every(
+    (v) =>
+      result.edits[v] === result.originals[v] ||
+      (v === "direct" && !!before.trim() && result.edits.direct === before),
+  );
+  return untouched ? "rebase" : "candidate";
+}

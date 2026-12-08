@@ -205,6 +205,14 @@ export class ReplyReviewStore {
       .run(key, token, Date.now() + duration, Date.now());
     return r.changes ? token : null;
   }
+  /** Whether an unexpired lease holds `key`. */
+  held(key: string): boolean {
+    return !!this.db
+      .query<{ one: number }, [string, number]>(
+        "SELECT 1 AS one FROM review_leases WHERE key=? AND until_ms>=?",
+      )
+      .get(key, Date.now());
+  }
   release(key: string, token: string) {
     this.db.query("DELETE FROM review_leases WHERE key=? AND token=?").run(key, token);
   }

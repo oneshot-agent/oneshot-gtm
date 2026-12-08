@@ -174,6 +174,9 @@ export function threadContextVersion(
     // The composed brief: approving a code answer makes cached drafts stale.
     brief: productBriefText(cfg),
     voice: cfg.founderVoice,
+    productOneLiner: cfg.productOneLiner ?? "",
+    founderCalendarUrl:
+      (cfg as unknown as { founderCalendarUrl?: string }).founderCalendarUrl ?? "",
     dossier: prospect?.dossier_json,
     angle: prospect?.angle_json,
     // Approved guidance moved: a cached generation no longer reflects it (#813).
@@ -195,7 +198,25 @@ function guidanceVersionOrZero(): number {
   }
 }
 
-export async function collectReplies(req: Request): Promise<RepliesResult> {
+/**
+ * When every conversation was last read into the review store (0: not since
+ * boot). A member's list leaves out other members' LinkedIn accounts, so it
+ * does not count.
+ */
+let collectedAt = 0;
+export function repliesCollectedAt(): number {
+  return collectedAt;
+}
+
+/**
+ * Every conversation the request's member may see, saved to the review store
+ * first. `viewer` null lists every LinkedIn account's conversations: only the
+ * background pre-draft passes it, and it returns nothing to a browser.
+ */
+export async function collectReplies(
+  req: Request,
+  viewer: LinkedInViewer | null = linkedInViewer(req),
+): Promise<RepliesResult> {
   const inbox = (await (await listInboxRoute(req)).json()) as InboxResult;
   const workspace = currentWorkspaceName();
   if (demoMode()) {
@@ -213,10 +234,9 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     };
   }
   const review = getReplyReviewStore();
-  const viewer = linkedInViewer(req);
   const incoming = [
     ...emailThreads(inbox, workspace, (email) => getLedger().getProspectByEmail(email)?.id ?? null),
-    ...linkedInThreads(viewer),
+    ...linkedInThreads(viewer ?? undefined),
   ];
   for (const t of incoming) {
     t.contextVersion = threadContextVersion(t, workspace);
@@ -226,9 +246,11 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
   // must still see replies that arrived on the removed copy.
   const store = getLinkedInInboxStore();
   const replacements = supersededLinkedInThreadKeys(
-    store.accounts(viewer),
-    store.threads(undefined, viewer).filter((t) => !t.owner || t.owner.workspace === workspace),
-    (t) => store.messages(t.accountKey, t.conversation.id, viewer),
+    store.accounts(viewer ?? undefined),
+    store
+      .threads(undefined, viewer ?? undefined)
+      .filter((t) => !t.owner || t.owner.workspace === workspace),
+    (t) => store.messages(t.accountKey, t.conversation.id, viewer ?? undefined),
   );
   const answeredThrough = new Map<string, number>();
   for (const [oldKey, currentKey] of replacements) {
@@ -285,6 +307,7 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
       continue;
     }
   }
+  if (!viewer || viewer.onlyUser) collectedAt = Date.now();
   // Retain older unmatched email threads even after they leave the live provider window.
   const matchedInboundIds = new Set(
     incoming
@@ -336,7 +359,7 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     .accounts()
     .filter((a) => !a.removedAt)
     .map((a) => {
-      const mine = store.visibleTo(a.key, viewer);
+      const mine = store.visibleTo(a.key, viewer ?? undefined);
       return {
         key: a.key,
         id: a.account.id,

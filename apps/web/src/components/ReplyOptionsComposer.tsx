@@ -16,6 +16,7 @@ import { Textarea } from "./primitives/Field.tsx";
 import {
   adoptReplyImprovement,
   replyDraftFingerprint as fingerprint,
+  savedGenerationAction,
 } from "../lib/replyLearning.ts";
 import { readOnly } from "../lib/readOnly.ts";
 import { describeReplyMove, replyDraftNote, replySetNote } from "../lib/replyFlags.ts";
@@ -51,7 +52,7 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
   const savingChain = useRef<Promise<ReplyDraftSet | null>>(Promise.resolve(t.drafts));
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [candidate, setCandidate] = useState<ReplyDraftSet | null>(null);
+  const [candidate, setCandidate] = useState<(ReplyDraftSet & { saved: boolean }) | null>(null);
   const [feedback, setFeedback] = useState<Record<ReplyVariant, string>>({
     direct: "",
     technical: "",
@@ -96,6 +97,8 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
             snapshot,
             persisted.current?.revision ?? null,
           );
+          // A newer stored set (a generation that saved) landed first.
+          if (persisted.current && saved.revision < persisted.current.revision) return saved;
           persisted.current = saved;
           savedFingerprint.current = fingerprint(snapshot);
           if (mounted.current && fingerprint(latest.current) === fingerprint(snapshot)) {
@@ -146,11 +149,35 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
       const result = await api.generateReplyOptions(t.key, force, latest.current.steer);
       return { result, version, force };
     },
-    onSuccess: ({ result, version, force }) => {
+    onSuccess: ({ result: { saved, ...result }, version, force }) => {
       // This conversation state has its suggestions now: the auto-generate
       // below must not run again when the thread refetches with this version.
       attempted.current = result.contextVersion;
+      // The server saved what it could; a closed pane finds it on reopening.
       if (!mounted.current) return;
+      if (saved) {
+        void invalidate();
+        const action = savedGenerationAction(
+          result,
+          persisted.current,
+          version === editVersion.current &&
+            fingerprint(latest.current) === savedFingerprint.current,
+          t.email?.thread?.draftBody ?? "",
+        );
+        if (action === "ignore") return;
+        if (action !== "candidate") {
+          persisted.current = result;
+          savedFingerprint.current = fingerprint(result);
+        }
+        if (action === "replace") {
+          latest.current = result;
+          setDraft(result);
+          return;
+        }
+        setCandidate({ ...result, saved: true });
+        if (action === "rebase") void flush().catch(() => {});
+        return;
+      }
       // Suggestions wait behind "Use new suggestions" only when there are edits
       // to protect; an empty editor just takes them.
       const nothingToKeep =
@@ -163,7 +190,7 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
           version !== editVersion.current ||
           result.contextVersion !== t.contextVersion)
       ) {
-        setCandidate(result);
+        setCandidate({ ...result, saved: false });
         return;
       }
       // An existing single email draft is intentional; preserve it in the first option.
@@ -173,6 +200,9 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
       void flush().catch(() => {});
     },
     onError: (e: Error) => {
+      // Another generation still holds this conversation: its drafts show
+      // when the thread refetches with them.
+      if (/already pending/.test(e.message)) void invalidate();
       if (mounted.current) toast.error(e.message);
     },
   });
@@ -406,7 +436,16 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
             size="sm"
             disabled={busy}
             onClick={() => {
-              update(candidate);
+              const { saved, ...next } = candidate;
+              // Only the server can say a suggestion was persisted. A newer
+              // revision on an unsaved result still needs the ordinary save.
+              if (saved && next.revision > (persisted.current?.revision ?? 0)) {
+                editVersion.current++;
+                persisted.current = next;
+                savedFingerprint.current = fingerprint(next);
+                latest.current = next;
+                setDraft(next);
+              } else update(next);
               setCandidate(null);
             }}
           >

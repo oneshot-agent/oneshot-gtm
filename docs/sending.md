@@ -74,6 +74,14 @@ A human reply gets one label: `interested`, `question`, `partnership`, `meeting`
 
 Answering from Replies sends from the mailbox that received the message and threads correctly. Drafts are grounded: a known prospect's stored research, an unknown sender's site, and links only from your product brief. A reply whose outcome is unknown is checked against Sent and never resent on its own.
 
+Reply options are saved when they finish, so closing the conversation while they are drafted loses nothing. They never replace options you edited or cleared, or anything saved while they were drafted: those new options wait behind **Use new suggestions**. A single email draft you already wrote stays the first option.
+
+While the dashboard runs, it drafts options in the background for conversations that newly need a reply, so Replies usually opens with them ready. It drafts up to 3 conversations every 5 minutes, one at a time, newest reply first, and only replies from the last 14 days. It skips archived and snoozed conversations, a reply still being sent, and a conversation you are drafting; opening one it is drafting waits for that draft. A LinkedIn conversation not assigned to a prospect is drafted only by the workspace its account belongs to, and only once. A how-it-works question in a LinkedIn conversation is sent to your connected repo for an answer only when you open the conversation. Each draft is one model call (two when a repair is needed) under the daily spend limit, as when you open the conversation. A failed draft is tried again after 6 hours. To draft only when you open a conversation, set this in the workspace's `config.json`:
+
+```json
+"replyPredraft": false
+```
+
 LinkedIn replies stop email cadences too; see [LinkedIn](./linkedin.md).
 
 ## Do-not-contact list

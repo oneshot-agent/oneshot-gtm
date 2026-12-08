@@ -5,6 +5,7 @@ import { refreshIcpProposal } from "./icp-proposals.ts";
 import { resumeLinkedInBackfills } from "./linkedin-backfill.ts";
 import { refreshLinkedInInbox } from "./linkedin-sync.ts";
 import { labelLinkedInReplies } from "./linkedin-intent.ts";
+import { predraftReplies } from "./reply-predraft.ts";
 import { startLoopLagMonitor } from "./loop-lag.ts";
 import {
   demoMode,
@@ -113,6 +114,11 @@ const CODE_ANSWER_SWEEP_DEADLINE_MS = 10 * 60_000;
  */
 const CALL_SWEEP_INTERVAL_MS = 2 * 60_000;
 const CALL_SWEEP_DEADLINE_MS = 2 * 60_000;
+/**
+ * Reply options drafted ahead (reply-predraft.ts): a few conversations a run,
+ * one at a time, detached from the tick because one draft can take a minute.
+ */
+const REPLY_PREDRAFT_INTERVAL_MS = 5 * 60_000;
 /** Untriaged-reply retry: a bounded batch every 15 min, so a reply that keeps failing can't cost a paid call per tick. */
 const REPLY_INTENT_RETRY_INTERVAL_MS = 15 * 60_000;
 
@@ -132,6 +138,8 @@ export function startScheduler(): SchedulerHandle {
   // 0 = never polled, so the first tick always sweeps.
   let lastBouncePollAt = 0;
   let lastIntentRetryAt = 0;
+  // 0 = never run, so replies waiting at boot are drafted on the first tick.
+  let lastPredraftAt = 0;
   let mailBackfillRunning = false;
   // One LinkedIn labelling batch at a time: a slow classifier must not stack
   // batches that each claim and pay for the next messages.
@@ -225,6 +233,20 @@ export function startScheduler(): SchedulerHandle {
           "scheduler.reply_poll.failed",
           { message_120: ((err as Error).message ?? "").slice(0, 120) },
           "warn",
+        );
+      }
+      // Draft replies that newly need one, so Replies opens with options
+      // ready. Detached: it spends under the daily reservation and keeps
+      // one run going at a time on its own.
+      if (Date.now() - lastPredraftAt >= REPLY_PREDRAFT_INTERVAL_MS) {
+        lastPredraftAt = Date.now();
+        lag.step("reply-predraft");
+        void predraftReplies().catch((e) =>
+          logEvent(
+            "scheduler.reply_predraft.failed",
+            { message_120: String(e instanceof Error ? e.message : e).slice(0, 120) },
+            "warn",
+          ),
         );
       }
       // Replies the live poll can no longer reach (a failed label released
