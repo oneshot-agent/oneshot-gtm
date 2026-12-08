@@ -230,9 +230,34 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     store.threads(undefined, viewer).filter((t) => !t.owner || t.owner.workspace === workspace),
     (t) => store.messages(t.accountKey, t.conversation.id, viewer),
   );
+  const answeredThrough = new Map<string, number>();
   for (const [oldKey, currentKey] of replacements) {
     const old = review.get(oldKey);
     const current = review.get(currentKey);
+    const confirmed = review.confirmedSends(oldKey);
+    // Only this authorized collection may use the old key's confirmation. Never
+    // persist its text or state under a key whose assignment can change independently.
+    if (current && confirmed.length) {
+      answeredThrough.set(
+        currentKey,
+        Math.max(
+          answeredThrough.get(currentKey) ?? 0,
+          ...confirmed.map((send) => Date.parse(send.sentAt!)),
+        ),
+      );
+    }
+    const captured =
+      current?.messages.filter(
+        (m) => !m.id.startsWith("sent:") && !m.deleted && m.direction === "outbound",
+      ) ?? [];
+    const uncovered = confirmed.some((send) => {
+      const index = captured.findIndex(
+        (m) => m.body === send.body && Date.parse(m.at) === Date.parse(send.sentAt!),
+      );
+      if (index < 0) return true;
+      captured.splice(index, 1);
+      return false;
+    });
     // Keep actionable local state visible until it has a safe replacement.
     if (
       !old ||
@@ -243,9 +268,9 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
           old.send.generationId === old.drafts.id &&
           Object.values(old.drafts.edits).every((body) => !body.trim())
         )) ||
-      // A local confirmation has no cross-connection message identity yet.
-      // Keep it on its own key until provider capture covers it.
-      old.messages.some((m) => m.id.startsWith("sent:")) ||
+      // Exact content/time coverage on the live account also covers a removed
+      // account that can no longer refresh. Nearby equal-body sends are not proof.
+      uncovered ||
       old.archivedAt ||
       old.snoozedUntil ||
       ((current.archivedAt || current.snoozedUntil) && review.hasUnobservedReplies(currentKey)) ||
@@ -273,7 +298,14 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     ...retainedEmail,
     ...incoming
       .filter((t) => t.channel === "linkedin" && !replacements.has(t.key))
-      .map((t) => review.get(t.key)!),
+      .map((t) => {
+        const current = review.get(t.key)!;
+        const through = answeredThrough.get(t.key);
+        const latestHuman = current.messages.findLast((m) => m.human && !m.deleted);
+        return through != null && latestHuman && Date.parse(latestHuman.at) <= through
+          ? { ...current, needsReply: false }
+          : current;
+      }),
   ];
   for (const t of threads) {
     // Resolve saved conversations against this workspace only, including records

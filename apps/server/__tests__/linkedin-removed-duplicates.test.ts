@@ -191,7 +191,9 @@ it("keeps a confirmed send on its own key until provider capture covers it", asy
   expect(r.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
   expect(r.threads.find((t) => t.key === removed)?.needsReply).toBe(false);
   expect(review.get(current)?.messages.some((m) => m.id === "sent:confirmed")).toBe(false);
-  for (const id of ["old", "new"])
+  expect(r.threads.find((t) => t.key === current)?.needsReply).toBe(false);
+  // The removed account cannot refresh: only the current connection captures the send.
+  for (const id of ["new"])
     store.saveMessages(`wallet-${id}:${id}`, [
       {
         id: `${id}-out`,
@@ -332,16 +334,17 @@ it.each(["archive", "snooze"] as const)(
 it("does not collapse a distinct confirmed send into a nearby equal-body outbound or copy it across workspaces", async () => {
   const removed = seed("old", "member-a", { removed: true });
   const current = seed("new", "member-a");
-  store.saveMessages("wallet-new:new", [
-    {
-      id: "earlier-out",
-      conversation_id: "new-chat",
-      direction: "outbound",
-      text: "Private answer",
-      sent_at: "2026-12-01T09:59:50Z",
-      attachments: [],
-    },
-  ] as never);
+  for (const id of ["old", "new"])
+    store.saveMessages(`wallet-${id}:${id}`, [
+      {
+        id: `${id}-earlier-out`,
+        conversation_id: `${id}-chat`,
+        direction: "outbound",
+        text: "Private answer",
+        sent_at: "2026-12-01T09:59:50Z",
+        attachments: [],
+      },
+    ] as never);
   await list();
   const review = getReplyReviewStore();
   const saved = review.saveDrafts(removed, draft(), null);
@@ -361,6 +364,20 @@ it("does not collapse a distinct confirmed send into a nearby equal-body outboun
   expect(r.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
   expect(r.threads.find((t) => t.key === removed)?.needsReply).toBe(false);
   expect(review.get(current)?.messages.some((m) => m.id === "sent:distinct")).toBe(false);
+  expect(r.threads.find((t) => t.key === current)?.needsReply).toBe(false);
+  expect(review.get(current)?.needsReply).toBe(true);
+  store.saveMessages("wallet-new:new", [
+    {
+      id: "later-in",
+      conversation_id: "new-chat",
+      direction: "inbound",
+      sender_provider_id: "peer",
+      text: "One more question",
+      sent_at: "2026-12-01T10:01:00Z",
+      attachments: [],
+    },
+  ] as never);
+  expect((await list()).threads.find((t) => t.key === current)?.needsReply).toBe(true);
   store.assign(removed, { workspace: "another", prospectId: 2 });
   // A direct replacement-key read, before another collection, contains no carried text.
   expect(review.get(current)?.messages.some((m) => m.at === "2026-12-01T10:00:20Z")).toBe(false);

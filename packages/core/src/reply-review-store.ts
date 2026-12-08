@@ -46,23 +46,30 @@ export class ReplyReviewStore {
   private row(key: string): Row | null {
     return this.db.query<Row, [string]>("SELECT * FROM review_threads WHERE key=?").get(key);
   }
+  /** Original ownership is retained even when another connection captures the outbound. */
+  confirmedSends(key: string): ReplySendState[] {
+    return this.db
+      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
+      .all(key)
+      .map((r) => JSON.parse(r.data) as ReplySendState)
+      .filter((s) => s.status === "sent" && s.sentAt);
+  }
   get(key: string, now = Date.now()): ReplyThread | null {
     const row = this.row(key);
     if (!row) return null;
     const t = JSON.parse(row.data) as ReplyThread;
     // A confirmed send is visible immediately, even before the provider's next capture.
-    const sent = this.db
-      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
-      .all(key)
-      .map((r) => JSON.parse(r.data) as ReplySendState)
-      .filter((s) => s.status === "sent" && s.sentAt);
+    const sent = this.confirmedSends(key);
     for (const s of sent) {
       if (
         !t.messages.some(
           (m) =>
             m.direction === "outbound" &&
             m.body.trim() === s.body.trim() &&
-            Math.abs(Date.parse(m.at) - Date.parse(s.sentAt!)) < 60_000,
+            !m.deleted &&
+            (t.channel === "linkedin"
+              ? Date.parse(m.at) === Date.parse(s.sentAt!)
+              : Math.abs(Date.parse(m.at) - Date.parse(s.sentAt!)) < 60_000),
         )
       )
         t.messages.push({
