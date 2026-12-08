@@ -252,11 +252,18 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
+        let requestSaved = true;
+        try {
+          const requestId = (out as { request_id?: unknown } | null)?.request_id;
+          if (amountUsd != null && typeof requestId === "string")
+            db.holdPayment(key, claimToken, { requestId });
+        } catch {
+          requestSaved = false;
+          logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
+        }
         const release = () => {
+          if (!requestSaved) return;
           try {
-            const requestId = (out as { request_id?: unknown } | null)?.request_id;
-            if (amountUsd != null && typeof requestId === "string")
-              db.holdPayment(key, claimToken, { requestId });
             db.releasePayment(key, claimToken);
           } catch {
             logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");

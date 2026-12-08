@@ -322,6 +322,22 @@ describe("unsettled lookup spend", () => {
     expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.11);
   });
 
+  it("retains the provider request ID when the scoped receipt write fails", async () => {
+    const result = Object.freeze({ request_id: "receipt-write-failed", cost: 0.07 });
+    const agent = protectPayments(
+      { personPosts: vi.fn().mockResolvedValue(result) },
+      "test-wallet",
+    );
+    await expect(
+      withPaymentLiability(0.07, async () => {
+        expect(await agent.personPosts()).toBe(result);
+        throw new Error("receipt database unavailable");
+      }),
+    ).rejects.toThrow("receipt database unavailable");
+    expect(listPaymentHolds()).toMatchObject([{ request_id: result.request_id, amount_usd: 0.07 }]);
+    expect(dailySpendStatus().reservedUsd).toBe(0.07);
+  });
+
   it("uses the receipt amount when a completed lookup's hold cleanup fails", async () => {
     const result = { request_id: "completed-lookup", cost: 0.03 };
     const agent = protectPayments(
