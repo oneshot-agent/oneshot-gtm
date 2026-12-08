@@ -37,15 +37,24 @@ function shapesOf(store: LinkedInInboxStore, accountKey: string): ChatShape[] {
   });
 }
 
-const copyOf = (a: LinkedInMessage, b: LinkedInMessage) =>
+/** The same message synced through two connections: ids and outbound times differ per connection. */
+export const sameLinkedInMessageCopy = (a: LinkedInMessage, b: LinkedInMessage) =>
   (a.text ?? "").trim() === (b.text ?? "").trim() &&
   Math.abs(Date.parse(a.sent_at) - Date.parse(b.sent_at)) <= SAME_MESSAGE_MS &&
   (!a.sender_provider_id || !b.sender_provider_id || a.sender_provider_id === b.sender_provider_id);
-const sameMessage = (a: LinkedInMessage, b: LinkedInMessage) => !!a.text?.trim() && copyOf(a, b);
+const sameMessage = (a: LinkedInMessage, b: LinkedInMessage) =>
+  !!a.text?.trim() && sameLinkedInMessageCopy(a, b);
 
-/** A reply only the removed copy holds would vanish with it. */
-const covers = (current: ChatShape, old: ChatShape) =>
-  old.inbound.filter(isHumanLinkedInReply).every((m) => current.inbound.some((n) => copyOf(m, n)));
+/** A reply only the removed copy holds would vanish with it; each needs its own live copy. */
+function covers(current: ChatShape, old: ChatShape): boolean {
+  const left = [...current.inbound];
+  return old.inbound.filter(isHumanLinkedInReply).every((m) => {
+    const i = left.findIndex((n) => sameLinkedInMessageCopy(m, n));
+    if (i < 0) return false;
+    left.splice(i, 1);
+    return true;
+  });
+}
 
 const known = (c: ChatShape) => c.peer !== null || c.group;
 

@@ -222,6 +222,18 @@ it("keeps the removed copy while it holds a reply the live copy lacks", async ()
   expect(await keys()).toEqual([newKey, oldKey].toSorted());
 });
 
+it("needs a live copy of each of two identical replies", async () => {
+  chat(OLD, "old-chat", {
+    inbound: [
+      { text: "Yes", at: "2026-12-01T10:00:00.000Z" },
+      { text: "Yes", at: "2026-12-01T10:00:04.000Z" },
+    ],
+  });
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", { inbound: [{ text: "Yes", at: "2026-12-01T10:00:00.000Z" }] });
+  expect(await keys()).toEqual([newKey, oldKey].toSorted());
+});
+
 it("never pairs across LinkedIn members", async () => {
   chat(OLD, "old-chat");
   account(NEW, "member-b");
@@ -269,6 +281,34 @@ it("carries drafts, archive and owner to the live copy", async () => {
     },
   ] as never);
   expect((await list()).threads[0]!.archivedAt).toBeNull();
+});
+
+it("a carried archive does not cover a reply only the live copy holds", async () => {
+  chat(OLD, "old-chat");
+  await list();
+  review.setState(oldKey, "archive", ["old-chat-in-0"]);
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", {
+    inbound: [
+      { text: "First, only here", at: "2026-12-01T09:30:00.000Z" },
+      { text: "Can we talk next week?", at: "2026-12-01T10:00:00.000Z" },
+    ],
+  });
+  await list();
+  expect((await list()).threads[0]).toMatchObject({ key: newKey, archivedAt: null });
+});
+
+it("does not carry drafts onto a live copy assigned in another workspace", async () => {
+  chat(OLD, "old-chat");
+  store.assign(oldKey, { workspace: "default", prospectId: 7 });
+  await list();
+  review.saveDrafts(oldKey, draft("Old edit"), null);
+  account(NEW, "member-a");
+  chat(NEW, "new-chat");
+  store.assign(newKey, { workspace: "elsewhere", prospectId: 3 });
+  expect(await keys()).toEqual([]);
+  expect(review.get(newKey)?.drafts ?? null).toBeNull();
+  expect(store.thread(newKey)?.owner).toMatchObject({ workspace: "elsewhere", prospectId: 3 });
 });
 
 it("keeps the live copy's own drafts, archive state and owner", async () => {

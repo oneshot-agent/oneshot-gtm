@@ -13,6 +13,7 @@ import {
   replyContextVersion,
   productBriefText,
   replacedLinkedInChats,
+  sameLinkedInMessageCopy,
 } from "@oneshot-gtm/core";
 import type { LinkedInThreadRecord, LinkedInViewer } from "@oneshot-gtm/core";
 import type {
@@ -38,14 +39,22 @@ export function carryOverReplacedChats(
   const store = getLinkedInInboxStore();
   const review = getReplyReviewStore();
   for (const [oldKey, current] of replaced) {
-    const owner = store.thread(oldKey)?.owner;
+    const old = store.thread(oldKey);
+    const owner = old?.owner;
     if (owner && !current.owner) store.carryOwner(current.key, owner);
-    review.carryOver(oldKey, current.key, () =>
-      store
+    // Drafts and archive decisions made for one workspace's prospect stay there.
+    if (!old || (owner && current.owner && owner.workspace !== current.owner.workspace)) continue;
+    // A carried archive covers only the live copies of replies the removed copy held, at its times.
+    review.carryOver(oldKey, current.key, () => {
+      const held = store.messages(old.accountKey, old.conversation.id);
+      return store
         .messages(current.accountKey, current.conversation.id)
         .filter((m) => m.direction === "inbound")
-        .map((m) => ({ id: m.id, at: m.sent_at })),
-    );
+        .map((m) => {
+          const copy = held.find((h) => h.direction === "inbound" && sameLinkedInMessageCopy(h, m));
+          return { id: m.id, at: copy?.sent_at ?? m.sent_at, copy: !!copy };
+        });
+    });
   }
   return new Set(replaced.keys());
 }

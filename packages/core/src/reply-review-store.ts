@@ -181,13 +181,17 @@ export class ReplyReviewStore {
       .immediate();
   }
   /**
-   * Gives a conversation the review state of the hidden copy it replaces, once
-   * per copy: its drafts (edits and steer included), and its archive or snooze,
-   * each only when the conversation has none of its own. Inbound `replies` up
-   * to the carried archive or snooze count as seen. A conversation not saved
-   * yet starts from the hidden copy's snapshot until its own listing saves it.
+   * Gives a conversation the hidden copy's drafts and archive or snooze, once
+   * per copy, each only when it has none of its own. `replies` are its inbound
+   * messages, a `copy` timed as on the hidden copy; a reply it alone held before
+   * the archive or snooze keeps that from carrying. An unsaved conversation
+   * starts from the hidden copy's snapshot until its own listing saves it.
    */
-  carryOver(fromKey: string, toKey: string, replies: () => { id: string; at: string }[]) {
+  carryOver(
+    fromKey: string,
+    toKey: string,
+    replies: () => { id: string; at: string; copy: boolean }[],
+  ) {
     const done = this.db.query("SELECT 1 FROM review_carries WHERE from_key=?");
     if (done.get(fromKey)) return;
     this.db
@@ -215,7 +219,8 @@ export class ReplyReviewStore {
           !to.through_at
         ) {
           const through = from.through_at ?? from.archived_at ?? from.snoozed_until!;
-          const seen = replies().filter((m) => Date.parse(m.at) <= Date.parse(through));
+          const before = replies().filter((m) => Date.parse(m.at) <= Date.parse(through));
+          if (before.some((m) => !m.copy)) return;
           this.db
             .query(
               "UPDATE review_threads SET archived_at=?,snoozed_until=?,observed=?,through_at=? WHERE key=?",
@@ -223,7 +228,7 @@ export class ReplyReviewStore {
             .run(
               from.archived_at,
               snoozed ? from.snoozed_until : null,
-              JSON.stringify(seen.map((m) => m.id)),
+              JSON.stringify(before.map((m) => m.id)),
               through,
               toKey,
             );
