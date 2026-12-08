@@ -538,7 +538,7 @@ describe("audience influencers", () => {
       const tomorrow = new Date(Date.now() + 86_400_000);
       expect(dailySpendStatus(tomorrow).reservedUsd).toBeCloseTo(0.11);
       const held = listPaymentHolds().find((h) => h.method === "personFollowers")!;
-      resolvePaymentHold(held.key, "provider reported no charge");
+      resolvePaymentHold(held.key, held.claim_token, "provider reported no charge");
       expect(dailySpendStatus(tomorrow).reservedUsd).toBeCloseTo(0.07);
     } finally {
       for (const hold of listPaymentHolds())
@@ -810,10 +810,15 @@ describe("audience influencers", () => {
       const second = realReserve(0.04);
       if (second.granted) second.release();
       expect(second.granted).toBe(false);
-      resolvePaymentHold(listPaymentHolds()[0]!.key, "Confirmed no charge");
+      resolvePaymentHold(
+        listPaymentHolds()[0]!.key,
+        listPaymentHolds()[0]!.claim_token,
+        "Confirmed no charge",
+      );
       expect(dailySpendStatus().effectiveUsd).toBe(0);
     } finally {
-      for (const hold of listPaymentHolds()) resolvePaymentHold(hold.key, "Test cleanup");
+      for (const hold of listPaymentHolds())
+        resolvePaymentHold(hold.key, hold.claim_token, "Test cleanup");
       saveConfig(config);
     }
   });

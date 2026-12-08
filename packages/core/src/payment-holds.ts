@@ -273,11 +273,10 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
 export function listPaymentHolds() {
   return getSharedDb().paymentHolds();
 }
-export function resolvePaymentHold(key: string, note: string): void {
-  if (!note.trim()) throw new Error("A reconciliation note is required");
-  const hold = listPaymentHolds().find((h) => h.key === key);
-  if (!hold) throw new Error("Unknown payment hold");
-  if (!getSharedDb().resolvePayment(key, hold.claim_token, note.trim()))
+export function resolvePaymentHold(key: string, claimToken: string, note: string): void {
+  if (!note?.trim()) throw new Error("A reconciliation note is required");
+  if (typeof claimToken !== "string") throw new Error("The inspected claim token is required");
+  if (!getSharedDb().resolvePayment(key, claimToken, note.trim()))
     throw new Error("Payment hold changed; inspect it again before resolving");
   logEvent("payment.hold_resolved", { key });
 }

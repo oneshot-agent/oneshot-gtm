@@ -197,9 +197,97 @@ describe("unsettled lookup spend", () => {
         reservedUsd: 0,
         effectiveUsd: cost / 2,
       });
-      resolvePaymentHold(listPaymentHolds()[0]!.key, "Receipt reconciled");
+      resolvePaymentHold(
+        listPaymentHolds()[0]!.key,
+        listPaymentHolds()[0]!.claim_token,
+        "Receipt reconciled",
+      );
       expect(dailySpendStatus().effectiveUsd).toBe(cost / 2);
       expect(tryReserveDailySpend(0.01).granted).toBe(true);
+    },
+  );
+
+  it("a stale resolution leaves the replacement claim and its liability intact", async () => {
+    mockCfg = { dailySpendCeilingUsd: 0.04 };
+    const provider = vi.fn().mockRejectedValue(new Error("unknown outcome"));
+    const agent = protectPayments({ personFollowers: provider }, "test-wallet");
+    await expect(agent.personFollowers({ buyer: "first" })).rejects.toMatchObject({
+      name: "PaymentHeldError",
+    });
+    const inspected = listPaymentHolds()[0]!;
+    const otherOperator = new SharedDb(sharedDbPath());
+    try {
+      expect(otherOperator.resolvePayment(inspected.key, inspected.claim_token, "No charge")).toBe(
+        true,
+      );
+      await expect(agent.personFollowers({ buyer: "first" })).rejects.toMatchObject({
+        name: "PaymentHeldError",
+      });
+      const replacement = listPaymentHolds()[0]!;
+      expect(replacement.claim_token).not.toBe(inspected.claim_token);
+      expect(() => resolvePaymentHold(inspected.key, inspected.claim_token, "No charge")).toThrow(
+        "Payment hold changed",
+      );
+      expect(listPaymentHolds()).toEqual([replacement]);
+      expect(dailySpendStatus().reservedUsd).toBe(0.04);
+      expect(tryReserveDailySpend(0.01).granted).toBe(false);
+      await expect(agent.personFollowers({ buyer: "first" })).rejects.toMatchObject({
+        localPaymentRefusal: true,
+      });
+      expect(provider).toHaveBeenCalledTimes(2);
+    } finally {
+      otherOperator.close();
+    }
+  });
+
+  it.each(["charged", "refused"])(
+    "gates a distinct second purchase before and after reconciliation: %s",
+    async (outcome) => {
+      mockCfg = { dailySpendCeilingUsd: 0.06 };
+      const provider = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error("lost response"), { requestId: "first-purchase" }),
+        )
+        .mockResolvedValue({ request_id: "second-purchase", cost: 0.04 });
+      const agent = protectPayments({ personFollowers: provider }, "test-wallet");
+      const first = tryReserveDailySpend(0.04);
+      if (!first.granted) throw new Error("first refused");
+      await expect(
+        withPaymentSpendReservation(first.id, () => agent.personFollowers({ buyer: "first" })),
+      ).rejects.toMatchObject({ name: "PaymentHeldError" });
+      first.release();
+      ledger.close();
+      ledger = new Ledger(dbPath);
+      const second = async () => {
+        const reservation = tryReserveDailySpend(0.04);
+        if (!reservation.granted) return false;
+        try {
+          await agent.personFollowers({ buyer: "second" });
+          return true;
+        } finally {
+          reservation.release();
+        }
+      };
+      expect(await second()).toBe(false);
+      expect(provider).toHaveBeenCalledTimes(1);
+      const hold = listPaymentHolds()[0]!;
+      if (outcome === "charged") {
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.following",
+          costUsd: 0.04,
+          oneshotRequestId: "first-purchase",
+        });
+        expect(dailySpendStatus()).toMatchObject({
+          spentUsd: 0.04,
+          reservedUsd: 0,
+          effectiveUsd: 0.04,
+        });
+      }
+      resolvePaymentHold(hold.key, hold.claim_token, outcome);
+      expect(await second()).toBe(outcome === "refused");
+      expect(provider).toHaveBeenCalledTimes(outcome === "refused" ? 2 : 1);
     },
   );
 
@@ -303,7 +391,11 @@ describe("unsettled lookup spend", () => {
         await expect(agent[method]!()).rejects.toMatchObject({ localPaymentRefusal: true });
         expect(call).toHaveBeenCalledTimes(1);
 
-        resolvePaymentHold(listPaymentHolds()[0]!.key, "Receipt reconciled");
+        resolvePaymentHold(
+          listPaymentHolds()[0]!.key,
+          listPaymentHolds()[0]!.claim_token,
+          "Receipt reconciled",
+        );
         call.mockRejectedValue(new Error("unknown outcome"));
         write.mockRestore();
         await expect(agent[method]!()).rejects.toMatchObject({ name: "PaymentHeldError" });
@@ -334,7 +426,11 @@ describe("unsettled lookup spend", () => {
     expect(dailySpendStatus().reservedUsd).toBe(0);
     vi.stubEnv("ONESHOT_GTM_WORKSPACE", workspace);
     expect(tryReserveDailySpend(0.01).granted).toBe(false);
-    resolvePaymentHold(listPaymentHolds()[0]!.key, "Confirmed no charge");
+    resolvePaymentHold(
+      listPaymentHolds()[0]!.key,
+      listPaymentHolds()[0]!.claim_token,
+      "Confirmed no charge",
+    );
     expect(dailySpendStatus().effectiveUsd).toBe(0);
     expect(tryReserveDailySpend(0.04).granted).toBe(true);
   });
@@ -577,7 +673,11 @@ describe("a purchase with no known outcome", () => {
     delete process.env["ONESHOT_GTM_WORKSPACE"];
 
     const tomorrow = new Date(Date.now() + DAY_MS);
-    resolvePaymentHold(listPaymentHolds()[0]!.key, "provider reported no charge");
+    resolvePaymentHold(
+      listPaymentHolds()[0]!.key,
+      listPaymentHolds()[0]!.claim_token,
+      "provider reported no charge",
+    );
     expect(dailySpendStatus(tomorrow).reservedUsd).toBe(0);
     expect(tryReserveDailySpend(5, tomorrow).granted).toBe(true);
   });

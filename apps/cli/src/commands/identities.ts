@@ -391,8 +391,11 @@ export async function commandPaymentsList(opts: { json?: boolean }): Promise<voi
   if (opts.json) await emitJson({ command: "payments list", holds });
   else note(JSON.stringify(holds, null, 2));
 }
-export async function commandPaymentsResolve(key: string, opts: { note: string }): Promise<void> {
-  resolvePaymentHold(key, opts.note);
+export async function commandPaymentsResolve(
+  key: string,
+  opts: { claimToken: string; note: string },
+): Promise<void> {
+  resolvePaymentHold(key, opts.claimToken, opts.note);
   ok(
     "Payment hold resolved. The operation may be attempted again; nothing was sent or purchased by this command.",
   );

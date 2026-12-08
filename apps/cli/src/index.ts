@@ -654,6 +654,7 @@ payments
 payments
   .command("resolve <hold-key>")
   .description("Release a hold ONLY after checking settlement/credit; permits another attempt")
+  .requiredOption("--claim-token <token>", "exact claim_token inspected with payments list")
   .requiredOption("--note <note>", "how the settlement was reconciled")
   .action(runOrFail(commandPaymentsResolve));
 
