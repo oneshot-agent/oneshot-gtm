@@ -1,6 +1,7 @@
 import {
   getLedger,
   isTransientToolError,
+  isSettlementAmbiguous,
   LINKEDIN_CACHE_TTL_MS,
   LINKEDIN_MISS_TTL_MS,
   logEvent,
@@ -143,6 +144,7 @@ export async function findLinkedInUrl(args: {
    * provider error). The null that follows is "unknown", not "no profile".
    */
   onUnavailable?: () => void;
+  propagatePaymentHolds?: boolean;
 }): Promise<string | null> {
   const fullName = args.fullName.trim();
   if (fullName.length === 0) return null;
@@ -205,6 +207,7 @@ export async function findLinkedInUrl(args: {
     logEvent("linkedin.search.miss", { full_name: fullName, disambiguators });
     return null;
   } catch (err) {
+    if (args.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
     const transient = isTransientToolError(err);
     recordResolutionOutcome(transient);
     // Caching a timeout/5xx would suppress this person's lookup for

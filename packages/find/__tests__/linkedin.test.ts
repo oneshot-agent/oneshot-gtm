@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 let nextResults: Array<{ url: string; title: string; description: string }> = [];
 let nextCost = 0.01;
 let throwOnSearch = false;
+let heldError: Error | null = null;
 /** Message the mocked webSearch throws: drives the transient-vs-genuine branch. */
 let searchErrorMessage = "simulated network error";
 const calls = { webSearch: 0, queries: [] as string[] };
@@ -10,10 +11,12 @@ const calls = { webSearch: 0, queries: [] as string[] };
 /** In-memory stand-in for the persistent linkedin_lookup_cache table. */
 const persisted = new Map<string, { url: string | null; status: string; fetched_at: string }>();
 
-vi.mock("@oneshot-gtm/core", () => ({
+vi.mock("@oneshot-gtm/core", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   webSearch: async (input: { query: string }) => {
     calls.webSearch++;
     calls.queries.push(input.query);
+    if (heldError) throw heldError;
     if (throwOnSearch) throw new Error(searchErrorMessage);
     return {
       result: { results: nextResults, cost: nextCost },
@@ -60,6 +63,7 @@ function reset(): void {
   nextResults = [];
   nextCost = 0.01;
   throwOnSearch = false;
+  heldError = null;
   searchErrorMessage = "simulated network error";
 }
 
@@ -297,6 +301,7 @@ describe("findLinkedInUrl — persistent cache", () => {
     _resetLinkedInCache();
     _resetBreaker();
     throwOnSearch = false;
+    heldError = null;
     nextResults = [{ url: "https://www.linkedin.com/in/alice", title: "", description: "" }];
     expect(await lookup("Alice")).toBe("https://www.linkedin.com/in/alice");
     expect(calls.webSearch).toBe(2);
@@ -469,4 +474,27 @@ describe("looksLikeOrgName", () => {
     expect(looksLikeOrgName("Ai Tanaka")).toBe(false);
     expect(looksLikeOrgName("Co Nguyen")).toBe(false);
   });
+});
+
+it("propagates fresh and already-held outcomes without caching a LinkedIn miss", async () => {
+  reset();
+  const { PaymentHeldError } = await import("@oneshot-gtm/core");
+  heldError = new PaymentHeldError("hold", "settlement");
+  const args = {
+    fullName: "Dana Reyes",
+    errKindPrefix: "test",
+    accumCost: () => {},
+    propagatePaymentHolds: true,
+  };
+  await expect(findLinkedInUrl(args)).rejects.toBe(heldError);
+  expect(persisted.size).toBe(0);
+  heldError = new PaymentHeldError("hold", "settlement", { localRefusal: true });
+  await expect(findLinkedInUrl(args)).rejects.toBe(heldError);
+  expect(persisted.size).toBe(0);
+  heldError = null;
+  nextResults = [
+    { url: "https://linkedin.com/in/dana-reyes", title: "Dana Reyes", description: "" },
+  ];
+  expect(await findLinkedInUrl(args)).toContain("dana-reyes");
+  expect(calls.webSearch).toBe(3);
 });

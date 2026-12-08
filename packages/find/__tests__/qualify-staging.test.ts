@@ -10,6 +10,7 @@ let verdictQueue: string[] = [];
 let enrichCalls = 0;
 let enrichTitle: string | null = "Staff Engineer";
 let enrichShouldThrow = false;
+let paymentError: Error | null = null;
 
 vi.mock("@oneshot-gtm/intel", () => ({
   loadPrompt: () => "prompt",
@@ -34,6 +35,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     withDeadline: async (p: Promise<unknown>) => p,
     enrichProfile: async () => {
       enrichCalls++;
+      if (paymentError) throw paymentError;
       if (enrichShouldThrow) throw new Error("fetch failed");
       return {
         result: { profile: { title: enrichTitle }, cost: 0.005 },
@@ -54,6 +56,7 @@ beforeEach(() => {
   enrichCalls = 0;
   enrichTitle = "Staff Engineer";
   enrichShouldThrow = false;
+  paymentError = null;
   _resetBreaker();
 });
 
@@ -197,4 +200,18 @@ describe("stage C — the paid lookup", () => {
     expect(enrichCalls).toBe(1);
     expect(r.action).toBe("proceed");
   });
+});
+
+it("propagates a fresh fill-gap hold to the local runner", async () => {
+  const { PaymentHeldError } = await import("@oneshot-gtm/core");
+  paymentError = new PaymentHeldError("qualify-held", undefined, { executionUncertain: true });
+  verdictQueue = ["unclear"];
+  await expect(
+    qualifyPostEnrich({
+      ...BASE,
+      person: { roleText: "Founder" },
+      linkedinUrl: "https://linkedin.com/in/person",
+      propagatePaymentHolds: true,
+    }),
+  ).rejects.toBe(paymentError);
 });
