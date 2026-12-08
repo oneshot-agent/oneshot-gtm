@@ -101,6 +101,36 @@ describe("the destination of a move", () => {
     expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toEqual(before);
   });
 
+  it("answers a delivery it refused with the row another delivery of that move landed", async () => {
+    const dedupeKey = key();
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { name: "Ada", email: dedupeKey },
+      dedupeKey,
+      source: "manual",
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.claimQueueSendingMarker({ id, startedAtIso: new Date().toISOString() });
+    // Another server on this ledger lands the move once this delivery's write has rolled back.
+    const write = ledger.inTransaction.bind(ledger);
+    const spy = vi.spyOn(ledger, "inTransaction").mockImplementation((fn) => {
+      try {
+        return write(fn);
+      } catch (err) {
+        ledger.recordQueueImport({ moveId: "raced", queueId: id });
+        throw err;
+      }
+    });
+    try {
+      const res = await imported(dedupeKey, "raced");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ queueId: id, reused: true });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await asked("raced")).outcome).toBe("imported");
+  });
+
   it("refuses to reopen a row whose own move out has not heard back", async () => {
     const dedupeKey = key();
     const id = ledger.enqueueTarget({

@@ -507,6 +507,50 @@ it("does not ask a destination about a move younger than its mover's own wait", 
   expect(checked).toMatchObject({ unreported: 1 });
   expect(ledger.getQueueRow(id)!.status).toBe("rejected");
 });
+it("an approval refused for an unreported move never asks its destination", async () => {
+  const id = row();
+  const asked = destination(() => Response.json({}, { status: 500 }));
+  vi.stubGlobal("fetch", asked);
+  ledger.reserveQueueMove({
+    moveId: `unasked-${id}`,
+    destination: "other",
+    destinationLedger: "other-ledger",
+    id,
+    notes: "moved to other #0a0b0c0d",
+  });
+  // Past its mover's wait, and the destination would answer refused: asking would end the move.
+  const raw = new Database(join(configDir(), "ledger.sqlite"));
+  try {
+    raw
+      .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), id);
+  } finally {
+    raw.close();
+  }
+  moveOutcome = "refused";
+  const held = ledger.getQueueRow(id)!;
+  const refused = await queue.approveQueueRoute(
+    req({ revision: held.revision, reviewedReservation: held.notes }, "/api/queue", owner),
+    params(id),
+  );
+  expect(refused.status).toBe(409);
+  expect(asked).not.toHaveBeenCalled();
+  expect(ledger.hasPendingMove(id)).toBe(true);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+});
+it("a Send click and a rejection leave a marker inside the drain's 15-minute window alone", async () => {
+  const id = row();
+  draft(id);
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  // A drain's claim from ten minutes ago: its send may still be running.
+  const marker = new Date(Date.now() - 10 * 60_000).toISOString();
+  expect(ledger.claimQueueSendingMarker({ id, startedAtIso: marker })).toBe(true);
+  const send = await queue.sendDraftRoute(req({ confirmStale: true }), params(id));
+  expect(send.status).toBe(409);
+  expect(((await send.json()) as { error: string }).error).toMatch(/already sending/);
+  expect((await queue.rejectQueueRoute(req({}, "/api/queue", owner), params(id))).status).toBe(409);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: marker });
+});
 it("an imported move leaves the source to an explicit reviewed approval", async () => {
   const id = row();
   const staleRevision = seen(id);

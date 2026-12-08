@@ -718,6 +718,25 @@ describe("a move of this build", () => {
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: "not a fit" });
   });
 
+  it("restores nothing a person rejected during the move without changing its note", () => {
+    const id = row();
+    reserve(id);
+    // A reject click with no reason: status and note stay as the reservation wrote them.
+    expect(
+      ledger.rejectUnlessSending(
+        { id, decidedBy: "human", member: "ada@example.com" },
+        new Date().toISOString(),
+      ),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
+    expect(ledger.settleQueueMove({ moveId: "m", id, imported: false, restore: true })).toBe(false);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "rejected",
+      notes: NOTE,
+      decided_by_member: "ada@example.com",
+    });
+  });
+
   it("holds the source once imported, until a person reads the reservation and takes it back", () => {
     const id = row();
     reserve(id);
