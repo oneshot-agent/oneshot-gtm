@@ -11,10 +11,11 @@ import {
   linkedInMatches,
   replyAvoidTermsOf,
   replyContextVersion,
-  supersededLinkedInThreadKeys,
   productBriefText,
+  replacedLinkedInChats,
+  sameLinkedInMessageCopy,
 } from "@oneshot-gtm/core";
-import type { LinkedInViewer } from "@oneshot-gtm/core";
+import type { LinkedInThreadRecord, LinkedInViewer } from "@oneshot-gtm/core";
 import type {
   InboxResult,
   ReplyMessage,
@@ -28,126 +29,168 @@ import { listInboxRoute } from "./inbox.ts";
 import { emailThreads } from "@oneshot-gtm/shared-types";
 
 /**
+ * A removed connection's chat that a live connection of the same member also
+ * holds is listed once, as the live copy. Nothing is deleted: the live copy
+ * takes the removed copy's owner and review state where it has none of its own.
+ */
+export function carryOverReplacedChats(
+  replaced: Map<string, LinkedInThreadRecord>,
+): ReadonlySet<string> {
+  const store = getLinkedInInboxStore();
+  const review = getReplyReviewStore();
+  for (const [oldKey, current] of replaced) {
+    const old = store.thread(oldKey);
+    const owner = old?.owner;
+    if (owner && !current.owner) store.carryOwner(current.key, owner);
+    const liveOwner = store.thread(current.key)?.owner;
+    // Drafts and archive decisions made for one workspace's prospect stay there.
+    if (!old || (owner && liveOwner && owner.workspace !== liveOwner.workspace)) continue;
+    // A carried archive covers only the live copies of replies it covered on the removed copy.
+    review.carryOver(oldKey, current.key, () => {
+      const held = store
+        .messages(old.accountKey, old.conversation.id)
+        .filter((h) => h.direction === "inbound");
+      return store
+        .messages(current.accountKey, current.conversation.id)
+        .filter(
+          (m) =>
+            m.direction === "inbound" &&
+            !m.deleted &&
+            classifyReply({ subject: "", body: m.text ?? "" }) === "human",
+        )
+        .map((m) => {
+          const i = held.findIndex((h) => sameLinkedInMessageCopy(h, m));
+          return { id: m.id, at: m.sent_at, heldId: i < 0 ? null : held.splice(i, 1)[0]!.id };
+        });
+    });
+  }
+  return new Set(replaced.keys());
+}
+
+/**
  * The LinkedIn conversations this workspace lists. With a viewer, only those
  * on accounts that member connected, matched to a prospect or not: every
- * route passes one.
+ * route passes one. `hidden` are removed copies listed through a live copy.
  */
-export function linkedInThreads(viewer?: LinkedInViewer): ReplyThread[] {
+export function linkedInThreads(
+  viewer?: LinkedInViewer,
+  hidden: ReadonlySet<string> = new Set(),
+): ReplyThread[] {
   const store = getLinkedInInboxStore();
   const workspace = currentWorkspaceName();
   const matches = linkedInMatches();
-  const visible = store
+  return store
     .threads(undefined, viewer)
-    .filter((t) => !t.owner || t.owner.workspace === workspace);
-  return visible.flatMap((t) => {
-    const a = store.account(t.accountKey, viewer);
-    if (!a) return [];
-    const c = t.conversation;
-    const rawMessages = store.messages(a.key, c.id, viewer);
-    const sender = rawMessages.findLast((m) => m.direction === "inbound" && !m.deleted);
-    const profile = sender ? store.senderProfile(a.key, c, sender) : null;
-    const found = profile ? matches.filter((m) => m.profile === profile) : [];
-    const matchStatus = t.owner
-      ? ("matched" as const)
-      : !profile
-        ? ("missing_identity" as const)
-        : found.length
-          ? ("ambiguous" as const)
-          : ("no_prospect" as const);
-    const history: ReplyMessage[] = rawMessages.map((m) => ({
-      id: m.id,
-      direction: m.direction,
-      body: m.text ?? "",
-      at: m.sent_at,
-      human:
-        m.direction === "outbound" ||
-        classifyReply({ subject: "", body: m.text ?? "" }) === "human",
-      attachment: m.attachments.length > 0,
-      deleted: m.deleted,
-    }));
-    const latest = history.findLast((m) => m.direction === "inbound" && !m.deleted);
-    if (!latest) return [];
-    // The label of the newest human reply only, as email reads its latest
-    // reply. An older label never stands in for an unlabelled newer reply:
-    // reply options take it as the intent of the message they answer.
-    // Only human inbound messages are ever labelled.
-    const labels = store.conversationIntents(a.key, c.id);
-    const newestHuman = rawMessages.findLast(isHumanLinkedInReply);
-    const label = (newestHuman && labels.get(newestHuman.id)) ?? null;
-    const peers = c.attendees.filter((p) => !p.is_self);
-    const peer = peers[0];
-    const currentConnection = !a.previousAccountIds?.length || t.sourceAccountId === a.account.id;
-    const connectionAvailable =
-      !a.removedAt &&
-      a.account.status === "connected" &&
-      a.sync?.sync_state !== "reconnect_required" &&
-      a.account.allowed_actions.includes("reply");
-    const canSend = connectionAvailable && currentConnection && !c.read_only;
-    // LinkedIn marks a group chat `type: 1` (even when only one other member
-    // is left). Some direct chats sync with no type at all; with exactly one
-    // other attendee those are one-to-one too, not groups.
-    const oneToOne = c.attendees_synced && (c.type === 0 || c.type == null) && peers.length === 1;
-    const canGenerate =
-      !a.removedAt && currentConnection && oneToOne && !!latest.body.trim() && latest.human;
-    const linkedinConnectionState = !connectionAvailable
-      ? ("unavailable" as const)
-      : !currentConnection
-        ? ("restoring" as const)
-        : ("connected" as const);
-    const reason = !connectionAvailable
-      ? a.removedAt
-        ? "This connection was removed. Imported messages remain saved."
-        : "Connect an account with reply permission to send."
-      : !currentConnection
-        ? "LinkedIn is connected. This saved conversation is waiting to be restored through the new connection before you can send. Check the history import under Connections."
-        : c.read_only
-          ? "This conversation is read-only on LinkedIn."
-          : !oneToOne
-            ? c.attendees_synced
-              ? "Review this group conversation and write a reply manually."
-              : "Participant details are incomplete. Review the conversation and write a reply manually."
-            : !latest.body.trim()
-              ? "This message has no text. Review it on LinkedIn before replying."
-              : undefined;
-    return [
-      {
-        key: t.key,
-        channel: "linkedin" as const,
-        name: peer?.name ?? sender?.sender_name ?? c.name ?? "LinkedIn conversation",
-        company: peer?.occupation ?? null,
-        subject: c.subject ?? "LinkedIn conversation",
-        address: peer?.profile_url ?? "",
-        workspace: t.owner?.workspace ?? null,
-        prospectId: t.owner?.prospectId ?? null,
-        messages: history,
-        lastActivityAt: history.at(-1)?.at ?? c.last_message_at,
-        archivedAt: null,
-        snoozedUntil: null,
-        needsReply: history.findLast((m) => m.human && !m.deleted)?.direction === "inbound",
-        canSend,
-        linkedinConnectionState,
-        canGenerate,
-        intent: label?.intent ?? null,
-        intentReview: label?.review ?? false,
-        // The LinkedIn account is shared by every workspace: an unassigned
-        // conversation drafts as the workspace it is opened in, with no
-        // prospect research behind it. Say so wherever its drafts show.
-        ...(t.owner || !canGenerate
-          ? {}
-          : {
-              draftingWarning: `Not assigned to a prospect. Drafts use the ${workspace} workspace's product, brief and voice, with no prospect research. If this person is a prospect, assign them under "Contact details & assignment".`,
-            }),
-        unavailableReason: reason,
-        contextVersion: "",
-        drafts: null,
-        send: null,
-        accountKey: a.key,
-        conversationId: c.id,
-        profileUrl: profile ? `https://${profile}` : peer?.profile_url,
-        matchStatus,
-      },
-    ];
-  });
+    .filter((t) => !hidden.has(t.key) && (!t.owner || t.owner.workspace === workspace))
+    .flatMap((t) => {
+      const a = store.account(t.accountKey, viewer);
+      if (!a) return [];
+      const c = t.conversation;
+      const rawMessages = store.messages(a.key, c.id, viewer);
+      const sender = rawMessages.findLast((m) => m.direction === "inbound" && !m.deleted);
+      const profile = sender ? store.senderProfile(a.key, c, sender) : null;
+      const found = profile ? matches.filter((m) => m.profile === profile) : [];
+      const matchStatus = t.owner
+        ? ("matched" as const)
+        : !profile
+          ? ("missing_identity" as const)
+          : found.length
+            ? ("ambiguous" as const)
+            : ("no_prospect" as const);
+      const history: ReplyMessage[] = rawMessages.map((m) => ({
+        id: m.id,
+        direction: m.direction,
+        body: m.text ?? "",
+        at: m.sent_at,
+        human:
+          m.direction === "outbound" ||
+          classifyReply({ subject: "", body: m.text ?? "" }) === "human",
+        attachment: m.attachments.length > 0,
+        deleted: m.deleted,
+      }));
+      const latest = history.findLast((m) => m.direction === "inbound" && !m.deleted);
+      if (!latest) return [];
+      // The label of the newest human reply only, as email reads its latest
+      // reply. An older label never stands in for an unlabelled newer reply:
+      // reply options take it as the intent of the message they answer.
+      // Only human inbound messages are ever labelled.
+      const labels = store.conversationIntents(a.key, c.id);
+      const newestHuman = rawMessages.findLast(isHumanLinkedInReply);
+      const label = (newestHuman && labels.get(newestHuman.id)) ?? null;
+      const peers = c.attendees.filter((p) => !p.is_self);
+      const peer = peers[0];
+      const currentConnection = !a.previousAccountIds?.length || t.sourceAccountId === a.account.id;
+      const connectionAvailable =
+        !a.removedAt &&
+        a.account.status === "connected" &&
+        a.sync?.sync_state !== "reconnect_required" &&
+        a.account.allowed_actions.includes("reply");
+      const canSend = connectionAvailable && currentConnection && !c.read_only;
+      // LinkedIn marks a group chat `type: 1` (even when only one other member
+      // is left). Some direct chats sync with no type at all; with exactly one
+      // other attendee those are one-to-one too, not groups.
+      const oneToOne = c.attendees_synced && (c.type === 0 || c.type == null) && peers.length === 1;
+      const canGenerate =
+        !a.removedAt && currentConnection && oneToOne && !!latest.body.trim() && latest.human;
+      const linkedinConnectionState = !connectionAvailable
+        ? ("unavailable" as const)
+        : !currentConnection
+          ? ("restoring" as const)
+          : ("connected" as const);
+      const reason = !connectionAvailable
+        ? a.removedAt
+          ? "This connection was removed. Imported messages remain saved."
+          : "Connect an account with reply permission to send."
+        : !currentConnection
+          ? "LinkedIn is connected. This saved conversation is waiting to be restored through the new connection before you can send. Check the history import under Connections."
+          : c.read_only
+            ? "This conversation is read-only on LinkedIn."
+            : !oneToOne
+              ? c.attendees_synced
+                ? "Review this group conversation and write a reply manually."
+                : "Participant details are incomplete. Review the conversation and write a reply manually."
+              : !latest.body.trim()
+                ? "This message has no text. Review it on LinkedIn before replying."
+                : undefined;
+      return [
+        {
+          key: t.key,
+          channel: "linkedin" as const,
+          name: peer?.name ?? sender?.sender_name ?? c.name ?? "LinkedIn conversation",
+          company: peer?.occupation ?? null,
+          subject: c.subject ?? "LinkedIn conversation",
+          address: peer?.profile_url ?? "",
+          workspace: t.owner?.workspace ?? null,
+          prospectId: t.owner?.prospectId ?? null,
+          messages: history,
+          lastActivityAt: history.at(-1)?.at ?? c.last_message_at,
+          archivedAt: null,
+          snoozedUntil: null,
+          needsReply: history.findLast((m) => m.human && !m.deleted)?.direction === "inbound",
+          canSend,
+          linkedinConnectionState,
+          canGenerate,
+          intent: label?.intent ?? null,
+          intentReview: label?.review ?? false,
+          // The LinkedIn account is shared by every workspace: an unassigned
+          // conversation drafts as the workspace it is opened in, with no
+          // prospect research behind it. Say so wherever its drafts show.
+          ...(t.owner || !canGenerate
+            ? {}
+            : {
+                draftingWarning: `Not assigned to a prospect. Drafts use the ${workspace} workspace's product, brief and voice, with no prospect research. If this person is a prospect, assign them under "Contact details & assignment".`,
+              }),
+          unavailableReason: reason,
+          contextVersion: "",
+          drafts: null,
+          send: null,
+          accountKey: a.key,
+          conversationId: c.id,
+          profileUrl: profile ? `https://${profile}` : peer?.profile_url,
+          matchStatus,
+        },
+      ];
+    });
 }
 
 /**
@@ -236,76 +279,14 @@ export async function collectReplies(
   const review = getReplyReviewStore();
   const incoming = [
     ...emailThreads(inbox, workspace, (email) => getLedger().getProspectByEmail(email)?.id ?? null),
-    ...linkedInThreads(viewer ?? undefined),
+    ...linkedInThreads(
+      viewer ?? undefined,
+      carryOverReplacedChats(replacedLinkedInChats(getLinkedInInboxStore(), viewer ?? undefined)),
+    ),
   ];
   for (const t of incoming) {
     t.contextVersion = threadContextVersion(t, workspace);
     review.upsert(t.channel === "email" ? `email:${workspace}` : "linkedin", t);
-  }
-  // Refresh every visible key before suppression: stale archive/snooze actions
-  // must still see replies that arrived on the removed copy.
-  const store = getLinkedInInboxStore();
-  const replacements = supersededLinkedInThreadKeys(
-    store.accounts(viewer ?? undefined),
-    store
-      .threads(undefined, viewer ?? undefined)
-      .filter((t) => !t.owner || t.owner.workspace === workspace),
-    (t) => store.messages(t.accountKey, t.conversation.id, viewer ?? undefined),
-  );
-  const answeredThrough = new Map<string, number>();
-  for (const [oldKey, currentKey] of replacements) {
-    const old = review.get(oldKey);
-    const current = review.get(currentKey);
-    const confirmed = review.confirmedSends(oldKey);
-    // Only this authorized collection may use the old key's confirmation. Never
-    // persist its text or state under a key whose assignment can change independently.
-    const timed = confirmed.filter(
-      (send) => send.sentAt && Number.isFinite(Date.parse(send.sentAt)),
-    );
-    if (current && timed.length) {
-      answeredThrough.set(
-        currentKey,
-        Math.max(
-          answeredThrough.get(currentKey) ?? 0,
-          ...timed.map((send) => Date.parse(send.sentAt!)),
-        ),
-      );
-    }
-    const captured =
-      current?.messages.filter(
-        (m) => !m.id.startsWith("sent:") && !m.deleted && m.direction === "outbound",
-      ) ?? [];
-    const uncovered = confirmed.some((send) => {
-      if (!send.sentAt || !Number.isFinite(Date.parse(send.sentAt))) return true;
-      const index = captured.findIndex(
-        (m) => m.body === send.body && Date.parse(m.at) === Date.parse(send.sentAt!),
-      );
-      if (index < 0) return true;
-      captured.splice(index, 1);
-      return false;
-    });
-    // Keep actionable local state visible until it has a safe replacement.
-    if (
-      !old ||
-      !current ||
-      (old.drafts &&
-        !(
-          old.send?.status === "sent" &&
-          old.send.generationId === old.drafts.id &&
-          Object.values(old.drafts.edits).every((body) => !body.trim())
-        )) ||
-      // Exact content/time coverage on the live account also covers a removed
-      // account that can no longer refresh. Nearby equal-body sends are not proof.
-      uncovered ||
-      old.archivedAt ||
-      old.snoozedUntil ||
-      ((current.archivedAt || current.snoozedUntil) && review.hasUnobservedReplies(currentKey)) ||
-      (old.send && old.send.status !== "sent") ||
-      (old.intentReview && !current.intentReview)
-    ) {
-      replacements.delete(oldKey);
-      continue;
-    }
   }
   if (!viewer || viewer.onlyUser) collectedAt = Date.now();
   // Retain older unmatched email threads even after they leave the live provider window.
@@ -323,16 +304,7 @@ export async function collectReplies(
     );
   const threads = [
     ...retainedEmail,
-    ...incoming
-      .filter((t) => t.channel === "linkedin" && !replacements.has(t.key))
-      .map((t) => {
-        const current = review.get(t.key)!;
-        const through = answeredThrough.get(t.key);
-        const latestHuman = current.messages.findLast((m) => m.human && !m.deleted);
-        return through != null && latestHuman && Date.parse(latestHuman.at) <= through
-          ? { ...current, needsReply: false }
-          : current;
-      }),
+    ...incoming.filter((t) => t.channel === "linkedin").map((t) => review.get(t.key)!),
   ];
   for (const t of threads) {
     // Resolve saved conversations against this workspace only, including records
@@ -355,6 +327,7 @@ export async function collectReplies(
   // Every member sees which accounts are connected and whether they work:
   // a workspace may send from any of them. Import detail and provider errors
   // go to the member who connected the account, like its messages.
+  const store = getLinkedInInboxStore();
   const accounts = store
     .accounts()
     .filter((a) => !a.removedAt)
