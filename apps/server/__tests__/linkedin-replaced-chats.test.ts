@@ -30,7 +30,7 @@ const NEW = "wallet-b:new";
 const oldKey = `linkedin:${OLD}:old-chat`;
 const newKey = `linkedin:${NEW}:new-chat`;
 
-function account(key: string, member: string, removed = false) {
+function account(key: string, member: string, removed = false, ownerMember?: string) {
   const [wallet, id] = key.split(":") as [string, string];
   store.saveAccount({
     key,
@@ -46,6 +46,7 @@ function account(key: string, member: string, removed = false) {
     checkedAt: null,
     error: null,
     ...(removed ? { removedAt: "2026-12-01T00:00:00Z" } : {}),
+    ...(ownerMember ? { ownerMember } : {}),
   });
 }
 
@@ -232,6 +233,28 @@ it("needs a live copy of each of two identical replies", async () => {
   account(NEW, "member-a");
   chat(NEW, "new-chat", { inbound: [{ text: "Yes", at: "2026-12-01T10:00:00.000Z" }] });
   expect(await keys()).toEqual([newKey, oldKey].toSorted());
+});
+
+it("never pairs connections that different dashboard members made", async () => {
+  chat(OLD, "old-chat");
+  account(NEW, "member-a", false, "someone@example.test");
+  chat(NEW, "new-chat");
+  expect(await keys()).toEqual([newKey, oldKey].toSorted());
+});
+
+it("a second identical live reply is not covered by a carried archive", async () => {
+  chat(OLD, "old-chat", { inbound: [{ text: "Yes", at: "2026-12-01T10:00:00.000Z" }] });
+  await list();
+  review.setState(oldKey, "archive", ["old-chat-in-0"]);
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", {
+    inbound: [
+      { text: "Yes", at: "2026-12-01T10:00:00.000Z" },
+      { text: "Yes", at: "2026-12-01T10:00:04.000Z" },
+    ],
+  });
+  await list();
+  expect((await list()).threads[0]).toMatchObject({ key: newKey, archivedAt: null });
 });
 
 it("never pairs across LinkedIn members", async () => {

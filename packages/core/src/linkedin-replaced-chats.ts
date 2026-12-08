@@ -5,6 +5,7 @@ import {
   type LinkedInThreadRecord,
   type LinkedInViewer,
 } from "./linkedin-inbox.ts";
+import { getSharedDb } from "./shared-db.ts";
 
 /** Two copies of one message, synced through two connections, land this close together. */
 const SAME_MESSAGE_MS = 5_000;
@@ -79,13 +80,18 @@ export function replacedLinkedInChats(
   viewer?: LinkedInViewer,
 ): Map<string, LinkedInThreadRecord> {
   const accounts = store.accounts(viewer);
+  // Copies pair only within one dashboard person: unrecorded accounts are the install owner's.
+  const installOwner = getSharedDb().ownerMember()?.email ?? null;
+  const person = (a: (typeof accounts)[number]) => a.ownerMember || installOwner;
   const live = accounts.filter((a) => !a.removedAt && a.account.member_urn);
   const replaced = new Map<string, LinkedInThreadRecord>();
   const liveShapes = new Map<string, ChatShape[]>();
   for (const removed of accounts.filter((a) => a.removedAt && a.account.member_urn)) {
     // Only a live copy Replies lists (one with an inbound message) stands in for the removed one.
     const current = live
-      .filter((a) => a.account.member_urn === removed.account.member_urn)
+      .filter(
+        (a) => a.account.member_urn === removed.account.member_urn && person(a) === person(removed),
+      )
       .flatMap((a) => {
         if (!liveShapes.has(a.key)) liveShapes.set(a.key, shapesOf(store, a.key));
         return liveShapes.get(a.key)!;
