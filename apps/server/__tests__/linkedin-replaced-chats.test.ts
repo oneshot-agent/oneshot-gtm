@@ -14,7 +14,8 @@ vi.mock("@oneshot-gtm/core", async () => ({
   linkedInMatches: () => [],
   currentWorkspaceName: () => "default",
 }));
-const { getLinkedInInboxStore, getReplyReviewStore } = await import("@oneshot-gtm/core");
+const { getLinkedInInboxStore, getReplyReviewStore, linkedInConversationIndex } =
+  await import("@oneshot-gtm/core");
 const { collectReplies } = await import("../src/api/replies-view.ts");
 
 const store = getLinkedInInboxStore();
@@ -291,6 +292,10 @@ it("carries drafts, archive and owner to the live copy", async () => {
   // A later sync keeps the carried owner.
   store.saveConversation(NEW, store.thread(newKey)!.conversation, []);
   expect(store.thread(newKey)?.owner).toMatchObject({ workspace: "default", prospectId: 7 });
+  // Outreach does not route by a carried owner.
+  expect(
+    linkedInConversationIndex("default", store)({ prospectId: 7, linkedinUrl: null }),
+  ).toBeNull();
   // The carried archive covers only what it saw: a later reply brings the chat back.
   store.saveMessages(NEW, [
     {

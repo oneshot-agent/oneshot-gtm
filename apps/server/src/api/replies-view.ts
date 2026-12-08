@@ -52,7 +52,12 @@ export function carryOverReplacedChats(
         .filter((h) => h.direction === "inbound");
       return store
         .messages(current.accountKey, current.conversation.id)
-        .filter(isHumanLinkedInReply)
+        .filter(
+          (m) =>
+            m.direction === "inbound" &&
+            !m.deleted &&
+            classifyReply({ subject: "", body: m.text ?? "" }) === "human",
+        )
         .map((m) => {
           const i = held.findIndex((h) => sameLinkedInMessageCopy(h, m));
           return { id: m.id, at: m.sent_at, heldId: i < 0 ? null : held.splice(i, 1)[0]!.id };

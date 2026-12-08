@@ -1686,7 +1686,12 @@ export function linkedInConversationIndex(
   );
   for (const t of store.threads()) {
     if (!live.has(t.accountKey)) continue;
-    if (t.owner?.workspace === workspace && !byProspect.has(t.owner.prospectId)) {
+    // A carried owner lists a chat in Replies; it does not choose where outreach goes.
+    if (
+      t.owner?.workspace === workspace &&
+      !t.owner.carried &&
+      !byProspect.has(t.owner.prospectId)
+    ) {
       byProspect.set(t.owner.prospectId, t.conversation.id);
     }
     const peer = oneToOnePeerKey(store, t);
@@ -1717,7 +1722,10 @@ export function linkedInConversationFor(input: {
   for (const t of store.threads(selected.key)) {
     const account = store.account(t.accountKey);
     if (!account || account.removedAt || account.account.status !== "connected") continue;
-    let match = t.owner?.workspace === input.workspace && t.owner.prospectId === input.prospectId;
+    let match =
+      t.owner?.workspace === input.workspace &&
+      !t.owner.carried &&
+      t.owner.prospectId === input.prospectId;
     if (!match && key) match = oneToOnePeerKey(store, t) === key;
     if (match) {
       return {
