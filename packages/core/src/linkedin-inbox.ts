@@ -1568,6 +1568,23 @@ export function sameLinkedInMember(
   return Boolean(member) && member === memberOf(b);
 }
 
+/**
+ * Removed connections whose LinkedIn member still has a connection that is not
+ * removed. Both synced the same chats under their own keys, so the removed
+ * copy is a duplicate. A removed connection with no current one for its member
+ * is not listed here: its history stays the only copy.
+ */
+export function supersededLinkedInAccountKeys(accounts: LinkedInAccountRecord[]): Set<string> {
+  const current = new Set(
+    accounts.filter((a) => !a.removedAt && a.account.member_urn).map((a) => a.account.member_urn),
+  );
+  return new Set(
+    accounts
+      .filter((a) => a.removedAt && a.account.member_urn && current.has(a.account.member_urn))
+      .map((a) => a.key),
+  );
+}
+
 /** The workspace's sender and its owning workspace (whose wallet makes the call). */
 export function linkedInOutreachAccount(): {
   workspace: string;

@@ -22,6 +22,7 @@ vi.mock("@oneshot-gtm/core", () => ({
   linkedInMatches: () => [],
   replyAvoidTermsOf: () => [],
   replyContextVersion: () => "context",
+  supersededLinkedInAccountKeys: () => new Set(),
 }));
 vi.mock("../src/api/inbox.ts", () => ({
   listInboxRoute: async () => Response.json(mocks.inbox),

@@ -11,6 +11,7 @@ import {
   linkedInMatches,
   replyAvoidTermsOf,
   replyContextVersion,
+  supersededLinkedInAccountKeys,
   productBriefText,
 } from "@oneshot-gtm/core";
 import type { LinkedInViewer } from "@oneshot-gtm/core";
@@ -35,8 +36,11 @@ export function linkedInThreads(viewer?: LinkedInViewer): ReplyThread[] {
   const store = getLinkedInInboxStore();
   const workspace = currentWorkspaceName();
   const matches = linkedInMatches();
+  // A removed connection's chats are listed again by the member's current one.
+  const superseded = supersededLinkedInAccountKeys(store.accounts(viewer));
   return store
     .threads(undefined, viewer)
+    .filter((t) => !superseded.has(t.accountKey))
     .filter((t) => !t.owner || t.owner.workspace === workspace)
     .flatMap((t) => {
       const a = store.account(t.accountKey, viewer);
