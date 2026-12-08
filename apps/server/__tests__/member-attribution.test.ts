@@ -551,6 +551,44 @@ it("a Send click and a rejection leave a marker inside the drain's 15-minute win
   expect((await queue.rejectQueueRoute(req({}, "/api/queue", owner), params(id))).status).toBe(409);
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: marker });
 });
+it("a cold boot leaves the marker of a drain still running in another process, and no Send click sends beside it", async () => {
+  const id = row();
+  draft(id);
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  const marker = new Date().toISOString();
+  // A CLI drain on this ledger: it claimed the row, and its provider request has not answered.
+  const drain = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `import { getLedger } from "@oneshot-gtm/core";
+       const [id, startedAtIso] = process.argv.slice(1);
+       console.log(getLedger().claimQueueSendingMarker({ id: Number(id), startedAtIso }));
+       setInterval(() => {}, 1000);`,
+      String(id),
+      marker,
+    ],
+    { env: process.env, stdout: "pipe", stderr: "inherit" },
+  );
+  // The dashboard's cold boot, as bin.ts runs it.
+  const boot = () =>
+    ledger.sweepStaleQueueSends({ now: new Date(), maxAgeMs: 0 }).filter((s) => s.id === id);
+  try {
+    const claimed = await drain.stdout.getReader().read();
+    expect(new TextDecoder().decode(claimed.value).trim()).toBe("true");
+    expect(boot()).toEqual([]);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: marker });
+    const send = await queue.sendDraftRoute(req({ confirmStale: true }), params(id));
+    expect(send.status).toBe(409);
+    expect(((await send.json()) as { error: string }).error).toMatch(/already sending/);
+  } finally {
+    drain.kill("SIGKILL");
+    await drain.exited;
+  }
+  // Its process is gone: the marker is a stopped sender's, and the next boot clears it.
+  expect(boot()).toMatchObject([{ id, startedAt: marker, actuallySent: false }]);
+  expect(ledger.getQueueRow(id)!.send_started_at).toBeNull();
+}, 60_000);
 it("an imported move leaves the source to an explicit reviewed approval", async () => {
   const id = row();
   const staleRevision = seen(id);

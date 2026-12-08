@@ -1224,6 +1224,21 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 53,
+    name: "queue-send-owner",
+    up: (db) => {
+      // The process holding each sending marker: a cold boot leaves a running
+      // process's claim alone (`sweepStaleQueueSends`).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_send_owners (
+          queue_id INTEGER PRIMARY KEY,
+          marker TEXT NOT NULL,
+          pid INTEGER NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

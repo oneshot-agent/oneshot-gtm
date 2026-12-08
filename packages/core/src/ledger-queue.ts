@@ -403,6 +403,17 @@ export type PendingQueueMove = {
 /** A move whose destination has not yet said whether it imported the row. */
 const UNREPORTED = "state = 'pending'";
 
+/** Whether `pid` is a process other than this one that still runs. */
+function runsElsewhere(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
   private readonly drafts: DraftVersionStore;
@@ -1246,17 +1257,28 @@ export class QueueStore {
       : "send_started_at IS NULL";
     const args: Array<string | number> = [input.startedAtIso, input.id];
     if (input.staleCutoffIso) args.push(input.staleCutoffIso);
-    const result = this.db
-      .prepare(
-        // sent_at IS NULL is belt-and-braces alongside status = 'approved':
-        // the same guard setQueueStatus and dequeueApproved apply, closed
-        // here too so a row desynced back to 'approved' with a stale
-        // sent_at can't be claimed and re-sent through this path (#561).
-        `UPDATE target_queue SET send_started_at = ?
-         WHERE id = ? AND status = 'approved' AND sent_at IS NULL AND ${markerWhere}`,
-      )
-      .run(...args);
-    return result.changes > 0;
+    return this.db
+      .transaction((): boolean => {
+        const result = this.db
+          .prepare(
+            // sent_at IS NULL is belt-and-braces alongside status = 'approved':
+            // the same guard setQueueStatus and dequeueApproved apply, closed
+            // here too so a row desynced back to 'approved' with a stale
+            // sent_at can't be claimed and re-sent through this path (#561).
+            `UPDATE target_queue SET send_started_at = ?
+             WHERE id = ? AND status = 'approved' AND sent_at IS NULL AND ${markerWhere}`,
+          )
+          .run(...args);
+        if (result.changes === 0) return false;
+        // Whose claim it is, so a cold boot can tell a running sender's from a dead one's.
+        this.db
+          .prepare(
+            "INSERT OR REPLACE INTO queue_send_owners (queue_id, marker, pid) VALUES (?, ?, ?)",
+          )
+          .run(input.id, input.startedAtIso, process.pid);
+        return true;
+      })
+      .immediate();
   }
 
   /** Clear the marker; with `startedAtIso`, only the claim made at that time. */
@@ -1277,7 +1299,9 @@ export class QueueStore {
    * non-null when 0, for cold-boot recovery). Classify each row by current
    * status. Status='sent' means the SDK call landed before the kill (clear
    * the marker only); otherwise the send was stranded (clear the marker,
-   * draft is still on the row for retry).
+   * draft is still on the row for retry). A marker another process claimed
+   * is left while that process runs, whatever its age: its send may be with
+   * the provider, and the claim paths take a stale one over themselves.
    */
   sweepStaleQueueSends(input: { now: Date; maxAgeMs: number }): Array<{
     id: number;
@@ -1301,9 +1325,20 @@ export class QueueStore {
     const clear = this.db.prepare(
       `UPDATE target_queue SET send_started_at = NULL WHERE id = ? AND send_started_at = ?`,
     );
+    const owners = new Map(
+      (
+        this.db.query("SELECT queue_id AS id, marker, pid FROM queue_send_owners").all() as Array<{
+          id: number;
+          marker: string;
+          pid: number;
+        }>
+      ).map((owner) => [owner.id, owner]),
+    );
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
+      const owner = owners.get(row.id);
+      if (owner?.marker === row.send_started_at && runsElsewhere(owner.pid)) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
       if (clear.run(row.id, row.send_started_at).changes === 0) continue;
       swept.push({
@@ -1313,6 +1348,12 @@ export class QueueStore {
         actuallySent: row.status === "sent",
       });
     }
+    this.db
+      .prepare(
+        `DELETE FROM queue_send_owners WHERE NOT EXISTS (
+           SELECT 1 FROM target_queue q WHERE q.id = queue_id AND q.send_started_at = marker)`,
+      )
+      .run();
     return swept;
   }
 
