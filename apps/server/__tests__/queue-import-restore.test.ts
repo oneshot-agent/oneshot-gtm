@@ -1,6 +1,7 @@
-import { copyFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { Database } from "bun:sqlite";
 import type { QueueRow } from "@oneshot-gtm/core";
 
@@ -127,10 +128,14 @@ it("a ledger put back to before an import an earlier build committed does not an
   asBeforeTheCount(earlier.file);
   asBeforeTheCount(backup);
 
-  // The upgrade starts the count from the imports the ledger holds: nothing was lost.
+  // The upgrade starts the count from the imports the ledger holds, and nothing
+  // shows what it held before: it answers only for what it has a record of.
   const upgraded = await server();
-  expect(upgraded.ledger.restoredAt()).toBeNull();
+  expect(upgraded.ledger.restoredAt()).not.toBeNull();
   expect(await upgraded.ask({ moveId, startedAt })).toMatchObject({ outcome: "imported" });
+  expect(await upgraded.ask({ moveId: "begun-before-the-count", startedAt })).toMatchObject({
+    outcome: "unknown",
+  });
   upgraded.ledger.close();
   for (const suffix of ["", "-wal", "-shm"]) rmSync(upgraded.file + suffix, { force: true });
   copyFileSync(backup, upgraded.file);
@@ -140,4 +145,76 @@ it("a ledger put back to before an import an earlier build committed does not an
   expect(restored.ledger.restoredAt()).not.toBeNull();
   expect(await restored.ask({ moveId, startedAt })).toMatchObject({ outcome: "unknown" });
   restored.ledger.close();
+}, 60_000);
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+/**
+ * A workspace of its own whose ledger imported one move after `backup` was
+ * taken, when it had counted none, and was then closed.
+ */
+async function importedAfterBackup(moveId: string) {
+  vi.stubEnv("ONESHOT_GTM_HOME", mkdtempSync(join(tmpdir(), "oneshot-restore-")));
+  const live = await server();
+  const backup = `${live.file}.backup`;
+  const raw = new Database(live.file);
+  try {
+    raw.exec(`VACUUM INTO '${backup}'`);
+    expect(raw.query("SELECT imports FROM ledger_identity").get()).toEqual({ imports: 0 });
+  } finally {
+    raw.close();
+  }
+  const startedAt = new Date().toISOString();
+  const res = await live.importMovedQueueRowRoute(
+    post("import/v2", {
+      playName: "show-hn",
+      dedupeKey: `${moveId}@example.com`,
+      source: "manual",
+      payload: { name: "Ada", email: `${moveId}@example.com` },
+      movedFrom: { workspace: "beta", queueId: 9, moveId },
+      toLedger: live.ledger.ledgerIdentity(),
+    }),
+  );
+  expect(res.status).toBe(201);
+  await live.importRederiveSettled();
+  live.ledger.close();
+  const putBack = () => {
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(live.file + suffix, { force: true });
+    copyFileSync(backup, live.file);
+  };
+  return { file: live.file, startedAt, putBack };
+}
+
+it("a ledger put back with the file beside it lost answers for no move begun before", async () => {
+  const moveId = "landed-then-lost-with-its-count";
+  const { file, startedAt, putBack } = await importedAfterBackup(moveId);
+  putBack();
+  rmSync(`${file}.imports`);
+
+  const restored = await server();
+  expect(await restored.ask({ moveId, startedAt })).toMatchObject({ outcome: "unknown" });
+  expect(restored.ledger.importedQueueId(moveId)).toBeNull();
+  await new Promise((done) => setTimeout(done, 5));
+  expect(
+    await restored.ask({ moveId: "begun-after", startedAt: new Date().toISOString() }),
+  ).toMatchObject({ outcome: "refused" });
+  restored.ledger.close();
+}, 60_000);
+
+it("a ledger put back a second time still does not answer for the move it lost", async () => {
+  const moveId = "landed-then-lost-twice";
+  const { startedAt, putBack } = await importedAfterBackup(moveId);
+  putBack();
+  const once = await server();
+  expect(await once.ask({ moveId, startedAt })).toMatchObject({ outcome: "unknown" });
+  once.ledger.close();
+  // The backup holds no record that it was ever put back; the file beside it does.
+  putBack();
+
+  const twice = await server();
+  expect(await twice.ask({ moveId, startedAt })).toMatchObject({ outcome: "unknown" });
+  expect(twice.ledger.importedQueueId(moveId)).toBeNull();
+  twice.ledger.close();
 }, 60_000);

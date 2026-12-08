@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Database } from "bun:sqlite";
 import { getLedger, type QueueRow } from "@oneshot-gtm/core";
 
@@ -56,11 +56,20 @@ const importedLegacy = (queueId: number, dedupeKey: string) =>
     post("import", { ...request(dedupeKey, ""), movedFrom: { workspace: "beta", queueId } }),
   );
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-const asked = async (moveId: string) =>
-  (await (await queueImportOutcomeRoute(post("import/outcome", { moveId }))).json()) as {
+/** A move begun now: after this ledger was first opened, so one it answers for. */
+const begunNow = () => new Date().toISOString();
+/** A source asking about its move, with when it began; `startedAt` null for a build that does not say. */
+const asked = async (moveId: string, startedAt: string | null = begunNow()) =>
+  (await (
+    await queueImportOutcomeRoute(
+      post("import/outcome", { moveId, ...(startedAt ? { startedAt } : {}) }),
+    )
+  ).json()) as {
     outcome: string;
     queueId: number | null;
   };
+// Every move below begins after the ledger was opened.
+beforeAll(() => new Promise((done) => setTimeout(done, 5)));
 
 describe("the destination of a move", () => {
   it("answers imported, with the row, once the import landed", async () => {
@@ -81,6 +90,14 @@ describe("the destination of a move", () => {
     const res = await imported(dedupeKey, "late");
     expect(res.status).toBe(409);
     expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
+  });
+
+  it("answers unknown, and records nothing, for a move begun before it was first opened or at no stated time", async () => {
+    const dedupeKey = key();
+    expect(await asked("begun-earlier", minutesAgo(60))).toMatchObject({ outcome: "unknown" });
+    expect(await asked("begun-earlier", null)).toMatchObject({ outcome: "unknown" });
+    expect((await imported(dedupeKey, "begun-earlier")).status).toBe(201);
+    expect(await asked("begun-earlier", null)).toMatchObject({ outcome: "imported" });
   });
 
   it("leaves a row it would reopen exactly as it was when the move was refused first", async () => {
@@ -286,7 +303,7 @@ describe("the destination of a move", () => {
     } finally {
       raw.close();
     }
-    expect(await askedLegacy(32, dedupeKey, minutesAgo(1))).toMatchObject({
+    expect(await askedLegacy(32, dedupeKey, begunNow())).toMatchObject({
       outcome: "refused",
       queueId: null,
     });

@@ -1246,7 +1246,8 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // `imports` counts the imports this ledger committed, from those it held
       // when it first counted (null until then); a file beside the database
       // holds the same count where a backup of it does not reach.
-      // `restored_at` is when the two were found apart (`QueueStore.restoredAt`).
+      // `restored_at` is when that file last did not vouch for this ledger, the
+      // first time it was counted included (`QueueStore.restoredAt`).
       addColumnIfMissing(db, "ledger_identity", "imports", "INTEGER");
       addColumnIfMissing(db, "ledger_identity", "restored_at", "TEXT");
     },

@@ -2565,31 +2565,39 @@ export class QueueStore {
   }
 
   /**
-   * When this ledger was last found without imports it had committed: put
-   * back from a backup, or not the database that wrote the count beside it.
-   * It cannot say that a move begun before then never landed. Null when never.
+   * The time from which this ledger can show it kept every import: when it
+   * was last found with no file vouching for it (`witnessedSince`), which is
+   * also when a build that counts first opened it. It cannot say that a move
+   * begun before then never landed. Null only for a ledger in memory.
    */
   restoredAt(): string | null {
     const file = this.importWitness();
-    if (file && (this.behindWitness(file) || this.importCount().imports == null)) {
+    const settled = (): boolean => {
+      const own = this.importCount();
+      return (
+        own.imports != null && own.since != null && this.witnessedSince(file!, own) === own.since
+      );
+    };
+    if (file && !settled()) {
       // Under the write lock: an import in another process writes the file before it commits.
-      const changed = this.db
-        .transaction((): boolean => {
-          const behind = this.behindWitness(file);
-          if (!behind && this.importCount().imports != null) return false;
+      this.db
+        .transaction((): void => {
+          if (settled()) return;
+          const own = this.importCount();
+          const seen = this.witnessedSince(file, own);
+          // A backup put back keeps neither time: the later of the two stands.
+          const kept = seen != null && own.since != null && own.since > seen ? own.since : seen;
           this.db
             .prepare(
-              "UPDATE ledger_identity SET imports = COALESCE(imports, ?), restored_at = COALESCE(?, restored_at) WHERE id = 1",
+              "UPDATE ledger_identity SET imports = COALESCE(imports, ?), restored_at = ? WHERE id = 1",
             )
-            .run(this.importsBeforeCount(), behind ? new Date().toISOString() : null);
-          return true;
+            .run(this.importsBeforeCount(), kept ?? new Date().toISOString());
+          // Before the commit: a time whose write is rolled back is read from the file again.
+          this.writeImportWitness(file);
         })
         .immediate();
-      // Only once the write is committed: a finding rolled back must be found again.
-      if (changed && !this.db.inTransaction) this.writeImportWitness(file);
     }
-    const identity = this.db.query("SELECT restored_at FROM ledger_identity WHERE id = 1").get();
-    return (identity as { restored_at: string | null }).restored_at;
+    return this.importCount().since;
   }
 
   /** Whether an import of a move begun at `startedAt` may be one this ledger lost. */
@@ -2607,11 +2615,10 @@ export class QueueStore {
   }
 
   /** `imports` is null until this ledger first counts (`importsBeforeCount`). */
-  private importCount(): { token: string; imports: number | null } {
-    return this.db.query("SELECT token, imports FROM ledger_identity WHERE id = 1").get() as {
-      token: string;
-      imports: number | null;
-    };
+  private importCount(): { token: string; imports: number | null; since: string | null } {
+    return this.db
+      .query("SELECT token, imports, restored_at AS since FROM ledger_identity WHERE id = 1")
+      .get() as { token: string; imports: number | null; since: string | null };
   }
 
   /**
@@ -2633,18 +2640,23 @@ export class QueueStore {
     return held.n;
   }
 
-  /** Whether the file counts imports this ledger lacks, is another ledger's, or is gone after an import. */
-  private behindWitness(file: string): boolean {
-    const own = this.importCount();
-    const seen = ((): { token?: unknown; imports?: unknown } | null => {
+  /**
+   * The time the file lets this ledger vouch from. Null when it vouches for
+   * nothing: it is gone or unreadable, is another ledger's, or counts imports
+   * this ledger lacks. A ledger with no such file cannot show it was not put
+   * back, whatever it holds.
+   */
+  private witnessedSince(file: string, own: ReturnType<QueueStore["importCount"]>): string | null {
+    const seen = ((): { token?: unknown; imports?: unknown; since?: unknown } | null => {
       try {
         return JSON.parse(readFileSync(file, "utf8"));
       } catch {
         return null;
       }
     })();
-    if (typeof seen?.imports !== "number") return (own.imports ?? 0) > 0;
-    return seen.token !== own.token || seen.imports > (own.imports ?? this.importsBeforeCount());
+    if (typeof seen?.imports !== "number" || typeof seen.since !== "string") return null;
+    const behind = seen.imports > (own.imports ?? this.importsBeforeCount());
+    return seen.token !== own.token || behind ? null : seen.since;
   }
 
   private writeImportWitness(file: string): void {
