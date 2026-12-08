@@ -137,24 +137,22 @@ export async function qualifyPostEnrich(input: {
   let boughtTitle: string | null = null;
   let costUsd = 0;
   let receiptId: number | null = null;
+  let live: ReturnType<typeof enrichProfile> | undefined;
   try {
-    const enriched = await withDeadline(
-      enrichProfile(
-        { linkedinUrl: input.linkedinUrl },
-        {
-          playName: input.playName,
-          decisionContext: { source: "finder.qualify_fill_gap" },
-        },
-      ),
-      ENRICH_DEADLINE_MS,
-      "enrichProfile",
+    live = enrichProfile(
+      { linkedinUrl: input.linkedinUrl },
+      {
+        playName: input.playName,
+        decisionContext: { source: "finder.qualify_fill_gap" },
+      },
     );
+    const enriched = await withDeadline(live, ENRICH_DEADLINE_MS, "enrichProfile");
     costUsd = enriched.result.cost ?? 0;
     receiptId = enriched.receiptId;
     boughtTitle = readTitle(enriched.result.profile);
     recordResolutionOutcome(false);
   } catch (err) {
-    if (input.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile");
+    if (input.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile", live);
     if (input.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
     recordResolutionOutcome(isTransientToolError(err));
     logEvent(

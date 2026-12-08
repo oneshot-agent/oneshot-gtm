@@ -198,9 +198,16 @@ function reserveTriggerSpend(
       ? audienceInfluencersMaxCost(config["maxCostUsd"])
       : estimatedTriggerSpendUsd(config);
   const reserved = tryReserveDailySpend(estimate);
-  if (!reserved.granted || spec.name !== "audience-influencers") return reserved;
+  if (
+    !reserved.granted ||
+    !(
+      spec.name === "audience-influencers" ||
+      (spec.name === "local-business" && config["engine"] === "local")
+    )
+  )
+    return reserved;
 
-  // Serialized newsfeed purchases never overlap. The last purchase can outlive the finder.
+  // These finders stop on an outstanding purchase; its receipt can outlive the run.
   let lastPurchase: Promise<unknown> | undefined;
   return {
     granted: true,
@@ -1199,13 +1206,14 @@ export const TRIGGERS: TriggerSpec[] = [
       }
       return checkPlayRouteReadiness(cfg, "yourEdge") ?? { ready: true };
     },
-    run: (cfg) => {
+    run: (cfg, reservation) => {
       const strArray = (key: string): string[] =>
         Array.isArray(cfg[key])
           ? (cfg[key] as unknown[]).filter((t): t is string => typeof t === "string")
           : [];
       return runLocalBusinessFinder({
         dryRun: false,
+        spendReservation: reservation,
         jobTitles: strArray("jobTitles"),
         industries: strArray("industries"),
         locations: strArray("locations"),

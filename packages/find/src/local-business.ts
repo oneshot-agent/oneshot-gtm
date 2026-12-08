@@ -104,6 +104,8 @@ const LOCAL_SEARCH_LIMIT = 500;
 export type LocalBusinessEngine = "b2b" | "local";
 
 export interface LocalBusinessFinderOpts extends RunOpts {
+  /** Keep scheduler headroom reserved while a deadline-abandoned purchase settles. */
+  spendReservation?: import("./_newsfeed.ts").FinderSpendReservation;
   /** Roles to search for (e.g. "Owner", "Office Manager"). */
   jobTitles?: string[];
   /** Industries to search for (e.g. "Dental Practices", "HVAC Contractors"). */
@@ -1272,6 +1274,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       return !result.halted;
     } catch (err) {
       if (err instanceof PendingPaidOperationError) {
+        opts.spendReservation?.hold(err.live);
         result.droppedEnrichment++;
         result.halted = `${err.operation} still outstanding: stop purchases until it settles; reported cost excludes the pending receipt`;
         return false;
@@ -1329,6 +1332,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   let failuresInARow = 0;
   /** Position in `plan` of the last search that answered. */
   let lastRead = -1;
+  // Re-read unfinished candidates after reconciliation, instead of waiting for a full rotation.
+  let retryPosition: number | null = null;
   let stop = false;
 
   for (const [position, searchLocations] of plan.entries()) {
@@ -1408,6 +1413,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         continue;
       }
       if (!(await workIsolated(candidate))) {
+        retryPosition = position;
         stop = true;
         break;
       }
@@ -1438,7 +1444,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     // Biggest groups first: the limit is spent on them.
     ranked.sort((a, b) => b.sites.size - a.sites.size);
     for (const { group, sites } of ranked) {
-      if (stop) break;
+      if (stop) {
+        if (ranked.some((entry) => entry.sites.size >= minSites!)) retryPosition = 0;
+        break;
+      }
       if (sites.size < minSites!) {
         // Off-ICP by size, so counted with the ICP drops, but never stored
         // as rejected: a site seen later can still qualify the domain.
@@ -1465,14 +1474,17 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         website: group.first.website ?? null,
         group: { siteCount: sites.size, signal: sitesEvidence(sites.size, cities) },
       });
-      if (!goOn) break;
+      if (!goOn) {
+        retryPosition = 0;
+        break;
+      }
     }
   }
 
-  // The next run starts after the last location that answered. A failure
-  // after it (an outage) is searched again; one before it waits for the wrap.
+  // An answered location with unfinished candidate work is replayed after a halt.
+  // Otherwise advance past the last answered location; the next failed search is retried.
   if (locationsPerRun != null && !opts.dryRun && lastRead >= 0) {
-    const next = (start + lastRead + 1) % locations.length;
+    const next = (start + (retryPosition ?? lastRead + 1)) % locations.length;
     ledger.setProductResearchCache(cursorKey, JSON.stringify({ next }));
   }
 

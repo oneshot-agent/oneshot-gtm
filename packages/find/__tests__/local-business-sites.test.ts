@@ -803,7 +803,7 @@ describe("local engine — a paid call left unresolved", () => {
     expect(cursor()).toEqual({ next: 2 });
   });
 
-  it("halts after three in a row, as an outage, and still moves the cursor on", async () => {
+  it("replays unfinished businesses immediately after reconciling three new holds", async () => {
     placesFor = (loc) =>
       loc === "Phoenix, AZ"
         ? ["a", "b", "c", "d"].map((d, i) => biz({ domain: `${d}.example`, address: `${i} St` }))
@@ -813,9 +813,13 @@ describe("local engine — a paid call left unresolved", () => {
     expect(findEmailCalls).toHaveLength(3);
     expect(out.enqueued).toBe(0);
     expect(out.halted).toMatch(/3 paid calls left unresolved in this run/);
-    // Phoenix was read; Tucson was never searched.
+    // The fourth Phoenix business must not wait for all five metros to rotate.
     expect(searchedLocations()).toEqual(["Phoenix, AZ"]);
-    expect(cursor()).toEqual({ next: 1 });
+    expect(cursor()).toEqual({ next: 0 });
+    findEmailThrows = () => null;
+    await run({ locationsPerRun: 1 });
+    expect(enqueued.some((row) => row.payload["email"] === "found@d.example")).toBe(true);
+    expect(searchedLocations()).toEqual(["Phoenix, AZ", "Phoenix, AZ"]);
   });
 
   it("does not reset unresolved calls on intervening queue duplicates", async () => {
@@ -903,7 +907,13 @@ describe("local engine — a paid call left unresolved", () => {
     const out = await run({ minSites: 1 });
     expect(out.halted).toMatch(/localSearch payment outcome unresolved/);
     expect(peopleSearchCalls).toHaveLength(0);
-    expect(cursor()).toEqual({ next: 1 });
+    expect(cursor()).toEqual({ next: 0 });
+    localThrows = () => null;
+    await run({ minSites: 1, locationsPerRun: 1 });
+    expect(enqueued.map((row) => row.payload["email"])).toEqual([
+      "found@a.example",
+      "found@b.example",
+    ]);
   });
 
   it("persists sites from answered locations even when the next search halts", async () => {
@@ -920,8 +930,12 @@ describe("local engine — a paid call left unresolved", () => {
 
   it("halts purchases as soon as a paid call outlives its deadline", async () => {
     const { PendingPaidOperationError } = await import("../src/_pending-paid.ts");
-    peopleThrows = () => new PendingPaidOperationError("peopleSearch");
-    const out = await run();
+    const live = Promise.withResolvers<never>();
+    const hold = vi.fn();
+    peopleThrows = () => new PendingPaidOperationError("peopleSearch", live.promise);
+    const out = await run({ spendReservation: { isActive: () => true, hold } });
+    expect(hold).toHaveBeenCalledWith(live.promise);
+    expect(cursor()).toEqual({ next: 0 });
     expect(peopleSearchCalls).toHaveLength(1);
     expect(findEmailCalls).toHaveLength(0);
     expect(out.halted).toMatch(/still outstanding/);
