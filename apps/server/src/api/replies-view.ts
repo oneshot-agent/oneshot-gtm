@@ -174,6 +174,9 @@ export function threadContextVersion(
     // The composed brief: approving a code answer makes cached drafts stale.
     brief: productBriefText(cfg),
     voice: cfg.founderVoice,
+    productOneLiner: cfg.productOneLiner ?? "",
+    founderCalendarUrl:
+      (cfg as unknown as { founderCalendarUrl?: string }).founderCalendarUrl ?? "",
     dossier: prospect?.dossier_json,
     angle: prospect?.angle_json,
     // Approved guidance moved: a cached generation no longer reflects it (#813).

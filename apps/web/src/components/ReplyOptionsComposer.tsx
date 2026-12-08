@@ -52,7 +52,7 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
   const savingChain = useRef<Promise<ReplyDraftSet | null>>(Promise.resolve(t.drafts));
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [candidate, setCandidate] = useState<ReplyDraftSet | null>(null);
+  const [candidate, setCandidate] = useState<(ReplyDraftSet & { saved: boolean }) | null>(null);
   const [feedback, setFeedback] = useState<Record<ReplyVariant, string>>({
     direct: "",
     technical: "",
@@ -174,7 +174,7 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
           setDraft(result);
           return;
         }
-        setCandidate(result);
+        setCandidate({ ...result, saved: true });
         if (action === "rebase") void flush().catch(() => {});
         return;
       }
@@ -190,7 +190,7 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
           version !== editVersion.current ||
           result.contextVersion !== t.contextVersion)
       ) {
-        setCandidate(result);
+        setCandidate({ ...result, saved: false });
         return;
       }
       // An existing single email draft is intentional; preserve it in the first option.
@@ -436,15 +436,16 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
             size="sm"
             disabled={busy}
             onClick={() => {
-              // A stored set newer than the one this editor saves against
-              // is taken as saved; anything else saves as an edit.
-              if (candidate.revision > (persisted.current?.revision ?? 0)) {
+              const { saved, ...next } = candidate;
+              // Only the server can say a suggestion was persisted. A newer
+              // revision on an unsaved result still needs the ordinary save.
+              if (saved && next.revision > (persisted.current?.revision ?? 0)) {
                 editVersion.current++;
-                persisted.current = candidate;
-                savedFingerprint.current = fingerprint(candidate);
-                latest.current = candidate;
-                setDraft(candidate);
-              } else update(candidate);
+                persisted.current = next;
+                savedFingerprint.current = fingerprint(next);
+                latest.current = next;
+                setDraft(next);
+              } else update(next);
               setCandidate(null);
             }}
           >

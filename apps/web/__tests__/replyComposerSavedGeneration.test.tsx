@@ -117,3 +117,18 @@ it("saves edits typed while the generation saved on top of its revision", async 
   await vi.waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(2), { timeout: 2000 });
   expect(mocks.save.mock.calls[1]![2]).toBe(2);
 });
+
+it("saves an accepted unsaved candidate even when its revision is newer", async () => {
+  await type("My own answer");
+  await finish({ ...stored, revision: 7, saved: false });
+  const accept = [...host.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Use new suggestions"),
+  )!;
+  expect(accept).toBeTruthy();
+  await act(async () => accept.click());
+  expect(direct().value).toBe("First");
+  await vi.waitFor(() => expect(mocks.save).toHaveBeenCalled(), { timeout: 2000 });
+  const [, snapshot, expected] = mocks.save.mock.calls.at(-1)!;
+  expect(snapshot.edits.direct).toBe("First");
+  expect(expected).toBeNull();
+});
