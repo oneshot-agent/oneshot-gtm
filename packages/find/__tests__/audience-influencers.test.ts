@@ -550,44 +550,69 @@ describe("audience influencers", () => {
     }
   });
 
-  it("keeps a post read abandoned at its deadline counted until its receipt posts", async () => {
-    vi.useFakeTimers();
-    const answer = Promise.withResolvers<unknown>();
-    const started = Promise.withResolvers<void>();
-    const provider = (_input: unknown) => {
-      started.resolve();
-      return answer.promise;
-    };
-    const agent = protectPayments({ personPosts: provider }, "0xWallet");
-    posts.mockImplementation(async (input, _ctx, o) => {
-      if (o?.cacheOnly) throw new Error("not cached");
-      return { result: await agent.personPosts(input), receiptId: 1 };
-    });
-    try {
-      const spendReservation = { isActive: () => true, hold: () => {} };
-      const done = run({ ...opts, minBuyers: 1, spendReservation });
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(120_001);
-      expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
-      // The run is over and the purchase is still out.
-      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+  it.each([false, true])(
+    "keeps a late post read counted through receipt posting (write fails: %s)",
+    async (writeFails) => {
+      vi.useFakeTimers();
+      const answer = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<void>();
+      const provider = (_input: unknown) => {
+        started.resolve();
+        return answer.promise;
+      };
+      const agent = protectPayments({ personPosts: provider }, "0xWallet");
+      posts.mockImplementation(async (input, _ctx, o) => {
+        if (o?.cacheOnly) throw new Error("not cached");
+        const result = (await agent.personPosts(input)) as { cost: number };
+        const receiptId = ledger.recordReceipt({
+          playName: "test",
+          callType: "research.newsfeed",
+          costUsd: result.cost,
+          signedReceipt: result,
+        });
+        return { result, receiptId };
+      });
+      try {
+        const spendReservation = { isActive: () => true, hold: () => {} };
+        const done = run({ ...opts, minBuyers: 1, spendReservation });
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(120_001);
+        expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
+        // The run is over and the purchase is still out.
+        expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
 
-      answer.resolve({ result: [], cost: 0.07 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(listPaymentHolds()).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      for (const hold of listPaymentHolds())
-        getSharedDb().releasePayment(hold.key, hold.claim_token);
-    }
-  });
+        if (writeFails)
+          vi.spyOn(ledger, "recordReceipt").mockImplementationOnce(() => {
+            throw new Error("receipt write failed");
+          });
+        answer.resolve({ result: [], cost: 0.07 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listPaymentHolds()).toHaveLength(writeFails ? 1 : 0);
+        expect(dailySpendStatus()).toMatchObject({
+          spentUsd: writeFails ? 0 : 0.07,
+          reservedUsd: writeFails ? 0.07 : 0,
+        });
+      } finally {
+        vi.useRealTimers();
+        for (const hold of listPaymentHolds())
+          getSharedDb().releasePayment(hold.key, hold.claim_token);
+      }
+    },
+  );
 
   it("counts a direct run's post reads with no trigger reservation: one lost, one answered late", async () => {
     const provider = vi.fn();
     const agent = protectPayments({ personPosts: provider }, "0xWallet");
     posts.mockImplementation(async (input, _ctx, o) => {
       if (o?.cacheOnly) throw new Error("not cached");
-      return { result: await agent.personPosts(input), receiptId: 1 };
+      const result = (await agent.personPosts(input)) as { cost: number };
+      const receiptId = ledger.recordReceipt({
+        playName: "test",
+        callType: "research.newsfeed",
+        costUsd: result.cost,
+        signedReceipt: result,
+      });
+      return { result, receiptId };
     });
     const clear = () => {
       for (const hold of listPaymentHolds())
@@ -620,6 +645,7 @@ describe("audience influencers", () => {
       answer.resolve({ result: [], cost: 0.07 });
       await vi.advanceTimersByTimeAsync(0);
       expect(listPaymentHolds()).toEqual([]);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.07, reservedUsd: 0 });
     } finally {
       vi.useRealTimers();
       clear();
