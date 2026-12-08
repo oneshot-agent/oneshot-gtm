@@ -1199,4 +1199,39 @@ describe("local engine review regressions", () => {
     });
     expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Chief Lee"]);
   });
+  it.each([false, true])(
+    "keeps a support-function director with configured titles=%s",
+    async (configured) => {
+      peopleFor = () => [
+        {
+          full_name: "Director Lee",
+          title: "Director of Customer Support for Enterprise Accounts",
+        },
+      ];
+      const result = await run({
+        locationsPerRun: 1,
+        ...(configured
+          ? { play: "design-partner-loi", buyerType: "enterprise", jobTitles: ["Director"] }
+          : {}),
+      });
+      expect(result.enqueued).toBe(1);
+      expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Director Lee"]);
+    },
+  );
+  it.each([
+    "Support for the CEO",
+    "Advisor to the President",
+    "Secretary to the Director",
+    "Assistant to the Senior Vice President",
+    "Support for the Senior Vice President",
+  ])("still excludes a leader's supporting role: %s", async (title) => {
+    peopleFor = () => [{ full_name: "Pat Lin", title }];
+    await run({
+      locationsPerRun: 1,
+      play: "design-partner-loi",
+      buyerType: "enterprise",
+      jobTitles: ["CEO", "President", "Director"],
+    });
+    expect(findEmailCalls).toHaveLength(0);
+  });
 });

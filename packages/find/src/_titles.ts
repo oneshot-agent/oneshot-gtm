@@ -56,9 +56,13 @@ export function isOperatingTitle(title: string | null | undefined): boolean {
 
 /** A support role referring to a leader is not the leader's own title. */
 export function isSupportingTitle(title: string | null | undefined): boolean {
-  return (
-    typeof title === "string" &&
-    (/\b(?:assistant|support|advisor|adviser|secretary)\s+(?:to|for)\b/i.test(title) ||
-      /\b(?:executive|personal)\s+assistant\b/i.test(title))
+  if (typeof title !== "string") return false;
+  if (/\b(?:executive|personal)\s+assistant\b/i.test(title)) return true;
+  if (/\b(?:assistant|advisor|adviser|secretary)\s+(?:to|for)\b/i.test(title)) return true;
+  const reference = /\bsupport\s+(?:to|for)\s+(?:the\s+)?(.+)/i.exec(title)?.[1];
+  if (!reference) return false;
+  // "Support for Enterprise Accounts" describes a function, not a leader.
+  return /^(?:(?:senior|executive|assistant|associate)\s+)?(?:owner|founder|president|chief|ceo|coo|cfo|cto|cio|cmo|cro|director|head|[sea]?vp|vice president|general manager|managing director)\b/i.test(
+    reference,
   );
 }
