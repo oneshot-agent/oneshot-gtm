@@ -869,9 +869,8 @@ const MAX_EVIDENCE_CITIES = 3;
 /** Rows asked per title-scoped people search at a business's domain. */
 const DOMAIN_TITLE_SEARCH_LIMIT = 5;
 /**
- * Rows the first domain-wide people search asks for. People search is paid
- * per row asked, and 42% of 122 domain searches on 2026-12-08 came back with
- * fewer than three rows: the whole index for that domain.
+ * Rows the first domain-wide people search asks for. It is paid per row
+ * asked, and a short answer is the domain's whole index.
  */
 const DOMAIN_PROBE_LIMIT = 3;
 /** Rows a domain-wide search reads in all: the probe, then one page after it. */
@@ -1253,13 +1252,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
 
   let uncertainInARow = 0;
   /**
-   * `work` with a new uncertain paid outcome (a hold the payment guard just
-   * wrote) dropping only this candidate: the run goes on, and the cursor
-   * moves past the locations it read. Measured 2026-12-08: one unresolved
-   * findEmail ended a run after $7.35 and the next run paid to search the
-   * same locations again. Several in a row is an outage: the run halts, so
-   * it leaves a few holds to reconcile, not one per candidate. False when
-   * the run should stop.
+   * `work`, where a new uncertain paid outcome drops only this candidate, so
+   * the cursor still moves past the locations read. Several in a row is an
+   * outage: the run halts with a few holds to reconcile, not one per
+   * candidate. False when the run should stop.
    */
   const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
     try {
@@ -1514,19 +1510,11 @@ function rowKey(row: PersonResult): string {
 }
 
 /**
- * The person to write to at a business's domain, cheapest search first. One
- * domain-wide search (a 3-row probe, then the next 7 rows only when the probe
- * was full), matched against `wanted` here. Title-scoped searches run only
- * when that read a full page with no wanted title: the index may hold more
- * people than it showed. Else someone who runs the business (see
- * `isOperatingTitle`), never anyone else. `named` counts the named rows, so
- * the caller tells an empty domain from one with no operator. `failed` is a
- * platform error. Outcomes are not fed to the breaker, which counts contact
- * calls only. No further search starts once `budgetUsd` is spent.
- *
- * Measured 2026-12-08 (dental, two $20 runs): title searches first cost
- * $0.30 a group and 343 of 370 came back empty; the domain search behind them
- * held the titled person every time both ran.
+ * The person to write to at a business's domain: a `wanted` title from one
+ * domain-wide read, title searches only when that read was full (the index
+ * may hold more), else someone who runs the business, never anyone else.
+ * `named` tells an empty domain from one with no operator. Outcomes skip the
+ * breaker, which counts contact calls only. No search starts past `budgetUsd`.
  */
 async function personAtDomain(
   domain: string,
