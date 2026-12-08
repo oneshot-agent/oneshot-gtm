@@ -334,6 +334,31 @@ it("does not carry drafts onto a live copy assigned in another workspace", async
   expect(store.thread(newKey)?.owner).toMatchObject({ workspace: "elsewhere", prospectId: 3 });
 });
 
+it("a carried archive does not cover a reply the removed copy saved after it", async () => {
+  chat(OLD, "old-chat");
+  await list();
+  review.setState(oldKey, "archive", ["old-chat-in-0"]);
+  store.saveMessages(OLD, [
+    {
+      id: "late",
+      conversation_id: "old-chat",
+      direction: "inbound",
+      sender_provider_id: "peer-1",
+      text: "One more thing",
+      sent_at: "2026-12-01T10:00:03.000Z",
+      attachments: [],
+    },
+  ] as never);
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", {
+    inbound: [
+      { text: "One more thing", at: "2026-12-01T09:59:59.000Z" },
+      { text: "Can we talk next week?", at: "2026-12-01T10:00:00.000Z" },
+    ],
+  });
+  expect((await list()).threads[0]).toMatchObject({ key: newKey, archivedAt: null });
+});
+
 it("keeps the live copy's own drafts, archive state and owner", async () => {
   chat(OLD, "old-chat");
   store.assign(oldKey, { workspace: "default", prospectId: 7 });

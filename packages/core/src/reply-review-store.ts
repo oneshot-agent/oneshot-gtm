@@ -182,15 +182,16 @@ export class ReplyReviewStore {
   }
   /**
    * Gives a conversation the hidden copy's drafts and archive or snooze, once
-   * per copy, each only when it has none of its own. `replies` are its inbound
-   * messages, a `copy` timed as on the hidden copy; a reply it alone held before
-   * the archive or snooze keeps that from carrying. An unsaved conversation
-   * starts from the hidden copy's snapshot until its own listing saves it.
+   * per copy, each only when it has none of its own. `replies` are its human
+   * replies with the hidden copy's message each copies: copies of replies the
+   * archive or snooze saw count as seen, and any other from before it keeps it
+   * from carrying. An unsaved conversation starts from the hidden copy's
+   * snapshot until its own listing saves it.
    */
   carryOver(
     fromKey: string,
     toKey: string,
-    replies: () => { id: string; at: string; copy: boolean }[],
+    replies: () => { id: string; at: string; heldId: string | null }[],
   ) {
     const done = this.db.query("SELECT 1 FROM review_carries WHERE from_key=?");
     if (done.get(fromKey)) return;
@@ -219,8 +220,10 @@ export class ReplyReviewStore {
           !to.through_at
         ) {
           const through = from.through_at ?? from.archived_at ?? from.snoozed_until!;
-          const before = replies().filter((m) => Date.parse(m.at) <= Date.parse(through));
-          if (before.some((m) => !m.copy)) return;
+          const covered = new Set(JSON.parse(from.observed) as string[]);
+          const all = replies();
+          const seen = all.filter((m) => m.heldId && covered.has(m.heldId));
+          if (all.some((m) => !seen.includes(m) && Date.parse(m.at) <= Date.parse(through))) return;
           this.db
             .query(
               "UPDATE review_threads SET archived_at=?,snoozed_until=?,observed=?,through_at=? WHERE key=?",
@@ -228,7 +231,7 @@ export class ReplyReviewStore {
             .run(
               from.archived_at,
               snoozed ? from.snoozed_until : null,
-              JSON.stringify(before.map((m) => m.id)),
+              JSON.stringify(seen.map((m) => m.id)),
               through,
               toKey,
             );

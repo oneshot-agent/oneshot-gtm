@@ -45,18 +45,17 @@ export function carryOverReplacedChats(
     const liveOwner = store.thread(current.key)?.owner;
     // Drafts and archive decisions made for one workspace's prospect stay there.
     if (!old || (owner && liveOwner && owner.workspace !== liveOwner.workspace)) continue;
-    // A carried archive covers only the live copies of replies the removed copy held, at its times.
+    // A carried archive covers only the live copies of replies it covered on the removed copy.
     review.carryOver(oldKey, current.key, () => {
       const held = store
         .messages(old.accountKey, old.conversation.id)
         .filter((h) => h.direction === "inbound");
       return store
         .messages(current.accountKey, current.conversation.id)
-        .filter((m) => m.direction === "inbound")
+        .filter(isHumanLinkedInReply)
         .map((m) => {
           const i = held.findIndex((h) => sameLinkedInMessageCopy(h, m));
-          const copy = i < 0 ? null : held.splice(i, 1)[0]!;
-          return { id: m.id, at: copy?.sent_at ?? m.sent_at, copy: !!copy };
+          return { id: m.id, at: m.sent_at, heldId: i < 0 ? null : held.splice(i, 1)[0]!.id };
         });
     });
   }
