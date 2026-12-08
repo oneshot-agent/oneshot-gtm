@@ -3,7 +3,6 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Ledger } from "../src/ledger.ts";
 import { getSharedDb, currentWorkspaceName, SharedDb, sharedDbPath } from "../src/shared-db.ts";
 import {
   protectPayments,
@@ -12,6 +11,7 @@ import {
   withPaymentSpendReservation,
   withPaymentLiability,
 } from "../src/payment-holds.ts";
+import { Ledger } from "../src/ledger.ts";
 import type { OneShotConfig } from "../src/types.ts";
 
 /**
