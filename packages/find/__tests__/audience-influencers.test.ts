@@ -41,7 +41,8 @@ const { runTriggerNow, runDueTriggers, fireTriggerNow, TRIGGERS } =
   await import("../src/registry.ts");
 const { tryReserveDailySpend: realReserve, dailySpendStatus } =
   await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
-const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
+const { _resetNewsfeed, _setNewsfeedSleep, safePersonNewsfeed } =
+  await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
 const user = (username: string, extra = {}) => ({
   username,
@@ -510,6 +511,30 @@ describe("audience influencers", () => {
       }
     },
   );
+  it("keeps an unreserved newsfeed charge held when its receipt write fails", async () => {
+    const provider = protectPayments(
+      {
+        personPosts: vi.fn().mockResolvedValue({ request_id: "posts-receipt-failed", cost: 0.07 }),
+      },
+      "test-wallet",
+    );
+    posts.mockImplementation(async (input, _ctx, options) => {
+      if (options?.cacheOnly) throw new Error("not cached");
+      await provider.personPosts(input);
+      throw new Error("receipt write failed");
+    });
+    try {
+      expect((await safePersonNewsfeed("https://x.com/writer", { playName: "test" })).status).toBe(
+        "failed",
+      );
+      expect(listPaymentHolds()).toMatchObject([{ request_id: "posts-receipt-failed" }]);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.07 });
+    } finally {
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
   it("keeps a purchase with no known outcome in the spend after the run, until its hold is resolved", async () => {
     const followers = vi.fn();
     const feedPosts = vi.fn();
