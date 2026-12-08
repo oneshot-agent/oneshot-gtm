@@ -128,6 +128,42 @@ const receiptClaims = new WeakMap<object, string>();
 export function paymentReceiptClaim(result: unknown): string | undefined {
   return result && typeof result === "object" ? receiptClaims.get(result) : undefined;
 }
+
+interface Liability {
+  workspace: string;
+  amountUsd: number;
+  /** Holds of calls that returned, kept until the run that posts their receipts returns too. */
+  settled: Array<() => void>;
+  closed: boolean;
+}
+const liability = new AsyncLocalStorage<Liability>();
+
+/**
+ * Paid calls made by `run` carry `estimateUsd` on their hold from the claim,
+ * before dispatch, so the daily ceiling counts it through a failure or a
+ * crash. A returned call's hold goes only when `run` returns, with its receipt
+ * posted; a refusal the provider confirms drops it at once. Any other end
+ * leaves it counted until `resolvePaymentHold`.
+ */
+export async function withPaymentLiability<T>(
+  estimateUsd: number,
+  run: () => Promise<T>,
+): Promise<T> {
+  const owed: Liability = {
+    workspace: currentWorkspaceName(),
+    amountUsd: Number.isFinite(estimateUsd) && estimateUsd > 0 ? estimateUsd : 0,
+    settled: [],
+    closed: false,
+  };
+  try {
+    const out = await liability.run(owed, run);
+    for (const release of owed.settled.splice(0)) release();
+    return out;
+  } finally {
+    owed.closed = true;
+  }
+}
+
 const guarded = new Set([
   "email",
   "voice",
@@ -172,8 +208,9 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           .digest("hex");
         const db = getSharedDb();
         const claimToken = randomUUID();
-        const amountUsd = lookupSpendEstimates[prop];
-        const workspace = currentWorkspaceName();
+        const owed = liability.getStore();
+        const amountUsd = owed?.amountUsd ?? lookupSpendEstimates[prop];
+        const workspace = owed?.workspace ?? currentWorkspaceName();
         const reservation = spendReservation.getStore();
         if (
           !db.claimPayment(
@@ -215,14 +252,18 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
-        try {
-          const requestId = (out as { request_id?: unknown } | null)?.request_id;
-          if (amountUsd != null && typeof requestId === "string")
-            db.holdPayment(key, claimToken, { requestId });
-          db.releasePayment(key, claimToken);
-        } catch {
-          logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
-        }
+        const release = () => {
+          try {
+            const requestId = (out as { request_id?: unknown } | null)?.request_id;
+            if (amountUsd != null && typeof requestId === "string")
+              db.holdPayment(key, claimToken, { requestId });
+            db.releasePayment(key, claimToken);
+          } catch {
+            logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
+          }
+        };
+        if (owed && !owed.closed) owed.settled.push(release);
+        else release();
         return out;
       };
     },
