@@ -16,7 +16,8 @@ import { todayStartSqliteUtc } from "./send-routing.ts";
  * Two numbers make up "effective" spend for the day:
  *  - `spentUsd`: already-posted receipts (`receipts.cost_usd`, the same
  *                   column every other spend rollup in this codebase reads).
- *  - `reservedUsd`: live run reservations plus attributed payment holds. Unsettled purchases must remain counted
+ *  - `reservedUsd`: live run reservations plus attributed payment holds.
+ *                    Unsettled purchases must remain counted
  *                    after a run ends, including across midnight, because
  *                    the provider may already have charged for them.
  *
