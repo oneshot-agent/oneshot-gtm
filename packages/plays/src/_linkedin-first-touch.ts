@@ -24,6 +24,7 @@ import {
   heldInviteSlot,
   type InviteSlot,
   linkedInFailure,
+  isLinkedInNotSubmitted,
   type LinkedInFailure,
   type LinkedInJobOutcome,
   type LinkedInOperation,
@@ -666,8 +667,11 @@ async function settleInvite(
     result = job.result as { invitation_id?: string; status?: string };
   } catch (err) {
     if (isLinkedInSendPending(err)) throw err;
-    // Stopped before the provider: nothing went out, so what this call took goes back.
-    if (err instanceof SendClaimLostError && ctx.fresh) {
+    // Stopped before the invite call (a lost row claim, or a refusal such as
+    // a failed account check): nothing went out, so what this call took goes
+    // back and the next run tries again. A resumed invite keeps both: an
+    // earlier try may have gone out.
+    if ((err instanceof SendClaimLostError || isLinkedInNotSubmitted(err)) && ctx.fresh) {
       slot.release();
       claim.release();
       settled();

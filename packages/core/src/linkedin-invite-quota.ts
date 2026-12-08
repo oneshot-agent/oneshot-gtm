@@ -1,6 +1,7 @@
 import { loadConfig } from "./config.ts";
 import { demoMode } from "./demo.ts";
 import { logEvent } from "./events.ts";
+import { linkedInError, linkedInNotSubmitted } from "./linkedin-error.ts";
 import { SendDeferredError } from "./send-routing.ts";
 import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
 
@@ -187,8 +188,10 @@ export function heldInviteSlot(id: number | null): InviteSlot {
 /**
  * Take a slot before the API call. Throws SendDeferredError (the row or
  * step stays queued for tomorrow) when the workspace share is used up or the
- * account has no invites left today. Confirm on success, release on failure;
- * an orphaned reservation stops counting after RESERVATION_TTL_MS.
+ * account has no invites left today, and a not-submitted refusal when the
+ * account read failed because OneShot is unavailable (a 5xx). Confirm on
+ * success, release on failure; an orphaned reservation stops counting after
+ * RESERVATION_TTL_MS.
  */
 export async function reserveLinkedInInvite(input: {
   accountId: string;
@@ -201,7 +204,23 @@ export async function reserveLinkedInInvite(input: {
   if (perDay === 0) {
     throw new SendDeferredError("LinkedIn invites paused for this workspace (share set to 0)");
   }
-  const limits = await accountInviteLimits(input.accountId, input.fetchAccount);
+  let readFailure: unknown;
+  const limits = await accountInviteLimits(input.accountId, async () => {
+    try {
+      return await input.fetchAccount();
+    } catch (err) {
+      readFailure = err;
+      throw err;
+    }
+  });
+  // OneShot itself is unavailable (a 5xx): the invite's own account check
+  // would fail the same way, so it is not attempted. Nothing is reserved yet.
+  const status = (readFailure as { statusCode?: unknown } | undefined)?.statusCode;
+  if (typeof status === "number" && status >= 500) {
+    throw linkedInNotSubmitted(
+      `LinkedIn account check failed, nothing was sent: ${linkedInError(readFailure).message}`,
+    );
+  }
   if (limits && limits.remaining !== null && limits.remaining <= 0) {
     throw new SendDeferredError("LinkedIn invites paused for today (account limit reached)");
   }

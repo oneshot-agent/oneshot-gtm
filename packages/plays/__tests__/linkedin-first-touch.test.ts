@@ -76,8 +76,13 @@ vi.mock("@oneshot-gtm/intel", () => ({
 
 const { draftLinkedInNote, recordKnownConnection, sendLinkedInInvite } =
   await import("../src/_linkedin-first-touch.ts");
-const { getSharedDb, isSendDeferred, SendClaimLostError, _resetInviteLimitsCacheForTests } =
-  await import("@oneshot-gtm/core");
+const {
+  getSharedDb,
+  isSendDeferred,
+  linkedInNotSubmitted,
+  SendClaimLostError,
+  _resetInviteLimitsCacheForTests,
+} = await import("@oneshot-gtm/core");
 
 const today = () => new Date().toISOString().slice(0, 10);
 /** Invite slots the workspace holds on the account today. */
@@ -726,6 +731,27 @@ describe("sendLinkedInInvite", () => {
         }),
       ).toMatchObject({ sent: true });
       expect(inviteKeys(next.calls)).toEqual(["gtm:alpha:queue:7:invite"]);
+    });
+
+    it("a 429 resend refused before submission keeps the claim, the slot and the pending key: the first may have gone out", async () => {
+      await sendLinkedInInvite({
+        row: row(),
+        note: "hi",
+        sender: tooMany().sender,
+        workspace: "alpha",
+      }).catch(() => {});
+      _resetInviteLimitsCacheForTests();
+      const refused = sender(linkedInNotSubmitted("LinkedIn account check failed"));
+      const err = await sendLinkedInInvite({
+        row: row(),
+        note: "hi",
+        sender: refused.sender,
+        workspace: "alpha",
+      }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: "not_submitted" });
+      expect(getSharedDb().linkedInTouch("dana-lee")?.status).toBe("dispatched");
+      expect(slots()).toBe(1);
+      expect(pendingSends.get("gtm:alpha:queue:7:invite")).toMatchObject({ requestId: "" });
     });
 
     it("a 429 resend whose job fails with the cap gives the day's slot back", async () => {
