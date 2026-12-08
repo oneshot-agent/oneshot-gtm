@@ -70,6 +70,10 @@ let failingLocations = new Set<string>();
 let peopleFor: (input: Record<string, unknown>) => StubPerson[] = () => [];
 let peopleCost = 0;
 let peopleTruncated = false;
+let peopleIgnoreOffset = false;
+let icpMatch: boolean | null = true;
+let personVerdict = "pass";
+let findEmailMissing = false;
 let afterPeople = () => {};
 let afterLocal = () => {};
 let afterFind = () => {};
@@ -122,7 +126,7 @@ vi.mock("../src/_sdk-safe.ts", () => ({
       });
     }
     // The index answers a page: `limit` rows from `offset`.
-    const offset = (input["offset"] as number | undefined) ?? 0;
+    const offset = peopleIgnoreOffset ? 0 : ((input["offset"] as number | undefined) ?? 0);
     const results = peopleFor(input).slice(offset, offset + (input["limit"] as number));
     afterPeople();
     return {
@@ -149,7 +153,11 @@ vi.mock("../src/_sdk-safe.ts", () => ({
       return { result: { status: "error", found: false, cost: 0 }, receiptId: 0 };
     }
     return {
-      result: { found: true, email: `found@${input.companyDomain}`, cost: findEmailCost },
+      result: {
+        found: !findEmailMissing,
+        email: findEmailMissing ? null : `found@${input.companyDomain}`,
+        cost: findEmailCost,
+      },
       receiptId: 2,
     };
   },
@@ -164,9 +172,9 @@ vi.mock("../src/_sdk-safe.ts", () => ({
 
 vi.mock("../src/_filter.ts", () => ({
   resolveIcp: () => "icp",
-  icpFilter: async () => ({ match: true, reason: "fits" }),
+  icpFilter: async () => ({ match: icpMatch, reason: "fits" }),
   hasRoleText: (p: { roleText?: string | null }) => (p.roleText ?? "").trim().length > 0,
-  qualifyPerson: async () => ({ verdict: "pass", reason: "stub" }),
+  qualifyPerson: async () => ({ verdict: personVerdict, reason: "stub" }),
 }));
 
 vi.mock("../src/_enrich.ts", () => ({
@@ -260,6 +268,10 @@ beforeEach(() => {
   peopleFor = () => [];
   peopleCost = 0;
   peopleTruncated = false;
+  peopleIgnoreOffset = false;
+  icpMatch = true;
+  personVerdict = "pass";
+  findEmailMissing = false;
   afterPeople = () => {};
   afterLocal = () => {};
   afterFind = () => {};
@@ -885,12 +897,13 @@ describe("local engine — a paid call left unresolved", () => {
     expect(out.halted).toMatch(/3 paid calls left unresolved in this run/);
   });
 
-  it("counts completed search and lookup spend when verification throws", async () => {
+  it("counts completed spend and stops before verification once the cap is reached", async () => {
     peopleCost = 0.01;
     findEmailCost = 0.04;
     verifyThrows = unresolved("verify");
     const out = await run({ maxCostUsd: 0.065 });
     expect(out.costUsd).toBeCloseTo(0.07);
+    expect(verifyEmailCalls).toHaveLength(0);
     expect(findEmailCalls).toHaveLength(1);
     expect(out.halted).toBe("max-cost cap (0.065)");
   });
@@ -1127,5 +1140,63 @@ describe("local engine review regressions", () => {
     ).toBe(1);
     expect(peopleSearchCalls).toHaveLength(2);
     expect(peopleSearchCalls[1]!["jobTitles"]).toEqual(["Owner"]);
+  });
+  it("replays a candidate interrupted after findEmail by reservation expiry", async () => {
+    let active = true;
+    afterFind = () => {
+      active = false;
+    };
+    await run({ spendReservation: { isActive: () => active, hold: () => {} } });
+    expect(cursor()).toEqual({ next: 0 });
+    afterFind = () => {};
+    active = true;
+    expect((await run({ locationsPerRun: 1 })).enqueued).toBe(1);
+  });
+  it.each(["classifier", "qualification", "platform"])(
+    "replays earliest %s failure despite a later successful location",
+    async (kind) => {
+      placesFor = (loc) => {
+        const first = loc === "Phoenix, AZ";
+        icpMatch = first && kind === "classifier" ? null : true;
+        personVerdict = first && kind === "qualification" ? "transient" : "pass";
+        findEmailFails = first && kind === "platform";
+        return [biz({ domain: first ? "a.example" : "b.example" })];
+      };
+      const result = await run();
+      expect(result.enqueued).toBe(1);
+      expect(searchedLocations()).toEqual(METROS.slice(0, 2));
+      expect(cursor()).toEqual({ next: 0 });
+    },
+  );
+  it("treats a settled no-address result as complete", async () => {
+    findEmailMissing = true;
+    await run();
+    expect(cursor()).toEqual({ next: 2 });
+  });
+  it("does not mistake overlapping people pages for complete coverage", async () => {
+    peopleIgnoreOffset = true;
+    peopleFor = (input) =>
+      domainOnly(input) ? staff(3) : [{ full_name: "Pat Lin", title: "CEO" }];
+    const result = await run({
+      locationsPerRun: 1,
+      play: "design-partner-loi",
+      buyerType: "enterprise",
+      jobTitles: ["CEO"],
+    });
+    expect(result.enqueued).toBe(1);
+    expect(peopleSearchCalls.some((c) => c["jobTitles"])).toBe(true);
+  });
+  it("excludes assistants from configured titles without excluding the CEO", async () => {
+    peopleFor = () => [
+      { full_name: "Assistant Pat", title: "Executive Assistant / CEO" },
+      { full_name: "Chief Lee", title: "CEO" },
+    ];
+    await run({
+      locationsPerRun: 1,
+      play: "design-partner-loi",
+      buyerType: "enterprise",
+      jobTitles: ["CEO"],
+    });
+    expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Chief Lee"]);
   });
 });

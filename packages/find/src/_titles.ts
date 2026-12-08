@@ -48,9 +48,17 @@ const OPERATING_TITLE =
 /** Does `title` name someone who runs the business (see `OPERATING_TITLE`)? */
 export function isOperatingTitle(title: string | null | undefined): boolean {
   if (typeof title !== "string") return false;
-  if (/\b(?:assistant|support|advisor|adviser|secretary)\s+(?:to|for)\b/i.test(title)) return false;
-  if (/\b(?:executive|personal)\s+assistant\b/i.test(title)) return false;
+  if (isSupportingTitle(title)) return false;
   let normalized = title.toLowerCase();
   for (const [pattern, short] of TITLE_ALIASES) normalized = normalized.replace(pattern, short);
   return OPERATING_TITLE.test(normalized);
+}
+
+/** A support role referring to a leader is not the leader's own title. */
+export function isSupportingTitle(title: string | null | undefined): boolean {
+  return (
+    typeof title === "string" &&
+    (/\b(?:assistant|support|advisor|adviser|secretary)\s+(?:to|for)\b/i.test(title) ||
+      /\b(?:executive|personal)\s+assistant\b/i.test(title))
+  );
 }

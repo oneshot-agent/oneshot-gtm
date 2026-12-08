@@ -20,7 +20,7 @@ import {
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
 import { wasHeld } from "./_held.ts";
-import { isOperatingTitle, titleMatches } from "./_titles.ts";
+import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
 import { isDuplicate } from "./_dedupe.ts";
@@ -1020,6 +1020,7 @@ interface SiteGroup {
  * name at 3+ addresses a chain, which is what a group is. See docs/finders.md.
  */
 class InactiveLocalRunError extends Error {}
+class LocalCostCapError extends Error {}
 
 async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResult> {
   const limit = opts.limit ?? 25;
@@ -1095,6 +1096,13 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   const assertActive = () => {
     if (!active()) throw new InactiveLocalRunError(result.halted);
   };
+  const assertCanPurchase = () => {
+    assertActive();
+    if (capReached()) {
+      result.halted = `max-cost cap (${opts.maxCostUsd})`;
+      throw new LocalCostCapError(result.halted);
+    }
+  };
   let domainFailures = 0;
   const domainOutcome = (failed: boolean) => {
     domainFailures = failed ? domainFailures + 1 : 0;
@@ -1103,7 +1111,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   };
 
   /** One business (or group) through the gates and into the queue. */
-  const work = async (c: LocalCandidate): Promise<void> => {
+  const work = async (c: LocalCandidate): Promise<"retry" | void> => {
     const { name, domain, dedupeKey, businessType, city } = c;
     if (dedupeScope.some((p) => ledger.isQueueDuplicate(p, dedupeKey))) {
       result.droppedDuplicate++;
@@ -1125,7 +1133,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     });
     if (filter.match === null) {
       result.droppedEnrichment++;
-      return;
+      return "retry";
     }
     if (!filter.match) {
       result.droppedIcp++;
@@ -1165,7 +1173,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     // An open breaker is an outage: no paid search into it.
     if (isCircuitOpen()) {
       result.droppedEnrichment++;
-      return;
+      return "retry";
     }
     const found = await personAtDomain(
       domain,
@@ -1178,7 +1186,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     if (!found.held) domainOutcome(found.failed);
     if (found.failed) {
       result.droppedEnrichment++;
-      return;
+      return "retry";
     }
     // The cap may have cut the searches short: no verdict, and no contact lookup.
     if (capReached()) {
@@ -1201,7 +1209,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     }
     assertActive();
     const contact: QualifiedContact = await resolveVerifyEnrichQualify({
-      assertActive,
+      assertActive: assertCanPurchase,
       ...spine,
       onCost: addCost,
       propagatePaymentHolds: true,
@@ -1230,7 +1238,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
           dryRun: opts.dryRun,
         });
       } else result.droppedEnrichment++;
-      return;
+      return contact.reason === "platform-error" ? "retry" : undefined;
     }
 
     const phone = contact.phone ?? c.phone ?? null;
@@ -1285,13 +1293,20 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
    * outage: the run halts with a few holds to reconcile, not one per
    * candidate. False when the run should stop.
    */
+  let candidateRetry = false;
   const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
+    candidateRetry = false;
     try {
-      await work(c);
+      candidateRetry = (await work(c)) === "retry";
       assertActive();
       return !result.halted;
     } catch (err) {
-      if (err instanceof InactiveLocalRunError) return false;
+      if (err instanceof LocalCostCapError) return false;
+      if (err instanceof InactiveLocalRunError) {
+        candidateRetry = true;
+        retryUnfinished = true;
+        return false;
+      }
       if (err instanceof PendingPaidOperationError) {
         retryUnfinished = true;
         opts.spendReservation?.hold(err.live);
@@ -1438,8 +1453,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         result.droppedEnrichment++;
         continue;
       }
-      if (!(await workIsolated(candidate))) {
-        if (retryUnfinished) retryPosition = position;
+      const goOn = await workIsolated(candidate);
+      if (candidateRetry) retryPosition ??= position;
+      if (!goOn) {
+        if (retryUnfinished) retryPosition ??= position;
         stop = true;
         break;
       }
@@ -1501,6 +1518,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         website: group.first.website ?? null,
         group: { siteCount: sites.size, signal: sitesEvidence(sites.size, cities) },
       });
+      if (candidateRetry) retryPosition = 0;
       if (!goOn) {
         if (retryUnfinished) retryPosition = 0;
         break;
@@ -1508,7 +1526,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     }
   }
 
-  // An answered location with unfinished candidate work is replayed after a halt.
+  // Replay the earliest unfinished candidate even when later locations completed.
   // Otherwise advance past the last answered location; the next failed search is retried.
   if (locationsPerRun != null && !opts.dryRun && lastRead >= 0) {
     const next = (start + (retryPosition ?? lastRead + 1)) % locations.length;
@@ -1558,7 +1576,7 @@ function domainPerson(row: PersonResult): DomainPerson | null {
 function wantedTitleMatch(rows: PersonResult[], titles: string[]): DomainPerson | null {
   for (const wanted of titles) {
     for (const row of rows) {
-      if (!titleMatches(row.title, wanted)) continue;
+      if (isSupportingTitle(row.title) || !titleMatches(row.title, wanted)) continue;
       const person = domainPerson(row);
       if (person) return person;
     }
@@ -1617,6 +1635,7 @@ async function personAtDomain(
       failed: false,
     };
   let returned = rows.length;
+  const coverageKeys = rows.map((row) => rowKey(row) ?? JSON.stringify(row));
   let lastResult = probe.result;
   if (rows.length >= DOMAIN_PROBE_LIMIT && !spent(costUsd)) {
     assertActive();
@@ -1637,6 +1656,7 @@ async function personAtDomain(
     lastResult = rest.result;
     const more = (rest.result.results ?? []) as PersonResult[];
     returned = rows.length + more.length;
+    coverageKeys.push(...more.map((row) => rowKey(row) ?? JSON.stringify(row)));
     // A server that ignores `offset` repeats the probe: keep each person once.
     const seen = new Set(rows.map(rowKey));
     for (const row of more) {
@@ -1651,6 +1671,7 @@ async function personAtDomain(
   const titled = wantedTitleMatch(rows, wanted);
   if (titled) return { person: titled, named, costUsd, failed: false };
   const exhausted =
+    new Set(coverageKeys).size === returned &&
     (lastResult as { truncated?: boolean }).truncated === false &&
     typeof lastResult.total_found === "number" &&
     lastResult.total_found <= returned;
