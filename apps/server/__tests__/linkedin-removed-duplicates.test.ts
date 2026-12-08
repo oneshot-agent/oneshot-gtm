@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { RepliesResult } from "@oneshot-gtm/shared-types";
+import type { ReplyDraftSet, RepliesResult } from "@oneshot-gtm/shared-types";
 
 // The same LinkedIn member connected twice: each connection synced every chat
 // under its own key. Removing one must not leave each chat listed twice.
@@ -172,18 +172,22 @@ it("does not collapse a different provider conversation for the same member", as
 it("carries a locally confirmed send into the replacement until capture imports it", async () => {
   const removed = seed("old", "member-a", { removed: true });
   const current = seed("new", "member-a");
-  getReplyReviewStore()
-    .db.query("INSERT INTO review_sends VALUES(?,?,?)")
-    .run(
-      "confirmed",
-      removed,
-      JSON.stringify({
-        id: "confirmed",
-        status: "sent",
-        body: "Yes, next week works.",
-        sentAt: "2026-12-01T11:00:00Z",
-      }),
-    );
+  await list();
+  const review = getReplyReviewStore();
+  const saved = review.saveDrafts(removed, draft(), null);
+  const pending = review.beginSend(
+    removed,
+    {
+      id: "confirmed",
+      status: "pending",
+      body: "Yes, next week works.",
+      generationId: saved.id,
+      variant: "direct",
+    },
+    saved.revision,
+  );
+  review.updateSend(removed, { ...pending, status: "sent", sentAt: "2026-12-01T11:00:00Z" });
+  expect(review.get(removed)?.drafts?.edits.direct).toBe("");
   const r = await list();
   expect(r.threads.map((t) => t.key)).toEqual([current]);
   expect(r.threads[0]!.messages.at(-1)).toMatchObject({
@@ -253,3 +257,69 @@ it("retains an unchecked intent warning until the replacement carries its own wa
   expect(after.threads.map((t) => t.key)).toEqual([current]);
   expect(after.threads[0]!.intentReview).toBe(true);
 });
+
+function draft(): ReplyDraftSet {
+  return {
+    id: "draft-1",
+    revision: 0,
+    contextVersion: "v1",
+    read: "Question",
+    originals: { direct: "Answer", technical: "Detail", warm: "Thanks" },
+    edits: { direct: "Edited answer", technical: "Detail", warm: "Thanks" },
+    selected: "direct",
+    moves: { direct: "answer", technical: "check", warm: "ask" },
+    flags: { direct: [], technical: [], warm: [] },
+    setFlags: [],
+    steer: "",
+    generated: true,
+  };
+}
+
+it("retains actionable drafts and pending sends on the removed copy", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  await list();
+  const review = getReplyReviewStore();
+  const saved = review.saveDrafts(removed, draft(), null);
+  expect((await list()).threads.map((t) => t.key).toSorted()).toEqual(
+    [removed, current].toSorted(),
+  );
+  review.beginSend(
+    removed,
+    { id: "pending", status: "pending", body: "Answer", generationId: saved.id, variant: "direct" },
+    saved.revision,
+  );
+  expect((await list()).threads.map((t) => t.key).toSorted()).toEqual(
+    [removed, current].toSorted(),
+  );
+});
+
+it.each(["archive", "snooze"] as const)(
+  "keeps the active copy when %s did not acknowledge a later-imported older reply",
+  async (action) => {
+    const removed = seed("old", "member-a", { removed: true });
+    const current = seed("new", "member-a");
+    const earlier = {
+      conversation_id: "old-chat",
+      id: "old-earlier",
+      direction: "inbound",
+      sender_provider_id: "peer",
+      text: "A question before that",
+      sent_at: "2026-12-01T09:00:00Z",
+      attachments: [],
+    };
+    store.saveMessages("wallet-old:old", [earlier] as never);
+    await list();
+    const review = getReplyReviewStore();
+    review.setState(current, action, ["new-message"]);
+    store.saveMessages("wallet-new:new", [
+      { ...earlier, conversation_id: "new-chat", id: "new-earlier" },
+    ] as never);
+    const partial = await list();
+    expect(partial.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
+    expect(partial.threads.find((t) => t.key === removed)?.archivedAt).toBeNull();
+    expect(partial.threads.find((t) => t.key === removed)?.snoozedUntil).toBeNull();
+    review.setState(current, action, ["new-message", "new-earlier"]);
+    expect((await list()).threads.map((t) => t.key)).toEqual([current]);
+  },
+);

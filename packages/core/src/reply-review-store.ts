@@ -119,6 +119,14 @@ export class ReplyReviewStore {
       })
       .immediate();
   }
+  /** Older imported replies can be unseen even when they precede the hide cutoff. */
+  hasUnobservedReplies(key: string): boolean {
+    const row = this.row(key);
+    const thread = this.get(key);
+    if (!row || !thread) return true;
+    const observed = new Set(JSON.parse(row.observed) as string[]);
+    return humanReplyIds(thread).some((id) => !observed.has(id));
+  }
   setState(key: string, action: ReplyStateRequest["action"], observed: string[], now = Date.now()) {
     return this.db
       .transaction(() => {

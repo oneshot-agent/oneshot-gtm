@@ -238,9 +238,15 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     if (
       !old ||
       !current ||
-      old.drafts ||
+      (old.drafts &&
+        !(
+          old.send?.status === "sent" &&
+          old.send.generationId === old.drafts.id &&
+          Object.values(old.drafts.edits).every((body) => !body.trim())
+        )) ||
       old.archivedAt ||
       old.snoozedUntil ||
+      ((current.archivedAt || current.snoozedUntil) && review.hasUnobservedReplies(currentKey)) ||
       (old.send && old.send.status !== "sent") ||
       (old.intentReview && !current.intentReview)
     ) {
