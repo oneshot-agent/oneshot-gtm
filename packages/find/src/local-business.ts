@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
   getLedger,
+  isPaymentExecutionUncertain,
+  isSettlementAmbiguous,
   logEvent,
   type CompanyResult,
   type LocalResult,
@@ -14,7 +16,7 @@ import {
   type QualifiedContact,
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
-import { titleMatches } from "./_titles.ts";
+import { isOperatingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
 import { isDuplicate } from "./_dedupe.ts";
@@ -866,8 +868,14 @@ const MAX_REMEMBERED_SITES = 1000;
 const MAX_EVIDENCE_CITIES = 3;
 /** Rows asked per title-scoped people search at a business's domain. */
 const DOMAIN_TITLE_SEARCH_LIMIT = 5;
-/** Contact misses that only mean "no address for this person": try the domain-only pick. */
-const NO_ADDRESS_REASONS = new Set(["no-domain", "prescreen", "not-found", "undeliverable"]);
+/**
+ * Rows the first domain-wide people search asks for. People search is paid
+ * per row asked, and 42% of 122 domain searches on 2026-12-08 came back with
+ * fewer than three rows: the whole index for that domain.
+ */
+const DOMAIN_PROBE_LIMIT = 3;
+/** Rows a domain-wide search reads in all: the probe, then one page after it. */
+const DOMAIN_SEARCH_LIMIT = 10;
 
 /** A whole number from 1 to the per-run bound, or null when unset or out of range. */
 function optionalCount(value: unknown): number | null {
@@ -995,9 +1003,8 @@ interface SiteGroup {
 
 /**
  * The `local` engine: `localSearch` (category × location, flat price per
- * search), then the domain-only contact spine per business. The same path
- * local-registry walks for a licence row, because a places result is the
- * same shape: a business with a domain and no owner name. Rows enqueue with
+ * search), then per business the person who runs it from the people index
+ * at its domain (`personAtDomain`), then the contact spine. Rows enqueue with
  * the `businessType` payload the free-pilot play, the ranking adapter and
  * the queue evidence renderer already branch on, so a local-engine row is
  * indistinguishable downstream from a B2B one.
@@ -1125,59 +1132,66 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       errKindPrefix: PLAY_NAME,
     };
 
-    let contact: QualifiedContact | null = null;
-    // A routed row is written to a named role at the business, so the wanted
-    // titles are looked up at its domain first. Only a miss on an address
-    // falls back to the domain-only pick below.
-    if (route && jobTitles.length > 0) {
-      const titled = await titledPersonAtDomain(
-        domain,
-        jobTitles,
-        opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
-      );
-      result.costUsd += titled.costUsd;
-      if (titled.failed) {
+    // No owner name on a places result: the person comes from the people
+    // index at the business's domain, and only someone who runs it.
+    // An open breaker is an outage: no paid search into it.
+    if (isCircuitOpen()) {
+      result.droppedEnrichment++;
+      return;
+    }
+    const found = await personAtDomain(
+      domain,
+      // A routed row is written to a named role: the wanted titles first.
+      route ? jobTitles : [],
+      opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
+    );
+    result.costUsd += found.costUsd;
+    if (found.failed) {
+      result.droppedEnrichment++;
+      return;
+    }
+    // The cap may have cut the searches short: no verdict, and no contact lookup.
+    if (capReached()) {
+      result.halted = `max-cost cap (${opts.maxCostUsd})`;
+      return;
+    }
+    if (!found.person) {
+      if (found.named === 0) {
         result.droppedEnrichment++;
+        logEvent(
+          "finder.skipped_findemail",
+          { name: PLAY_NAME, reason: "no-named-contact", domain },
+          "info",
+        );
         return;
       }
-      if (titled.person) {
-        if (capReached()) {
-          result.halted = `max-cost cap (${opts.maxCostUsd})`;
-          return;
-        }
-        const tried = await resolveVerifyEnrichQualify({
-          ...spine,
-          fullName: titled.person.fullName,
-          knownEmail: titled.person.bestWorkEmail,
-          linkedinUrlHint: titled.person.linkedinUrl,
-          titleHint: titled.person.title,
-          person: {
-            name: titled.person.fullName,
-            company: name,
-            roleText: titled.person.title,
-            evidence,
-          },
-        });
-        result.costUsd += tried.costUsd;
-        if (tried.ok || !NO_ADDRESS_REASONS.has(tried.reason)) contact = tried;
-      }
-      // The cap stops the run here: no domain-only lookup after the titled ones.
-      if (!contact && capReached()) {
-        result.halted = `max-cost cap (${opts.maxCostUsd})`;
-        return;
-      }
-    }
-    // No owner name on a places result: findEmail resolves a company-level
-    // address off the domain alone, the same opt-in local-registry uses.
-    if (!contact) {
-      contact = await resolveVerifyEnrichQualify({
-        ...spine,
-        fullName: null,
-        allowMissingFullName: true,
-        person: { name: null, company: name, evidence },
+      // Named people, none of whom runs the business: dropped before any
+      // paid email lookup, and remembered so the next rotation skips it.
+      result.droppedRole = (result.droppedRole ?? 0) + 1;
+      persistRoleRejection({
+        playName: PLAY_NAME,
+        dedupeKey,
+        payload: { name, company: name, title: null, businessType },
+        source: SOURCE,
+        reason: `no owner, manager or operating title among ${found.named} people at ${domain}`,
+        dryRun: opts.dryRun,
       });
-      result.costUsd += contact.costUsd;
+      return;
     }
+    const contact: QualifiedContact = await resolveVerifyEnrichQualify({
+      ...spine,
+      fullName: found.person.fullName,
+      knownEmail: found.person.bestWorkEmail,
+      linkedinUrlHint: found.person.linkedinUrl,
+      titleHint: found.person.title,
+      person: {
+        name: found.person.fullName,
+        company: name,
+        roleText: found.person.title,
+        evidence,
+      },
+    });
+    result.costUsd += contact.costUsd;
     if (!contact.ok) {
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
@@ -1235,6 +1249,43 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     });
     if (id != null) result.enqueued++;
     else result.droppedDuplicate++;
+  };
+
+  let uncertainInARow = 0;
+  /**
+   * `work` with a new uncertain paid outcome (a hold the payment guard just
+   * wrote) dropping only this candidate: the run goes on, and the cursor
+   * moves past the locations it read. Measured 2026-12-08: one unresolved
+   * findEmail ended a run after $7.35 and the next run paid to search the
+   * same locations again. Several in a row is an outage: the run halts, so
+   * it leaves a few holds to reconcile, not one per candidate. False when
+   * the run should stop.
+   */
+  const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
+    try {
+      await work(c);
+      uncertainInARow = 0;
+      return true;
+    } catch (err) {
+      if (!isSettlementAmbiguous(err)) throw err;
+      uncertainInARow++;
+      result.droppedEnrichment++;
+      logEvent(
+        "finder.skipped_uncertain",
+        {
+          name: PLAY_NAME,
+          domain: c.domain,
+          reason: isPaymentExecutionUncertain(err)
+            ? "paid_call_outcome_unresolved"
+            : "settlement_ambiguous",
+          key: (err as { holdKey?: string }).holdKey,
+        },
+        "warn",
+      );
+      if (uncertainInARow < MAX_FAILURES_IN_A_ROW) return true;
+      result.halted = `${uncertainInARow} paid calls in a row left unresolved: reconcile them with 'oneshot-gtm payments list'`;
+      return false;
+    }
   };
 
   /** A places row as a single-business candidate, or null when it has no name or domain. */
@@ -1335,7 +1386,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         result.droppedEnrichment++;
         continue;
       }
-      await work(candidate);
+      if (!(await workIsolated(candidate))) {
+        stop = true;
+        break;
+      }
     }
   }
 
@@ -1377,7 +1431,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       const cities = [
         ...new Set([...sites.values()].map((s) => s.location).filter((l): l is string => !!l)),
       ];
-      await work({
+      const goOn = await workIsolated({
         name: (group.first.name ?? "").trim(),
         domain: group.domain,
         // One candidate per group, whichever site the index returned first.
@@ -1389,6 +1443,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         website: group.first.website ?? null,
         group: { siteCount: sites.size, signal: sitesEvidence(sites.size, cities) },
       });
+      if (!goOn) break;
     }
   }
 
@@ -1424,31 +1479,125 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   return result;
 }
 
+/** A person picked at a business's domain to write to. */
+interface DomainPerson {
+  fullName: string;
+  title: string | null;
+  bestWorkEmail: string | null;
+  linkedinUrl: string | null;
+}
+
+/** A row as a person to write to, or null when it carries no usable name. */
+function domainPerson(row: PersonResult): DomainPerson | null {
+  const picked = pickNamedPerson([row]);
+  return picked ? { ...picked, linkedinUrl: row.linkedin_url?.trim() || null } : null;
+}
+
+/** The first named row matching a wanted title: most wanted title first, then row order. */
+function wantedTitleMatch(rows: PersonResult[], titles: string[]): DomainPerson | null {
+  for (const wanted of titles) {
+    for (const row of rows) {
+      if (!titleMatches(row.title, wanted)) continue;
+      const person = domainPerson(row);
+      if (person) return person;
+    }
+  }
+  return null;
+}
+
+/** A people-index row's identity, to fold a page that repeats the probe. */
+function rowKey(row: PersonResult): string {
+  return (
+    row.linkedin_url?.trim().toLowerCase() ||
+    `${row.full_name ?? ""}|${row.title ?? ""}`.trim().toLowerCase()
+  );
+}
+
+/**
+ * The person to write to at a business's domain, cheapest search first. One
+ * domain-wide search (a 3-row probe, then the next 7 rows only when the probe
+ * was full), matched against `wanted` here. Title-scoped searches run only
+ * when that read a full page with no wanted title: the index may hold more
+ * people than it showed. Else someone who runs the business (see
+ * `isOperatingTitle`), never anyone else. `named` counts the named rows, so
+ * the caller tells an empty domain from one with no operator. `failed` is a
+ * platform error. Outcomes are not fed to the breaker, which counts contact
+ * calls only. No further search starts once `budgetUsd` is spent.
+ *
+ * Measured 2026-12-08 (dental, two $20 runs): title searches first cost
+ * $0.30 a group and 343 of 370 came back empty; the domain search behind them
+ * held the titled person every time both ran.
+ */
+async function personAtDomain(
+  domain: string,
+  wanted: string[],
+  budgetUsd: number | null,
+): Promise<{ person: DomainPerson | null; named: number; costUsd: number; failed: boolean }> {
+  const spent = (costUsd: number) => budgetUsd != null && costUsd >= budgetUsd;
+  const probe = await safePeopleSearch(
+    { companyDomains: [domain], limit: DOMAIN_PROBE_LIMIT },
+    { playName: PLAY_NAME },
+  );
+  let costUsd = probe.result.cost ?? 0;
+  if (probe.result.status === "error") return { person: null, named: 0, costUsd, failed: true };
+  const rows = [...((probe.result.results ?? []) as PersonResult[])];
+  // Rows the server returned against a full read's limit, repeats included.
+  let returned = 0;
+  if (rows.length >= DOMAIN_PROBE_LIMIT && !spent(costUsd)) {
+    const rest = await safePeopleSearch(
+      {
+        companyDomains: [domain],
+        limit: DOMAIN_SEARCH_LIMIT - DOMAIN_PROBE_LIMIT,
+        offset: DOMAIN_PROBE_LIMIT,
+      },
+      { playName: PLAY_NAME },
+    );
+    costUsd += rest.result.cost ?? 0;
+    if (rest.result.status === "error") return { person: null, named: 0, costUsd, failed: true };
+    const more = (rest.result.results ?? []) as PersonResult[];
+    returned = rows.length + more.length;
+    // A server that ignores `offset` repeats the probe: keep each person once.
+    const seen = new Set(rows.map(rowKey));
+    for (const row of more) {
+      const key = rowKey(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(row);
+    }
+  }
+  const named = rows.filter((r) => domainPerson(r) !== null).length;
+
+  const titled = wantedTitleMatch(rows, wanted);
+  if (titled) return { person: titled, named, costUsd, failed: false };
+  if (wanted.length > 0 && returned >= DOMAIN_SEARCH_LIMIT) {
+    const more = await titledPersonAtDomain(
+      domain,
+      wanted,
+      budgetUsd == null ? null : budgetUsd - costUsd,
+    );
+    costUsd += more.costUsd;
+    if (more.failed) return { person: null, named, costUsd, failed: true };
+    if (more.person) return { person: more.person, named, costUsd, failed: false };
+  }
+  const operating = rows.filter((r) => isOperatingTitle(r.title));
+  const picked = pickNamedPerson(operating);
+  const row = picked && operating.find((r) => domainPerson(r)?.fullName === picked.fullName);
+  return { person: row ? domainPerson(row) : null, named, costUsd, failed: false };
+}
+
 /**
  * The first person at `domain` whose title matches a wanted one, from
  * title-scoped people searches of at most two titles each (more fail
  * upstream). The search's own title filter is loose, so its rows are checked
  * against the titles too. `failed` is a platform error, not a miss. No
  * search starts once `budgetUsd` (what is left under the cap) is spent.
- * Outcomes are not fed to the breaker, which counts contact calls only.
  */
 async function titledPersonAtDomain(
   domain: string,
   jobTitles: string[],
   budgetUsd: number | null,
-): Promise<{
-  person: {
-    fullName: string;
-    title: string | null;
-    bestWorkEmail: string | null;
-    linkedinUrl: string | null;
-  } | null;
-  costUsd: number;
-  failed: boolean;
-}> {
+): Promise<{ person: DomainPerson | null; costUsd: number; failed: boolean }> {
   let costUsd = 0;
-  // An open breaker is an outage: the domain-only pick reports it as one.
-  if (isCircuitOpen()) return { person: null, costUsd, failed: false };
   for (let i = 0; i < jobTitles.length; i += MAX_TITLES_PER_SEARCH) {
     if (budgetUsd != null && costUsd >= budgetUsd) break;
     const titles = jobTitles.slice(i, i + MAX_TITLES_PER_SEARCH);
@@ -1458,20 +1607,8 @@ async function titledPersonAtDomain(
     );
     costUsd += search.result.cost ?? 0;
     if (search.result.status === "error") return { person: null, costUsd, failed: true };
-    const rows = (search.result.results ?? []) as PersonResult[];
-    // Most wanted title first, then the search's own order.
-    for (const wanted of titles) {
-      for (const row of rows) {
-        if (!titleMatches(row.title, wanted)) continue;
-        const picked = pickNamedPerson([row]);
-        if (!picked) continue;
-        return {
-          person: { ...picked, linkedinUrl: row.linkedin_url?.trim() || null },
-          costUsd,
-          failed: false,
-        };
-      }
-    }
+    const person = wantedTitleMatch((search.result.results ?? []) as PersonResult[], titles);
+    if (person) return { person, costUsd, failed: false };
   }
   return { person: null, costUsd, failed: false };
 }

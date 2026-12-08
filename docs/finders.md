@@ -63,7 +63,11 @@ On the default `b2b` engine, `industries` must be LinkedIn's industry names, suc
 }
 ```
 
-With `play: "design-partner-loi"` and `jobTitles`, the local engine looks those titles up at each business's domain, two titles per search, and falls back to the domain-only contact when no one with a matching title is found or reachable.
+The local engine picks the person at each business's domain from a people search of the whole domain: 3 rows first, then the next 7 only when all 3 came back. It writes to someone who runs the business: an owner, founder, partner, C-level, president, director, head, VP, manager, administrator or operations title. A business whose named people hold none of those titles is dropped as a role drop before any email lookup, and stored as rejected so the next pass doesn't pay for it again.
+
+With `play: "design-partner-loi"` and `jobTitles`, a person with a wanted title comes first. The titles are searched at the domain, two per search, only when the domain search came back full (10 rows) with no one holding one.
+
+A paid call whose outcome is unresolved drops that business, and the run carries on. Three in a row halt the run. Either way the next run starts after the locations this one searched. `oneshot-gtm payments list` shows the holds to reconcile.
 
 A finder you keep rejecting pauses itself. When fewer than 10% of its reviewed rows were approved over 30 days, with at least 100 reviewed, scheduled runs skip it. `find watch --ignore-approval-rate` runs it anyway.
 
