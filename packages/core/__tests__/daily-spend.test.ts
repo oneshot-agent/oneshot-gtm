@@ -439,8 +439,15 @@ describe("unsettled lookup spend", () => {
     await expect(agent.personFollowers()).rejects.toMatchObject({ name: "PaymentHeldError" });
     expect(dailySpendStatus().reservedUsd).toBe(0.04);
     vi.stubEnv("ONESHOT_GTM_WORKSPACE", "other-workspace");
-    expect(dailySpendStatus().reservedUsd).toBe(0);
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
+    const origin = ledger;
+    ledger = new Ledger(":memory:");
     vi.stubEnv("ONESHOT_GTM_WORKSPACE", workspace);
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+    ledger.close();
+    ledger = origin;
+    ledger.close();
+    ledger = new Ledger(dbPath);
     expect(tryReserveDailySpend(0.01).granted).toBe(false);
     resolvePaymentHold(
       listPaymentHolds()[0]!.key,
@@ -700,9 +707,9 @@ describe("a purchase with no known outcome", () => {
       if (fits.granted) fits.release();
     }
 
-    // Another workspace has its own ceiling.
+    // Registration changes do not change the ledger that owes the charge.
     process.env["ONESHOT_GTM_WORKSPACE"] = "elsewhere";
-    expect(dailySpendStatus().reservedUsd).toBe(0);
+    expect(dailySpendStatus().reservedUsd).toBe(0.04);
     delete process.env["ONESHOT_GTM_WORKSPACE"];
 
     const tomorrow = new Date(Date.now() + DAY_MS);

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { currentWorkspaceName, getSharedDb, type PaymentHold } from "./shared-db.ts";
+import { getSharedDb, type PaymentHold } from "./shared-db.ts";
 
 export class PaymentLiabilityUnavailableError extends Error {
   constructor(
@@ -46,7 +46,9 @@ export function reservedSpendUsd(db: Database, sinceIso: string): number {
     )
     .all(sinceIso);
   const coverage = new Map(reservations.map((row) => [row.id, row.amount_usd]));
-  const workspace = currentWorkspaceName();
+  const identity = db
+    .query<{ token: string }, []>("SELECT token FROM ledger_identity WHERE id = 1")
+    .get()!.token;
   const posted = db.query(
     "SELECT 1 FROM receipts WHERE oneshot_request_id = ? AND cost_usd IS NOT NULL",
   );
@@ -63,7 +65,7 @@ export function reservedSpendUsd(db: Database, sinceIso: string): number {
     );
   }
   const heldUsd = holds.reduce((sum, hold) => {
-    if (hold.workspace !== workspace || hold.amount_usd <= 0) return sum;
+    if (hold.ledger_identity !== identity || hold.amount_usd <= 0) return sum;
     // Settlement replaces the estimate even if the retry-prevention hold remains.
     if (hold.request_id && posted.get(hold.request_id)) return sum;
     if (settledClaim.get(hold.claim_token)) return sum;

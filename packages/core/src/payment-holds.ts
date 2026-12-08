@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
+import { getLedger } from "./ledger.ts";
 import { logEvent } from "./events.ts";
 
 export function isSettlementAmbiguous(err: unknown): boolean {
@@ -109,13 +110,15 @@ const operation = new AsyncLocalStorage<string>();
 export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
   return operation.run(key, run);
 }
-const spendReservation = new AsyncLocalStorage<{ id: number; workspace: string } | undefined>();
+const spendReservation = new AsyncLocalStorage<
+  { id: number; ledgerIdentity: string } | undefined
+>();
 export function withPaymentSpendReservation<T>(
   id: number | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
   return spendReservation.run(
-    id == null ? undefined : { id, workspace: currentWorkspaceName() },
+    id == null ? undefined : { id, ledgerIdentity: getLedger().ledgerIdentity() },
     run,
   );
 }
@@ -131,6 +134,7 @@ export function paymentReceiptClaim(result: unknown): string | undefined {
 
 interface Liability {
   workspace: string;
+  ledgerIdentity: string;
   amountUsd: number;
   /** Holds of calls that returned, kept until the run that posts their receipts returns too. */
   settled: Array<() => void>;
@@ -151,6 +155,7 @@ export async function withPaymentLiability<T>(
 ): Promise<T> {
   const owed: Liability = {
     workspace: currentWorkspaceName(),
+    ledgerIdentity: getLedger().ledgerIdentity(),
     amountUsd: Number.isFinite(estimateUsd) && estimateUsd > 0 ? estimateUsd : 0,
     settled: [],
     closed: false,
@@ -211,6 +216,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         const owed = liability.getStore();
         const amountUsd = owed?.amountUsd ?? lookupSpendEstimates[prop];
         const workspace = owed?.workspace ?? currentWorkspaceName();
+        const ledgerIdentity =
+          amountUsd == null ? undefined : (owed?.ledgerIdentity ?? getLedger().ledgerIdentity());
         const reservation = spendReservation.getStore();
         if (
           !db.claimPayment(
@@ -222,8 +229,10 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
               ? undefined
               : {
                   workspace,
+                  ledgerIdentity: ledgerIdentity!,
                   amountUsd,
-                  reservationId: reservation?.workspace === workspace ? reservation.id : undefined,
+                  reservationId:
+                    reservation?.ledgerIdentity === ledgerIdentity ? reservation?.id : undefined,
                 },
           )
         ) {
