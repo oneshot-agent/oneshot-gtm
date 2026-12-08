@@ -479,7 +479,11 @@ async function sendLinkedIn(
             requestId,
             status: "sent",
             error: undefined,
-            sentAt: typeof result.sent_at === "string" ? result.sent_at : new Date().toISOString(),
+            // Confirmation time cannot establish when the provider sent the message.
+            sentAt:
+              typeof result.sent_at === "string" && Number.isFinite(Date.parse(result.sent_at))
+                ? result.sent_at
+                : undefined,
           }
         : { ...send, requestId, status: "pending", error: undefined };
     store.updateSend(t.key, next);
