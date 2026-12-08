@@ -930,12 +930,21 @@ describe("a move of this build", () => {
   describe("the destination's word", () => {
     it("is imported once the import is recorded, with its row", () => {
       expect(ledger.recordQueueImport({ moveId: "a", queueId: 7 })).toBe(true);
-      expect(ledger.queueImportOutcome("a")).toEqual({ outcome: "imported", queueId: 7 });
+      expect(ledger.queueImportOutcome("a")).toEqual({
+        outcome: "imported",
+        queueId: 7,
+        session: ledger.ledgerSession(),
+      });
       expect(ledger.importedQueueId("a")).toBe(7);
     });
 
     it("is refused when asked first, and the import then never lands", () => {
-      expect(ledger.queueImportOutcome("b")).toEqual({ outcome: "refused", queueId: null });
+      // The refusal names the handle that gave it.
+      expect(ledger.queueImportOutcome("b")).toEqual({
+        outcome: "refused",
+        queueId: null,
+        session: ledger.ledgerSession(),
+      });
       expect(ledger.recordQueueImport({ moveId: "b", queueId: 8 })).toBe(false);
       expect(ledger.queueImportOutcome("b").outcome).toBe("refused");
       expect(ledger.importedQueueId("b")).toBeNull();
