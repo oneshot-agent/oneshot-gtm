@@ -50,7 +50,10 @@ vi.mock("@oneshot-gtm/core", async () => {
     ...actual,
     demoMode: () => false,
     logEvent: () => {},
-    dailySpendStatus: () => ({ ceilingReached: state.ceilingReached }),
+    tryReserveDailySpend: (amount: number) =>
+      state.ceilingReached
+        ? { granted: false, reason: "daily spend ceiling reached" }
+        : actual.tryReserveDailySpend(amount),
     triggerConfigForSource: (source: string | null | undefined) =>
       actual.triggerConfigForSource(source, (name) => state.triggers.get(name) ?? null),
     // The real paid cache in front of a fake purchase, as in the wrapper.

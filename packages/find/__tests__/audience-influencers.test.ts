@@ -511,6 +511,30 @@ describe("audience influencers", () => {
       }
     },
   );
+  it("admits queued unreserved purchases against the liability left by their predecessor", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });
+    reserve.mockImplementation((amount: number) => realReserve(amount));
+    const call = vi.fn().mockRejectedValue(lost());
+    const provider = protectPayments({ personPosts: call }, "test-wallet");
+    posts.mockImplementation(async (input, _ctx, options) => {
+      if (options?.cacheOnly) throw new Error("not cached");
+      return { result: await provider.personPosts(input), receiptId: 0 };
+    });
+    try {
+      const first = safePersonNewsfeed("https://x.com/first", { playName: "test" });
+      const second = safePersonNewsfeed("https://x.com/second", { playName: "test" });
+      expect((await first).status).toBe("failed");
+      expect(await second).toMatchObject({ status: "skipped", reason: "spend-ceiling" });
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.07 });
+    } finally {
+      saveConfig(config);
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
   it("keeps an unreserved newsfeed charge held when its receipt write fails", async () => {
     const provider = protectPayments(
       {
@@ -626,6 +650,14 @@ describe("audience influencers", () => {
   );
 
   it("counts a direct run's post reads with no trigger reservation: one lost, one answered late", async () => {
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    reserve.mockImplementation((amount: number) => {
+      const admission = realReserve(amount);
+      if (!admission.granted) return admission;
+      const release = vi.fn(admission.release);
+      releases.push(release);
+      return { ...admission, release };
+    });
     const provider = vi.fn();
     const agent = protectPayments({ personPosts: provider }, "0xWallet");
     posts.mockImplementation(async (input, _ctx, o) => {
@@ -666,11 +698,15 @@ describe("audience influencers", () => {
       expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
       // The run is over; unrelated work still sees the purchase until its receipt posts.
       expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+      expect(releases).toHaveLength(2);
+      expect(releases[0]).toHaveBeenCalledTimes(1);
+      expect(releases[1]).not.toHaveBeenCalled();
 
       answer.resolve({ result: [], cost: 0.07 });
       await vi.advanceTimersByTimeAsync(0);
       expect(listPaymentHolds()).toEqual([]);
       expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.07, reservedUsd: 0 });
+      expect(releases[1]).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
       clear();

@@ -1,5 +1,6 @@
 import {
-  dailySpendStatus,
+  tryReserveDailySpend,
+  withPaymentSpendReservation,
   demoMode,
   triggerConfigForSource,
   getLedger,
@@ -234,13 +235,6 @@ export async function safePersonNewsfeed(
   if (opts.remainingUsd !== undefined && opts.remainingUsd < NEWSFEED_COST_ESTIMATE_USD) {
     return { status: "skipped", reason: "cost-cap", costUsd: 0 };
   }
-  try {
-    if (!opts.reservation && dailySpendStatus().ceilingReached) {
-      return { status: "skipped", reason: "spend-ceiling", costUsd: 0 };
-    }
-  } catch {
-    // an unreadable spend status never blocks; the run-level gate still holds
-  }
   if (isNewsfeedCircuitOpen()) return { status: "skipped", reason: "circuit-open", costUsd: 0 };
 
   return serialized(async (hold) => {
@@ -248,15 +242,27 @@ export async function safePersonNewsfeed(
       if (opts.reservation && !opts.reservation.isActive()) {
         return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
       }
+      let admission: ReturnType<typeof tryReserveDailySpend> | undefined;
+      if (!opts.reservation) {
+        try {
+          admission = tryReserveDailySpend(NEWSFEED_COST_ESTIMATE_USD);
+        } catch {
+          return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+        }
+        if (!admission.granted)
+          return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+      }
       try {
-        let purchase!: ReturnType<typeof personNewsfeed>;
+        let purchased!: ReturnType<typeof personNewsfeed>;
         const buy = () =>
-          (purchase = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined));
-        // Around the call itself: the deadline below can abandon it before its outcome is known.
-        const live = withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy);
-        // The reservation goes when the purchase settles; its hold, if kept, right after.
-        opts.reservation?.hold(purchase);
-        hold(purchase);
+          (purchased = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined));
+        const purchase = () => withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy);
+        // A caller's deadline cannot release capacity still owed to a live purchase.
+        const live = admission?.granted
+          ? withPaymentSpendReservation(admission.id, purchase).finally(admission.release)
+          : purchase();
+        opts.reservation?.hold(purchased);
+        hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);
         return captured(out);
