@@ -625,6 +625,8 @@ export async function resolveVerifyEnrichQualify(args: {
    * the trigger's `channels`, else the workspace's, else email only.
    */
   channels?: OutreachChannel[];
+  /** Let the local runner bound new holds across optional paid stages too. */
+  propagatePaymentHolds?: boolean;
   /** Book completed spend even if a later stage throws. */
   onCost?: (costUsd: number) => void;
 }): Promise<QualifiedContact> {
@@ -708,6 +710,7 @@ async function qualifyViaLinkedIn(
     fillGaps: args.fillGaps ?? true,
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
+    propagatePaymentHolds: args.propagatePaymentHolds,
   });
   costUsd += gate.costUsd;
   args.onCost?.(gate.costUsd);
@@ -745,6 +748,7 @@ async function qualifyViaX(
     fillGaps: args.fillGaps ?? true,
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
+    propagatePaymentHolds: args.propagatePaymentHolds,
   });
   args.onCost?.(gate.costUsd);
   if (gate.action === "reject") {
@@ -797,6 +801,7 @@ async function qualifyViaEmail(
   const enr = await enrichVerifiedContact(contact.email, {
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
+    propagatePaymentHolds: args.propagatePaymentHolds,
   });
   costUsd += enr.costUsd;
   args.onCost?.(enr.costUsd);
@@ -812,6 +817,7 @@ async function qualifyViaEmail(
     fillGaps: args.fillGaps ?? true,
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
+    propagatePaymentHolds: args.propagatePaymentHolds,
   });
   costUsd += gate.costUsd;
   args.onCost?.(gate.costUsd);

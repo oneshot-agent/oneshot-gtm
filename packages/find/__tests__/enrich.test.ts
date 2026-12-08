@@ -12,6 +12,7 @@ let nextProfile: MockProfile | null = null;
 let nextCost = 0.005;
 let throwOnNextCall = false;
 let nextThrowMessage = "rate limited";
+let paymentError: Error | null = null;
 const calls = { enrichProfile: 0, lastEmail: "" };
 
 // enrichProfile runs the real paid cache around a fake purchase, so these
@@ -24,6 +25,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     enrichProfile: (input: { email?: string }, _ctx: unknown, cache?: unknown) =>
       actual.withPaidCache("enrich.profile", input, cache as never, async () => {
         calls.enrichProfile++;
+        if (paymentError) throw paymentError;
         calls.lastEmail = input.email ?? "";
         if (throwOnNextCall) {
           throwOnNextCall = false;
@@ -73,6 +75,7 @@ beforeEach(() => {
   nextCost = 0.005;
   throwOnNextCall = false;
   nextThrowMessage = "rate limited";
+  paymentError = null;
   core._resetPaidCache();
 });
 
@@ -280,4 +283,14 @@ describe("enrichVerifiedContact — negative caching", () => {
     expect(r.phone).toBe("+1 555-1234");
     expect(stored("boom@x.dev")?.status).toBe("ok"); // success overwrites the failure
   });
+});
+
+it("propagates new enrichment holds to a runner that bounds unresolved payments", async () => {
+  paymentError = new core.PaymentHeldError("enrich-held", undefined, { executionUncertain: true });
+  await expect(
+    enrichVerifiedContact("held@example.com", {
+      playName: "free-pilot",
+      propagatePaymentHolds: true,
+    }),
+  ).rejects.toBe(paymentError);
 });

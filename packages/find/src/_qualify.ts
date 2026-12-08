@@ -1,6 +1,7 @@
 import {
   ENRICH_DEADLINE_MS,
   enrichProfile,
+  isSettlementAmbiguous,
   getLedger,
   isTransientToolError,
   logEvent,
@@ -97,6 +98,7 @@ export async function qualifyPostEnrich(input: {
    * with no title: stage C would repeat that exact call, so it is skipped.
    */
   alreadyEnrichedByLinkedin?: boolean;
+  propagatePaymentHolds?: boolean;
   playName: string;
   errKindPrefix?: string;
 }): Promise<QualifyOutcome> {
@@ -151,6 +153,7 @@ export async function qualifyPostEnrich(input: {
     boughtTitle = readTitle(enriched.result.profile);
     recordResolutionOutcome(false);
   } catch (err) {
+    if (input.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
     recordResolutionOutcome(isTransientToolError(err));
     logEvent(
       "error.swallowed",

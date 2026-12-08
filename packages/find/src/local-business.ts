@@ -3,6 +3,7 @@ import {
   getLedger,
   isPaymentExecutionUncertain,
   isSettlementAmbiguous,
+  isLocalPaymentRefusal,
   logEvent,
   type CompanyResult,
   type LocalResult,
@@ -1184,6 +1185,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     const contact: QualifiedContact = await resolveVerifyEnrichQualify({
       ...spine,
       onCost: addCost,
+      propagatePaymentHolds: true,
       fullName: found.person.fullName,
       knownEmail: found.person.bestWorkEmail,
       linkedinUrlHint: found.person.linkedinUrl,
@@ -1254,22 +1256,26 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     else result.droppedDuplicate++;
   };
 
-  let uncertainInARow = 0;
+  // Bound all new holds in this run: unrelated successful calls cannot prove
+  // that the stage which left an unresolved purchase has recovered.
+  let uncertainThisRun = 0;
   /**
    * `work`, where a new uncertain paid outcome drops only this candidate, so
-   * the cursor still moves past the locations read. Several in a row is an
+   * the cursor still moves past the locations read. Three new holds in a run is an
    * outage: the run halts with a few holds to reconcile, not one per
    * candidate. False when the run should stop.
    */
   const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
     try {
-      const before = result.costUsd;
       await work(c);
-      if (result.costUsd > before) uncertainInARow = 0;
       return !result.halted;
     } catch (err) {
       if (!isSettlementAmbiguous(err)) throw err;
-      uncertainInARow++;
+      if (isLocalPaymentRefusal(err)) {
+        result.droppedEnrichment++;
+        return true;
+      }
+      uncertainThisRun++;
       result.droppedEnrichment++;
       logEvent(
         "finder.skipped_uncertain",
@@ -1283,8 +1289,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         },
         "warn",
       );
-      if (uncertainInARow < MAX_FAILURES_IN_A_ROW) return true;
-      result.halted = `${uncertainInARow} paid calls in a row left unresolved: reconcile them with 'oneshot-gtm payments list'`;
+      if (uncertainThisRun < MAX_FAILURES_IN_A_ROW) return true;
+      result.halted = `${uncertainThisRun} paid calls left unresolved in this run: reconcile them with 'oneshot-gtm payments list'`;
       return false;
     }
   };
@@ -1326,20 +1332,28 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       result.halted = `max-cost cap (${opts.maxCostUsd})`;
       break;
     }
-    const search = await safeLocalSearch(
-      {
-        category: industries,
-        location: searchLocations,
-        // A row has to be contactable to be worth a candidate slot. Without
-        // `minSites` a chain is never an owner-operator buying a free pilot;
-        // with it, a name at several addresses is the target.
-        hasDomain: true,
-        ...(groups ? {} : { isChain: false }),
-        operatingStatus: "open",
-        limit: LOCAL_SEARCH_LIMIT,
-      },
-      { playName: PLAY_NAME },
-    );
+    let search: Awaited<ReturnType<typeof safeLocalSearch>>;
+    try {
+      search = await safeLocalSearch(
+        {
+          category: industries,
+          location: searchLocations,
+          // A row has to be contactable to be worth a candidate slot. Without
+          // `minSites` a chain is never an owner-operator buying a free pilot;
+          // with it, a name at several addresses is the target.
+          hasDomain: true,
+          ...(groups ? {} : { isChain: false }),
+          operatingStatus: "open",
+          limit: LOCAL_SEARCH_LIMIT,
+        },
+        { playName: PLAY_NAME },
+      );
+    } catch (err) {
+      if (!isSettlementAmbiguous(err)) throw err;
+      result.halted = "localSearch payment outcome unresolved; reconcile before retrying";
+      stop = true;
+      break;
+    }
     result.costUsd += search.result.cost ?? 0;
     if (search.result.status === "error") {
       // One failure skips the location; several in a row is an outage.
@@ -1394,7 +1408,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     }
   }
 
-  if (groups) {
+  if (groups && !stop) {
     // A group may show one site per metro, so the sites remembered from
     // earlier runs' locations count too.
     const now = Date.now();
@@ -1507,11 +1521,12 @@ function wantedTitleMatch(rows: PersonResult[], titles: string[]): DomainPerson 
 }
 
 /** A people-index row's identity, to fold a page that repeats the probe. */
-function rowKey(row: PersonResult): string {
-  return (
-    row.linkedin_url?.trim().toLowerCase() ||
-    `${domainPerson(row)?.fullName ?? ""}|${row.title ?? ""}`.trim().toLowerCase()
-  );
+function rowKey(row: PersonResult): string | null {
+  const profile = row.linkedin_url?.trim().toLowerCase();
+  if (profile) return `profile:${profile}`;
+  const email = row.best_work_email?.trim().toLowerCase();
+  // A name/title pair is not an identity: two operators can share both.
+  return email ? `email:${email}` : null;
 }
 
 /**
@@ -1564,8 +1579,8 @@ async function personAtDomain(
     const seen = new Set(rows.map(rowKey));
     for (const row of more) {
       const key = rowKey(row);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
       rows.push(row);
     }
   }
