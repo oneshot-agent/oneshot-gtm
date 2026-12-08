@@ -133,6 +133,7 @@ export function paymentReceiptClaim(result: unknown): string | undefined {
 }
 
 interface Liability {
+  ledger: ReturnType<typeof getLedger>;
   workspace: string;
   ledgerIdentity: string;
   amountUsd: number;
@@ -153,9 +154,11 @@ export async function withPaymentLiability<T>(
   estimateUsd: number,
   run: () => Promise<T>,
 ): Promise<T> {
+  const ledger = getLedger();
   const owed: Liability = {
+    ledger,
     workspace: currentWorkspaceName(),
-    ledgerIdentity: getLedger().ledgerIdentity(),
+    ledgerIdentity: ledger.ledgerIdentity(),
     amountUsd: Number.isFinite(estimateUsd) && estimateUsd > 0 ? estimateUsd : 0,
     settled: [],
     closed: false,
@@ -262,8 +265,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
         let requestSaved = true;
+        const requestId = (out as { request_id?: unknown } | null)?.request_id;
         try {
-          const requestId = (out as { request_id?: unknown } | null)?.request_id;
           if (amountUsd != null && typeof requestId === "string")
             db.holdPayment(key, claimToken, { requestId });
         } catch {
@@ -273,6 +276,14 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         const release = () => {
           if (!requestSaved) return;
           try {
+            if (
+              owed &&
+              !owed.ledger.hasSettledPaymentReceipt(
+                claimToken,
+                typeof requestId === "string" ? requestId : undefined,
+              )
+            )
+              return;
             db.releasePayment(key, claimToken);
           } catch {
             logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");

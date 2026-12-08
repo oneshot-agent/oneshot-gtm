@@ -91,6 +91,13 @@ export interface ReceiptCompaction {
 export class ReceiptStore {
   constructor(private readonly db: Database) {}
 
+  hasSettledPaymentReceipt(claimToken: string, requestId?: string): boolean {
+    return !!this.db
+      .query(`SELECT 1 FROM receipts WHERE cost_usd IS NOT NULL
+        AND (payment_claim_token = ? OR oneshot_request_id = ?) LIMIT 1`)
+      .get(claimToken, requestId ?? null);
+  }
+
   recordReconciledPayment(input: {
     claimToken: string;
     requestId: string;

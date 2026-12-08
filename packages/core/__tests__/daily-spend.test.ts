@@ -12,6 +12,7 @@ import {
   withPaymentLiability,
 } from "../src/payment-holds.ts";
 import { Ledger } from "../src/ledger.ts";
+import { recordPaymentReceipt } from "../src/payment-reconciliation.ts";
 import type { OneShotConfig } from "../src/types.ts";
 
 /**
@@ -321,6 +322,56 @@ describe("unsettled lookup spend", () => {
     unrelated.release();
     expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.11);
   });
+
+  it.each([undefined, NaN, Infinity, 0, 0.03])(
+    "releases a successful lookup only when its receipt cost (%s) counts toward spend",
+    async (cost) => {
+      mockCfg = { dailySpendCeilingUsd: 0.04 };
+      const result = { request_id: "lookup-cost", cost };
+      const agent = protectPayments(
+        { personFollowers: vi.fn().mockResolvedValue(result) },
+        "test-wallet",
+      );
+      const out = await withPaymentLiability(0.04, async () => {
+        const response = await agent.personFollowers();
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.following",
+          signedReceipt: response,
+          oneshotRequestId: response.request_id,
+          costUsd: response.cost,
+        });
+        return response;
+      });
+      expect(out).toBe(result);
+      if (Number.isFinite(cost)) {
+        expect(listPaymentHolds()).toEqual([]);
+        expect(dailySpendStatus()).toMatchObject({ spentUsd: cost, reservedUsd: 0 });
+        return;
+      }
+      const hold = listPaymentHolds()[0]!;
+      expect(hold).toMatchObject({ request_id: result.request_id, amount_usd: 0.04 });
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
+      expect(tryReserveDailySpend(0.01).granted).toBe(false);
+      ledger.close();
+      ledger = new Ledger(dbPath);
+      expect(dailySpendStatus(new Date(Date.now() + 86400000)).reservedUsd).toBe(0.04);
+      await expect(agent.personFollowers()).rejects.toMatchObject({ localPaymentRefusal: true });
+      recordPaymentReceipt(hold.key, {
+        claimToken: hold.claim_token,
+        requestId: result.request_id,
+        costUsd: 0.03,
+        playName: "test",
+        callType: "research.following",
+        note: "Provider confirmed lookup cost",
+      });
+      expect(ledger.countReceipts()).toBe(1);
+      expect(listPaymentHolds()).toEqual([hold]);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.03, reservedUsd: 0 });
+      resolvePaymentHold(hold.key, hold.claim_token, "Charge recorded");
+      expect(dailySpendStatus().effectiveUsd).toBe(0.03);
+    },
+  );
 
   it("retains the provider request ID when the scoped receipt write fails", async () => {
     const result = Object.freeze({ request_id: "receipt-write-failed", cost: 0.07 });
@@ -663,10 +714,10 @@ describe("a purchase with no known outcome", () => {
     "0xWallet",
   );
   /** A purchase as a finder makes it: `posted` stands for the receipt write after the call. */
-  const buy = (url: string, posted: () => void = () => {}) =>
+  const buy = (url: string, posted: (out: unknown) => void = () => {}) =>
     withPaymentLiability(0.04, async () => {
       const out = await agent.personFollowers({ url });
-      posted();
+      posted(out);
       return out;
     });
   const clearHolds = () => {
@@ -725,10 +776,15 @@ describe("a purchase with no known outcome", () => {
   it("is on record before the provider is called and until the receipt posts", async () => {
     let answer!: (value: unknown) => void;
     outcome = () => new Promise((resolve) => (answer = resolve));
-    const pending = buy("b", () => {
+    const pending = buy("b", (out) => {
       // The provider answered; a crash here would otherwise lose the charge.
       expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
-      recordSpend(0.03);
+      ledger.recordReceipt({
+        playName: "test",
+        callType: "research.following",
+        signedReceipt: out,
+        costUsd: 0.03,
+      });
     });
     expect(sent).toBe(1);
     // What a process started after this one died mid-call reads.

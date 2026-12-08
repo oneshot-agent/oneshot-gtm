@@ -1485,6 +1485,10 @@ export class Ledger {
     return this.cache.countCachedEnrichmentSince(prefix, sinceIso);
   }
 
+  hasSettledPaymentReceipt(claimToken: string, requestId?: string): boolean {
+    return this.receipts.hasSettledPaymentReceipt(claimToken, requestId);
+  }
+
   recordReconciledPayment(input: Parameters<ReceiptStore["recordReconciledPayment"]>[0]): number {
     return this.receipts.recordReconciledPayment(input);
   }

@@ -567,7 +567,16 @@ describe("audience influencers", () => {
       { personFollowers: followers, personPosts: feedPosts },
       "0xWallet",
     );
-    following.mockImplementation((input) => agent.personFollowers(input));
+    following.mockImplementation(async (input) => {
+      const out = await agent.personFollowers(input);
+      ledger.recordReceipt({
+        playName: "test",
+        callType: "research.following",
+        signedReceipt: out,
+        costUsd: out.result.cost,
+      });
+      return out;
+    });
     posts.mockImplementation(async (input, _ctx, o) => {
       if (o?.cacheOnly) throw new Error("not cached");
       return agent.personPosts(input);
@@ -825,7 +834,7 @@ describe("audience influencers", () => {
         {
           personFollowers: async () => {
             observe("following");
-            return feed([user("writer")]);
+            return feed([user("writer")], 0);
           },
           personPosts: async () => {
             observe("posts");
@@ -834,17 +843,33 @@ describe("audience influencers", () => {
                 result: [
                   { content: "Typed APIs", posted_at: new Date(Date.now() - 1000).toISOString() },
                 ],
-                cost: 0.07,
+                cost: 0,
               },
             };
           },
         },
         "test-wallet",
       );
-      following.mockImplementation(() => provider.personFollowers());
-      posts.mockImplementation((_input, _ctx, options) => {
+      following.mockImplementation(async () => {
+        const out = await provider.personFollowers();
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.following",
+          signedReceipt: out,
+          costUsd: out.result.cost,
+        });
+        return out;
+      });
+      posts.mockImplementation(async (_input, _ctx, options) => {
         if (options?.cacheOnly) throw new Error("not cached");
-        return provider.personPosts();
+        const out = await provider.personPosts();
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.newsfeed",
+          signedReceipt: out,
+          costUsd: out.result.cost,
+        });
+        return out;
       });
       reserve.mockImplementation((amount: number) => realReserve(amount));
       for (const spec of TRIGGERS) {
@@ -979,6 +1004,7 @@ describe("audience influencers", () => {
           callType: "research.following",
           costUsd: 0.04,
           oneshotRequestId: "second-trigger-purchase",
+          signedReceipt: out,
         });
         return out;
       });
