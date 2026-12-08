@@ -1019,6 +1019,8 @@ interface SiteGroup {
  * run into N. `minSites` drops the chain filter, because the index calls a
  * name at 3+ addresses a chain, which is what a group is. See docs/finders.md.
  */
+class InactiveLocalRunError extends Error {}
+
 async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResult> {
   const limit = opts.limit ?? 25;
   const icp = resolveIcp(opts.icpOverride);
@@ -1083,6 +1085,16 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   const addCost = (cost: number) => {
     result.costUsd += cost;
   };
+  let retryUnfinished = false;
+  const active = () => {
+    if (!opts.spendReservation || opts.spendReservation.isActive()) return true;
+    result.stopPaid = true;
+    result.halted = "run spend reservation is no longer active";
+    return false;
+  };
+  const assertActive = () => {
+    if (!active()) throw new InactiveLocalRunError(result.halted);
+  };
   let domainFailures = 0;
   const domainOutcome = (failed: boolean) => {
     domainFailures = failed ? domainFailures + 1 : 0;
@@ -1100,6 +1112,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
 
     // ICP gate BEFORE any per-candidate paid call, as every finder does; the
     // search above was one flat call per location, so it isn't gated here.
+    assertActive();
     const filter = await icpFilter({
       icp,
       candidate: {
@@ -1160,6 +1173,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       route ? jobTitles : [],
       opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
       addCost,
+      assertActive,
     );
     if (!found.held) domainOutcome(found.failed);
     if (found.failed) {
@@ -1185,7 +1199,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       result.droppedRole = (result.droppedRole ?? 0) + 1;
       return;
     }
+    assertActive();
     const contact: QualifiedContact = await resolveVerifyEnrichQualify({
+      assertActive,
       ...spine,
       onCost: addCost,
       propagatePaymentHolds: true,
@@ -1200,6 +1216,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         evidence,
       },
     });
+    if (!active()) return;
     if (!contact.ok) {
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
@@ -1271,9 +1288,12 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
     try {
       await work(c);
+      assertActive();
       return !result.halted;
     } catch (err) {
+      if (err instanceof InactiveLocalRunError) return false;
       if (err instanceof PendingPaidOperationError) {
+        retryUnfinished = true;
         opts.spendReservation?.hold(err.live);
         result.stopPaid = true;
         result.droppedEnrichment++;
@@ -1300,6 +1320,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         "warn",
       );
       if (uncertainThisRun < MAX_FAILURES_IN_A_ROW) return true;
+      retryUnfinished = true;
       result.stopPaid = true;
       result.halted = `${uncertainThisRun} paid calls left unresolved in this run: reconcile them with 'oneshot-gtm payments list'`;
       return false;
@@ -1339,7 +1360,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   let stop = false;
 
   for (const [position, searchLocations] of plan.entries()) {
-    if (stop || result.enqueued >= limit) break;
+    if (stop || result.enqueued >= limit || !active()) break;
     // Checked after each search, so a rotation stops part-way at the cap.
     if (position > 0 && capReached()) {
       result.halted = `max-cost cap (${opts.maxCostUsd})`;
@@ -1364,11 +1385,13 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     } catch (err) {
       if (!isSettlementAmbiguous(err)) throw err;
       result.stopPaid = true;
+      retryUnfinished = true;
       result.halted = "localSearch payment outcome unresolved; reconcile before retrying";
       stop = true;
       break;
     }
     result.costUsd += search.result.cost ?? 0;
+    if (!active()) break;
     if (search.result.status === "error") {
       // One failure skips the location; several in a row is an outage.
       failed++;
@@ -1416,7 +1439,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         continue;
       }
       if (!(await workIsolated(candidate))) {
-        retryPosition = position;
+        if (retryUnfinished) retryPosition = position;
         stop = true;
         break;
       }
@@ -1448,7 +1471,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     ranked.sort((a, b) => b.sites.size - a.sites.size);
     for (const { group, sites } of ranked) {
       if (stop) {
-        if (ranked.some((entry) => entry.sites.size >= minSites!)) retryPosition = 0;
+        if (retryUnfinished && ranked.some((entry) => entry.sites.size >= minSites!))
+          retryPosition = 0;
         break;
       }
       if (sites.size < minSites!) {
@@ -1478,7 +1502,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         group: { siteCount: sites.size, signal: sitesEvidence(sites.size, cities) },
       });
       if (!goOn) {
-        retryPosition = 0;
+        if (retryUnfinished) retryPosition = 0;
         break;
       }
     }
@@ -1553,8 +1577,8 @@ function rowKey(row: PersonResult): string | null {
 
 /**
  * The person to write to at a business's domain: a `wanted` title from one
- * domain-wide read, title searches only when that read was full (the index
- * may hold more), else someone who runs the business, never anyone else.
+ * domain-wide read, then title searches unless the response proves the index
+ * exhausted; else someone who runs the business, never anyone else.
  * `named` tells an empty domain from one with no operator. Outcomes skip the
  * breaker, which counts contact calls only. No search starts past `budgetUsd`.
  */
@@ -1563,6 +1587,7 @@ async function personAtDomain(
   wanted: string[],
   budgetUsd: number | null,
   onCost: (cost: number) => void,
+  assertActive: () => void,
 ): Promise<{
   person: DomainPerson | null;
   named: number;
@@ -1571,6 +1596,7 @@ async function personAtDomain(
   held?: boolean;
 }> {
   const spent = (costUsd: number) => budgetUsd != null && costUsd >= budgetUsd;
+  assertActive();
   const probe = await safePeopleSearch(
     { companyDomains: [domain], limit: DOMAIN_PROBE_LIMIT },
     { playName: PLAY_NAME },
@@ -1582,9 +1608,18 @@ async function personAtDomain(
   if (probe.result.status === "error")
     return { person: null, named: 0, costUsd, failed: true, held: wasHeld(probe) };
   const rows = [...((probe.result.results ?? []) as PersonResult[])];
-  // Rows the server returned against a full read's limit, repeats included.
-  let returned = 0;
+  const first = wanted.length ? wantedTitleMatch(rows, wanted.slice(0, 1)) : null;
+  if (first)
+    return {
+      person: first,
+      named: rows.filter((r) => domainPerson(r) !== null).length,
+      costUsd,
+      failed: false,
+    };
+  let returned = rows.length;
+  let lastResult = probe.result;
   if (rows.length >= DOMAIN_PROBE_LIMIT && !spent(costUsd)) {
+    assertActive();
     const rest = await safePeopleSearch(
       {
         companyDomains: [domain],
@@ -1599,6 +1634,7 @@ async function personAtDomain(
     onCost(rest.result.cost ?? 0);
     if (rest.result.status === "error")
       return { person: null, named: 0, costUsd, failed: true, held: wasHeld(rest) };
+    lastResult = rest.result;
     const more = (rest.result.results ?? []) as PersonResult[];
     returned = rows.length + more.length;
     // A server that ignores `offset` repeats the probe: keep each person once.
@@ -1614,12 +1650,17 @@ async function personAtDomain(
 
   const titled = wantedTitleMatch(rows, wanted);
   if (titled) return { person: titled, named, costUsd, failed: false };
-  if (wanted.length > 0 && returned >= DOMAIN_SEARCH_LIMIT) {
+  const exhausted =
+    (lastResult as { truncated?: boolean }).truncated === false &&
+    typeof lastResult.total_found === "number" &&
+    lastResult.total_found <= returned;
+  if (wanted.length > 0 && !exhausted && !spent(costUsd)) {
     const more = await titledPersonAtDomain(
       domain,
       wanted,
       budgetUsd == null ? null : budgetUsd - costUsd,
       onCost,
+      assertActive,
     );
     costUsd += more.costUsd;
     if (more.failed) return { person: null, named, costUsd, failed: true, held: more.held };
@@ -1642,11 +1683,13 @@ async function titledPersonAtDomain(
   jobTitles: string[],
   budgetUsd: number | null,
   onCost: (cost: number) => void,
+  assertActive: () => void,
 ): Promise<{ person: DomainPerson | null; costUsd: number; failed: boolean; held?: boolean }> {
   let costUsd = 0;
   for (let i = 0; i < jobTitles.length; i += MAX_TITLES_PER_SEARCH) {
     if (budgetUsd != null && costUsd >= budgetUsd) break;
     const titles = jobTitles.slice(i, i + MAX_TITLES_PER_SEARCH);
+    assertActive();
     const search = await safePeopleSearch(
       { companyDomains: [domain], jobTitles: titles, limit: DOMAIN_TITLE_SEARCH_LIMIT },
       { playName: PLAY_NAME },

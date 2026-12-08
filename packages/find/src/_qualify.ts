@@ -100,6 +100,8 @@ export async function qualifyPostEnrich(input: {
    */
   alreadyEnrichedByLinkedin?: boolean;
   propagatePaymentHolds?: boolean;
+  assertActive?: () => void;
+  onCost?: (costUsd: number) => void;
   playName: string;
   errKindPrefix?: string;
 }): Promise<QualifyOutcome> {
@@ -110,6 +112,7 @@ export async function qualifyPostEnrich(input: {
   const freeRole =
     firstNonEmpty(input.enrichedTitle, input.person.roleText, input.enrichedSummary) ?? null;
 
+  input.assertActive?.();
   const stageB = await qualifyPerson({ icp, person: { ...input.person, roleText: freeRole } });
   if (stageB.verdict === "pass" || stageB.verdict === "reject") {
     return outcome(stageB.verdict, stageB.reason, freeRole);
@@ -137,6 +140,7 @@ export async function qualifyPostEnrich(input: {
   let boughtTitle: string | null = null;
   let costUsd = 0;
   let receiptId: number | null = null;
+  input.assertActive?.();
   let live: ReturnType<typeof enrichProfile> | undefined;
   try {
     live = enrichProfile(
@@ -148,6 +152,7 @@ export async function qualifyPostEnrich(input: {
     );
     const enriched = await withDeadline(live, ENRICH_DEADLINE_MS, "enrichProfile");
     costUsd = enriched.result.cost ?? 0;
+    input.onCost?.(costUsd);
     receiptId = enriched.receiptId;
     boughtTitle = readTitle(enriched.result.profile);
     recordResolutionOutcome(false);
@@ -177,6 +182,7 @@ export async function qualifyPostEnrich(input: {
     );
   }
 
+  input.assertActive?.();
   const stageC = await qualifyPerson({ icp, person: { ...input.person, roleText: boughtTitle } });
   if (stageC.verdict === "transient") {
     return outcome("transient", stageC.reason, boughtTitle, costUsd, receiptId);

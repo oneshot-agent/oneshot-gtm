@@ -49,6 +49,7 @@ const OPERATING_TITLE =
 export function isOperatingTitle(title: string | null | undefined): boolean {
   if (typeof title !== "string") return false;
   if (/\b(?:assistant|support|advisor|adviser|secretary)\s+(?:to|for)\b/i.test(title)) return false;
+  if (/\b(?:executive|personal)\s+assistant\b/i.test(title)) return false;
   let normalized = title.toLowerCase();
   for (const [pattern, short] of TITLE_ALIASES) normalized = normalized.replace(pattern, short);
   return OPERATING_TITLE.test(normalized);

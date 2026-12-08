@@ -69,6 +69,10 @@ let placesFor: (location: string) => StubLocal[] = () => [];
 let failingLocations = new Set<string>();
 let peopleFor: (input: Record<string, unknown>) => StubPerson[] = () => [];
 let peopleCost = 0;
+let peopleTruncated = false;
+let afterPeople = () => {};
+let afterLocal = () => {};
+let afterFind = () => {};
 let peopleThrows: (input: Record<string, unknown>) => Error | null = () => null;
 let peopleFails = false;
 let peopleHeld = false;
@@ -95,6 +99,7 @@ vi.mock("../src/_sdk-safe.ts", () => ({
       };
     }
     const results = placesFor(key);
+    afterLocal();
     return {
       result: {
         status: "ok",
@@ -119,8 +124,15 @@ vi.mock("../src/_sdk-safe.ts", () => ({
     // The index answers a page: `limit` rows from `offset`.
     const offset = (input["offset"] as number | undefined) ?? 0;
     const results = peopleFor(input).slice(offset, offset + (input["limit"] as number));
+    afterPeople();
     return {
-      result: { status: "ok", results, total_found: results.length, cost: peopleCost },
+      result: {
+        status: "ok",
+        results,
+        total_found: peopleFor(input).length,
+        truncated: peopleTruncated,
+        cost: peopleCost,
+      },
       receiptId: 1,
     };
   },
@@ -132,6 +144,7 @@ vi.mock("../src/_sdk-safe.ts", () => ({
     findEmailCalls.push(input);
     const thrown = findEmailThrows(input.companyDomain ?? "");
     if (thrown) throw thrown;
+    afterFind();
     if (findEmailFails) {
       return { result: { status: "error", found: false, cost: 0 }, receiptId: 0 };
     }
@@ -246,6 +259,10 @@ beforeEach(() => {
   failingLocations = new Set();
   peopleFor = () => [];
   peopleCost = 0;
+  peopleTruncated = false;
+  afterPeople = () => {};
+  afterLocal = () => {};
+  afterFind = () => {};
   peopleThrows = () => null;
   peopleFails = false;
   peopleHeld = false;
@@ -622,6 +639,7 @@ describe("local engine — design-partner-loi with jobTitles", () => {
   });
 
   it("runs the title searches, two per search, when a full page has no wanted title", async () => {
+    peopleTruncated = true;
     peopleFor = (input) => {
       if (domainOnly(input)) return staff(12);
       const titles = input["jobTitles"] as string[];
@@ -1013,5 +1031,101 @@ describe("local engine — a paid call left unresolved", () => {
   it("still stops on any other error", async () => {
     findEmailThrows = () => new Error("boom");
     await expect(run()).rejects.toThrow("boom");
+  });
+});
+
+describe("local engine review regressions", () => {
+  const run = (over: Record<string, unknown> = {}) =>
+    runLocalBusinessFinder({
+      dryRun: false,
+      engine: "local",
+      industries: INDUSTRIES,
+      locations: METROS,
+      locationsPerRun: 2,
+      yourEdge: "x",
+      ...over,
+    });
+  beforeEach(() => {
+    placesFor = () => [biz({})];
+    peopleFor = () => [{ full_name: "Pat Lin", title: "Owner" }];
+  });
+  it.each([
+    "Executive Assistant / CEO",
+    "Personal Assistant - President",
+    "Executive Assistant, Director",
+  ])("does not buy contact details for %s", async (title) => {
+    peopleFor = () => [{ full_name: "Pat Lin", title }];
+    const result = await run();
+    expect(result.enqueued).toBe(0);
+    expect(findEmailCalls).toHaveLength(0);
+  });
+  it("keeps Assistant Vice President as an operating title", async () => {
+    peopleFor = () => [{ full_name: "Pat Lin", title: "Assistant Vice President" }];
+    expect((await run()).enqueued).toBeGreaterThan(0);
+  });
+  it.each(["before discovery", "after discovery", "after people", "after find email"])(
+    "stops new purchases when reservation ends %s",
+    async (stage) => {
+      let active = stage !== "before discovery";
+      if (stage === "after discovery")
+        afterLocal = () => {
+          active = false;
+        };
+      if (stage === "after people")
+        afterPeople = () => {
+          active = false;
+        };
+      if (stage === "after find email")
+        afterFind = () => {
+          active = false;
+        };
+      const result = await run({ spendReservation: { isActive: () => active, hold: () => {} } });
+      expect(result.stopPaid).toBe(true);
+      expect(result.enqueued).toBe(0);
+      expect(localSearchCalls).toHaveLength(stage === "before discovery" ? 0 : 1);
+      expect(peopleSearchCalls).toHaveLength(
+        ["before discovery", "after discovery"].includes(stage) ? 0 : 1,
+      );
+      expect(findEmailCalls).toHaveLength(stage === "after find email" ? 1 : 0);
+      expect(verifyEmailCalls).toHaveLength(0);
+    },
+  );
+  it("advances beyond the answered location on an ordinary contact cost cap", async () => {
+    peopleCost = 0.01;
+    const result = await run({ maxCostUsd: 0.03 });
+    expect(result.halted).toContain("max-cost cap");
+    expect(cursor()).toEqual({ next: 1 });
+  });
+  it("keeps the first configured title without risking a later page error", async () => {
+    peopleFor = () => [{ full_name: "Pat Lin", title: "Owner" }, ...staff(2)];
+    peopleThrows = (input) => (input["offset"] ? new Error("must not page") : null);
+    expect(
+      (
+        await run({
+          locationsPerRun: 1,
+          play: "design-partner-loi",
+          buyerType: "enterprise",
+          jobTitles: ["Owner", "COO"],
+        })
+      ).enqueued,
+    ).toBe(1);
+    expect(peopleSearchCalls).toHaveLength(1);
+  });
+  it("queries wanted titles after a truncated short domain miss", async () => {
+    peopleTruncated = true;
+    peopleFor = (input) =>
+      domainOnly(input) ? staff(1) : [{ full_name: "Pat Lin", title: "Owner" }];
+    expect(
+      (
+        await run({
+          locationsPerRun: 1,
+          play: "design-partner-loi",
+          buyerType: "enterprise",
+          jobTitles: ["Owner"],
+        })
+      ).enqueued,
+    ).toBe(1);
+    expect(peopleSearchCalls).toHaveLength(2);
+    expect(peopleSearchCalls[1]!["jobTitles"]).toEqual(["Owner"]);
   });
 });

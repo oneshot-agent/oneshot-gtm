@@ -93,6 +93,7 @@ async function resolvePrimaryContact(args: {
   skipVerify?: boolean;
   unusableEmails?: Set<string>;
   onCost?: (costUsd: number) => void;
+  assertActive?: () => void;
 }): Promise<ContactResolution> {
   const ctx: CallContext = { playName: args.playName };
   if (args.decisionContext) ctx.decisionContext = args.decisionContext;
@@ -127,6 +128,7 @@ async function resolvePrimaryContact(args: {
     // miss, not an outage.
     let lookedUpEmail: string | null = null;
     if (!fullName?.trim()) {
+      args.assertActive?.();
       const people = await safePeopleSearch(
         { companyDomains: [args.companyDomain], limit: 10 },
         ctx,
@@ -160,6 +162,7 @@ async function resolvePrimaryContact(args: {
     } else {
       const findInput: FindEmailInput = { companyDomain: args.companyDomain };
       if (fullName) findInput.fullName = fullName;
+      args.assertActive?.();
       const found = await safeFindEmail(findInput, ctx);
       costUsd += found.result.cost ?? 0;
       args.onCost?.(found.result.cost ?? 0);
@@ -190,6 +193,7 @@ async function resolvePrimaryContact(args: {
   }
 
   if (isCircuitOpen()) return { ok: false, reason: "platform-error", costUsd };
+  args.assertActive?.();
   const verified = await safeVerifyEmail({ email }, ctx);
   costUsd += verified.result.cost ?? 0;
   args.onCost?.(verified.result.cost ?? 0);
@@ -629,11 +633,13 @@ export async function resolveVerifyEnrichQualify(args: {
   propagatePaymentHolds?: boolean;
   /** Book completed spend even if a later stage throws. */
   onCost?: (costUsd: number) => void;
+  assertActive?: () => void;
 }): Promise<QualifiedContact> {
   let costUsd = 0;
   // Why email was ruled out, reported if no later channel works either.
   let emailMiss: Extract<ContactResolution, { ok: false }>["reason"] | null = null;
   for (const channel of args.channels ?? finderChannels()) {
+    args.assertActive?.();
     if (channel === "email") {
       const viaEmail = await qualifyViaEmail(args);
       costUsd += viaEmail.costUsd;
@@ -678,6 +684,7 @@ async function qualifyViaLinkedIn(
   let linkedinUrl = args.linkedinUrlHint?.trim() || null;
   let unavailable = false;
   if (!linkedinUrl && args.fullName) {
+    args.assertActive?.();
     linkedinUrl = await findLinkedInUrl({
       propagatePaymentHolds: args.propagatePaymentHolds,
       onUnavailable: () => {
@@ -703,7 +710,10 @@ async function qualifyViaLinkedIn(
   if (getLedger().isLinkedInProfileKnown(linkedinUrl)) {
     return { ok: false, reason: "duplicate", costUsd };
   }
+  args.assertActive?.();
   const gate = await qualifyPostEnrich({
+    assertActive: args.assertActive,
+    onCost: args.onCost,
     icp: args.icp,
     person: args.person,
     enrichedTitle: args.titleHint ?? null,
@@ -714,7 +724,6 @@ async function qualifyViaLinkedIn(
     propagatePaymentHolds: args.propagatePaymentHolds,
   });
   costUsd += gate.costUsd;
-  args.onCost?.(gate.costUsd);
   if (gate.action === "reject") return { ok: false, reason: "role", detail: gate.reason, costUsd };
   if (gate.action === "defer") return { ok: false, reason: "platform-error", costUsd };
   return {
@@ -741,7 +750,10 @@ async function qualifyViaX(
 ): Promise<QualifiedContact | null> {
   const xHandle = xHandleFrom(args.xHandleHint);
   if (!xHandle) return null;
+  args.assertActive?.();
   const gate = await qualifyPostEnrich({
+    assertActive: args.assertActive,
+    onCost: args.onCost,
     icp: args.icp,
     person: args.person,
     enrichedTitle: args.titleHint ?? null,
@@ -751,7 +763,6 @@ async function qualifyViaX(
     errKindPrefix: args.errKindPrefix ?? args.playName,
     propagatePaymentHolds: args.propagatePaymentHolds,
   });
-  args.onCost?.(gate.costUsd);
   if (gate.action === "reject") {
     return { ok: false, reason: "role", detail: gate.reason, costUsd: gate.costUsd };
   }
@@ -787,6 +798,7 @@ async function qualifyViaEmail(
     skipVerify: args.skipVerify,
     githubIdentity: args.githubIdentity,
     onCost: args.onCost,
+    assertActive: args.assertActive,
   };
   let contact = await resolveAndVerifyContact(contactArgs);
   // No company domain, but a profile we hold may name one (or a work email).
@@ -799,6 +811,7 @@ async function qualifyViaEmail(
   let costUsd = contact.costUsd;
   if (!contact.ok) return { ok: false, reason: contact.reason, costUsd };
 
+  args.assertActive?.();
   const enr = await enrichVerifiedContact(contact.email, {
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
@@ -807,7 +820,10 @@ async function qualifyViaEmail(
   costUsd += enr.costUsd;
   args.onCost?.(enr.costUsd);
 
+  args.assertActive?.();
   const gate = await qualifyPostEnrich({
+    assertActive: args.assertActive,
+    onCost: args.onCost,
     icp: args.icp,
     // A name the contact step found at the domain (the caller had none) is
     // the person being judged: the gate must see it.
@@ -821,7 +837,6 @@ async function qualifyViaEmail(
     propagatePaymentHolds: args.propagatePaymentHolds,
   });
   costUsd += gate.costUsd;
-  args.onCost?.(gate.costUsd);
 
   if (gate.action === "reject") {
     return {
