@@ -821,7 +821,15 @@ describe("audience influencers", () => {
       const spec = TRIGGERS.find((t) => t.name === name)!;
       const run = vi.spyOn(spec, "run").mockImplementation(async () => {
         await expect(provider.personPosts()).rejects.toMatchObject({ name: "PaymentHeldError" });
-        return { source: name, candidates: 0, enqueued: 0, costUsd: 0.07 };
+        return {
+          source: name,
+          candidates: 0,
+          droppedIcp: 0,
+          droppedDuplicate: 0,
+          droppedEnrichment: 0,
+          enqueued: 0,
+          costUsd: 0.07,
+        };
       });
       try {
         const result =
