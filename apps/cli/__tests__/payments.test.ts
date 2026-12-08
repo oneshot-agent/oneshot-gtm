@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   Ledger,
@@ -107,23 +108,53 @@ it("refuses stale claims, another ledger, invalid costs and a different provider
   expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.04 });
 });
 
-it("requires explicit origin confirmation for legacy holds and refuses a receipt without cost", async () => {
-  getSharedDb().claimPayment("legacy-hold", "test-wallet", "personFollowers", "legacy-claim");
-  const opts = { ...confirmed, claimToken: "legacy-claim" };
-  await expect(commandPaymentsRecord("legacy-hold", opts)).rejects.toThrow("--confirm-origin");
-  ledger.recordReceipt({
-    playName: confirmed.play,
-    callType: confirmed.callType,
-    oneshotRequestId: confirmed.requestId,
+it("fills a domain receipt's missing cost once before resolving its cleanup hold", async () => {
+  const result = { request_id: "domain-purchase", domain: "example.com" };
+  const agent = protectPayments({ buyDomain: vi.fn().mockResolvedValue(result) }, "test-wallet");
+  vi.spyOn(getSharedDb(), "releasePayment").mockImplementationOnce(() => {
+    throw new Error("database locked");
   });
+  try {
+    expect(await agent.buyDomain()).toBe(result);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  const hold = listPaymentHolds()[0]!;
+  const id = ledger.recordReceipt({
+    playName: "setup",
+    callType: "domain.setup",
+    oneshotRequestId: result.request_id,
+    signedReceipt: result,
+  });
+  (ledger as unknown as { db: Database }).db
+    .prepare("UPDATE receipts SET created_at = datetime('now', '-2 days') WHERE id = ?")
+    .run(id);
+  const before = ledger.getReceipt(id)!;
+  const opts = {
+    ...confirmed,
+    claimToken: hold.claim_token,
+    requestId: result.request_id,
+    costUsd: "12",
+    play: "setup",
+    callType: "domain.setup",
+  };
+  await expect(commandPaymentsRecord(hold.key, opts)).rejects.toThrow("--confirm-origin");
+  await commandPaymentsRecord(hold.key, { ...opts, confirmOrigin: true });
+  await commandPaymentsRecord(hold.key, { ...opts, confirmOrigin: true });
+  expect(ledger.countReceipts()).toBe(1);
+  expect(ledger.getReceipt(id)).toMatchObject({
+    id,
+    cost_usd: 12,
+    signed_receipt: before.signed_receipt,
+    decision_context: before.decision_context,
+    memo: confirmed.note,
+  });
+  expect(dailySpendStatus().spentUsd).toBe(12);
+  expect(listPaymentHolds()).toEqual([hold]);
   await expect(
-    commandPaymentsRecord("legacy-hold", { ...opts, confirmOrigin: true }),
+    commandPaymentsRecord(hold.key, { ...opts, confirmOrigin: true, costUsd: "13" }),
   ).rejects.toThrow("Conflicting receipt");
-  await commandPaymentsRecord("legacy-hold", {
-    ...opts,
-    requestId: "legacy-confirmed",
-    confirmOrigin: true,
-  });
-  expect(dailySpendStatus().spentUsd).toBe(0.03);
-  expect(listPaymentHolds()).toHaveLength(1);
+  await commandPaymentsResolve(hold.key, { claimToken: hold.claim_token, note: "Charge recorded" });
+  expect(listPaymentHolds()).toEqual([]);
+  expect(dailySpendStatus().spentUsd).toBe(12);
 });

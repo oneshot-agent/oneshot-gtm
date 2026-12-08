@@ -118,7 +118,7 @@ export class ReceiptStore {
           existing.length > 1 ||
           existing.some(
             (row) =>
-              row.cost_usd !== input.costUsd ||
+              (row.cost_usd !== null && row.cost_usd !== input.costUsd) ||
               row.oneshot_request_id !== input.requestId ||
               (row.payment_claim_token != null && row.payment_claim_token !== input.claimToken),
           )
@@ -136,8 +136,11 @@ export class ReceiptStore {
             memo: input.note,
           });
         this.db
-          .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
-          .run(input.claimToken, id);
+          .prepare(`UPDATE receipts SET payment_claim_token = ?,
+            created_at = CASE WHEN cost_usd IS NULL THEN CURRENT_TIMESTAMP ELSE created_at END,
+            memo = CASE WHEN cost_usd IS NULL THEN ? ELSE memo END,
+            cost_usd = COALESCE(cost_usd, ?) WHERE id = ?`)
+          .run(input.claimToken, input.note, input.costUsd, id);
         return id;
       })
       .immediate();
