@@ -188,6 +188,40 @@ it("pairs group chats only on a shared message", async () => {
   expect(await keys()).toEqual([newKey]);
 });
 
+it("never pairs a one-to-one chat with a group whose participants are unsynced", async () => {
+  chat(OLD, "old-chat");
+  account(NEW, "member-a");
+  store.saveConversation(
+    NEW,
+    { id: "new-chat", name: null, attendees: [], attendees_synced: false, type: 1 } as never,
+    [],
+  );
+  store.saveMessages(NEW, [
+    {
+      id: "group-in",
+      conversation_id: "new-chat",
+      direction: "inbound",
+      sender_provider_id: "peer-1",
+      text: "Can we talk next week?",
+      sent_at: "2026-12-01T10:00:00.000Z",
+      attachments: [],
+    },
+  ] as never);
+  expect(await keys()).toEqual([newKey, oldKey].toSorted());
+});
+
+it("keeps the removed copy while it holds a reply the live copy lacks", async () => {
+  chat(OLD, "old-chat", {
+    inbound: [
+      { text: "Can we talk next week?", at: "2026-12-01T10:00:00.000Z" },
+      { text: "Tuesday works", at: "2026-12-01T11:00:00.000Z" },
+    ],
+  });
+  account(NEW, "member-a");
+  chat(NEW, "new-chat");
+  expect(await keys()).toEqual([newKey, oldKey].toSorted());
+});
+
 it("never pairs across LinkedIn members", async () => {
   chat(OLD, "old-chat");
   account(NEW, "member-b");

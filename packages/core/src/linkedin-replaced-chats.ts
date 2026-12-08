@@ -1,5 +1,10 @@
 import type { LinkedInMessage } from "./linkedin-fields.ts";
-import type { LinkedInInboxStore, LinkedInThreadRecord, LinkedInViewer } from "./linkedin-inbox.ts";
+import {
+  isHumanLinkedInReply,
+  type LinkedInInboxStore,
+  type LinkedInThreadRecord,
+  type LinkedInViewer,
+} from "./linkedin-inbox.ts";
 
 /** Two copies of one message, synced through two connections, land this close together. */
 const SAME_MESSAGE_MS = 5_000;
@@ -21,7 +26,7 @@ function shapesOf(store: LinkedInInboxStore, accountKey: string): ChatShape[] {
   return store.threads(accountKey).map((thread) => {
     const c = thread.conversation;
     const peers = c.attendees_synced ? c.attendees.filter((p) => !p.is_self) : [];
-    const group = c.attendees_synced && (c.type === 1 || peers.length > 1);
+    const group = c.type === 1 || (c.attendees_synced && peers.length > 1);
     return {
       thread,
       peer: !group && peers.length === 1 ? (peers[0]!.provider_id ?? null) : null,
@@ -32,11 +37,15 @@ function shapesOf(store: LinkedInInboxStore, accountKey: string): ChatShape[] {
   });
 }
 
-const sameMessage = (a: LinkedInMessage, b: LinkedInMessage) =>
-  !!a.text?.trim() &&
-  a.text.trim() === b.text?.trim() &&
+const copyOf = (a: LinkedInMessage, b: LinkedInMessage) =>
+  (a.text ?? "").trim() === (b.text ?? "").trim() &&
   Math.abs(Date.parse(a.sent_at) - Date.parse(b.sent_at)) <= SAME_MESSAGE_MS &&
   (!a.sender_provider_id || !b.sender_provider_id || a.sender_provider_id === b.sender_provider_id);
+const sameMessage = (a: LinkedInMessage, b: LinkedInMessage) => !!a.text?.trim() && copyOf(a, b);
+
+/** A reply only the removed copy holds would vanish with it. */
+const covers = (current: ChatShape, old: ChatShape) =>
+  old.inbound.filter(isHumanLinkedInReply).every((m) => current.inbound.some((n) => copyOf(m, n)));
 
 const known = (c: ChatShape) => c.peer !== null || c.group;
 
@@ -79,7 +88,7 @@ export function replacedLinkedInChats(
       const match =
         (old.peer ? byPeer.get(old.peer) : undefined) ??
         current.find((c) => sameChatByMessages(old, c));
-      if (match) replaced.set(old.thread.key, match.thread);
+      if (match && covers(match, old)) replaced.set(old.thread.key, match.thread);
     }
   }
   return replaced;
