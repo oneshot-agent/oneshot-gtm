@@ -20,7 +20,6 @@ vi.mock("@oneshot-gtm/core", async () => ({
 }));
 const { getLinkedInInboxStore, getReplyReviewStore } = await import("@oneshot-gtm/core");
 const { collectReplies } = await import("../src/api/replies-view.ts");
-const { replyStateRoute } = await import("../src/api/replies.ts");
 
 const store = getLinkedInInboxStore();
 const list = (): Promise<RepliesResult> =>
@@ -169,7 +168,7 @@ it("does not collapse a different provider conversation for the same member", as
   );
 });
 
-it("carries a locally confirmed send into the replacement until capture imports it", async () => {
+it("keeps a confirmed send on its own key until provider capture covers it", async () => {
   const removed = seed("old", "member-a", { removed: true });
   const current = seed("new", "member-a");
   await list();
@@ -189,17 +188,23 @@ it("carries a locally confirmed send into the replacement until capture imports 
   review.updateSend(removed, { ...pending, status: "sent", sentAt: "2026-12-01T11:00:00Z" });
   expect(review.get(removed)?.drafts?.edits.direct).toBe("");
   const r = await list();
-  expect(r.threads.map((t) => t.key)).toEqual([current]);
-  expect(r.threads[0]!.messages.at(-1)).toMatchObject({
-    id: "sent:confirmed",
-    body: "Yes, next week works.",
-  });
-  expect(r.threads[0]!.needsReply).toBe(false);
-  const cached = getReplyReviewStore().get(current)!;
-  expect(cached.messages.at(-1)?.id).toBe("sent:confirmed");
-  expect(cached.contextVersion).toBe(r.threads[0]!.contextVersion);
-  expect(cached.needsReply).toBe(false);
-  expect(store.messages("wallet-new:new", "new-chat")).toHaveLength(1);
+  expect(r.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
+  expect(r.threads.find((t) => t.key === removed)?.needsReply).toBe(false);
+  expect(review.get(current)?.messages.some((m) => m.id === "sent:confirmed")).toBe(false);
+  for (const id of ["old", "new"])
+    store.saveMessages(`wallet-${id}:${id}`, [
+      {
+        id: `${id}-out`,
+        conversation_id: `${id}-chat`,
+        direction: "outbound",
+        text: pending.body,
+        sent_at: "2026-12-01T11:00:00Z",
+        attachments: [],
+      },
+    ] as never);
+  const captured = await list();
+  expect(captured.threads.map((t) => t.key)).toEqual([current]);
+  expect(captured.threads[0]!.needsReply).toBe(false);
 });
 
 it("refreshes the hidden key so stale archive acknowledgments see the new reply", async () => {
@@ -323,3 +328,41 @@ it.each(["archive", "snooze"] as const)(
     expect((await list()).threads.map((t) => t.key)).toEqual([current]);
   },
 );
+
+it("does not collapse a distinct confirmed send into a nearby equal-body outbound or copy it across workspaces", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  store.saveMessages("wallet-new:new", [
+    {
+      id: "earlier-out",
+      conversation_id: "new-chat",
+      direction: "outbound",
+      text: "Private answer",
+      sent_at: "2026-12-01T09:59:50Z",
+      attachments: [],
+    },
+  ] as never);
+  await list();
+  const review = getReplyReviewStore();
+  const saved = review.saveDrafts(removed, draft(), null);
+  const pending = review.beginSend(
+    removed,
+    {
+      id: "distinct",
+      status: "pending",
+      body: "Private answer",
+      generationId: saved.id,
+      variant: "direct",
+    },
+    saved.revision,
+  );
+  review.updateSend(removed, { ...pending, status: "sent", sentAt: "2026-12-01T10:00:20Z" });
+  const r = await list();
+  expect(r.threads.map((t) => t.key).toSorted()).toEqual([removed, current].toSorted());
+  expect(r.threads.find((t) => t.key === removed)?.needsReply).toBe(false);
+  expect(review.get(current)?.messages.some((m) => m.id === "sent:distinct")).toBe(false);
+  store.assign(removed, { workspace: "another", prospectId: 2 });
+  // A direct replacement-key read, before another collection, contains no carried text.
+  expect(review.get(current)?.messages.some((m) => m.at === "2026-12-01T10:00:20Z")).toBe(false);
+  expect((await list()).threads.map((t) => t.key)).toEqual([current]);
+});

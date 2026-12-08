@@ -230,10 +230,9 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     store.threads(undefined, viewer).filter((t) => !t.owner || t.owner.workspace === workspace),
     (t) => store.messages(t.accountKey, t.conversation.id, viewer),
   );
-  const carried = new Map<string, ReplyThread>();
   for (const [oldKey, currentKey] of replacements) {
     const old = review.get(oldKey);
-    const current = carried.get(currentKey) ?? review.get(currentKey);
+    const current = review.get(currentKey);
     // Keep actionable local state visible until it has a safe replacement.
     if (
       !old ||
@@ -244,6 +243,9 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
           old.send.generationId === old.drafts.id &&
           Object.values(old.drafts.edits).every((body) => !body.trim())
         )) ||
+      // A local confirmation has no cross-connection message identity yet.
+      // Keep it on its own key until provider capture covers it.
+      old.messages.some((m) => m.id.startsWith("sent:")) ||
       old.archivedAt ||
       old.snoozedUntil ||
       ((current.archivedAt || current.snoozedUntil) && review.hasUnobservedReplies(currentKey)) ||
@@ -253,27 +255,6 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
       replacements.delete(oldKey);
       continue;
     }
-    // Confirmed sends precede provider capture. Carry their display history,
-    // never drafts, approvals, or the authority to send on the replacement key.
-    for (const m of old.messages.filter((m) => m.id.startsWith("sent:"))) {
-      if (
-        !current.messages.some(
-          (c) =>
-            c.direction === "outbound" &&
-            c.body.trim() === m.body.trim() &&
-            Math.abs(Date.parse(c.at) - Date.parse(m.at)) < 60_000,
-        )
-      ) {
-        current.messages.push(m);
-      }
-    }
-    current.messages.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-    current.needsReply =
-      current.messages.findLast((m) => m.human && !m.deleted)?.direction === "inbound";
-    current.lastActivityAt = current.messages.at(-1)?.at ?? current.lastActivityAt;
-    current.contextVersion = threadContextVersion(current, workspace);
-    review.upsert("linkedin", current);
-    carried.set(currentKey, current);
   }
   // Retain older unmatched email threads even after they leave the live provider window.
   const matchedInboundIds = new Set(
@@ -292,7 +273,7 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     ...retainedEmail,
     ...incoming
       .filter((t) => t.channel === "linkedin" && !replacements.has(t.key))
-      .map((t) => carried.get(t.key) ?? review.get(t.key)!),
+      .map((t) => review.get(t.key)!),
   ];
   for (const t of threads) {
     // Resolve saved conversations against this workspace only, including records
