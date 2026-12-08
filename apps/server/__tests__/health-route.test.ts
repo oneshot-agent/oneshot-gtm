@@ -56,7 +56,11 @@ describe("health route — the ledger token a move's source binds to", () => {
       const started = Date.now();
       const body = (await health(req()).json()) as { ledger?: string; queueMoveReports?: boolean };
       expect(Date.now() - started).toBeLessThan(1000);
-      expect(body).toMatchObject({ queueMoveReports: true, ledger: token });
+      expect(body).toMatchObject({
+        queueMoveReports: true,
+        ledger: token,
+        ledgerSession: ledger.ledgerSession(),
+      });
     } finally {
       writer.exec("ROLLBACK");
       writer.close();

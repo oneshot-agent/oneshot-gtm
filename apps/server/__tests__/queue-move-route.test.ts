@@ -362,6 +362,15 @@ describe("POST /api/queue/:id/move", () => {
     expect(statusCalls).toEqual([]);
   });
 
+  it("refuses a destination whose build names no server session to hold to its answer, and writes nothing", async () => {
+    healthBody = { ok: true, workspace: "alpha", queueMoveReports: true, ledger: "alpha-ledger" };
+    const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/older build/);
+    expect(importBodies).toEqual([]);
+    expect(statusCalls).toEqual([]);
+  });
+
   it("refuses an approved row: reject it first", async () => {
     row!.status = "approved";
     const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });

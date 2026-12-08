@@ -425,10 +425,11 @@ type LegacyMove = { workspace: string; queueId: number; playName: string; dedupe
 const legacyAttemptKey = (move: LegacyMove): string =>
   JSON.stringify([move.workspace, move.queueId, move.playName, move.dedupeKey]);
 
-/** A destination's word on a move; `unknown` settles nothing. `session` is the handle a refusal was recorded by. */
+/** A destination's word on a move; `unknown` settles nothing. */
 type ImportOutcome = {
   outcome: "imported" | "refused" | "unknown";
   queueId: number | null;
+  /** The handle a refusal was recorded by; for any other word, the answering one. */
   session?: string;
 };
 
@@ -2517,11 +2518,9 @@ export class QueueStore {
    * The destination's final word on `moveId`: `imported` when its import
    * landed, else `refused`, recorded so that the import never lands after.
    * Under the write lock, so it and the import are ordered. `asked` is the
-   * source's later question, with when its move began and the `session` it
-   * sent the move to. Only that handle knows the import did not land: one
-   * opened since may be on a ledger put back from a backup, whatever was put
-   * back with it, and so may one that lost imports since (`restoredAt`). Such
-   * a ledger holds no record either way: it answers `unknown` and records nothing.
+   * source's later question. Only the `session` it sent the move to knows the
+   * import did not land; any other handle, or one that lost imports since the
+   * move began (`restoredAt`), answers `unknown` and records nothing.
    */
   queueImportOutcome(
     moveId: string,
@@ -2559,12 +2558,10 @@ export class QueueStore {
   /**
    * The destination's word on a move an older build made, which sent no id:
    * `imported` while this ledger holds the person on that play, whoever
-   * brought them. `refused` only when this handle itself took that row's
-   * import after the move began and did not land it (`legacyImportEnded`),
-   * recorded so a later delivery never lands (`legacyImportRefused`). Asked by
-   * name alone, nothing else shows that this is the ledger the move went to,
-   * or that no other server still holds the import: it answers `unknown` and
-   * records nothing.
+   * brought them; `refused`, recorded (`legacyImportRefused`), only when this
+   * handle took that row's import after the move began and did not land it.
+   * Else `unknown`: asked by name alone, nothing shows that this is the ledger
+   * the move went to, or that no other server still holds the import.
    */
   legacyQueueImportOutcome(input: LegacyMove & { startedAt?: string }): ImportOutcome {
     const forgotten = this.mayHaveForgotten(input.startedAt);
