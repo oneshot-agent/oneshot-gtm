@@ -23,7 +23,11 @@ const list = (): Promise<RepliesResult> =>
   );
 
 /** A connection with one chat whose last message is an unanswered inbound reply. */
-function seed(id: string, member: string, opts: { removed?: boolean } = {}): string {
+function seed(
+  id: string,
+  member: string,
+  opts: { removed?: boolean; noHistory?: boolean; noMessages?: boolean; chat?: string } = {},
+): string {
   const key = `wallet-${id}:${id}`;
   store.saveAccount({
     key,
@@ -40,16 +44,19 @@ function seed(id: string, member: string, opts: { removed?: boolean } = {}): str
     error: null,
     ...(opts.removed ? { removedAt: "2026-12-01T00:00:00Z" } : {}),
   });
+  if (opts.noHistory) return `linkedin:${key}:${id}-chat`;
   store.saveConversation(
     key,
     {
       id: `${id}-chat`,
+      provider_chat_id: opts.chat ?? "shared-provider-chat",
       attendees: [{ is_self: false, provider_id: "peer", name: "Pat Peer" }],
       attendees_synced: true,
       type: 0,
     } as never,
     [],
   );
+  if (opts.noMessages) return `linkedin:${key}:${id}-chat`;
   store.saveMessages(key, [
     {
       id: `${id}-message`,
@@ -99,4 +106,59 @@ it("keeps a removed connection's chats when the current connection is another me
   const r = await list();
   expect(r.threads.map((t) => t.key).toSorted()).toEqual([removed, other].toSorted());
   expect(needsReply(r)).toBe(2);
+});
+
+it("retains saved history while a newly adopted account has no imported conversations", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  seed("new", "member-a", { noHistory: true });
+  expect((await list()).threads.map((t) => t.key)).toEqual([removed]);
+});
+
+it("retains saved history when the replacement conversation has no readable messages", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  seed("new", "member-a", { noMessages: true });
+  expect((await list()).threads.map((t) => t.key)).toEqual([removed]);
+});
+
+it("retains the workspace's copy when the replacement belongs to another workspace", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  store.assign(removed, { workspace: "default", prospectId: 1 });
+  store.assign(current, { workspace: "another", prospectId: 2 });
+  expect((await list()).threads.map((t) => t.key)).toEqual([removed]);
+});
+
+it("hides an assigned copy only after the replacement preserves that assignment", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  store.assign(removed, { workspace: "default", prospectId: 1 });
+  expect((await list()).threads).toHaveLength(2);
+  store.assign(current, { workspace: "default", prospectId: 1 });
+  expect((await list()).threads.map((t) => t.key)).toEqual([current]);
+});
+
+it("keeps conversations whose history has only partly reached the replacement", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a");
+  store.saveMessages("wallet-old:old", [
+    {
+      id: "earlier-message",
+      conversation_id: "old-chat",
+      direction: "outbound",
+      text: "Earlier context",
+      sent_at: "2026-11-30T10:00:00Z",
+      attachments: [],
+    },
+  ] as never);
+  expect((await list()).threads.map((t) => t.key).toSorted()).toEqual(
+    [removed, current].toSorted(),
+  );
+});
+
+it("does not collapse a different provider conversation for the same member", async () => {
+  const removed = seed("old", "member-a", { removed: true });
+  const current = seed("new", "member-a", { chat: "different-chat" });
+  expect((await list()).threads.map((t) => t.key).toSorted()).toEqual(
+    [removed, current].toSorted(),
+  );
 });

@@ -1569,20 +1569,63 @@ export function sameLinkedInMember(
 }
 
 /**
- * Removed connections whose LinkedIn member still has a connection that is not
- * removed. Both synced the same chats under their own keys, so the removed
- * copy is a duplicate. A removed connection with no current one for its member
- * is not listed here: its history stays the only copy.
+ * Hide a removed copy only when a visible replacement preserves its assignment
+ * and complete saved history. An account record alone says nothing about sync.
+ * Callers pass only threads and accounts visible to the requesting workspace.
  */
-export function supersededLinkedInAccountKeys(accounts: LinkedInAccountRecord[]): Set<string> {
-  const current = new Set(
-    accounts.filter((a) => !a.removedAt && a.account.member_urn).map((a) => a.account.member_urn),
-  );
-  return new Set(
-    accounts
-      .filter((a) => a.removedAt && a.account.member_urn && current.has(a.account.member_urn))
-      .map((a) => a.key),
-  );
+export function supersededLinkedInThreadKeys(
+  accounts: LinkedInAccountRecord[],
+  threads: LinkedInThreadRecord[],
+  readMessages: (thread: LinkedInThreadRecord) => LinkedInMessage[],
+): Set<string> {
+  const byAccount = new Map(accounts.map((a) => [a.key, a]));
+  const histories = new Map<string, LinkedInMessage[]>();
+  const history = (t: LinkedInThreadRecord) => {
+    if (!histories.has(t.key)) histories.set(t.key, readMessages(t));
+    return histories.get(t.key)!;
+  };
+  const hidden = new Set<string>();
+  for (const old of threads) {
+    const account = byAccount.get(old.accountKey);
+    const chat = old.conversation.provider_chat_id;
+    if (!account?.removedAt || !account.account.member_urn || !chat) continue;
+    const saved = history(old);
+    if (!saved.length) continue;
+    const replacement = threads.some((current) => {
+      const a = byAccount.get(current.accountKey);
+      if (!a || a.removedAt || a.account.member_urn !== account.account.member_urn) return false;
+      if (current.conversation.provider_chat_id !== chat) return false;
+      // A manual assignment stays authoritative even if sync matched another prospect.
+      if (
+        old.owner &&
+        (old.owner.workspace !== current.owner?.workspace ||
+          old.owner.prospectId !== current.owner?.prospectId)
+      )
+        return false;
+      const messages = history(current);
+      if (!messages.some((m) => m.direction === "inbound" && !m.deleted)) return false;
+      const copied = new Set(messages.map(savedLinkedInMessageKey).filter(Boolean));
+      return saved.every((m) => {
+        const key = savedLinkedInMessageKey(m);
+        return key !== null && copied.has(key);
+      });
+    });
+    if (replacement) hidden.add(old.key);
+  }
+  return hidden;
+}
+
+/** Account-specific ids change on reconnect; compare the saved readable content. */
+function savedLinkedInMessageKey(m: LinkedInMessage): string | null {
+  if (!m.sent_at) return null;
+  return JSON.stringify([
+    m.direction,
+    m.sent_at,
+    m.sender_provider_id ?? null,
+    m.text ?? "",
+    m.deleted ?? false,
+    m.attachments,
+  ]);
 }
 
 /** The workspace's sender and its owning workspace (whose wallet makes the call). */
