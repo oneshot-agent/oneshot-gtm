@@ -75,6 +75,7 @@ export * from "./linkedin-workspace.ts";
 export * from "./linkedin-message.ts";
 export * from "./linkedin-error.ts";
 export * from "./linkedin-inbox.ts";
+export * from "./linkedin-replaced-chats.ts";
 export * from "./linkedin-invite-quota.ts";
 export * from "./linkedin-guard.ts";
 export * from "./linkedin-guard-now.ts";

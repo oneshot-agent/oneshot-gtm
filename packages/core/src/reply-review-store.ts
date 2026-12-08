@@ -37,6 +37,7 @@ export class ReplyReviewStore {
         archived_at TEXT, snoozed_until TEXT, observed TEXT NOT NULL DEFAULT '[]', through_at TEXT, drafts TEXT, send TEXT);
       CREATE TABLE IF NOT EXISTS review_leases(key TEXT PRIMARY KEY, token TEXT NOT NULL, until_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS review_sends(id TEXT PRIMARY KEY, thread_key TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS review_carries(from_key TEXT PRIMARY KEY, to_key TEXT NOT NULL);
     `);
     this.learning = new ReplyLearningStore(this.db);
   }
@@ -46,32 +47,23 @@ export class ReplyReviewStore {
   private row(key: string): Row | null {
     return this.db.query<Row, [string]>("SELECT * FROM review_threads WHERE key=?").get(key);
   }
-  /** Original ownership is retained even when another connection captures the outbound. */
-  confirmedSends(key: string): ReplySendState[] {
-    return this.db
-      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
-      .all(key)
-      .map((r) => JSON.parse(r.data) as ReplySendState)
-      .filter((s) => s.status === "sent");
-  }
   get(key: string, now = Date.now()): ReplyThread | null {
     const row = this.row(key);
     if (!row) return null;
     const t = JSON.parse(row.data) as ReplyThread;
     // A confirmed send is visible immediately, even before the provider's next capture.
-    const sent = this.confirmedSends(key);
+    const sent = this.db
+      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
+      .all(key)
+      .map((r) => JSON.parse(r.data) as ReplySendState)
+      .filter((s) => s.status === "sent" && s.sentAt);
     for (const s of sent) {
-      // Untimed confirmations remain send state, not synthetic provider messages.
-      if (!s.sentAt || !Number.isFinite(Date.parse(s.sentAt))) continue;
       if (
         !t.messages.some(
           (m) =>
             m.direction === "outbound" &&
             m.body.trim() === s.body.trim() &&
-            !m.deleted &&
-            (t.channel === "linkedin"
-              ? Date.parse(m.at) === Date.parse(s.sentAt!)
-              : Math.abs(Date.parse(m.at) - Date.parse(s.sentAt!)) < 60_000),
+            Math.abs(Date.parse(m.at) - Date.parse(s.sentAt!)) < 60_000,
         )
       )
         t.messages.push({
@@ -127,14 +119,6 @@ export class ReplyReviewStore {
         if (!old && t.archivedAt) this.setState(t.key, "archive", humanReplyIds(t));
       })
       .immediate();
-  }
-  /** Older imported replies can be unseen even when they precede the hide cutoff. */
-  hasUnobservedReplies(key: string): boolean {
-    const row = this.row(key);
-    const thread = this.get(key);
-    if (!row || !thread) return true;
-    const observed = new Set(JSON.parse(row.observed) as string[]);
-    return humanReplyIds(thread).some((id) => !observed.has(id));
   }
   setState(key: string, action: ReplyStateRequest["action"], observed: string[], now = Date.now()) {
     return this.db
@@ -193,6 +177,57 @@ export class ReplyReviewStore {
           .query("UPDATE review_threads SET drafts=? WHERE key=?")
           .run(JSON.stringify(saved), key);
         return saved;
+      })
+      .immediate();
+  }
+  /**
+   * Gives a conversation the review state of the hidden copy it replaces, once
+   * per copy: its drafts (edits and steer included), and its archive or snooze,
+   * each only when the conversation has none of its own. Inbound `replies` up
+   * to the carried archive or snooze count as seen. A conversation not saved
+   * yet starts from the hidden copy's snapshot until its own listing saves it.
+   */
+  carryOver(fromKey: string, toKey: string, replies: () => { id: string; at: string }[]) {
+    const done = this.db.query("SELECT 1 FROM review_carries WHERE from_key=?");
+    if (done.get(fromKey)) return;
+    this.db
+      .transaction(() => {
+        if (
+          !this.db.query("INSERT OR IGNORE INTO review_carries VALUES(?,?)").run(fromKey, toKey)
+            .changes
+        )
+          return;
+        const from = this.row(fromKey);
+        if (!from) return;
+        this.db
+          .query(
+            "INSERT INTO review_threads(key,scope,data) SELECT ?,scope,json_set(data,'$.key',?) FROM review_threads WHERE key=? ON CONFLICT(key) DO NOTHING",
+          )
+          .run(toKey, toKey, fromKey);
+        const to = this.row(toKey)!;
+        if (!to.drafts && from.drafts)
+          this.db.query("UPDATE review_threads SET drafts=? WHERE key=?").run(from.drafts, toKey);
+        const snoozed = from.snoozed_until && Date.parse(from.snoozed_until) > Date.now();
+        if (
+          (from.archived_at || snoozed) &&
+          !to.archived_at &&
+          !to.snoozed_until &&
+          !to.through_at
+        ) {
+          const through = from.through_at ?? from.archived_at ?? from.snoozed_until!;
+          const seen = replies().filter((m) => Date.parse(m.at) <= Date.parse(through));
+          this.db
+            .query(
+              "UPDATE review_threads SET archived_at=?,snoozed_until=?,observed=?,through_at=? WHERE key=?",
+            )
+            .run(
+              from.archived_at,
+              snoozed ? from.snoozed_until : null,
+              JSON.stringify(seen.map((m) => m.id)),
+              through,
+              toKey,
+            );
+        }
       })
       .immediate();
   }

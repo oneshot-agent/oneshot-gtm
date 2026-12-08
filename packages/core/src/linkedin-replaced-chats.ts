@@ -1,0 +1,86 @@
+import type { LinkedInMessage } from "./linkedin-fields.ts";
+import type { LinkedInInboxStore, LinkedInThreadRecord, LinkedInViewer } from "./linkedin-inbox.ts";
+
+/** Two copies of one message, synced through two connections, land this close together. */
+const SAME_MESSAGE_MS = 5_000;
+
+interface ChatShape {
+  thread: LinkedInThreadRecord;
+  /** The other member of a one-to-one chat, when its participants have synced. */
+  peer: string | null;
+  group: boolean;
+  name: string;
+  inbound: LinkedInMessage[];
+}
+
+function shapesOf(store: LinkedInInboxStore, accountKey: string): ChatShape[] {
+  const inbound = Map.groupBy(
+    store.allMessages(accountKey).filter((m) => m.direction === "inbound" && !m.deleted),
+    (m) => m.conversation_id,
+  );
+  return store.threads(accountKey).map((thread) => {
+    const c = thread.conversation;
+    const peers = c.attendees_synced ? c.attendees.filter((p) => !p.is_self) : [];
+    const group = c.attendees_synced && (c.type === 1 || peers.length > 1);
+    return {
+      thread,
+      peer: !group && peers.length === 1 ? (peers[0]!.provider_id ?? null) : null,
+      group,
+      name: c.name?.trim() ?? "",
+      inbound: inbound.get(c.id) ?? [],
+    };
+  });
+}
+
+const sameMessage = (a: LinkedInMessage, b: LinkedInMessage) =>
+  !!a.text?.trim() &&
+  a.text.trim() === b.text?.trim() &&
+  Math.abs(Date.parse(a.sent_at) - Date.parse(b.sent_at)) <= SAME_MESSAGE_MS &&
+  (!a.sender_provider_id || !b.sender_provider_id || a.sender_provider_id === b.sender_provider_id);
+
+const known = (c: ChatShape) => c.peer !== null || c.group;
+
+/**
+ * Without both peers to compare: a shared inbound message, and the same name
+ * when both copies have one. A copy still syncing its participants has none.
+ */
+function sameChatByMessages(old: ChatShape, current: ChatShape): boolean {
+  if (known(old) && known(current) && !(old.group && current.group)) return false;
+  if (old.name && current.name && old.name !== current.name) return false;
+  return old.inbound.some((m) => current.inbound.some((n) => sameMessage(m, n)));
+}
+
+/**
+ * The chats of a removed connection that a live connection of the same
+ * LinkedIn member also holds, by the removed copy's thread key. Chat and
+ * message ids differ per connection, so copies pair by the one-to-one peer,
+ * else by shared inbound messages.
+ */
+export function replacedLinkedInChats(
+  store: LinkedInInboxStore,
+  viewer?: LinkedInViewer,
+): Map<string, LinkedInThreadRecord> {
+  const accounts = store.accounts(viewer);
+  const live = accounts.filter((a) => !a.removedAt && a.account.member_urn);
+  const replaced = new Map<string, LinkedInThreadRecord>();
+  const liveShapes = new Map<string, ChatShape[]>();
+  for (const removed of accounts.filter((a) => a.removedAt && a.account.member_urn)) {
+    // Only a live copy Replies lists (one with an inbound message) stands in for the removed one.
+    const current = live
+      .filter((a) => a.account.member_urn === removed.account.member_urn)
+      .flatMap((a) => {
+        if (!liveShapes.has(a.key)) liveShapes.set(a.key, shapesOf(store, a.key));
+        return liveShapes.get(a.key)!;
+      })
+      .filter((c) => c.inbound.length > 0);
+    if (!current.length) continue;
+    const byPeer = new Map(current.filter((c) => c.peer).map((c) => [c.peer!, c]));
+    for (const old of shapesOf(store, removed.key)) {
+      const match =
+        (old.peer ? byPeer.get(old.peer) : undefined) ??
+        current.find((c) => sameChatByMessages(old, c));
+      if (match) replaced.set(old.thread.key, match.thread);
+    }
+  }
+  return replaced;
+}

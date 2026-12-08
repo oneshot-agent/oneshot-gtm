@@ -20,9 +20,9 @@ vi.mock("@oneshot-gtm/core", () => ({
   loadConfig: () => ({}),
   productBriefText: (cfg: { productBrief?: string | null }) => cfg.productBrief ?? null,
   linkedInMatches: () => [],
+  replacedLinkedInChats: () => new Map(),
   replyAvoidTermsOf: () => [],
   replyContextVersion: () => "context",
-  supersededLinkedInThreadKeys: () => new Map(),
 }));
 vi.mock("../src/api/inbox.ts", () => ({
   listInboxRoute: async () => Response.json(mocks.inbox),
