@@ -44,8 +44,13 @@ vi.mock("@oneshot-gtm/intel", async () => {
   };
 });
 
-const { Ledger, getSharedDb, _resetInviteLimitsCacheForTests, _setLinkedInJobTimingForTests } =
-  await import("@oneshot-gtm/core");
+const {
+  Ledger,
+  getSharedDb,
+  _resetInviteLimitsCacheForTests,
+  _setLinkedInJobTimingForTests,
+  linkedInNotSubmitted,
+} = await import("@oneshot-gtm/core");
 const { LINKEDIN_SEND_PENDING } = await import("@oneshot-gtm/shared-types");
 const { enrollInCadence, runCadenceStepForProspect, sweepLinkedInInvitations } =
   await import("../src/index.ts");
@@ -859,5 +864,81 @@ describe("OneShot's failed-job format and a 429 on a cadence invite", () => {
     expect(sentKeys("invite")).toEqual([INVITE_KEY()]);
     expect(getSharedDb().linkedInTouch("dana-lee")?.status).toBe("confirmed");
     expect(ledger.linkedInPending.list()).toEqual([]);
+  });
+});
+
+describe("OneShot unavailable before a LinkedIn send", () => {
+  const UNAVAILABLE =
+    "LinkedIn account failed: The replay-protection store is unavailable, so the agent proof could not be checked. Nothing was run or charged; retry shortly.";
+  const unavailable = () => {
+    throw Object.assign(new Error(UNAVAILABLE), { name: "ToolError", statusCode: 503 });
+  };
+  /** What linkedInSdk throws when the account check before a send fails. */
+  const accountCheckFailed = () => {
+    throw linkedInNotSubmitted(`LinkedIn account check failed, nothing was sent: ${UNAVAILABLE}`);
+  };
+  const sentInvite = () =>
+    caller({
+      account: accountOk,
+      invite: () => accepted("job-inv"),
+      wait: () => ({ invitation_id: "inv-1", status: "sent" }),
+    });
+
+  it("an account read answered 503: no invite call, the claim and the day's slot freed, the step due with the error", async () => {
+    emailCadenceRunOut();
+    const err = await sendInvite(caller({ account: unavailable })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect(kinds()).not.toContain("invite");
+    expect(getSharedDb().linkedInTouch("dana-lee")).toBeNull();
+    expect(slotsToday()).toBe(0);
+    expect(emailState()).toMatchObject({ status: "active", current_step: 1 });
+    expect(emailState().last_send_error).toContain("replay-protection store is unavailable");
+    // The next run sends it, under the same key.
+    calls = [];
+    expect((await sendInvite(sentInvite())).action).toBe("step-sent");
+    expect(sentKeys("invite")).toEqual([INVITE_KEY()]);
+    expect(slotsToday()).toBe(1);
+  });
+
+  it("the invite's own account check failing frees the claim and the day's slot too", async () => {
+    emailCadenceRunOut();
+    const err = await sendInvite(caller({ account: accountOk, invite: accountCheckFailed })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect(getSharedDb().linkedInTouch("dana-lee")).toBeNull();
+    expect(slotsToday()).toBe(0);
+    expect(ledger.linkedInPending.list()).toEqual([]);
+    expect(emailState()).toMatchObject({ status: "active", current_step: 1 });
+    expect(emailState().last_send_error).toContain("nothing was sent");
+    calls = [];
+    expect((await sendInvite(sentInvite())).action).toBe("step-sent");
+    expect(sentKeys("invite")).toEqual([INVITE_KEY()]);
+  });
+
+  it("a 503 on the invite call itself may have gone out: the claim stays dispatched and the slot counted", async () => {
+    emailCadenceRunOut();
+    const err = await sendInvite(caller({ account: accountOk, invite: unavailable })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ statusCode: 503 });
+    expect(getSharedDb().linkedInTouch("dana-lee")?.status).toBe("dispatched");
+    expect(slotsToday()).toBe(1);
+    expect(emailState()).toMatchObject({ status: "active", current_step: 1 });
+  });
+
+  it("a message whose account check failed releases its connection and stays due with the error", async () => {
+    acceptedInvite();
+    const err = await sendMessage(caller({ message: accountCheckFailed })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect(ledger.linkedInSendAttempts.dispatchSender(MESSAGE_KEY())).toBeNull();
+    expect(liState()).toMatchObject({ current_step: 0 });
+    expect(liState().last_send_error).toContain("nothing was sent");
+    calls = [];
+    const out = await sendMessage(
+      caller({ message: () => ({ status: "sent", conversation_id: "conv-new" }) }),
+    );
+    expect(out.action).toBe("step-sent");
+    expect(sentKeys("message")).toEqual([MESSAGE_KEY()]);
   });
 });

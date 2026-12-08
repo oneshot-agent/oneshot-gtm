@@ -264,6 +264,49 @@ it("starts invites and withdrawals without the SDK's rejected timeout field, or 
   );
 });
 
+it("a failed account check refuses an invite, a message or a reply before submission, sending nothing", async () => {
+  tool.mockClear();
+  const unavailable = Object.assign(
+    new Error(
+      "LinkedIn account failed: The replay-protection store is unavailable, so the agent proof could not be checked. Nothing was run or charged; retry shortly.",
+    ),
+    { name: "ToolError", statusCode: 503 },
+  );
+  account.mockRejectedValue(unavailable);
+  const ops = [
+    {
+      kind: "invite" as const,
+      accountId: "account",
+      profile: "https://www.linkedin.com/in/someone",
+      note: "Hi",
+      idempotencyKey: "k-invite",
+      playName: "luma-events",
+    },
+    {
+      kind: "message" as const,
+      accountId: "account",
+      profile: "https://www.linkedin.com/in/someone",
+      text: "Hello",
+      idempotencyKey: "k-message",
+      playName: "luma-events",
+    },
+    {
+      kind: "reply" as const,
+      accountId: "account",
+      conversationId: "conversation",
+      text: "Hello",
+      idempotencyKey: "k-reply",
+    },
+  ];
+  for (const op of ops) {
+    const err = await linkedInSdk(op).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect((err as Error).message).toContain("replay-protection store is unavailable");
+  }
+  expect(tool).not.toHaveBeenCalled();
+  account.mockReset();
+});
+
 it("reads one invitation's status through the SDK", async () => {
   invitation.mockResolvedValueOnce({ invitation_id: "inv", status: "accepted" });
   expect(

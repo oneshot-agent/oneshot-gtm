@@ -2,7 +2,7 @@ import { assertSendClaim } from "./send-fence.ts";
 import { getAgent, buildAuditOpts } from "./oneshot.ts";
 import { demoMode } from "./demo.ts";
 import { getLedger } from "./ledger.ts";
-import { linkedInNotSubmitted } from "./linkedin-error.ts";
+import { linkedInError, linkedInNotSubmitted } from "./linkedin-error.ts";
 import { withLegacyLinkedInNames } from "./linkedin-fields.ts";
 import type {
   LinkedInConversationsOptions,
@@ -192,7 +192,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       return result;
     }
     case "reply": {
-      const account = await agent.getLinkedInAccount(operation.accountId);
+      const account = await accountBeforeSend(agent, operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("reply"))
         throw linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
       if (!operation.text.trim() || operation.text.length > 4000)
@@ -210,7 +210,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       return result;
     }
     case "message": {
-      const account = await agent.getLinkedInAccount(operation.accountId);
+      const account = await accountBeforeSend(agent, operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("reply"))
         throw linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
       if (!operation.text.trim() || operation.text.length > 4000)
@@ -266,7 +266,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     case "account":
       return agent.getLinkedInAccount(operation.accountId);
     case "invite": {
-      const account = await agent.getLinkedInAccount(operation.accountId);
+      const account = await accountBeforeSend(agent, operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("invite"))
         throw linkedInNotSubmitted(
           "Reconnect this LinkedIn account with permission to send invitations",
@@ -308,6 +308,17 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     }
   }
 }
+// This read precedes submission, so a failed answer cannot hide a sent invitation or message.
+async function accountBeforeSend(agent: Awaited<ReturnType<typeof getAgent>>, accountId: string) {
+  try {
+    return await agent.getLinkedInAccount(accountId);
+  } catch (err) {
+    throw linkedInNotSubmitted(
+      `LinkedIn account check failed, nothing was sent: ${linkedInError(err).message}`,
+    );
+  }
+}
+
 function record(
   result: unknown,
   callType: string,
