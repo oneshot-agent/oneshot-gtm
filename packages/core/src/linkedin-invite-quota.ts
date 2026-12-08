@@ -213,8 +213,7 @@ export async function reserveLinkedInInvite(input: {
       throw err;
     }
   });
-  // OneShot itself is unavailable (a 5xx): the invite's own account check
-  // would fail the same way, so it is not attempted. Nothing is reserved yet.
+  // The invite would repeat this failed account read before it could send.
   const status = (readFailure as { statusCode?: unknown } | undefined)?.statusCode;
   if (typeof status === "number" && status >= 500) {
     throw linkedInNotSubmitted(

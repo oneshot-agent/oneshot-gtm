@@ -308,15 +308,8 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     }
   }
 }
-/**
- * The account read every send makes first. Nothing is submitted until it
- * answers, so any failure of it (a 503, a lost answer) is a refusal before
- * submission: the caller frees what it took for the send and retries later.
- */
-async function accountBeforeSend(
-  agent: Awaited<ReturnType<typeof getAgent>>,
-  accountId: string,
-) {
+// This read precedes submission, so a failed answer cannot hide a sent invitation or message.
+async function accountBeforeSend(agent: Awaited<ReturnType<typeof getAgent>>, accountId: string) {
   try {
     return await agent.getLinkedInAccount(accountId);
   } catch (err) {
