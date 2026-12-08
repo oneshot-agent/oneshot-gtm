@@ -978,6 +978,10 @@ describe("a move of this build", () => {
       const startedAt = new Date().toISOString();
       await new Promise((done) => setTimeout(done, 5));
       ledger.legacyImportEnded(move, false);
+      // A row id the ledger would read differently from the import is never answered refused.
+      const odd = { ...move, queueId: 1e21 };
+      ledger.legacyImportEnded(odd, false);
+      expect(ledger.legacyQueueImportOutcome({ ...odd, startedAt }).outcome).toBe("unknown");
       expect(ledger.legacyQueueImportOutcome({ ...move, startedAt }).outcome).toBe("refused");
       // An older build's server on this ledger: its handler writes the row and asks nothing.
       const older = new Ledger(dbPath);
