@@ -69,8 +69,8 @@ beforeEach(() => {
   serial++;
   submissions = join(configDir(), `smartlead-submissions-${serial}`);
   release = join(configDir(), `smartlead-release-${serial}`);
-  vi.stubEnv("SMARTLEAD_API_KEY", "sl-" + "test");
-  vi.stubEnv("LLM_PROXY_API_KEY", "llm-" + "test");
+  vi.stubEnv("SMARTLEAD_API_KEY", "sl-test-key");
+  vi.stubEnv("LLM_PROXY_API_KEY", "llm-test-key");
   // No OneShot wallet: enrichment fails closed without a request, as offline.
   for (const key of ["AGENT_PRIVATE_KEY", "CDP_API_KEY_ID", "CDP_API_KEY_SECRET"])
     vi.stubEnv(key, "");
