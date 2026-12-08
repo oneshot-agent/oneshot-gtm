@@ -1163,7 +1163,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           outcome TEXT NOT NULL CHECK (outcome IN ('imported', 'refused')),
           queue_id INTEGER,
           recorded_at TEXT NOT NULL
-        )",
+        , session TEXT)",
       "tbl_name": "queue_imports",
       "type": "table",
     },

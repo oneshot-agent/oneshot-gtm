@@ -287,3 +287,41 @@ it("a ledger put back together with the file beside it, both from before an impo
   }
   restored.ledger.close();
 }, 60_000);
+
+it("a refusal on record is answered under the server session that gave it, by whichever server reads it back", async () => {
+  vi.stubEnv("ONESHOT_GTM_HOME", mkdtempSync(join(tmpdir(), "oneshot-restore-")));
+  const first = await server();
+  const session = first.ledger.ledgerSession();
+  await new Promise((done) => setTimeout(done, 5));
+  const startedAt = new Date().toISOString();
+  expect(await first.ask({ moveId: "refused-then-restarted", startedAt, session })).toMatchObject({
+    outcome: "refused",
+    session,
+  });
+  // A refusal a build without sessions recorded names none: no source takes it for its own.
+  const raw = new Database(first.file);
+  try {
+    raw
+      .query(
+        "INSERT INTO queue_imports (move_id, outcome, recorded_at) VALUES ('refused-by-an-older-build', 'refused', ?)",
+      )
+      .run(startedAt);
+  } finally {
+    raw.close();
+  }
+  first.ledger.close();
+
+  const restarted = await server();
+  expect(restarted.ledger.ledgerSession()).not.toBe(session);
+  expect(
+    await restarted.ask({ moveId: "refused-then-restarted", startedAt, session }),
+  ).toMatchObject({ outcome: "refused", session });
+  const older = (await restarted.ask({
+    moveId: "refused-by-an-older-build",
+    startedAt,
+    session,
+  })) as Record<string, unknown>;
+  expect(older).toMatchObject({ outcome: "refused" });
+  expect(older).not.toHaveProperty("session");
+  restarted.ledger.close();
+}, 60_000);

@@ -1761,11 +1761,7 @@ export async function queueImportOutcomeRoute(req: Request): Promise<Response> {
   const word = moveId
     ? ledger.queueImportOutcome(moveId, asked)
     : ledger.legacyQueueImportOutcome({ ...legacy!, ...asked });
-  const out: QueueImportOutcome = {
-    ...word,
-    ledger: ledger.ledgerIdentity(),
-    session: ledger.ledgerSession(),
-  };
+  const out: QueueImportOutcome = { ...word, ledger: ledger.ledgerIdentity() };
   return jsonResponse(out, 200, req);
 }
 

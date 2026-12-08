@@ -425,8 +425,12 @@ type LegacyMove = { workspace: string; queueId: number; playName: string; dedupe
 const legacyAttemptKey = (move: LegacyMove): string =>
   JSON.stringify([move.workspace, move.queueId, move.playName, move.dedupeKey]);
 
-/** A destination's word on a move; `unknown` settles nothing. */
-type ImportOutcome = { outcome: "imported" | "refused" | "unknown"; queueId: number | null };
+/** A destination's word on a move; `unknown` settles nothing. `session` is the handle a refusal was recorded by. */
+type ImportOutcome = {
+  outcome: "imported" | "refused" | "unknown";
+  queueId: number | null;
+  session?: string;
+};
 
 /** Whether `pid` is a process other than this one that still runs. */
 function runsElsewhere(pid: number): boolean {
@@ -2531,16 +2535,23 @@ export class QueueStore {
       .transaction((): ImportOutcome => {
         const recorded = () =>
           this.db
-            .query("SELECT outcome, queue_id FROM queue_imports WHERE move_id = ?")
-            .get(moveId) as { outcome: "imported" | "refused"; queue_id: number | null } | null;
-        if (forgotten && !recorded()) return { outcome: "unknown", queueId: null };
+            .query("SELECT outcome, queue_id, session FROM queue_imports WHERE move_id = ?")
+            .get(moveId) as {
+            outcome: "imported" | "refused";
+            queue_id: number | null;
+            session: string | null;
+          } | null;
+        if (forgotten && !recorded())
+          return { outcome: "unknown", queueId: null, session: this.session };
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
+            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at, session) VALUES (?, 'refused', ?, ?)",
           )
-          .run(moveId, new Date().toISOString());
+          .run(moveId, new Date().toISOString(), this.session);
         const row = recorded()!;
-        return { outcome: row.outcome, queueId: row.queue_id };
+        // A refusal stands on the handle that gave it, whichever handle reads it back.
+        const session = row.outcome === "refused" ? row.session : this.session;
+        return { outcome: row.outcome, queueId: row.queue_id, ...(session ? { session } : {}) };
       })
       .immediate();
   }
@@ -2562,14 +2573,15 @@ export class QueueStore {
     return this.db
       .transaction((): ImportOutcome => {
         const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
-        if (held) return { outcome: "imported", queueId: held.id };
-        if (forgotten || !took) return { outcome: "unknown", queueId: null };
+        const { session } = this;
+        if (held) return { outcome: "imported", queueId: held.id, session };
+        if (forgotten || !took) return { outcome: "unknown", queueId: null, session };
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
+            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at, session) VALUES (?, 'refused', ?, ?)",
           )
-          .run(legacyMoveKey(input), new Date().toISOString());
-        return { outcome: "refused", queueId: null };
+          .run(legacyMoveKey(input), new Date().toISOString(), session);
+        return { outcome: "refused", queueId: null, session };
       })
       .immediate();
   }

@@ -1257,8 +1257,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     name: "queue-move-session",
     up: (db) => {
       // The destination server's open handle the move was sent to
-      // (`QueueStore.session`): only it can say the import never landed.
+      // (`QueueStore.session`): only it can say the import never landed, and
+      // a refusal is recorded with the handle that gave it.
       addColumnIfMissing(db, "queue_moves", "destination_session", "TEXT");
+      addColumnIfMissing(db, "queue_imports", "session", "TEXT");
     },
   },
 ];
