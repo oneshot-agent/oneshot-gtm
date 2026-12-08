@@ -344,48 +344,142 @@ export async function replyDraftSaveRoute(req: Request) {
     return failure(req, e);
   }
 }
+/**
+ * Whether a finished generation may be saved over the thread's set: it holds
+ * nothing the founder made. A never-generated set may hold a single email
+ * draft (kept as the first option); a set generated for this state is never
+ * replaced. Options emptied count as untouched only when a send emptied them.
+ */
+export function draftsReplaceable(t: Pick<ReplyThread, "drafts" | "contextVersion" | "send">) {
+  const d = t.drafts;
+  if (!d) return true;
+  if (!d.generated) return !d.edits.technical.trim() && !d.edits.warm.trim();
+  if (d.contextVersion === t.contextVersion) return false;
+  if (t.send?.status === "sent" && t.send.generationId === d.id)
+    return REPLY_VARIANTS.every((v) => !d.edits[v].trim() || d.edits[v] === d.originals[v]);
+  return REPLY_VARIANTS.every((v) => d.edits[v] === d.originals[v]);
+}
+
+/** A generated set for the conversation as it stands: nothing left to draft. */
+export function draftsCurrent(t: ReplyThread): boolean {
+  return !!t.drafts?.generated && t.drafts.contextVersion === t.contextVersion;
+}
+
+/**
+ * One generation of reply options, for a caller holding the conversation's
+ * `generate:<key>` lease. The result is saved when the conversation, read
+ * again once it is done, still stands where it was and has nothing to
+ * protect (`draftsReplaceable`); otherwise it is only returned, for "Use new
+ * suggestions". `reread` throws when the conversation is gone or moved.
+ */
+export async function draftReplyOptions(
+  t: ReplyThread,
+  steer: string,
+  reread: () => ReplyThread,
+  opts: { captureAsk?: boolean } = {},
+): Promise<{ drafts: ReplyDraftSet; saved: boolean }> {
+  const context = replyOptionsContext(t, steer);
+  const learningVersion = getLedger().learning.guidanceVersion();
+  const generated = await generateReplyOptions(context);
+  const next: ReplyDraftSet = {
+    ...emptyReplyDraft(t),
+    id: randomUUID(),
+    revision: t.drafts?.revision ?? 0,
+    read: generated.read,
+    originals: generated.drafts,
+    edits: { ...generated.drafts },
+    moves: generated.moves,
+    flags: generated.flags.perVariant,
+    setFlags: generated.flags.set,
+    steer,
+    generated: true,
+    learningVersion,
+    learningKey: context.learningKey ?? null,
+    ...(generated.ask ? { ask: generated.ask } : {}),
+  };
+  // A how-it-works question the brief does not answer goes to the source
+  // repo in the background; the draft only learns which row to show. The
+  // store counts a question once per conversation, so regenerating does
+  // not inflate it.
+  const codeAnswerId = opts.captureAsk === false ? null : captureReplyAsk(t.key, generated.ask);
+  if (codeAnswerId) next.codeAnswerId = codeAnswerId;
+  getReplyReviewStore().learning.recordGeneration(t, next, context);
+  let now: ReplyThread;
+  try {
+    now = reread();
+  } catch {
+    return { drafts: next, saved: false };
+  }
+  // Anything saved while this ran (a steer, an edit) is newer: keep it.
+  if (
+    now.contextVersion !== next.contextVersion ||
+    (now.drafts?.revision ?? null) !== (t.drafts?.revision ?? null) ||
+    !draftsReplaceable(now)
+  )
+    return { drafts: next, saved: false };
+  const base = now.drafts ?? emptyReplyDraft(now);
+  // An existing single email draft is intentional; it stays the first option.
+  const kept = !base.generated && base.edits.direct.trim() ? base.edits.direct : null;
+  const edits = kept ? { ...next.edits, direct: kept } : next.edits;
+  const flags = kept ? lintReplyOptions(edits, next.moves, context) : generated.flags;
+  try {
+    const saved = getReplyReviewStore().saveDrafts(
+      t.key,
+      { ...next, edits, flags: flags.perVariant, setFlags: flags.set },
+      now.drafts?.revision ?? null,
+    );
+    return { drafts: saved, saved: true };
+  } catch {
+    // A save or a send got in first: the result is still a suggestion.
+    return { drafts: next, saved: false };
+  }
+}
+
+/** How long a request waits on another generation of the same conversation. */
+const GENERATE_WAIT_MS = 120_000;
+/**
+ * A generation is up to two 90-second model calls; the server drops a
+ * request that writes nothing for 255 seconds. A request that waited longer
+ * than the difference does not start its own.
+ */
+const GENERATE_AFTER_WAIT_MS = 60_000;
+const GENERATE_POLL_MS = 500;
+async function waitForGeneration(key: string) {
+  const until = Date.now() + GENERATE_WAIT_MS;
+  while (getReplyReviewStore().held(key) && Date.now() < until)
+    await new Promise((resolve) => setTimeout(resolve, GENERATE_POLL_MS));
+}
+
 export async function replyGenerateRoute(req: Request) {
   let lease: string | null = null;
   let key = "";
   try {
     const b = await payload(req);
-    const t = thread(b.key, linkedInViewer(req));
+    const viewer = linkedInViewer(req);
+    let t = thread(b.key, viewer);
     key = `generate:${t.key}`;
     if (!t.canGenerate)
       throw new Error(t.unavailableReason ?? "This message cannot be drafted automatically");
-    if (!b.force && t.drafts?.generated && t.drafts.contextVersion === t.contextVersion)
-      return jsonResponse(t.drafts, 200, req);
+    // `saved`: this is the stored set, so the composer takes it as saved.
+    if (!b.force && draftsCurrent(t)) return jsonResponse({ ...t.drafts, saved: true }, 200, req);
+    const before = t.drafts?.id;
+    const started = Date.now();
     lease = getReplyReviewStore().claim(key);
-    if (!lease) throw new Error("Reply generation is already pending");
+    if (!lease) {
+      // The background pre-draft or another window is drafting this
+      // conversation: wait for it, and take what it saved.
+      await waitForGeneration(key);
+      t = thread(b.key, viewer);
+      if (draftsCurrent(t) && (!b.force || t.drafts!.id !== before))
+        return jsonResponse({ ...t.drafts, saved: true }, 200, req);
+      if (Date.now() - started > GENERATE_AFTER_WAIT_MS)
+        throw new Error("Reply generation is already pending");
+      lease = getReplyReviewStore().claim(key);
+      if (!lease) throw new Error("Reply generation is already pending");
+    }
     const steer = typeof b.steer === "string" ? b.steer.slice(0, 4000) : (t.drafts?.steer ?? "");
-    const context = replyOptionsContext(t, steer);
-    const learningVersion = getLedger().learning.guidanceVersion();
-    const generated = await generateReplyOptions(context);
-    const next: ReplyDraftSet = {
-      ...emptyReplyDraft(t),
-      id: randomUUID(),
-      revision: t.drafts?.revision ?? 0,
-      read: generated.read,
-      originals: generated.drafts,
-      edits: { ...generated.drafts },
-      moves: generated.moves,
-      flags: generated.flags.perVariant,
-      setFlags: generated.flags.set,
-      steer,
-      generated: true,
-      learningVersion,
-      learningKey: context.learningKey ?? null,
-      ...(generated.ask ? { ask: generated.ask } : {}),
-    };
-    // A how-it-works question the brief does not answer goes to the source
-    // repo in the background; the draft only learns which row to show. The
-    // store counts a question once per conversation, so regenerating does
-    // not inflate it.
-    const codeAnswerId = captureReplyAsk(t.key, generated.ask);
-    if (codeAnswerId) next.codeAnswerId = codeAnswerId;
-    getReplyReviewStore().learning.recordGeneration(t, next, context);
-    // The browser explicitly accepts a replacement; a generation never mutates existing edits.
-    return jsonResponse(next, 200, req);
+    const { drafts, saved } = await draftReplyOptions(t, steer, () => thread(b.key, viewer));
+    return jsonResponse({ ...drafts, saved }, 200, req);
   } catch (e) {
     return failure(req, e);
   } finally {

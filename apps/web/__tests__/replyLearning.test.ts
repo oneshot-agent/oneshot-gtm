@@ -7,6 +7,7 @@ import {
   adoptReplyImprovement,
   replyLearningSummary,
   replyDraftFingerprint,
+  savedGenerationAction,
 } from "../src/lib/replyLearning.ts";
 import type { ReplyDraftSet, ReplyLearningStatus } from "@oneshot-gtm/shared-types";
 
@@ -127,5 +128,52 @@ it("treats reordered or omitted empty improvement IDs as the same saved draft", 
   expect(replyDraftFingerprint(adopted)).not.toBe(replyDraftFingerprint(d));
   expect(replyDraftFingerprint({ ...d, edits: { ...d.edits, direct: "new edit" } })).not.toBe(
     replyDraftFingerprint(d),
+  );
+});
+
+const set = (over: Partial<ReplyDraftSet> = {}): ReplyDraftSet => ({
+  id: "g",
+  revision: 2,
+  contextVersion: "v",
+  read: "",
+  originals: { direct: "a", technical: "b", warm: "c" },
+  edits: { direct: "a", technical: "b", warm: "c" },
+  moves: {},
+  flags: { direct: [], technical: [], warm: [] },
+  setFlags: [],
+  selected: "direct",
+  steer: "",
+  generated: true,
+  ...over,
+});
+
+it("rebases edits typed while a generation saved, and never adopts someone else's edits", () => {
+  const before = set({ id: "old", revision: 1, contextVersion: "earlier" });
+  // Clean editor: show the saved set.
+  expect(savedGenerationAction(set(), before, true, "")).toBe("replace");
+  // Edits typed while it was drafted, the stored set untouched since: later
+  // saves build on its revision, so "Keep my edits" saves instead of conflicting.
+  expect(savedGenerationAction(set(), before, false, "")).toBe("rebase");
+  // A single email draft kept as the first option is still untouched.
+  expect(
+    savedGenerationAction(
+      set({ edits: { direct: "mine", technical: "b", warm: "c" } }),
+      null,
+      false,
+      "mine",
+    ),
+  ).toBe("rebase");
+  // Another window edited the stored set: only offered.
+  expect(
+    savedGenerationAction(
+      set({ edits: { direct: "theirs", technical: "b", warm: "c" } }),
+      before,
+      false,
+      "",
+    ),
+  ).toBe("candidate");
+  // Older than the set this editor saves against.
+  expect(savedGenerationAction(set({ revision: 1 }), set({ revision: 3 }), true, "")).toBe(
+    "ignore",
   );
 });

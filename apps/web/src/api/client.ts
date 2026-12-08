@@ -34,6 +34,7 @@ import type {
   ReplyLearningStatus,
   ReplyLearningUpdate,
   ReplyDraftSet,
+  ReplyGenerateResult,
   ReplyThread,
   ReplyStateRequest,
   ReplyVariant,
@@ -336,7 +337,7 @@ export const api = {
   saveReplyOptions: (key: string, drafts: ReplyDraftSet, expectedRevision: number | null) =>
     postJson<ReplyDraftSet>("/replies/drafts", { key, drafts, expectedRevision }),
   generateReplyOptions: (key: string, force = false, steer = "") =>
-    postJson<ReplyDraftSet>("/replies/generate", { key, force, steer }),
+    postJson<ReplyGenerateResult>("/replies/generate", { key, force, steer }),
   improveReplyOption: (key: string, variant: ReplyVariant, text: string, feedback: string) =>
     postJson<{ text: string; improvementId?: string }>("/replies/improve", {
       key,
