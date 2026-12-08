@@ -1313,9 +1313,7 @@ export class QueueStore {
    * non-null when 0, for cold-boot recovery). Classify each row by current
    * status. Status='sent' means the SDK call landed before the kill (clear
    * the marker only); otherwise the send was stranded (clear the marker,
-   * draft is still on the row for retry). A marker another process claimed
-   * is left while that process runs, whatever its age: its send may be with
-   * the provider, and the claim paths take a stale one over themselves.
+   * draft is still on the row for retry).
    */
   sweepStaleQueueSends(input: { now: Date; maxAgeMs: number }): Array<{
     id: number;
@@ -1351,6 +1349,8 @@ export class QueueStore {
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
+      // Another running process's claim stays, whatever its age: its send may be with
+      // the provider, and the claim paths take a stale marker over themselves.
       const owner = owners.get(row.id);
       if (owner?.marker === row.send_started_at && runsElsewhere(owner.pid)) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
