@@ -1267,12 +1267,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     version: 56,
     name: "queue-legacy-refusal-fence",
     up: (db) => {
-      // A refusal told to the source of a move that sent no id
-      // (`QueueStore.legacyQueueImportOutcome`) must hold against every build
-      // on this ledger, and an older one writes the row without asking. So the
-      // ledger refuses that row's import itself, unless the writer marked it
-      // as a named move's (`asNamedImport`): a mark no commit carries, so no
-      // other connection ever reads it.
+      // A refusal told to the source of a move that sent no id must hold
+      // against every build on this ledger, and an older one writes the row
+      // unasked. So the ledger refuses it, unless the write carries the mark
+      // of a named move (`QueueStore.asNamedImport`), which no commit holds.
       const moved =
         "CASE WHEN json_valid(NEW.payload_json) THEN json_extract(NEW.payload_json, '$.movedFrom') END";
       const source = `CASE WHEN json_valid(NEW.payload_json)

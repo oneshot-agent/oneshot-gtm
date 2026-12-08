@@ -2559,16 +2559,15 @@ export class QueueStore {
    * The destination's word on a move an older build made, which sent no id:
    * `imported` while this ledger holds the person on that play, whoever
    * brought them; `refused`, recorded (`legacyImportRefused`), only when this
-   * handle took that row's import after the move began and did not land it.
-   * From then the ledger refuses that row's unnamed import from every build
-   * (`queue_legacy_refused_import`): an older one writes without asking.
-   * Else `unknown`: asked by name alone, nothing shows that this is the ledger
-   * the move went to, or that no other server still holds the import.
+   * handle took that row's import after the move began and did not land it,
+   * and from then the ledger bars that row's unnamed import from any build
+   * (`queue_legacy_refused_import`). Else `unknown`: nothing shows that this
+   * is the ledger the move went to, or that no other server holds the import.
    */
   legacyQueueImportOutcome(input: LegacyMove & { startedAt?: string }): ImportOutcome {
     const forgotten = this.mayHaveForgotten(input.startedAt);
     const ended = this.unlanded.get(legacyAttemptKey(input));
-    // The ledger's own refusal reads the row's id from the import: only a whole number reads the same there.
+    // The ledger's refusal matches the row id as the import wrote it: a whole number reads the same.
     const took =
       Number.isSafeInteger(input.queueId) &&
       ended !== undefined &&
@@ -2603,10 +2602,9 @@ export class QueueStore {
   }
 
   /**
-   * `write`, marked as the import of a move that named itself, which the
-   * ledger takes for a source row whose unnamed move it refused
-   * (`queue_legacy_refused_import`). The mark is gone before the write lock
-   * is, so an older build's write of that row never passes on it.
+   * `write`, marked as a named move's import: the ledger takes it for a source
+   * row whose unnamed move it refused (`queue_legacy_refused_import`). No
+   * commit holds the mark, so an older build's write never passes on it.
    */
   asNamedImport<T>(from: { workspace: string; queueId: number }, write: () => T): T {
     const source = legacyMoveKey(from);
