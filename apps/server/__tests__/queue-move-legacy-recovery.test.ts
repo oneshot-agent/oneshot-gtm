@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -13,8 +13,11 @@ import { Ledger } from "@oneshot-gtm/core";
 // destination says a move never landed only when its own running server took
 // that row's import and did not land it: nothing else shows that it is the
 // ledger the move went to, or that no other server still holds the import.
+// An older build's server shares the destination's ledger, as a process of its
+// own running that build's import handler: what it may still write is its own.
 
 const QUEUE_ROUTE = new URL("../src/api/queue.ts", import.meta.url).pathname;
+const OLDER_SERVER = new URL("./fixtures/older-import-server.ts", import.meta.url).pathname;
 const IMPORT_WAIT_MS = 10_000;
 
 // The destination's server: the paths a source and an older build's import reach.
@@ -55,12 +58,24 @@ let port: number;
 let other: Ledger;
 let otherServer: ReturnType<typeof Bun.spawn>;
 let otherPort: number;
+/** The older build's server on the destination's ledger, and the import it holds at its write. */
+let olderServer: ReturnType<typeof Bun.spawn>;
+let olderPort: number;
+let heldImport: Promise<Response>;
 /**
  * The rows the older build moved: before the destination could vouch, failed at
- * the destination, still held by another of its servers, landed, and landed
- * before the workspace's name pointed at another ledger.
+ * the destination, failed there while its older server held another delivery,
+ * still held by another of its servers, landed, and landed before the
+ * workspace's name pointed at another ledger.
  */
-let rows: { early: number; failed: number; held: number; landed: number; renamed: number };
+let rows: {
+  early: number;
+  failed: number;
+  fenced: number;
+  held: number;
+  landed: number;
+  renamed: number;
+};
 
 const env = (workspace: string, home = workspace) => ({
   ...process.env,
@@ -123,9 +138,9 @@ function reserveAsOlderBuild(dedupeKey: string): number {
   return id;
 }
 
-/** The older build's import of a source row: no move id. */
-const olderImport = (id: number) =>
-  fetch(`http://127.0.0.1:${port}/api/queue/import`, {
+/** The older build's import of a source row, to the destination's server on `to`: no move id. */
+const olderImport = (id: number, to = port) =>
+  fetch(`http://127.0.0.1:${to}/api/queue/import`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -173,10 +188,23 @@ function startedAt(id: number): string {
 }
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** What the older build's server is told, and tells, about its held write. */
+const hold = (name: "hold" | "held" | "release") => join(dir, "older", name);
+/** `write` while another writer holds the destination's ledger: a write there gives up. */
+async function whileLedgerBusy(write: () => Promise<void>): Promise<void> {
+  const writer = new Database(join(dir, "alpha", "ledger.sqlite"));
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    await write();
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+}
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "oneshot-legacy-move-"));
-  for (const ws of ["default", "alpha", "alpha-other"])
+  for (const ws of ["default", "alpha", "alpha-other", "older"])
     mkdirSync(join(dir, ws), { recursive: true });
   source = new Ledger(join(dir, "default", "ledger.sqlite"));
   const held = (home = "alpha") => new Ledger(join(dir, home, "ledger.sqlite"));
@@ -202,32 +230,41 @@ beforeAll(async () => {
   ({ child: server, port } = await serve("alpha"));
   ({ child: otherServer, port: otherPort } = await serve("alpha-other"));
   register(port, "alpha");
+  olderServer = Bun.spawn([process.execPath, OLDER_SERVER], {
+    env: { ...env("alpha"), OLDER_IMPORT_HOLD: join(dir, "older") },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const said = await (olderServer.stdout as ReadableStream<Uint8Array>).getReader().read();
+  olderPort = Number(new TextDecoder().decode(said.value).trim());
 
   // Moved once each ledger held a row and an import count it has kept since.
   await pause(20);
   const failed = reserveAsOlderBuild(person(2));
   // Its import reaches the destination's server while another writer holds the ledger:
   // the write gives up, and the older build hears a server error and records nothing.
-  const writer = new Database(join(dir, "alpha", "ledger.sqlite"));
-  try {
-    writer.exec("BEGIN IMMEDIATE");
-    expect((await olderImport(failed)).status).toBe(500);
-  } finally {
-    writer.exec("ROLLBACK");
-    writer.close();
-  }
+  await whileLedgerBusy(async () => expect((await olderImport(failed)).status).toBe(500));
+  // One delivery of this row's import is taken by the older build's server, which stops at
+  // its write; another fails at the current server like the row above.
+  const fenced = reserveAsOlderBuild(person(6));
+  writeFileSync(hold("hold"), "");
+  heldImport = olderImport(fenced, olderPort);
+  for (let tries = 0; !existsSync(hold("held")) && tries < 500; tries++) await pause(20);
+  expect(existsSync(hold("held"))).toBe(true);
+  rmSync(hold("hold"));
+  await whileLedgerBusy(async () => expect((await olderImport(fenced)).status).toBe(500));
   const heldElsewhere = reserveAsOlderBuild(person(4));
   const landed = reserveAsOlderBuild(person(3));
   expect((await olderImport(landed)).status).toBe(201);
   const renamed = reserveAsOlderBuild(person(5));
   expect((await olderImport(renamed)).status).toBe(201);
-  rows = { early, failed, held: heldElsewhere, landed, renamed };
+  rows = { early, failed, fenced, held: heldElsewhere, landed, renamed };
   // A check asks only about a move older than its mover's own wait for the answer.
   await pause(IMPORT_WAIT_MS + 100);
 }, 60_000);
 
 afterAll(async () => {
-  for (const child of [server, otherServer]) {
+  for (const child of [server, otherServer, olderServer]) {
     child?.kill("SIGKILL");
     await child?.exited;
   }
@@ -264,6 +301,34 @@ describe("an older build's move whose answer was lost, checked from the source",
     expect(destination.getQueueRowByDedupe("show-hn", person(2))).toBeNull();
   }, 60_000);
 
+  it("is restored on a refusal the older build's server holding another delivery cannot write past: the ledger refuses its write, and takes the row moved again by a build that names its moves", async () => {
+    const id = rows.fenced;
+    expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
+    expect(move(id)).toEqual({ state: "failed", destination: null, destination_ledger: null });
+    expect(source.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
+    // The older build's server goes on to its write: its handler asks nothing first.
+    writeFileSync(hold("release"), "");
+    expect((await heldImport).status).toBe(500);
+    expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
+    expect(source.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
+    const again = await fetch(`http://127.0.0.1:${port}/api/queue/import`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        playName: "show-hn",
+        dedupeKey: person(6),
+        source: "manual",
+        payload: { name: "Ada", email: person(6) },
+        movedFrom: { workspace: "default", queueId: id, moveId: `again-${id}` },
+      }),
+    });
+    expect(again.status).toBe(201);
+    expect(destination.getQueueRowByDedupe("show-hn", person(6))).toMatchObject({
+      status: "pending",
+    });
+  }, 60_000);
+
   it("stays reserved while an older build's server sharing the destination ledger may still write the import, and is recorded imported once it has", async () => {
     const id = rows.held;
     // The answering server never took this import: another server of the workspace holds it.
@@ -274,15 +339,9 @@ describe("an older build's move whose answer was lost, checked from the source",
       notes: "moved to alpha #0a0b0c0d",
     });
     expect(destination.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
-    // That server's write, as the older build makes it: the row, with no question asked first.
-    const written = destination.enqueueTarget({
-      playName: "show-hn",
-      payload: { name: "Ada", email: person(4), movedFrom: { workspace: "default", queueId: id } },
-      dedupeKey: person(4),
-      source: "manual",
-      notes: "moved from default",
-    });
-    expect(written).not.toBeNull();
+    // That server's write, by the older build's own handler: the row, with no question asked first.
+    expect((await olderImport(id, olderPort)).status).toBe(201);
+    expect(destination.getQueueRowByDedupe("show-hn", person(4))).not.toBeNull();
     expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
     expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
     expect(source.getQueueRow(id)).toMatchObject({

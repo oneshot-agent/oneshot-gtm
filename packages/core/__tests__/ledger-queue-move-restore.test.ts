@@ -33,6 +33,15 @@ afterEach(() => {
   }
 });
 
+/** The row an import from beta's row `queueId` writes, as every build's handler writes it. */
+const imported = (to: Ledger, queueId: number, dedupeKey: string) =>
+  to.enqueueTarget({
+    playName: "show-hn",
+    payload: { email: dedupeKey, movedFrom: { workspace: "beta", queueId, at: "now" } },
+    dedupeKey,
+    source: "manual",
+  });
+
 /** The decision columns an older build's reject or approve statement binds. */
 const decided = (status: string, member: string | null) => ({
   $status: status,
@@ -957,6 +966,45 @@ describe("a move of this build", () => {
         expect(ledger.recordQueueImport({ moveId: "c", queueId: 9 })).toBe(false);
       } finally {
         other.close();
+      }
+    });
+
+    it("refused for a move that sent no id, bars every write of that row but a named move's, on any connection", async () => {
+      const from = { workspace: "beta", queueId: 41 };
+      const person = "fenced@example.com";
+      const move = { ...from, playName: "show-hn", dedupeKey: person };
+      ledger.restoredAt();
+      await new Promise((done) => setTimeout(done, 5));
+      const startedAt = new Date().toISOString();
+      await new Promise((done) => setTimeout(done, 5));
+      ledger.legacyImportEnded(move, false);
+      expect(ledger.legacyQueueImportOutcome({ ...move, startedAt }).outcome).toBe("refused");
+      // An older build's server on this ledger: its handler writes the row and asks nothing.
+      const older = new Ledger(dbPath);
+      const raw = new Database(dbPath);
+      try {
+        expect(() => imported(older, 41, person)).toThrow(/already answered as not imported/);
+        expect(older.getQueueRowByDedupe("show-hn", person)).toBeNull();
+        // Another row of that source lands, and cannot then be rewritten as the refused one.
+        const other = imported(older, 42, "other@example.com")!;
+        expect(() =>
+          older.updateQueuePayload({
+            id: other,
+            payload: { email: "other@example.com", movedFrom: { ...from, at: "later" } },
+            clearDraft: true,
+          }),
+        ).toThrow(/already answered as not imported/);
+        expect(JSON.parse(older.getQueueRow(other)!.payload_json).movedFrom.queueId).toBe(42);
+        // The row moved again by a build that names its moves.
+        const again = ledger.asNamedImport(from, () => imported(ledger, 41, person));
+        expect(again).not.toBeNull();
+        expect(raw.query("SELECT COUNT(*) AS n FROM queue_named_imports").get()).toEqual({ n: 0 });
+        expect(() => imported(older, 41, "third@example.com")).toThrow(
+          /already answered as not imported/,
+        );
+      } finally {
+        raw.close();
+        older.close();
       }
     });
   });
