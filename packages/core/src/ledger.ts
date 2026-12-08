@@ -3227,6 +3227,11 @@ export class Ledger {
     return this.absolutePath;
   }
 
+  /** @see ledger-queue.ts#QueueStore.session */
+  ledgerSession(): string {
+    return this.queue.session;
+  }
+
   /** @see ledger-queue.ts#QueueStore.ledgerIdentity */
   ledgerIdentity(): string {
     return this.queue.ledgerIdentity();
@@ -3245,7 +3250,7 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.queueImportOutcome */
   queueImportOutcome(
     moveId: string,
-    asked?: { startedAt?: string },
+    asked?: Parameters<QueueStore["queueImportOutcome"]>[1],
   ): ReturnType<QueueStore["queueImportOutcome"]> {
     return this.queue.queueImportOutcome(moveId, asked);
   }
@@ -3257,14 +3262,19 @@ export class Ledger {
     return this.queue.legacyQueueImportOutcome(input);
   }
 
+  /** @see ledger-queue.ts#QueueStore.legacyImportEnded */
+  legacyImportEnded(...args: Parameters<QueueStore["legacyImportEnded"]>): void {
+    this.queue.legacyImportEnded(...args);
+  }
+
   /** @see ledger-queue.ts#QueueStore.legacyImportRefused */
   legacyImportRefused(from: { workspace: string; queueId: number }): boolean {
     return this.queue.legacyImportRefused(from);
   }
 
   /** @see ledger-queue.ts#QueueStore.countQueueImport */
-  countQueueImport(): void {
-    this.queue.countQueueImport();
+  countQueueImport(moveId?: string | null): void {
+    this.queue.countQueueImport(moveId);
   }
 
   /** @see ledger-queue.ts#QueueStore.restoredAt */
@@ -3476,4 +3486,9 @@ export function getLedger(): Ledger {
   }
   singleton.refreshSharedPeople();
   return singleton;
+}
+
+/** The open ledger's session, without opening one: a health probe never waits on the ledger. */
+export function openLedgerSession(): string | null {
+  return singleton?.ledgerSession() ?? null;
 }

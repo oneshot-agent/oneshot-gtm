@@ -2548,6 +2548,8 @@ export interface QueueImportOutcome {
   outcome: "imported" | "refused" | "unknown";
   /** The row the import landed as, for `imported`. */
   queueId: number | null;
+  /** The answering server's open ledger handle: only the one a move was sent to can say `refused`. */
+  session?: string;
   /** The answering ledger's token: a source believes only the ledger its move went to. */
   ledger: string;
 }

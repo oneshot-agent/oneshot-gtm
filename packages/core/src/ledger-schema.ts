@@ -1252,6 +1252,15 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "ledger_identity", "restored_at", "TEXT");
     },
   },
+  {
+    version: 55,
+    name: "queue-move-session",
+    up: (db) => {
+      // The destination server's open handle the move was sent to
+      // (`QueueStore.session`): only it can say the import never landed.
+      addColumnIfMissing(db, "queue_moves", "destination_session", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

@@ -1,5 +1,6 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -400,7 +401,11 @@ export type PendingQueueMove = {
   /** For a move an older build recorded, the workspace its reservation note names. */
   destination: string | null;
   destinationLedger: string | null;
+  /** The destination's open handle the move was sent to; null when its source recorded none. */
+  destinationSession: string | null;
   startedAt: string;
+  /** Whether it is the only move on record for its row. */
+  alone: boolean;
 };
 
 /** A move whose destination has not yet said whether it imported the row. */
@@ -413,6 +418,12 @@ const notedDestination = (note: string | null): string | null =>
 /** What an older build's import, which carries no move id, is recorded under. */
 const legacyMoveKey = (from: { workspace: string; queueId: number }): string =>
   `legacy:${from.workspace}:${from.queueId}`;
+
+/** The row an older build's move handed over, and the person it is on which play. */
+type LegacyMove = { workspace: string; queueId: number; playName: string; dedupeKey: string };
+
+const legacyAttemptKey = (move: LegacyMove): string =>
+  JSON.stringify([move.workspace, move.queueId, move.playName, move.dedupeKey]);
 
 /** A destination's word on a move; `unknown` settles nothing. */
 type ImportOutcome = { outcome: "imported" | "refused" | "unknown"; queueId: number | null };
@@ -431,6 +442,16 @@ function runsElsewhere(pid: number): boolean {
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
   private readonly drafts: DraftVersionStore;
+  /**
+   * This open handle, in memory only. Everything on disk can be put back from
+   * a backup, so a move's source believes that an import never landed only
+   * from the handle it sent the move to (`queueImportOutcome`).
+   */
+  readonly session = randomUUID();
+  /** The moves this handle imported: one it no longer finds was lost beneath it. */
+  private readonly importedHere = new Set<string>();
+  /** When this handle last took an older build's import of a row and did not land it. */
+  private readonly unlanded = new Map<string, number>();
   constructor(private readonly db: Database) {
     this.drafts = new DraftVersionStore(db);
   }
@@ -2366,11 +2387,14 @@ export class QueueStore {
       moveId: string;
       destination: string;
       destinationLedger: string;
+      /** The destination's `session`; a move reserved without one settles only as imported. */
+      destinationSession?: string;
       /** The move's note, written from the row as the reservation reads it. */
       noteFor?: (row: QueueRow) => string;
     } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
   ): QueueRow | null {
-    const { moveId, destination, destinationLedger, noteFor, ...reservation } = input;
+    const { moveId, destination, destinationLedger, destinationSession, noteFor, ...reservation } =
+      input;
     return this.db
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
@@ -2395,8 +2419,8 @@ export class QueueStore {
           },
         });
         this.db
-          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination, destination_ledger)
-          VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)`)
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination, destination_ledger, destination_session)
+          VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)`)
           .run(
             moveId,
             input.id,
@@ -2405,6 +2429,7 @@ export class QueueStore {
             notes,
             destination,
             destinationLedger,
+            destinationSession ?? null,
           );
         this.writeQueueStatus({ ...reservation, notes, status: "rejected" });
         return found;
@@ -2435,15 +2460,19 @@ export class QueueStore {
   pendingQueueMoves(id: number): PendingQueueMove[] {
     const moves = this.db
       .query(
-        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger, started_at AS startedAt, reserved_note AS note
+        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger,
+           destination_session AS destinationSession, started_at AS startedAt, reserved_note AS note,
+           (SELECT COUNT(*) FROM queue_moves n WHERE n.queue_id = queue_moves.queue_id) AS moves
          FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY rowid`,
       )
-      .all(id) as Array<PendingQueueMove & { note: string | null }>;
+      .all(id) as Array<PendingQueueMove & { note: string | null; moves: number }>;
     return moves.map((move) => ({
       moveId: move.moveId,
       destination: move.destination ?? notedDestination(move.note),
       destinationLedger: move.destinationLedger,
+      destinationSession: move.destinationSession,
       startedAt: move.startedAt,
+      alone: move.moves === 1,
     }));
   }
 
@@ -2484,12 +2513,20 @@ export class QueueStore {
    * The destination's final word on `moveId`: `imported` when its import
    * landed, else `refused`, recorded so that the import never lands after.
    * Under the write lock, so it and the import are ordered. `asked` is the
-   * source's later question, with when its move began: a ledger that lost
-   * imports since then (`restoredAt`) holds no record either way, so it
-   * answers `unknown` and records nothing.
+   * source's later question, with when its move began and the `session` it
+   * sent the move to. Only that handle knows the import did not land: one
+   * opened since may be on a ledger put back from a backup, whatever was put
+   * back with it, and so may one that lost imports since (`restoredAt`). Such
+   * a ledger holds no record either way: it answers `unknown` and records nothing.
    */
-  queueImportOutcome(moveId: string, asked?: { startedAt?: string }): ImportOutcome {
-    const forgotten = asked !== undefined && this.mayHaveForgotten(asked.startedAt);
+  queueImportOutcome(
+    moveId: string,
+    asked?: { startedAt?: string; session?: string },
+  ): ImportOutcome {
+    const forgotten =
+      this.importedHere.has(moveId) ||
+      (asked !== undefined &&
+        (asked.session !== this.session || this.mayHaveForgotten(asked.startedAt)));
     return this.db
       .transaction((): ImportOutcome => {
         const recorded = () =>
@@ -2511,27 +2548,22 @@ export class QueueStore {
   /**
    * The destination's word on a move an older build made, which sent no id:
    * `imported` while this ledger holds the person on that play, whoever
-   * brought them; else `refused`, recorded so that build's import never lands
-   * after (`legacyImportRefused`). `unknown`, with nothing recorded, unless
-   * this ledger held a queue row before the move began and lost no import since.
+   * brought them. `refused` only when this handle itself took that row's
+   * import after the move began and did not land it (`legacyImportEnded`),
+   * recorded so a later delivery never lands (`legacyImportRefused`). Asked by
+   * name alone, nothing else shows that this is the ledger the move went to,
+   * or that no other server still holds the import: it answers `unknown` and
+   * records nothing.
    */
-  legacyQueueImportOutcome(input: {
-    workspace: string;
-    queueId: number;
-    playName: string;
-    dedupeKey: string;
-    startedAt?: string;
-  }): ImportOutcome {
+  legacyQueueImportOutcome(input: LegacyMove & { startedAt?: string }): ImportOutcome {
     const forgotten = this.mayHaveForgotten(input.startedAt);
+    const ended = this.unlanded.get(legacyAttemptKey(input));
+    const took = ended !== undefined && ended > Date.parse(input.startedAt ?? "");
     return this.db
       .transaction((): ImportOutcome => {
         const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
         if (held) return { outcome: "imported", queueId: held.id };
-        // Asked by name alone: a ledger made after the move cannot be the one it went to.
-        const predates = this.db
-          .query("SELECT 1 FROM target_queue WHERE julianday(found_at) < julianday(?) LIMIT 1")
-          .get(input.startedAt ?? null);
-        if (forgotten || !predates) return { outcome: "unknown", queueId: null };
+        if (forgotten || !took) return { outcome: "unknown", queueId: null };
         this.db
           .prepare(
             "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
@@ -2540,6 +2572,12 @@ export class QueueStore {
         return { outcome: "refused", queueId: null };
       })
       .immediate();
+  }
+
+  /** How this handle's import of an older build's move ended: `landed`, or with nothing written. */
+  legacyImportEnded(move: LegacyMove, landed: boolean): void {
+    if (landed) this.unlanded.delete(legacyAttemptKey(move));
+    else this.unlanded.set(legacyAttemptKey(move), Date.now());
   }
 
   /** Whether the source of an older build's move was already told that it did not land. */
@@ -2552,16 +2590,19 @@ export class QueueStore {
   /**
    * Count an import in its own write, and in a file beside the database that
    * a backup of it does not carry, written before the commit: a ledger later
-   * holding fewer imports than the file was put back from a backup.
+   * holding fewer imports than the file was put back from a backup. The
+   * import's last write: `moveId` is then remembered as imported by this handle.
    */
-  countQueueImport(): void {
+  countQueueImport(moveId?: string | null): void {
     const file = this.importWitness();
-    if (!file) return;
-    this.restoredAt();
-    this.db
-      .prepare("UPDATE ledger_identity SET imports = COALESCE(imports, 0) + 1 WHERE id = 1")
-      .run();
-    this.writeImportWitness(file);
+    if (file) {
+      this.restoredAt();
+      this.db
+        .prepare("UPDATE ledger_identity SET imports = COALESCE(imports, 0) + 1 WHERE id = 1")
+        .run();
+      this.writeImportWitness(file);
+    }
+    if (moveId) this.importedHere.add(moveId);
   }
 
   /**
