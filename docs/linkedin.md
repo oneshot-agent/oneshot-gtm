@@ -31,6 +31,10 @@ A new connection asks for `read`, `reply`, `view_profile` and `invite`. An older
 
 Conversations are matched to prospects. A human reply stops every live cadence for that person, email included. Auto-responses are recorded and do not count.
 
+- **By profile.** A conversation whose other person has a public profile URL, or a provider id a profile read resolved, belongs to the prospect with that profile.
+- **By your own send.** Some connections sync people with only a provider id, or with no participants at all. A conversation a cadence recorded sending into on that connection still belongs to that prospect, when exactly one prospect claims it. Their provider id is then remembered as that profile, so their other conversations match too. A profile match or a manual assignment replaces this owner. Message text never attributes a conversation: connection notes are shared templates.
+- **Before every step.** A cadence step, LinkedIn or email, first looks in the synced inbox for a human LinkedIn reply from the person since the first LinkedIn step, in the conversations it sent into and in live connections' conversations with the same person. One not recorded yet is recorded, the cadence stops, and nothing is sent.
+
 ## Connection requests as a first touch
 
 A queue row on the LinkedIn channel gets a connection note from the [templates](#templates), filled in from the same signal an email would use. Keep notes under 200 characters, the limit on a free LinkedIn account; Premium allows 300. Review it on Queue, then **Send** it as reviewed, or include the row in a batch.
@@ -94,7 +98,34 @@ oneshot-gtm linkedin import-touched --from-ledgers [--dry-run]
 
 The file is a CSV with a `profile_url`, `linkedin_url` or `url` column, or a JSON array of URLs. `--from-ledgers` copies the invites every other workspace on this machine has recorded. **Already contacted on LinkedIn** on the Setup card takes the same file.
 
+`oneshot-gtm linkedin reattribute [--write]` records replies in conversations no profile matched but a cadence sent into, including a removed connection's. It lists each prospect whose reply would be recorded and how many cadences that stops; `--write` records them, once. It sends nothing.
+
 `oneshot-gtm linkedin reconcile [--write]` checks sends that were marked failed while OneShot was still sending them, and invites LinkedIn never sent. It reads OneShot's records and prints what it would record; `--write` records it. It sends nothing.
+
+## Rolling back send-based reply attribution
+
+After this version has synced or run `linkedin reattribute --write`, a binary-only downgrade is unsafe. The shared inbox contains provisional identities (`identities.data.fromSend`) and owners (`conversations.data.owner.sent`); an older reader may treat them as verified. Reply event aliases also preserve identity across reconnects. Prefer a rollback build that retains these readers and alias-aware delivery, even if it disables new attribution.
+
+If returning to an older reader is necessary:
+
+1. Stop every GTM server, sweep, cadence runner and CLI writer using the shared inbox, across all workspaces. Keep outbound sends stopped throughout recovery.
+2. Back up the shared `linkedin-inbox.sqlite` and every registered workspace's `ledger.sqlite` using SQLite's backup API, with writers stopped. Retain the current binary and backups together. Inventory provisional identities and owners before changing them.
+3. In a transaction on the shared inbox, remove only provisional evidence:
+
+   ```sql
+   BEGIN IMMEDIATE;
+   DELETE FROM identities WHERE json_extract(data, '$.fromSend') = 1;
+   UPDATE conversations SET data = json_set(data, '$.owner', json('null'))
+   WHERE json_extract(data, '$.owner.sent') = 1;
+   COMMIT;
+   ```
+
+   Confirm both provisional counts are zero. Verified profile identities and manual or carried owners must remain. Keep messages, assignments, delivery markers, event aliases and reply events; they are audit evidence, not provisional identity claims.
+
+4. Review the saved owners against each workspace's reply events and stopped cadences. Removing an owner does not undo a reply or reopen a cadence. Keep real replies and opt-outs suppressed; correct any misattribution explicitly. Never bulk-reopen cadences or delete events to make a downgrade appear clean.
+5. Before any inbox delivery resumes, the rollback build must retain alias-aware event lookup (`messageEventIds` in `deliverWithHandles`), or reconcile every retained alias against the ledger with a separately verified migration. Otherwise an old reader can duplicate a reply after reconnecting. Test the rollback against copies of the backed-up databases, including a reconnected chat, an existing reply and a manual owner. Resume writers and sending only after those checks pass.
+
+Do not drop or reset the inbox to roll back. Restoring an old ledger snapshot after live sends can lose idempotency records and is not a substitute for this procedure.
 
 ## Continuing an email cadence on LinkedIn
 
@@ -181,7 +212,7 @@ What Replies learns from your edits is a proposal you approve; see [learning](./
 
 **Import history** downloads every saved conversation, resolves who the senders are, and replays human replies across your workspaces. A historical reply stops that person's cadences, even one that predates enrolment. Running it again duplicates nothing.
 
-A name never establishes identity; only a verified profile does. Unmatched conversations stay visible under their own filter.
+A name never establishes identity; only a verified profile, or a cadence's own send into the conversation, does. Unmatched conversations stay visible under their own filter.
 
 The import waits when the day's profile-lookup limit is spent and resumes at the reset. A permission, payment or budget failure stops it for you to review; **Resume** continues where it stopped.
 

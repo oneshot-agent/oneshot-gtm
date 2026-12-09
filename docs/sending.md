@@ -156,6 +156,8 @@ oneshot-gtm payments resolve HOLD_KEY --claim-token CLAIM_TOKEN --note "OneShot 
 
 Releasing a hold permits a subsequent attempt; it does not itself purchase or send anything.
 
+Direct following-list and newsfeed lookups keep their estimated charge held until a receipt with a usable cost is stored. A failed receipt write or a response without cost leaves the estimate counted and the purchase held for reconciliation, just as it does inside a finder.
+
 For a confirmed charge with no local receipt or a receipt whose cost is missing, select the originating workspace and post the provider's confirmed amount before resolving the hold:
 
 ```sh

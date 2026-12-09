@@ -35,6 +35,9 @@ const personFollowersMock = vi.hoisted(() =>
     cost: 0.04,
   })),
 );
+const personPostsMock = vi.hoisted(() =>
+  vi.fn(async () => ({ status: "completed", result: [], request_id: "req_posts", cost: 0.07 })),
+);
 const h = vi.hoisted(() => ({ ledger: null as unknown as import("../src/ledger.ts").Ledger }));
 
 vi.mock("@oneshot-agent/sdk", () => ({
@@ -43,6 +46,7 @@ vi.mock("@oneshot-agent/sdk", () => ({
     personProfile = personProfileMock;
     personFind = personFindMock;
     personFollowers = personFollowersMock;
+    personPosts = personPostsMock;
   },
   ValidationError: class extends Error {},
 }));
@@ -52,8 +56,9 @@ vi.mock("../src/ledger.ts", async () => {
   return { ...actual, getLedger: () => h.ledger };
 });
 
+import { listPaymentHolds } from "../src/payment-holds.ts";
 import { Ledger } from "../src/ledger.ts";
-import { enrichProfile, peopleSearch, personFollowers } from "../src/oneshot.ts";
+import { enrichProfile, peopleSearch, personFollowers, personNewsfeed } from "../src/oneshot.ts";
 import {
   _resetPaidCache,
   CachedPaidFailureError,
@@ -91,10 +96,13 @@ beforeEach(() => {
   personProfileMock.mockClear();
   personFindMock.mockClear();
   personFollowersMock.mockClear();
+  personPostsMock.mockClear();
   _resetPaidCache();
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  for (const hold of listPaymentHolds()) getSharedDb().releasePayment(hold.key, hold.claim_token);
   a.close();
   b.close();
   delete process.env["AGENT_PRIVATE_KEY"];
@@ -104,6 +112,62 @@ afterEach(() => {
 const ctx = { playName: "test-play" };
 const receiptsFor = (ledger: Ledger, callType: string) =>
   ledger.listReceipts({ limit: 50 }).filter((r) => r.call_type === callType);
+
+describe.each([
+  [
+    "following",
+    0.04,
+    (fresh = false) =>
+      personFollowers({ socialMediaUrl: "https://x.com/direct", type: "following" }, ctx, {
+        fresh,
+      }),
+  ],
+  [
+    "newsfeed",
+    0.07,
+    (fresh = false) => personNewsfeed({ socialMediaUrl: "https://x.com/direct" }, ctx, { fresh }),
+  ],
+] as const)("direct %s lookup liability", (kind, estimate, lookup) => {
+  it("keeps the estimate until the receipt is durably posted", async () => {
+    const record = a.recordReceipt.bind(a);
+    vi.spyOn(a, "recordReceipt").mockImplementation((input) => {
+      expect(listPaymentHolds()).toMatchObject([{ ledger_identity: a.ledgerIdentity() }]);
+      expect(a.reservedSpendUsd("2000-01-01 00:00:00")).toBe(estimate);
+      return record(input);
+    });
+    const out = await lookup();
+    expect(a.getReceipt(out.receiptId)?.cost_usd).toBe(estimate);
+    expect(listPaymentHolds()).toEqual([]);
+    expect(a.reservedSpendUsd("2000-01-01 00:00:00")).toBe(0);
+  });
+
+  it("retains the estimate and replay block when receipt persistence fails", async () => {
+    vi.spyOn(a, "recordReceipt").mockImplementation(() => {
+      throw new Error("receipt write failed");
+    });
+    await expect(lookup()).rejects.toThrow("receipt write failed");
+    expect(a.countReceipts()).toBe(0);
+    expect(listPaymentHolds()).toMatchObject([{ amount_usd: estimate }]);
+    expect(a.reservedSpendUsd("2000-01-01 00:00:00")).toBe(estimate);
+    await expect(lookup(true)).rejects.toMatchObject({ name: "PaymentHeldError" });
+  });
+
+  it("retains the estimate when the provider omits cost and request ID", async () => {
+    const provider = kind === "following" ? personFollowersMock : personPostsMock;
+    const response = await provider();
+    Reflect.deleteProperty(response, "cost");
+    Reflect.deleteProperty(response, "request_id");
+    provider.mockResolvedValueOnce(response as never);
+    const out = await lookup();
+    const hold = listPaymentHolds()[0];
+    expect(hold).toMatchObject({ amount_usd: estimate, request_id: null });
+    expect(a.getReceipt(out.receiptId)).toMatchObject({
+      cost_usd: null,
+      payment_claim_token: hold!.claim_token,
+    });
+    expect(a.reservedSpendUsd("2000-01-01 00:00:00")).toBe(estimate);
+  });
+});
 
 describe("following lookup", () => {
   it("settles a retained claim through the SDK receipt wrapper, including receipt replay", async () => {
@@ -122,12 +186,12 @@ describe("following lookup", () => {
         ctx,
       );
       expect(out.receiptId).toBe(existing);
-      expect(getSharedDb().paymentHolds()).toMatchObject([{ request_id: null }]);
+      expect(listPaymentHolds()).toMatchObject([{ request_id: null }]);
       expect(a.reservedSpendUsd("2000-01-01 00:00:00")).toBe(0);
       expect(receiptsFor(a, "research.following")).toHaveLength(1);
     } finally {
       write.mockRestore();
-      for (const hold of getSharedDb().paymentHolds())
+      for (const hold of listPaymentHolds())
         getSharedDb().releasePayment(hold.key, hold.claim_token);
     }
   });

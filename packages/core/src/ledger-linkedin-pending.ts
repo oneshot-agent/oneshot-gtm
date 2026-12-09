@@ -73,12 +73,16 @@ export class LinkedInPendingSendStore {
   constructor(private readonly db: Database) {}
 
   /** Record (or refresh) a pending send. The key is the send's idempotency key. */
-  record(input: Omit<LinkedInPendingSend, "createdAt" | "lastCheckedAt" | "checks">): void {
+  record(
+    input: Omit<LinkedInPendingSend, "createdAt" | "lastCheckedAt" | "checks"> & {
+      createdAt?: string;
+    },
+  ): void {
     this.db
       .prepare(
         `INSERT INTO linkedin_pending_sends(idempotency_key, kind, request_id, account_workspace,
-           account_id, prospect_id, play_name, step_index, queue_id, detail_json)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           account_id, prospect_id, play_name, step_index, queue_id, detail_json, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(datetime(?), datetime('now')))
          ON CONFLICT(idempotency_key) DO UPDATE SET request_id = excluded.request_id`,
       )
       .run(
@@ -92,6 +96,7 @@ export class LinkedInPendingSendStore {
         input.stepIndex,
         input.queueId,
         JSON.stringify(input.detail),
+        input.createdAt ?? null,
       );
   }
 

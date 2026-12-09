@@ -167,6 +167,17 @@ export class LinkedInSendAttemptStore {
     return done.changes > 0;
   }
 
+  /** Dispatch time retained across unresolved retries under this exact key. */
+  dispatchStartedAt(key: string): string | null {
+    return (
+      this.db
+        .query<{ updated_at: string }, [string, string]>(
+          "SELECT updated_at FROM linkedin_send_attempts WHERE base_key=? AND sender_key=?",
+        )
+        .get(linkedInSendBaseKey(key), key)?.updated_at ?? null
+    );
+  }
+
   /** The dispatch recorded under exactly `key` (noteDispatch), or null. */
   dispatch(key: string): LinkedInDispatch | null {
     const row = this.db

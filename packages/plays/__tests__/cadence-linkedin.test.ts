@@ -186,6 +186,11 @@ describe("LinkedIn cadence", () => {
       .listSequenceEventsForProspectPlay(prospectId, "luma-events")
       .find((e) => e.step_index === 1);
     expect(sent).toMatchObject({ channel: "linkedin", status: "sent" });
+    expect(JSON.parse(sent!.metadata_json!)).toMatchObject({
+      conversationId: "conv-9",
+      accountId: "acct-1",
+      accountWorkspace: "alpha",
+    });
   });
 
   it("previews a message once accepted", async () => {
