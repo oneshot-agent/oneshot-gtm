@@ -44,6 +44,8 @@ export interface LinkedInIdentity {
   resolvedAt: string;
   requestId?: string;
   failure?: { code: string; message: string };
+  /** Inferred from a cadence's send into the chat, not read from a profile: withdrawn with that owner. */
+  fromSend?: boolean;
 }
 export interface LinkedInWorkspaceCounts {
   imported: number;
@@ -705,13 +707,23 @@ export class LinkedInInboxStore {
         ).changes > 0
     );
   }
-  /** Withdraws an owner the cadence's sends gave; any other owner stays. */
-  clearSentOwner(key: string) {
+  /**
+   * Withdraws an owner the cadence's sends gave, and the peer identity
+   * inferred from it; any other owner or identity stays.
+   */
+  clearSentOwner(key: string, peer: string | null) {
+    const t = this.thread(key);
     this.db
       .query(
         "UPDATE conversations SET data=json_set(data,'$.owner',json('null')) WHERE key=? AND json_extract(data,'$.owner.sent')",
       )
       .run(key);
+    if (t && peer)
+      this.db
+        .query(
+          "DELETE FROM identities WHERE account_key=? AND provider_id=? AND json_extract(data,'$.fromSend')",
+        )
+        .run(t.accountKey, peer);
   }
   /** Returns the id each message is kept under, by its incoming id (a provider-id match keeps the old one). */
   saveMessages(

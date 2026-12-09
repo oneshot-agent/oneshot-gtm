@@ -274,10 +274,29 @@ it("a second prospect recorded for the chat later withdraws the owner the first 
   attributeLinkedInChatsBySends(store, { write: true });
   expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toMatchObject({ prospectId: dana });
 
+  expect(store.identity(LIVE, PEER)?.profile).toBe("linkedin.com/in/dana-lee");
+
   sentInto(alpha, sam, "chat-1");
   attributeLinkedInChatsBySends(store, { write: true });
 
   expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toBeNull();
+  // The identity inferred from Dana's send goes with it: a later reply is nobody's.
+  expect(store.identity(LIVE, PEER)).toBeNull();
+  store.saveMessages(LIVE, [
+    {
+      id: "chat-1-in-late",
+      conversation_id: "chat-1",
+      direction: "inbound",
+      sender_provider_id: PEER,
+      text: "Sure, let's talk.",
+      sent_at: later(9),
+      attachments: [],
+    },
+  ] as never);
+  sync();
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toBeNull();
+  expect(status(alpha, dana)).toBe("active");
+  expect(status(alpha, sam)).toBe("active");
 });
 
 it("a removed copy claimed once does not lend its owner to a live copy two claim", () => {

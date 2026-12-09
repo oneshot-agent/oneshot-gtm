@@ -196,7 +196,8 @@ export function attributeLinkedInChatsBySends(
   // An owner the sends gave that they no longer support is withdrawn.
   if (opts.write)
     for (const t of threads.values())
-      if (t.owner?.sent && !decided.has(t.key)) store.clearSentOwner(t.key);
+      if (t.owner?.sent && !decided.has(t.key))
+        store.clearSentOwner(t.key, linkedInChatPeer(store, t));
   const out: LinkedInSentAttribution[] = [];
   for (const [key, owner] of decided) {
     const t = threads.get(key);
@@ -222,6 +223,7 @@ function rememberPeer(store: LinkedInInboxStore, t: LinkedInThreadRecord, owner:
     profile: owner.profile,
     name: attendee?.name ?? null,
     resolvedAt: new Date().toISOString(),
+    fromSend: true,
   });
 }
 
