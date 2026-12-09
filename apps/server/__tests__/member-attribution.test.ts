@@ -509,7 +509,7 @@ it.each([
   },
 );
 it.each([
-  ["refused", "failed", "pending"],
+  ["refused", "pending", "rejected"],
   ["imported", "imported", "rejected"],
   ["unknown", "pending", "rejected"],
 ] as const)(
@@ -543,7 +543,7 @@ it.each([
       destination(() => Response.json({}, { status: 500 })),
     );
     const checked = await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id));
-    expect(await checked.json()).toMatchObject({ unreported: word === "unknown" ? 1 : 0 });
+    expect(await checked.json()).toMatchObject({ unreported: word === "imported" ? 0 : 1 });
     expect(moveAsks).toEqual([
       {
         legacy: {
@@ -563,8 +563,8 @@ it.each([
       req({ revision: after.revision, reviewedReservation: after.notes }, "/api/queue", owner),
       params(id),
     );
-    // Restored, it is reviewed like any row; unanswered, it stays held; imported, a person may take it back.
-    expect(approval.status).toBe(word === "unknown" ? 409 : 200);
+    // Only a confirmed import permits a reviewed override; negative answers prove no receiver identity.
+    expect(approval.status).toBe(word === "imported" ? 200 : 409);
   },
 );
 it.each(["imports", "refuses"] as const)(

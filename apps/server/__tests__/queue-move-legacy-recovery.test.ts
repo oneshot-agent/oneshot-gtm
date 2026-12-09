@@ -75,6 +75,7 @@ let rows: {
   held: number;
   landed: number;
   renamed: number;
+  replayed: number;
 };
 
 const env = (workspace: string, home = workspace) => ({
@@ -191,8 +192,8 @@ const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 /** What the older build's server is told, and tells, about its held write. */
 const hold = (name: "hold" | "held" | "release") => join(dir, "older", name);
 /** `write` while another writer holds the destination's ledger: a write there gives up. */
-async function whileLedgerBusy(write: () => Promise<void>): Promise<void> {
-  const writer = new Database(join(dir, "alpha", "ledger.sqlite"));
+async function whileLedgerBusy(write: () => Promise<void>, home = "alpha"): Promise<void> {
+  const writer = new Database(join(dir, home, "ledger.sqlite"));
   try {
     writer.exec("BEGIN IMMEDIATE");
     await write();
@@ -258,7 +259,9 @@ beforeAll(async () => {
   expect((await olderImport(landed)).status).toBe(201);
   const renamed = reserveAsOlderBuild(person(5));
   expect((await olderImport(renamed)).status).toBe(201);
-  rows = { early, failed, fenced, held: heldElsewhere, landed, renamed };
+  const replayed = reserveAsOlderBuild(person(7));
+  expect((await olderImport(replayed)).status).toBe(201);
+  rows = { early, failed, fenced, held: heldElsewhere, landed, renamed, replayed };
   // A check asks only about a move older than its mover's own wait for the answer.
   await pause(IMPORT_WAIT_MS + 100);
 }, 120_000);
@@ -367,6 +370,61 @@ describe("an older build's move whose answer was lost, checked from the source",
       register(port, "alpha");
     }
     // The ledger the move went to holds the person.
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
+    expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
+  }, 60_000);
+
+  it("stays held after a failed replay to a replacement ledger while the original retains its import", async () => {
+    const id = rows.replayed;
+    register(otherPort, "alpha-other");
+    try {
+      expect(Date.parse(other.restoredAt()!)).toBeLessThan(Date.parse(startedAt(id)));
+      const ask = () =>
+        fetch(`http://127.0.0.1:${otherPort}/api/queue/import/outcome`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            legacy: {
+              workspace: "default",
+              queueId: id,
+              playName: "show-hn",
+              dedupeKey: person(7),
+            },
+            startedAt: startedAt(id),
+          }),
+        });
+      // Refresh shared people before taking the write lock so the replay fails at its import write.
+      expect(await (await ask()).json()).toMatchObject({ outcome: "unknown" });
+      await whileLedgerBusy(async () => {
+        expect((await olderImport(id, otherPort)).status).toBe(500);
+      }, "alpha-other");
+      const word = await (await ask()).json();
+      const checked = await check(id);
+      const original = destination.getQueueRowByDedupe("show-hn", person(7));
+      console.log(
+        "replacement replay evidence",
+        JSON.stringify({
+          word,
+          checked,
+          move: move(id),
+          sourceStatus: source.getQueueRow(id)?.status,
+          originalStatus: original?.status,
+        }),
+      );
+      expect(checked).toEqual({ status: 200, ok: true, unreported: 1 });
+      expect(word).toMatchObject({ outcome: "unknown", queueId: null });
+      expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+      expect(source.getQueueRow(id)).toMatchObject({
+        status: "rejected",
+        notes: "moved to alpha #0a0b0c0d",
+      });
+      expect(source.moveRefusal(source.getQueueRow(id)!)).toBe("moving");
+      expect(original).toMatchObject({ status: "pending" });
+      expect(other.getQueueRowByDedupe("show-hn", person(7))).toBeNull();
+      expect(other.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
+    } finally {
+      register(port, "alpha");
+    }
     expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
     expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
   }, 60_000);
