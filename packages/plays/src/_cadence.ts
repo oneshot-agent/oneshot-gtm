@@ -2344,7 +2344,12 @@ export async function runCadenceStepForProspect(
 
   // A step on a channel this person has no address for is skipped AND the
   // cadence moves on. Leaving it due re-drafted (and re-paid) it every run.
-  const missing = missingAddress(step.channel, cadence);
+  // A LinkedIn message on record is repeated from the record, not from the profile.
+  const missing =
+    step.channel === "linkedin" &&
+    linkedInMessageOnRecord(opts.prospectId, opts.playName, nextIndex)
+      ? null
+      : missingAddress(step.channel, cadence);
   if (missing) {
     if (!opts.dryRun) {
       ledger.recordSequenceEvent({
@@ -4561,6 +4566,17 @@ function liveReadOf(
       idempotencyKey: `gtm:${currentWorkspaceName()}:cadence:${prospect.id}:${playName}:profile`,
     }),
   };
+}
+
+/** A LinkedIn message at this step is pending, or was dispatched with what it sent on record. */
+function linkedInMessageOnRecord(prospectId: number, playName: string, stepIndex: number): boolean {
+  const ledger = getLedger();
+  const key = ledger.linkedInSendAttempts.key(
+    cadenceLinkedInMessageKey(currentWorkspaceName(), prospectId, playName, stepIndex),
+  );
+  return (
+    !!ledger.linkedInPending.get(key) || !!ledger.linkedInSendAttempts.dispatch(key)?.operation
+  );
 }
 
 /** Why this person can't be reached on the step's channel, or null when they can. */

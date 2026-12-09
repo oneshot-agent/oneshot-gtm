@@ -739,6 +739,38 @@ it("a retry of a reply stays a reply into its conversation, and a first message 
     });
   }));
 
+// The prospect's profile was removed after a first message's answer was lost:
+// the step still has a send to repeat, to the profile on record. With nothing
+// on record, a step with no profile is skipped as before.
+it("a lost first message is repeated to its recorded profile after the prospect's profile is removed", () =>
+  inHome("sdk-profile-removed", async (home) => {
+    const t = await twoConnections(home);
+    const clearProfile = (prospectId: number) =>
+      rawDb(t.ledger)
+        .prepare("UPDATE prospects SET linkedin_url = NULL WHERE id = ?")
+        .run(prospectId);
+    const messaged = t.due(1);
+    await expect(t.send(messaged, lost)).rejects.toThrow(/socket/);
+    const first = t.sends()[0]!.op as Extract<LinkedInOperation, { kind: "message" }>;
+    clearProfile(messaged);
+    t.calls.length = 0;
+    expect((await t.send(messaged, answered)).action).toBe("step-sent");
+    expect(t.sends()).toMatchObject([
+      {
+        owner: "sdk",
+        op: { kind: "message", profile: first.profile, idempotencyKey: t.keyFor(messaged) },
+      },
+    ]);
+
+    const fresh = t.due(2);
+    clearProfile(fresh);
+    t.calls.length = 0;
+    const skipped = await t.send(fresh, answered);
+    expect(skipped).toMatchObject({ action: "skipped" });
+    expect(skipped.note).toContain("no LinkedIn profile");
+    expect(t.calls).toEqual([]);
+  }));
+
 // A dispatch that does not say what it sent (an older ledger's, or a row
 // missing its kind or target) may have gone out and cannot be repeated:
 // nothing is sent in its place, from any connection.
