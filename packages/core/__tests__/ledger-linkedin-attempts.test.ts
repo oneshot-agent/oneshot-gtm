@@ -1,7 +1,11 @@
 import type { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Ledger } from "../src/ledger.ts";
 import {
+  admitLinkedInDispatch,
   isFailedLinkedInSend,
   linkedInSendBaseKey,
   linkedInSendKeyAt,
@@ -90,6 +94,8 @@ describe("LinkedInSendAttemptStore", () => {
   });
 });
 
+const TO = { kind: "message", profile: "https://www.linkedin.com/in/dana" } as const;
+
 describe("dispatch sender", () => {
   const OLD = { workspace: "gtm", accountId: "acct-old" };
   const NEW = { workspace: "sdk", accountId: "acct-new" };
@@ -97,7 +103,7 @@ describe("dispatch sender", () => {
   it("is the connection a send under the current key went to, kept across the same key", () => {
     const attempts = ledger.linkedInSendAttempts;
     expect(attempts.dispatchSender(BASE)).toBeNull();
-    attempts.noteDispatch(BASE, OLD, { kind: "message" });
+    attempts.noteDispatch(BASE, OLD, TO);
     expect(attempts.dispatchSender(BASE)).toEqual(OLD);
     // Recording a dispatch never moves the key.
     expect(attempts.key(BASE)).toBe(BASE);
@@ -105,10 +111,10 @@ describe("dispatch sender", () => {
 
   it("is released once a proven failure moves the key, and recorded again for the new key", () => {
     const attempts = ledger.linkedInSendAttempts;
-    attempts.noteDispatch(BASE, OLD, { kind: "message" });
+    attempts.noteDispatch(BASE, OLD, TO);
     attempts.noteFailed(BASE, failed("internal_error"));
     expect(attempts.dispatchSender(`${BASE}:r1`)).toBeNull();
-    attempts.noteDispatch(`${BASE}:r1`, NEW, { kind: "message" });
+    attempts.noteDispatch(`${BASE}:r1`, NEW, TO);
     expect(attempts.dispatchSender(`${BASE}:r1`)).toEqual(NEW);
     expect(attempts.key(BASE)).toBe(`${BASE}:r1`);
   });
@@ -117,10 +123,10 @@ describe("dispatch sender", () => {
 describe("a send refused before it was submitted", () => {
   it("releases its connection, and only for the key it was recorded under", () => {
     const attempts = ledger.linkedInSendAttempts;
-    attempts.noteDispatch(BASE, { workspace: "gtm", accountId: "acct-old" }, { kind: "message" });
-    attempts.releaseDispatch(`${BASE}:r1`);
+    const token = attempts.noteDispatch(BASE, { workspace: "gtm", accountId: "acct-old" }, TO);
+    expect(attempts.releaseDispatch(`${BASE}:r1`, token)).toBe(false);
     expect(attempts.dispatchSender(BASE)).toEqual({ workspace: "gtm", accountId: "acct-old" });
-    attempts.releaseDispatch(BASE);
+    expect(attempts.releaseDispatch(BASE, token)).toBe(true);
     expect(attempts.dispatchSender(BASE)).toBeNull();
     expect(attempts.key(BASE)).toBe(BASE);
   });
@@ -130,39 +136,109 @@ describe("what a dispatch sent", () => {
   const OLD = { workspace: "gtm", accountId: "acct-old" };
   const rawDb = () => (ledger as unknown as { db: Database }).db;
 
-  it("is recorded with its connection: a first message, or a reply and its conversation", () => {
+  it("is recorded with its connection: a first message and its profile, or a reply and its conversation", () => {
     const attempts = ledger.linkedInSendAttempts;
-    attempts.noteDispatch(BASE, OLD, { kind: "reply", conversationId: "chat-1" });
-    expect(attempts.dispatch(BASE)).toMatchObject({
+    const token = attempts.noteDispatch(BASE, OLD, { kind: "reply", conversationId: "chat-1" });
+    expect(attempts.dispatch(BASE)).toEqual({
       sender: OLD,
       operation: { kind: "reply", conversationId: "chat-1" },
+      token,
     });
-    attempts.releaseDispatch(BASE);
+    attempts.releaseDispatch(BASE, token);
     expect(attempts.dispatch(BASE)).toBeNull();
-    attempts.noteDispatch(BASE, OLD, { kind: "message" });
-    expect(attempts.dispatch(BASE)?.operation).toEqual({ kind: "message" });
+    attempts.noteDispatch(BASE, OLD, TO);
+    expect(attempts.dispatch(BASE)?.operation).toEqual(TO);
     // A failed job moves the key: the new key has no dispatch yet.
     attempts.noteFailed(BASE, failed("internal_error"));
     expect(attempts.dispatch(`${BASE}:r1`)).toBeNull();
   });
 
-  it("is unknown for a dispatch an older ledger recorded, or a reply without its conversation", () => {
+  it("is unknown for a dispatch an older ledger recorded, or one missing its target", () => {
     const attempts = ledger.linkedInSendAttempts;
     attempts.noteDispatch(BASE, OLD, { kind: "reply", conversationId: "chat-1" });
     rawDb().exec("UPDATE linkedin_send_attempts SET sender_conversation_id = NULL");
     expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
-    rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = NULL");
+    // A first message whose profile was not recorded is not one to repeat.
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = 'message'");
     expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = 'post', sender_profile = 'p'");
+    expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = NULL, sender_token = NULL");
+    expect(attempts.dispatch(BASE)).toEqual({ sender: OLD, operation: null, token: null });
+    expect(attempts.dispatchSender(BASE)).toEqual(OLD);
+  });
+});
+
+// A reservation moves to another connection only while no send under it was
+// admitted: admission and release are one write each on the same row, so a
+// send that may reach OneShot and a release of its key cannot both happen.
+describe("a reservation's admission", () => {
+  const OLD = { workspace: "gtm", accountId: "acct-old" };
+  const NEW = { workspace: "sdk", accountId: "acct-new" };
+  const rawDb = () => (ledger as unknown as { db: Database }).db;
+
+  it("once recorded, keeps the key with its connection for good", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    const token = attempts.noteDispatch(BASE, OLD, TO)!;
+    expect(attempts.admitDispatch(BASE, token)).toBe(true);
+    // A retry under the same reservation is admitted again.
+    expect(attempts.admitDispatch(BASE, token)).toBe(true);
+    expect(attempts.releaseDispatch(BASE, token)).toBe(false);
+    expect(attempts.noteDispatch(BASE, NEW, TO)).toBeNull();
+    expect(attempts.dispatch(BASE)).toEqual({ sender: OLD, operation: TO, token });
+  });
+
+  it("is refused once the reservation was released or taken by another try", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    const first = attempts.noteDispatch(BASE, OLD, TO)!;
+    // A second try cannot replace a live reservation of the same key.
+    expect(attempts.noteDispatch(BASE, NEW, TO)).toBeNull();
+    expect(attempts.releaseDispatch(BASE, "another-token")).toBe(false);
+    expect(attempts.releaseDispatch(BASE, first)).toBe(true);
+    expect(attempts.admitDispatch(BASE, first)).toBe(false);
+    const second = attempts.noteDispatch(BASE, NEW, TO)!;
+    expect(second).not.toBe(first);
+    // The first try wakes up after the key moved: it is not admitted, and
+    // its own release leaves the other connection's reservation alone.
+    expect(attempts.admitDispatch(BASE, first)).toBe(false);
+    expect(attempts.releaseDispatch(BASE, first)).toBe(false);
+    expect(attempts.admitDispatch(BASE, second)).toBe(true);
+    expect(attempts.dispatchSender(BASE)).toEqual(NEW);
+  });
+
+  it("is never assumed for an older ledger's dispatch, which has no token to release", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    attempts.noteDispatch(BASE, OLD, TO);
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_token = NULL");
+    expect(attempts.releaseDispatch(BASE, attempts.dispatch(BASE)!.token)).toBe(false);
     expect(attempts.dispatchSender(BASE)).toEqual(OLD);
   });
 
-  it("is settled only once no request of it can still be on its way", () => {
+  it("is not given to a key the send has moved on from", () => {
     const attempts = ledger.linkedInSendAttempts;
-    attempts.noteDispatch(BASE, OLD, { kind: "message" });
-    expect(attempts.dispatch(BASE)?.settled).toBe(false);
-    rawDb().exec("UPDATE linkedin_send_attempts SET updated_at = datetime('now', '-4 minutes')");
-    expect(attempts.dispatch(BASE)?.settled).toBe(false);
-    rawDb().exec("UPDATE linkedin_send_attempts SET updated_at = datetime('now', '-6 minutes')");
-    expect(attempts.dispatch(BASE)?.settled).toBe(true);
+    attempts.noteDispatch(BASE, OLD, TO);
+    attempts.noteFailed(BASE, failed("internal_error"));
+    const current = attempts.noteDispatch(`${BASE}:r1`, NEW, TO)!;
+    // A try that read the key before the failure cannot reserve it back.
+    expect(attempts.noteDispatch(BASE, OLD, TO)).toBeNull();
+    expect(attempts.dispatch(`${BASE}:r1`)).toMatchObject({ sender: NEW, token: current });
+  });
+
+  it("is written through the ledger file by the process that submits the send", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "dispatch-")), "ledger.db");
+    const onDisk = new Ledger(file);
+    try {
+      const attempts = onDisk.linkedInSendAttempts;
+      const token = attempts.noteDispatch(BASE, OLD, TO)!;
+      const ticket = { ledger: onDisk.ledgerFile(), key: BASE, token };
+      expect(admitLinkedInDispatch({ ...ticket, token: "another-token" })).toBe(false);
+      expect(attempts.releaseDispatch(BASE, token)).toBe(true);
+      expect(admitLinkedInDispatch(ticket)).toBe(false);
+      const next = attempts.noteDispatch(BASE, NEW, TO)!;
+      expect(admitLinkedInDispatch({ ...ticket, token: next })).toBe(true);
+      expect(attempts.releaseDispatch(BASE, next)).toBe(false);
+    } finally {
+      onDisk.close();
+    }
   });
 });

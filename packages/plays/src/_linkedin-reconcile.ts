@@ -374,12 +374,14 @@ function buildPending(input: {
   };
   if (payload.kind === "linkedin_message") {
     // The key the latest send went under, the account it went to and what it
-    // sent: as recorded at dispatch, else a message from the invite's connection.
+    // sent, as recorded at dispatch (none: a message from the invite's
+    // connection). One that does not say what it sent is not guessed at.
     const attempts = getLedger().linkedInSendAttempts;
     const idempotencyKey = attempts.key(
       cadenceLinkedInMessageKey(workspace, cadence.prospect_id, cadence.play_name, stepIndex),
     );
     const dispatched = attempts.dispatch(idempotencyKey);
+    if (dispatched && !dispatched.operation) return null;
     const sender = dispatched?.sender ?? linkedInSenderFor(cadence.prospect_id, cadence.play_name);
     if (!sender) return null;
     return {

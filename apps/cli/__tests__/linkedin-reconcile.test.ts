@@ -197,6 +197,33 @@ describe("linkedin reconcile", () => {
     expect(getLedger().linkedInPending.list()).toEqual([]);
   });
 
+  it("leaves alone a dispatch that does not say what it sent, never asking about it as a message", async () => {
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
+    const unrecorded = [
+      // An older ledger's dispatch, a missing kind, and a reply without its conversation.
+      "sender_kind = NULL, sender_conversation_id = NULL, sender_token = NULL",
+      "sender_kind = NULL",
+      "sender_conversation_id = NULL",
+    ];
+    for (const columns of unrecorded) {
+      db.exec("DELETE FROM linkedin_send_attempts");
+      getLedger().linkedInSendAttempts.noteDispatch(
+        key,
+        { workspace: "acme", accountId: "acct-1" },
+        { kind: "reply", conversationId: "conv-1" },
+      );
+      db.exec(`UPDATE linkedin_send_attempts SET ${columns}`);
+      calls = [];
+      out = "";
+      await commandLinkedInReconcile({ write: true }, linkedIn);
+      expect(calls.filter((c) => c["idempotencyKey"] === key)).toEqual([]);
+      expect(out).not.toContain(`#${prospectId} ${PLAY}`);
+      expect(sent()).toEqual([]);
+      expect(getLedger().getCadence(prospectId, PLAY)!.last_send_error).toBe(WORKER_STOPPED);
+    }
+  });
+
   it("--write records the message as sent, moves the cadence on and frees the profile, sending nothing", async () => {
     await commandLinkedInReconcile({ write: true }, linkedIn);
     expect(sent()).toHaveLength(1);

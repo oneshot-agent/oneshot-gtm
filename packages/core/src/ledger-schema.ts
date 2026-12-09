@@ -1234,13 +1234,13 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     },
   },
   {
-    // What a dispatched LinkedIn send was (a first message, or a reply and its
-    // conversation), written with its connection so a retry repeats it.
+    // What a dispatched LinkedIn send was, so a retry repeats it, and its
+    // reservation's token and admission, which say whether the key may move.
     version: 54,
     name: "linkedin-send-dispatch-operation",
     up: (db) => {
-      addColumnIfMissing(db, "linkedin_send_attempts", "sender_kind", "TEXT");
-      addColumnIfMissing(db, "linkedin_send_attempts", "sender_conversation_id", "TEXT");
+      for (const column of ["kind", "conversation_id", "profile", "token", "admitted_at"])
+        addColumnIfMissing(db, "linkedin_send_attempts", `sender_${column}`, "TEXT");
     },
   },
 ];

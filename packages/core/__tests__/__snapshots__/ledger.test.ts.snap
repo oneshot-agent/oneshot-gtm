@@ -974,7 +974,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           attempt    INTEGER NOT NULL DEFAULT 0,
           last_code  TEXT,
           updated_at TEXT
-        , sender_key TEXT, sender_workspace TEXT, sender_account_id TEXT, sender_kind TEXT, sender_conversation_id TEXT)",
+        , sender_key TEXT, sender_workspace TEXT, sender_account_id TEXT, sender_kind TEXT, sender_conversation_id TEXT, sender_profile TEXT, sender_token TEXT, sender_admitted_at TEXT)",
       "tbl_name": "linkedin_send_attempts",
       "type": "table",
     },
