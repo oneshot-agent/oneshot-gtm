@@ -341,6 +341,10 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
                 // The claim row itself still blocks a retry.
               }
               logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
+              throw new PaymentHeldError(key, undefined, {
+                requestId: failure.kind === "failed" ? failure.requestId : undefined,
+                executionUncertain: true,
+              });
             }
             if (resolved)
               logEvent(

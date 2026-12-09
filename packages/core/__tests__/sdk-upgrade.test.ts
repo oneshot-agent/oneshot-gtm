@@ -338,7 +338,10 @@ describe("payment settlement holds", () => {
     });
     try {
       const agent = protectPayments({ webRead: vi.fn().mockRejectedValue(err) }, "wallet");
-      await expect(agent.webRead({ url: "https://example.com" })).rejects.toBe(err);
+      await expect(agent.webRead({ url: "https://example.com" })).rejects.toMatchObject({
+        name: "PaymentHeldError",
+        requestId: "req_unrecorded",
+      });
     } finally {
       resolve.mockRestore();
     }
