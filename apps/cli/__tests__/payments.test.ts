@@ -107,6 +107,25 @@ it("fills the request ID on a receipt recorded by its claim token alone", async 
   ).rejects.toThrow("Conflicting receipt");
 });
 
+it("links a costed receipt with no claim only when the hold recorded its request ID", async () => {
+  const hold = await heldLookup();
+  const unrelated = ledger.recordReceipt({
+    playName: confirmed.play,
+    callType: confirmed.callType,
+    costUsd: 0.03,
+    oneshotRequestId: confirmed.requestId,
+  });
+  const opts = { ...confirmed, claimToken: hold.claim_token };
+  await expect(commandPaymentsRecord(hold.key, opts)).rejects.toThrow("Conflicting receipt");
+  expect(ledger.getReceipt(unrelated)).toMatchObject({ payment_claim_token: null });
+  expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.03, reservedUsd: 0.04 });
+  getSharedDb().holdPayment(hold.key, hold.claim_token, { requestId: confirmed.requestId });
+  await commandPaymentsRecord(hold.key, opts);
+  expect(ledger.countReceipts()).toBe(1);
+  expect(ledger.getReceipt(unrelated)).toMatchObject({ payment_claim_token: hold.claim_token });
+  expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.03, reservedUsd: 0 });
+});
+
 it("refuses stale claims, another ledger, invalid costs and a different provider request", async () => {
   const hold = await heldLookup();
   const opts = { ...confirmed, claimToken: hold.claim_token };

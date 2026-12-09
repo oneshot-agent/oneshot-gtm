@@ -105,6 +105,8 @@ export class ReceiptStore {
     playName: string;
     callType: string;
     note: string;
+    /** The request ID the payment hold itself recorded, if any. */
+    holdRequestId?: string | null;
   }): number {
     return this.db
       .transaction(() => {
@@ -130,7 +132,14 @@ export class ReceiptStore {
               // A receipt recorded by its claim alone (no request ID came back)
               // takes the ID the operator found; any other ID is a different call.
               (row.oneshot_request_id !== input.requestId &&
-                !(row.oneshot_request_id === null && row.payment_claim_token === input.claimToken)),
+                !(
+                  row.oneshot_request_id === null && row.payment_claim_token === input.claimToken
+                )) ||
+              // A costed receipt already counts. Linking it to this claim would
+              // drop the hold's estimate, so it needs the claim's own evidence.
+              (row.payment_claim_token == null &&
+                row.cost_usd !== null &&
+                input.holdRequestId !== input.requestId),
           )
         )
           throw new Error(

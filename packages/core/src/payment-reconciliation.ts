@@ -40,5 +40,5 @@ export function recordPaymentReceipt(
     );
   if (hold.request_id && hold.request_id !== input.requestId)
     throw new Error("Request ID does not match the inspected payment hold");
-  return ledger.recordReconciledPayment(input);
+  return ledger.recordReconciledPayment({ ...input, holdRequestId: hold.request_id });
 }
