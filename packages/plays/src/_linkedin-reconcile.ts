@@ -466,8 +466,14 @@ async function reconcileOne(
     }
     return { ...item, state: recovery.state, action: `would ${action}` };
   }
-  // Recorded as pending under the key, then resolved exactly as the sweep does.
-  ledger.linkedInPending.record({ ...candidate, requestId: recovery.requestId });
+  // Recorded as pending under the key, dated at its dispatch (the inbox credits
+  // a reply only from the send's time on), then resolved exactly as the sweep does.
+  const createdAt = ledger.linkedInSendAttempts.dispatchStartedAt(candidate.idempotencyKey);
+  ledger.linkedInPending.record({
+    ...candidate,
+    requestId: recovery.requestId,
+    ...(createdAt ? { createdAt } : {}),
+  });
   const pending = ledger.linkedInPending.get(candidate.idempotencyKey);
   if (!pending) return { ...item, state: recovery.state, action: "could not record" };
   const resolution = await resolveLinkedInPendingSend(pending, input.linkedIn);

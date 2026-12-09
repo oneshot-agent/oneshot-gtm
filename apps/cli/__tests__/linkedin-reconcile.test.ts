@@ -212,6 +212,19 @@ describe("linkedin reconcile", () => {
     expect(getLedger().linkedInPending.list()).toEqual([]);
   });
 
+  it("--write records a recovered send at the time it was dispatched, not the time of the reconcile", async () => {
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    getLedger().linkedInSendAttempts.noteDispatch(
+      key,
+      { workspace: "acme", accountId: "acct-1" },
+      { kind: "reply", conversationId: "conv-1" },
+    );
+    const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
+    db.exec("UPDATE linkedin_send_attempts SET updated_at = '2026-12-01 09:00:00'");
+    await commandLinkedInReconcile({ write: true }, linkedIn);
+    expect(sent().map((e) => e.created_at)).toEqual(["2026-12-01 09:00:00"]);
+  });
+
   it("leaves alone a dispatch that does not say what it sent, never asking about it as a message", async () => {
     const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
     const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
