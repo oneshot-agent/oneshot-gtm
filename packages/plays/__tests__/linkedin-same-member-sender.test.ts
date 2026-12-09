@@ -648,6 +648,11 @@ it("a reservation whose request never left moves on when its workspace or wallet
       resume.open();
       await expect(original).rejects.toThrow(/socket/);
       expect(attempts.dispatch(t.keyFor(stalled))).toEqual(moved);
+      // The step it failed on was sent since: its failure is not that cadence's.
+      expect(t.ledger.getCadence(stalled, "repo-interest")).toMatchObject({
+        current_step: 3,
+        last_send_error: null,
+      });
       expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "gtm", "sdk"]);
     } finally {
       for (const [name, value] of before) {

@@ -1982,6 +1982,20 @@ function withEmailStepClaim(
   });
 }
 
+/** A try held while another sent its step must not write its failure against the next one. */
+function stillOnStep(
+  opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
+  claim: EmailStepClaim,
+): boolean {
+  const current = getLedger().getCadence(opts.prospectId, opts.playName);
+  return (
+    !!current &&
+    current.enrolled_at === claim.enrolledAt &&
+    current.current_step === claim.currentStep &&
+    (current.status === "active" || current.status === "paused")
+  );
+}
+
 async function reconcileRequiredEmailStep(
   opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
   seq: Sequence,
@@ -2645,7 +2659,7 @@ export async function runCadenceStepForProspect(
       if (built.kind === "email") {
         if (!withEmailStepClaim(opts, emailClaim, recordError))
           return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
-      } else recordError();
+      } else if (stillOnStep(opts, emailClaim)) recordError();
       // The send refused it and nothing went out: held and left due, not a failed pass.
       if (isThreadUnavailable(err)) {
         return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
