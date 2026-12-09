@@ -127,6 +127,9 @@ export interface PaymentHold {
   idempotency_key: string | null;
   execution_uncertain: number;
   settlement_id: string | null;
+  /** Play and receipt call type from the call's audit context, for a reconciled receipt. */
+  play_name: string | null;
+  call_type: string | null;
   created_at: string;
 }
 
@@ -237,10 +240,11 @@ export class SharedDb {
       amountUsd: number;
       reservationId?: number;
     },
+    origin?: { playName?: string; callType?: string },
   ): boolean {
     return (
       this.db.run(
-        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity,play_name,call_type) VALUES(?,?,?,?,?,?,?,?,?,?)",
         [
           key,
           wallet,
@@ -250,8 +254,22 @@ export class SharedDb {
           spend?.amountUsd ?? 0,
           spend?.reservationId ?? null,
           spend?.ledgerIdentity ?? null,
+          origin?.playName ?? null,
+          origin?.callType ?? null,
         ],
       ).changes === 1
+    );
+  }
+
+  /** Stores the identifiers OneShot gave a call in flight, so a crash still leaves them. */
+  notePaymentRequest(
+    key: string,
+    claimToken: string,
+    ids: { requestId?: string; idempotencyKey?: string },
+  ): void {
+    this.db.run(
+      "UPDATE payment_holds SET request_id=COALESCE(?, request_id), idempotency_key=COALESCE(?, idempotency_key) WHERE key=? AND claim_token=?",
+      [ids.requestId ?? null, ids.idempotencyKey ?? null, key, claimToken],
     );
   }
 
@@ -266,7 +284,7 @@ export class SharedDb {
     },
   ): void {
     this.db.run(
-      "UPDATE payment_holds SET settlement_id=?, request_id=?, idempotency_key=?, execution_uncertain=? WHERE key=? AND claim_token=?",
+      "UPDATE payment_holds SET settlement_id=?, request_id=COALESCE(?, request_id), idempotency_key=COALESCE(?, idempotency_key), execution_uncertain=? WHERE key=? AND claim_token=?",
       [
         details.settlementId ?? null,
         details.requestId ?? null,
@@ -473,6 +491,8 @@ export class SharedDb {
         ["amount_usd", "REAL NOT NULL DEFAULT 0"],
         ["spend_reservation_id", "INTEGER"],
         ["ledger_identity", "TEXT"],
+        ["play_name", "TEXT"],
+        ["call_type", "TEXT"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);

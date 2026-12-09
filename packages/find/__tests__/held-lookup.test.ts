@@ -99,6 +99,7 @@ const { PaymentHeldError } = await import("@oneshot-gtm/core");
 const { runLocalBusinessFinder } = await import("../src/local-business.ts");
 const { resolveAndVerifyContact, resolveViaProfileFallback } = await import("../src/_contact.ts");
 const { _resetBreaker, isCircuitOpen } = await import("../src/_breaker.ts");
+const { resetNewHoldCount, skippedHeld } = await import("../src/_held.ts");
 
 const run = () =>
   runLocalBusinessFinder({ dryRun: false, jobTitles: ["Owner"], yourEdge: "free setup" });
@@ -115,6 +116,7 @@ beforeEach(() => {
   sdk.verifyCalls = 0;
   sdk.enrich = null;
   _resetBreaker();
+  resetNewHoldCount();
 });
 
 describe("a finder run meeting a held lookup", () => {
@@ -132,12 +134,28 @@ describe("a finder run meeting a held lookup", () => {
     expect(events.map((e) => e.event)).not.toContain("error.swallowed");
   });
 
-  it("still stops the run on a new uncertain outcome", async () => {
+  it("skips the one person behind a new lost reply and queues everyone else", async () => {
     held.fresh = new PaymentHeldError("fresh", undefined, { executionUncertain: true });
-    await expect(run()).rejects.toThrow(/Paid call outcome unresolved/);
-    // The two people before it were queued; nobody after it was tried.
-    expect(queued()).toEqual(["owner@one.example", "owner@held-find.example"]);
-    expect(sdk.verifyCalls).toBe(3);
+    const out = await run();
+    expect(queued()).toEqual([
+      "owner@one.example",
+      "owner@held-find.example",
+      "owner@held-verify.example",
+      "owner@three.example",
+    ]);
+    expect(out.halted).toBeUndefined();
+    expect(events.find((e) => e.event === "finder.skipped_uncertain")?.data).toEqual({
+      name: "free-pilot",
+      method: "verify_email",
+      key: "fresh",
+    });
+  });
+
+  it("the third new lost reply in 15 minutes stops spending", () => {
+    const lost = new PaymentHeldError("fresh", undefined, { executionUncertain: true });
+    expect(skippedHeld({ playName: "t" }, "find_email", lost)).toBe(true);
+    expect(skippedHeld({ playName: "t" }, "find_email", lost)).toBe(true);
+    expect(() => skippedHeld({ playName: "t" }, "find_email", lost)).toThrow(lost);
   });
 
   it("still stops the run on an ambiguous settlement", async () => {
@@ -190,8 +208,10 @@ describe("a held lookup and the circuit breaker", () => {
     expect(isCircuitOpen()).toBe(true);
   });
 
-  it("a new uncertain outcome in the profile fallback still throws", async () => {
+  it("new lost replies in the profile fallback throw once two were skipped", async () => {
     sdk.enrich = new PaymentHeldError("fresh", undefined, { executionUncertain: true });
+    skippedHeld({ playName: "t" }, "earlier", sdk.enrich);
+    skippedHeld({ playName: "t" }, "earlier", sdk.enrich);
     await expect(
       resolveViaProfileFallback(
         {

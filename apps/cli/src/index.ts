@@ -78,6 +78,7 @@ import {
   commandDomainsQuote,
   commandDomainsBuy,
   commandPaymentsList,
+  commandPaymentsReconcile,
   commandPaymentsResolve,
   commandPaymentsRecord,
   commandDomainsPause,
@@ -674,6 +675,15 @@ payments
     "confirm this is the originating ledger for a legacy unattributed hold",
   )
   .action(runOrFail(commandPaymentsRecord));
+payments
+  .command("reconcile")
+  .description(
+    "Check open holds with OneShot's read-only lookups; dry run unless --write (then records charges and releases)",
+  )
+  .option("--write", "record completed charges and release settled holds")
+  .option("--limit <n>", "holds to check, oldest first", "25")
+  .option("--json", "output as JSON")
+  .action(runOrFail(commandPaymentsReconcile));
 payments
   .command("resolve <hold-key>")
   .description("Release a hold ONLY after checking settlement/credit; permits another attempt")

@@ -12,7 +12,12 @@ import {
   listPaymentHolds,
   protectPayments,
 } from "@oneshot-gtm/core";
-import { commandPaymentsRecord, commandPaymentsResolve } from "../src/commands/identities.ts";
+import {
+  commandPaymentsReconcile,
+  commandPaymentsRecord,
+  commandPaymentsResolve,
+} from "../src/commands/identities.ts";
+import { ok } from "../src/output.ts";
 
 let ledger: Ledger;
 vi.mock("../../../packages/core/src/ledger.ts", async () => ({
@@ -163,6 +168,10 @@ it("fills a domain receipt's missing cost once before resolving its cleanup hold
   } finally {
     vi.restoreAllMocks();
   }
+  // A hold written before every claim named its ledger.
+  const legacy = new Database(sharedDbPath());
+  legacy.run("UPDATE payment_holds SET ledger_identity = NULL, workspace = NULL");
+  legacy.close();
   const hold = listPaymentHolds()[0]!;
   const id = ledger.recordReceipt({
     playName: "setup",
@@ -261,3 +270,11 @@ it.each([false, true])(
     }
   },
 );
+
+it("payments reconcile is a dry run by default and rejects a bad limit", async () => {
+  await commandPaymentsReconcile({});
+  expect(ok).toHaveBeenLastCalledWith(
+    "Dry run: 0 holds checked, nothing changed. Pass --write to apply.",
+  );
+  await expect(commandPaymentsReconcile({ limit: "0" })).rejects.toThrow("--limit");
+});

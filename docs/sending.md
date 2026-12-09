@@ -162,6 +162,33 @@ oneshot-gtm payments resolve HOLD_KEY --claim-token CLAIM_TOKEN --note "OneShot 
 
 Releasing a hold permits a subsequent attempt; it does not itself purchase or send anything.
 
+#### Automatic reconciliation
+
+A guarded call stores its identifiers on the hold as soon as OneShot gives them: the submission key before the request is sent, and the request ID when OneShot accepts the job. A process that dies mid-call still leaves them. The hold also records the play and receipt call type from the call's audit context, and every claim names its workspace ledger (`amount_usd` stays 0 when there is no estimate).
+
+Every 15 minutes the dashboard's scheduler checks up to 5 open holds, oldest first, one at a time. It checks only holds for its own wallet, in its own ledger or with no ledger, that are at least an hour old: a younger claim may still belong to a call in flight. Each check is a read-only lookup. `GET /v1/requests/:id` reads a stored request ID. Without one, `GET /v1/submissions/recover` reads the submission key (person profile, email and email-status lookups, email, SMS, voice and browser).
+
+| OneShot says                                                                                                                                               | What happens                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| completed, settled, cost above 0                                                                                                                           | the cost is posted as a receipt in the originating ledger (as `payments record` would), then the hold is resolved |
+| completed, settled, cost 0                                                                                                                                 | resolved                                                                                                          |
+| failed, settlement `failed`, `refunded`, `voided` or `credited`                                                                                            | resolved: the charge did not stand                                                                                |
+| failed, settlement still `settled`                                                                                                                         | waits: the refund has not run yet                                                                                 |
+| still running, or completed but not yet settled                                                                                                            | waits                                                                                                             |
+| a person-lookup submission key OneShot has no submission for                                                                                               | resolved: it was never admitted (these submissions are kept permanently)                                          |
+| no request ID and no key, a key for another endpoint OneShot no longer knows, a request OneShot does not know, a completed charge on a hold with no ledger | left for you; it stays in `payments list`                                                                         |
+
+Each resolution stores its note, the evidence above, with the hold in `payment_resolutions`. Every decision is logged as `payment.reconcile` (`key`, `method`, `action`, `code`, `requestId`, `applied`), and a lookup error as `payment.reconcile_failed`. The next hold is still checked.
+
+Run the same check by hand. It is a dry run unless you pass `--write`:
+
+```sh
+oneshot-gtm payments reconcile            # what each hold would get, nothing changed
+oneshot-gtm payments reconcile --write    # record and release as above
+```
+
+`--limit` sets how many holds are checked (default 25), and `--json` prints the decisions.
+
 Direct following-list and newsfeed lookups keep their estimated charge held until a receipt with a usable cost is stored. A failed receipt write or a response without cost leaves the estimate counted and the purchase held for reconciliation, just as it does inside a finder.
 
 For a confirmed charge with no local receipt or a receipt whose cost is missing, select the originating workspace and post the provider's confirmed amount before resolving the hold:

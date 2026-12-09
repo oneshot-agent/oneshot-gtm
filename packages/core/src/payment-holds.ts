@@ -259,6 +259,25 @@ const guarded = new Set([
   "tool",
 ]);
 
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+function auditOrigin(options: Record<string, unknown> | undefined) {
+  const context = plainObject(options?.["decisionContext"]);
+  return { playName: text(context?.["playName"]), callType: text(context?.["callType"]) };
+}
+/** Required when the claim carries an estimate; otherwise best effort (no open ledger). */
+function currentLedgerIdentity(required: boolean): string | undefined {
+  try {
+    return getLedger().ledgerIdentity();
+  } catch (err) {
+    if (required) throw err;
+    return undefined;
+  }
+}
+
 /** Persist before dispatch. A crash leaves a hold for explicit reconciliation, never a timed retry. */
 export function protectPayments<T extends object>(agent: T, wallet: string): T {
   return new Proxy(agent, {
@@ -281,24 +300,27 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         const owed = liability.getStore();
         const amountUsd = owed?.amountUsd ?? lookupSpendEstimates[prop];
         const workspace = owed?.workspace ?? currentWorkspaceName();
-        const ledgerIdentity =
-          amountUsd == null ? undefined : (owed?.ledgerIdentity ?? getLedger().ledgerIdentity());
+        // Every claim names its ledger, so a reconciled charge can be posted there.
+        const ledgerIdentity = owed?.ledgerIdentity ?? currentLedgerIdentity(amountUsd != null);
         const reservation = spendReservation.getStore();
+        const optionsAt = prop === "tool" ? 1 : prop === "buyDomain" ? 2 : 0;
+        const options = plainObject(args[optionsAt]);
         if (
           !db.claimPayment(
             key,
             wallet.toLowerCase(),
             prop,
             claimToken,
-            amountUsd == null
+            ledgerIdentity == null
               ? undefined
               : {
                   workspace,
-                  ledgerIdentity: ledgerIdentity!,
-                  amountUsd,
+                  ledgerIdentity,
+                  amountUsd: amountUsd ?? 0,
                   reservationId:
                     reservation?.ledgerIdentity === ledgerIdentity ? reservation?.id : undefined,
                 },
+            auditOrigin(options),
           )
         ) {
           const hold = db.paymentHolds().find((h) => h.key === key);
@@ -308,6 +330,28 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
             executionUncertain: hold?.execution_uncertain === 1,
             localRefusal: true,
           });
+        }
+        if (options) {
+          const note = (ids: { requestId?: string; idempotencyKey?: string }) => {
+            try {
+              db.notePaymentRequest(key, claimToken, ids);
+            } catch {
+              logEvent("payment.hold_note_failed", { key, method: prop }, "warn");
+            }
+          };
+          const created = options["onRequestCreated"];
+          const accepted = options["onAccepted"];
+          args[optionsAt] = {
+            ...options,
+            onRequestCreated: (event: { idempotencyKey: string }) => {
+              note({ idempotencyKey: event.idempotencyKey });
+              if (typeof created === "function") created(event);
+            },
+            onAccepted: (event: { request_id: string; idempotencyKey?: string }) => {
+              note({ requestId: event.request_id, idempotencyKey: event.idempotencyKey });
+              if (typeof accepted === "function") accepted(event);
+            },
+          };
         }
         let out: unknown;
         try {
