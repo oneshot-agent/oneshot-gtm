@@ -795,7 +795,7 @@ it("a dispatch whose operation or target was not recorded is skipped, never sent
       })!;
       attempts.admitDispatch(key, token);
       rawDb(t.ledger)
-        .prepare(`UPDATE linkedin_send_attempts SET ${columns} WHERE sender_key = ?`)
+        .prepare(`UPDATE linkedin_send_attempts SET ${columns} WHERE sender_reserved_key = ?`)
         .run(key);
       t.talkedOn(prospectId, "gtm", "acct-prior", "chat-old");
       t.calls.length = 0;
@@ -814,7 +814,7 @@ it("a dispatch whose operation or target was not recorded is skipped, never sent
       profile: "https://www.linkedin.com/in/dana",
     });
     rawDb(t.ledger)
-      .prepare("UPDATE linkedin_send_attempts SET sender_kind = NULL WHERE sender_key = ?")
+      .prepare("UPDATE linkedin_send_attempts SET sender_kind = NULL WHERE sender_reserved_key = ?")
       .run(t.keyFor(unsent));
     t.calls.length = 0;
     expect((await t.send(unsent, answered)).action).toBe("step-sent");

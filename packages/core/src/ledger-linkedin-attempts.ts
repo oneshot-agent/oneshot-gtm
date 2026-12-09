@@ -104,18 +104,18 @@ export class LinkedInSendAttemptStore {
     const token = crypto.randomUUID();
     const done = this.db
       .prepare(
-        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_key, sender_workspace,
+        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
            sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token,
            updated_at)
          VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-         ON CONFLICT(base_key) DO UPDATE SET sender_key = excluded.sender_key,
+         ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
            sender_workspace = excluded.sender_workspace,
            sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
            sender_conversation_id = excluded.sender_conversation_id,
            sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
            sender_admitted_at = NULL, updated_at = excluded.updated_at
-         WHERE linkedin_send_attempts.sender_key IS NOT excluded.sender_key
-           AND excluded.sender_key = linkedin_send_attempts.base_key ||
+         WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
+           AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
              CASE WHEN linkedin_send_attempts.attempt > 0
                THEN ':r' || linkedin_send_attempts.attempt ELSE '' END`,
       )
@@ -143,7 +143,7 @@ export class LinkedInSendAttemptStore {
       .prepare(
         `UPDATE linkedin_send_attempts
          SET sender_admitted_at = COALESCE(sender_admitted_at, datetime('now'))
-         WHERE base_key = ? AND sender_key = ? AND sender_token = ?`,
+         WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?`,
       )
       .run(linkedInSendBaseKey(key), key, token);
     return done.changes > 0;
@@ -157,10 +157,10 @@ export class LinkedInSendAttemptStore {
     if (!token) return false;
     const done = this.db
       .prepare(
-        `UPDATE linkedin_send_attempts SET sender_key = NULL, sender_workspace = NULL,
+        `UPDATE linkedin_send_attempts SET sender_reserved_key = NULL, sender_workspace = NULL,
            sender_account_id = NULL, sender_kind = NULL, sender_conversation_id = NULL,
            sender_profile = NULL, sender_token = NULL, updated_at = datetime('now')
-         WHERE base_key = ? AND sender_key = ? AND sender_token = ?
+         WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?
            AND sender_admitted_at IS NULL`,
       )
       .run(linkedInSendBaseKey(key), key, token);
@@ -172,7 +172,7 @@ export class LinkedInSendAttemptStore {
     return (
       this.db
         .query<{ updated_at: string }, [string, string]>(
-          "SELECT updated_at FROM linkedin_send_attempts WHERE base_key=? AND sender_key=?",
+          "SELECT updated_at FROM linkedin_send_attempts WHERE base_key=? AND sender_reserved_key=?",
         )
         .get(linkedInSendBaseKey(key), key)?.updated_at ?? null
     );
@@ -183,7 +183,7 @@ export class LinkedInSendAttemptStore {
     const row = this.db
       .query<
         {
-          sender_key: string | null;
+          sender_reserved_key: string | null;
           sender_workspace: string | null;
           sender_account_id: string | null;
           sender_kind: string | null;
@@ -193,12 +193,13 @@ export class LinkedInSendAttemptStore {
         },
         [string]
       >(
-        `SELECT sender_key, sender_workspace, sender_account_id, sender_kind,
+        `SELECT sender_reserved_key, sender_workspace, sender_account_id, sender_kind,
            sender_conversation_id, sender_profile, sender_token
          FROM linkedin_send_attempts WHERE base_key = ?`,
       )
       .get(linkedInSendBaseKey(key));
-    if (row?.sender_key !== key || !row.sender_workspace || !row.sender_account_id) return null;
+    if (row?.sender_reserved_key !== key || !row.sender_workspace || !row.sender_account_id)
+      return null;
     const operation: LinkedInDispatchOperation | null =
       row.sender_kind === "message" && row.sender_profile
         ? { kind: "message", profile: row.sender_profile }

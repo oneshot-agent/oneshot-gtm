@@ -640,7 +640,7 @@ describe("migration v28", () => {
 
   it("adds member, status and transcript_sid to a v27 ledger's calls and keeps its rows", () => {
     expect(LEDGER_MIGRATIONS.find((m) => m.name === "calls-bridge")?.version).toBe(28);
-    expect(LEDGER_SCHEMA_VERSION).toBe(54);
+    expect(LEDGER_SCHEMA_VERSION).toBe(55);
     const first = new Ledger(dbPath);
     const id = first.upsertProspect({ name: "Dana", email: "d@a.test" });
     first.close();

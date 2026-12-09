@@ -1243,6 +1243,28 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         addColumnIfMissing(db, "linkedin_send_attempts", `sender_${column}`, "TEXT");
     },
   },
+  {
+    // A build that reserves a send by writing `sender_key` neither holds a
+    // token nor admits before its request, so its send could leave from a
+    // second wallet. The key moves to a column that build does not read and
+    // the one it writes is refused: it stops before any request.
+    version: 55,
+    name: "linkedin-send-dispatch-fence",
+    up: (db) => {
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_reserved_key", "TEXT");
+      const refuse = `WHEN NEW.sender_key IS NOT NULL BEGIN
+        SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+      END`;
+      db.exec(`
+        UPDATE linkedin_send_attempts SET sender_reserved_key = sender_key, sender_key = NULL
+          WHERE sender_key IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS linkedin_dispatch_legacy_insert
+          BEFORE INSERT ON linkedin_send_attempts ${refuse};
+        CREATE TRIGGER IF NOT EXISTS linkedin_dispatch_legacy_update
+          BEFORE UPDATE OF sender_key ON linkedin_send_attempts ${refuse};
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
