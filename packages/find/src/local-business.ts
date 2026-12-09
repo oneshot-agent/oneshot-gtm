@@ -863,6 +863,14 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
  * rotation that has not run for this long starts again at the first location.
  */
 const LOCAL_CURSOR_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * Later runs that try a "retry" candidate again before it is dropped. A held
+ * people search can stay unresolved for days; the candidate's remembered sites
+ * still qualify it when the rotation comes back round.
+ */
+const MAX_LOCAL_RETRY_ATTEMPTS = 5;
+/** Retry candidates kept per rotation; the oldest go first past this. */
+const MAX_LOCAL_RETRIES = 50;
 /** How long the sites a domain was seen at are remembered, for `minSites` across runs. */
 const LOCAL_SITES_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 /**
@@ -892,13 +900,72 @@ function optionalCount(value: unknown): number | null {
     : null;
 }
 
-/** Where the local engine's rotation through `locations` stands. */
-export function localSearchProgressKey(industries: string[], locations: string[]): string {
-  const hash = createHash("sha256")
+function localRotationHash(industries: string[], locations: string[]): string {
+  return createHash("sha256")
     .update(JSON.stringify({ engine: "local", industries, locations }))
     .digest("hex")
     .slice(0, 16);
-  return `local-search-progress:${hash}`;
+}
+
+/** Where the local engine's rotation through `locations` stands. */
+export function localSearchProgressKey(industries: string[], locations: string[]): string {
+  return `local-search-progress:${localRotationHash(industries, locations)}`;
+}
+
+/** The rotation's candidates to try again at the start of later runs. */
+export function localSearchRetryKey(industries: string[], locations: string[]): string {
+  return `local-search-retry:${localRotationHash(industries, locations)}`;
+}
+
+/** A candidate whose work asked for a retry, and how many later runs have retried it. */
+export interface LocalRetry {
+  candidate: LocalCandidate;
+  attempts: number;
+}
+
+const nullableString = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** The saved retry list; an entry without a name, domain or dedupe key is dropped. */
+export function parseLocalRetries(raw: string | null): LocalRetry[] {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw) as { candidates?: unknown };
+    if (!Array.isArray(v.candidates)) return [];
+    return v.candidates.flatMap((e): LocalRetry[] => {
+      if (!e || typeof e !== "object") return [];
+      const { candidate: c, attempts } = e as { candidate?: unknown; attempts?: unknown };
+      if (!c || typeof c !== "object") return [];
+      const { name, domain, dedupeKey, businessType, group } = c as Record<string, unknown>;
+      if (typeof name !== "string" || !name) return [];
+      if (typeof domain !== "string" || !domain) return [];
+      if (typeof dedupeKey !== "string" || !dedupeKey) return [];
+      const rec = c as Record<string, unknown>;
+      const g = group as { siteCount?: unknown; signal?: unknown } | undefined;
+      return [
+        {
+          candidate: {
+            name,
+            domain,
+            dedupeKey,
+            businessType: typeof businessType === "string" ? businessType : "",
+            city: nullableString(rec["city"]),
+            address: nullableString(rec["address"]),
+            phone: nullableString(rec["phone"]),
+            website: nullableString(rec["website"]),
+            ...(g && typeof g.siteCount === "number" && typeof g.signal === "string"
+              ? { group: { siteCount: g.siteCount, signal: g.signal } }
+              : {}),
+          },
+          attempts:
+            typeof attempts === "number" && Number.isInteger(attempts) && attempts > 0
+              ? attempts
+              : 0,
+        },
+      ];
+    });
+  } catch {
+    return [];
+  }
 }
 
 /** The index of the next location to search, from the saved cursor. */
@@ -984,7 +1051,7 @@ export function parseRememberedSites(raw: string | null, now: number): Remembere
 }
 
 /** A place worked by the local engine: one business, or with `minSites`, one group. */
-interface LocalCandidate {
+export interface LocalCandidate {
   name: string;
   domain: string;
   dedupeKey: string;
@@ -1004,6 +1071,8 @@ interface SiteGroup {
   location: string | null;
   /** Site key → the location searched when it was seen. */
   sites: Map<string, string | null>;
+  /** The last position in the run's plan whose search returned this domain. */
+  lastPosition: number;
 }
 
 /**
@@ -1069,13 +1138,24 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     locationsPerRun == null
       ? [locations]
       : rotationSlice(locations, start, locationsPerRun).map((l) => [l]);
+  // Candidates an earlier run left to retry. They never hold the cursor back:
+  // one held people search used to rewind every run to the same window.
+  const retryKey = localSearchRetryKey(industries, locations);
+  const savedRetries =
+    locationsPerRun == null
+      ? []
+      : parseLocalRetries(ledger.getProductResearchCache(retryKey, LOCAL_CURSOR_TTL_MS));
+  /** What is saved at the end of the run, by dedupe key. */
+  const retries = new Map(savedRetries.map((r) => [r.candidate.dedupeKey, r]));
 
   logEvent("finder.start", {
     name: PLAY_NAME,
     engine: "local",
     industries: industries.length,
     locations: locations.length,
-    ...(locationsPerRun != null ? { locations_per_run: locationsPerRun, cursor: start } : {}),
+    ...(locationsPerRun != null
+      ? { locations_per_run: locationsPerRun, cursor: start, retries: savedRetries.length }
+      : {}),
     ...(minSites != null ? { min_sites: minSites } : {}),
     limit,
   });
@@ -1110,8 +1190,11 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       result.halted = "peopleSearch failed repeatedly — see logs";
   };
 
-  /** One business (or group) through the gates and into the queue. */
-  const work = async (c: LocalCandidate): Promise<"retry" | void> => {
+  /**
+   * One business (or group) through the gates and into the queue. "retry" is
+   * a failure worth trying again; "cut" means the cost cap stopped it part-way.
+   */
+  const work = async (c: LocalCandidate): Promise<"retry" | "cut" | void> => {
     const { name, domain, dedupeKey, businessType, city } = c;
     if (dedupeScope.some((p) => ledger.isQueueDuplicate(p, dedupeKey))) {
       result.droppedDuplicate++;
@@ -1191,7 +1274,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     // The cap may have cut the searches short: no verdict, and no contact lookup.
     if (capReached()) {
       result.halted = `max-cost cap (${opts.maxCostUsd})`;
-      return;
+      return "cut";
     }
     if (!found.person) {
       if (found.named === 0) {
@@ -1291,21 +1374,30 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
    * `work`, where a new uncertain paid outcome drops only this candidate, so
    * the cursor still moves past the locations read. Three new holds in a run is an
    * outage: the run halts with a few holds to reconcile, not one per
-   * candidate. False when the run should stop.
+   * candidate. `goOn` is false when the run should stop.
+   *
+   * `outcome`: "retry" goes on the retry list; "unfinished" (stopped part-way
+   * by the cap, an expired reservation or an unresolved call) is replayed
+   * from its location.
    */
-  let candidateRetry = false;
-  const workIsolated = async (c: LocalCandidate): Promise<boolean> => {
-    candidateRetry = false;
+  type Worked = { goOn: boolean; outcome: "done" | "retry" | "unfinished" };
+  const workIsolated = async (c: LocalCandidate): Promise<Worked> => {
     try {
-      candidateRetry = (await work(c)) === "retry";
-      assertActive();
-      return !result.halted;
-    } catch (err) {
-      if (err instanceof LocalCostCapError) return false;
-      if (err instanceof InactiveLocalRunError) {
-        candidateRetry = true;
+      const worked = await work(c);
+      const outcome = worked === "retry" ? "retry" : worked === "cut" ? "unfinished" : "done";
+      try {
+        assertActive();
+      } catch (err) {
+        if (!(err instanceof InactiveLocalRunError)) throw err;
         retryUnfinished = true;
-        return false;
+        return { goOn: false, outcome: outcome === "retry" ? "retry" : "unfinished" };
+      }
+      return { goOn: !result.halted, outcome };
+    } catch (err) {
+      if (err instanceof LocalCostCapError) return { goOn: false, outcome: "unfinished" };
+      if (err instanceof InactiveLocalRunError) {
+        retryUnfinished = true;
+        return { goOn: false, outcome: "unfinished" };
       }
       if (err instanceof PendingPaidOperationError) {
         retryUnfinished = true;
@@ -1313,12 +1405,12 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         result.stopPaid = true;
         result.droppedEnrichment++;
         result.halted = `${err.operation} still outstanding: stop purchases until it settles; reported cost excludes the pending receipt`;
-        return false;
+        return { goOn: false, outcome: "unfinished" };
       }
       if (!isSettlementAmbiguous(err)) throw err;
       if (isLocalPaymentRefusal(err)) {
         result.droppedEnrichment++;
-        return true;
+        return { goOn: true, outcome: "done" };
       }
       uncertainThisRun++;
       result.droppedEnrichment++;
@@ -1334,11 +1426,11 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         },
         "warn",
       );
-      if (uncertainThisRun < MAX_FAILURES_IN_A_ROW) return true;
+      if (uncertainThisRun < MAX_FAILURES_IN_A_ROW) return { goOn: true, outcome: "done" };
       retryUnfinished = true;
       result.stopPaid = true;
       result.halted = `${uncertainThisRun} paid calls left unresolved in this run: reconcile them with 'oneshot-gtm payments list'`;
-      return false;
+      return { goOn: false, outcome: "unfinished" };
     }
   };
 
@@ -1370,9 +1462,47 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   let failuresInARow = 0;
   /** Position in `plan` of the last search that answered. */
   let lastRead = -1;
-  // Re-read unfinished candidates after reconciliation, instead of waiting for a full rotation.
-  let retryPosition: number | null = null;
+  /** Position in `plan` the next run starts from, when candidates were left unworked. */
+  let resumeAt: number | null = null;
   let stop = false;
+
+  /** A candidate that asked for a retry joins the list; never holds the cursor back. */
+  const remember = (c: LocalCandidate) => {
+    retries.delete(c.dedupeKey);
+    retries.set(c.dedupeKey, { candidate: c, attempts: 0 });
+  };
+
+  // Earlier runs' retry candidates first. Each is tried once per run; one
+  // still failing after MAX_LOCAL_RETRY_ATTEMPTS later runs is dropped.
+  const retried = new Set<string>();
+  for (const entry of savedRetries) {
+    if (result.enqueued >= limit || !active()) break;
+    if (capReached()) {
+      result.halted = `max-cost cap (${opts.maxCostUsd})`;
+      stop = true;
+      break;
+    }
+    const key = entry.candidate.dedupeKey;
+    retried.add(key);
+    const { goOn, outcome } = await workIsolated(entry.candidate);
+    if (outcome === "done") retries.delete(key);
+    else if (outcome === "retry") {
+      const attempts = entry.attempts + 1;
+      if (attempts < MAX_LOCAL_RETRY_ATTEMPTS) retries.set(key, { ...entry, attempts });
+      else {
+        retries.delete(key);
+        logEvent(
+          "finder.retry_dropped",
+          { name: PLAY_NAME, domain: entry.candidate.domain, attempts },
+          "warn",
+        );
+      }
+    }
+    if (!goOn) {
+      stop = true;
+      break;
+    }
+  }
 
   for (const [position, searchLocations] of plan.entries()) {
     if (stop || result.enqueued >= limit || !active()) break;
@@ -1442,9 +1572,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         }
         let group = groups.get(domain);
         if (!group) {
-          group = { domain, first: biz, location: city, sites: new Map() };
+          group = { domain, first: biz, location: city, sites: new Map(), lastPosition: position };
           groups.set(domain, group);
         }
+        group.lastPosition = position;
         if (!group.sites.has(key)) group.sites.set(key, city);
         continue;
       }
@@ -1453,10 +1584,14 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         result.droppedEnrichment++;
         continue;
       }
-      const goOn = await workIsolated(candidate);
-      if (candidateRetry) retryPosition ??= position;
+      // Already tried this run from the retry list.
+      if (retried.has(candidate.dedupeKey)) continue;
+      const { goOn, outcome } = await workIsolated(candidate);
+      if (outcome === "retry" && locationsPerRun != null) remember(candidate);
       if (!goOn) {
-        if (retryUnfinished) retryPosition ??= position;
+        // An outage, interrupted payment or expired reservation replays the
+        // rest of this location; an ordinary cost cap moves on.
+        if (retryUnfinished || outcome === "retry") resumeAt ??= position;
         stop = true;
         break;
       }
@@ -1482,14 +1617,15 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
           JSON.stringify({ sites: newest.slice(0, MAX_REMEMBERED_SITES) }),
         );
       }
-      return { group: g, sites };
+      return { group: g, sites, dedupeKey: `${PLAY_NAME}:local:${g.domain}` };
     });
     // Biggest groups first: the limit is spent on them.
     ranked.sort((a, b) => b.sites.size - a.sites.size);
-    for (const { group, sites } of ranked) {
+    /** Index in `ranked` of the first group a stopped run left unworked. */
+    let unworkedFrom: number | null = null;
+    for (const [i, { group, sites, dedupeKey }] of ranked.entries()) {
       if (stop) {
-        if (retryUnfinished && ranked.some((entry) => entry.sites.size >= minSites!))
-          retryPosition = 0;
+        unworkedFrom = i;
         break;
       }
       if (sites.size < minSites!) {
@@ -1499,43 +1635,61 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         continue;
       }
       if (result.enqueued >= limit) break;
+      if (retried.has(dedupeKey)) continue;
       if (capReached()) {
         result.halted = `max-cost cap (${opts.maxCostUsd})`;
+        unworkedFrom = i;
         break;
       }
       const cities = [
         ...new Set([...sites.values()].map((s) => s.location).filter((l): l is string => !!l)),
       ];
-      const goOn = await workIsolated({
+      const candidate: LocalCandidate = {
         name: (group.first.name ?? "").trim(),
         domain: group.domain,
         // One candidate per group, whichever site the index returned first.
-        dedupeKey: `${PLAY_NAME}:local:${group.domain}`,
+        dedupeKey,
         businessType: group.first.category?.trim() || fallbackBusinessType,
         city: group.location,
         address: null,
         phone: group.first.phone ?? null,
         website: group.first.website ?? null,
         group: { siteCount: sites.size, signal: sitesEvidence(sites.size, cities) },
-      });
-      if (candidateRetry) retryPosition = 0;
+      };
+      const { goOn, outcome } = await workIsolated(candidate);
+      if (outcome === "retry" && locationsPerRun != null) remember(candidate);
       if (!goOn) {
-        if (retryUnfinished) retryPosition = 0;
+        unworkedFrom = outcome === "unfinished" ? i : i + 1;
         break;
+      }
+    }
+    // A run stopped before the end of the groups (cost cap, halt) resumes at
+    // the earliest location the next run must read again to rebuild every
+    // unworked qualifying group. Its sites were saved above, so reading any
+    // one location the group was seen at this run rebuilds it.
+    if (unworkedFrom != null) {
+      for (const { group, sites, dedupeKey } of ranked.slice(unworkedFrom)) {
+        if (sites.size < minSites! || retried.has(dedupeKey)) continue;
+        resumeAt = Math.min(resumeAt ?? group.lastPosition, group.lastPosition);
       }
     }
   }
 
-  // Replay the earliest unfinished candidate even when later locations completed.
-  // Otherwise advance past the last answered location; the next failed search is retried.
+  // Resume at the earliest location with unworked candidates, else advance
+  // past the last answered location; a failed search at the end is retried.
   if (locationsPerRun != null && !opts.dryRun && lastRead >= 0) {
-    const next = (start + (retryPosition ?? lastRead + 1)) % locations.length;
+    const next = (start + (resumeAt ?? lastRead + 1)) % locations.length;
     ledger.setProductResearchCache(cursorKey, JSON.stringify({ next }));
+  }
+  if (locationsPerRun != null && !opts.dryRun && (savedRetries.length > 0 || retries.size > 0)) {
+    // Newest last in the map: keep the newest MAX_LOCAL_RETRIES.
+    const kept = [...retries.values()].slice(-MAX_LOCAL_RETRIES);
+    ledger.setProductResearchCache(retryKey, JSON.stringify({ candidates: kept }));
   }
 
   if (!result.halted && read === 0 && failed > 0) {
     result.halted = "localSearch failed (platform error) — see logs";
-  } else if (!result.halted && result.candidates === 0) {
+  } else if (!result.halted && read > 0 && result.candidates === 0) {
     result.halted = "localSearch returned no businesses — widen locations or try another category";
   }
 
@@ -1553,6 +1707,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     local_searches_read: read,
     local_searches_failed: failed,
     ...(groups ? { groups: groups.size } : {}),
+    ...(locationsPerRun != null ? { retries: retries.size } : {}),
     halted: result.halted ?? null,
   });
   return result;
