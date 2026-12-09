@@ -57,10 +57,6 @@ let port: number;
 let other: Ledger;
 let otherServer: ReturnType<typeof Bun.spawn>;
 let otherPort: number;
-/** The older build's server on the destination's ledger, and the import it holds at its write. */
-let olderServer: ReturnType<typeof Bun.spawn>;
-let olderPort: number;
-let heldImport: Promise<Response>;
 /**
  * The rows the older build moved: before the destination could vouch, failed at
  * the destination, failed there while its older server held another delivery,
@@ -139,8 +135,9 @@ function reserveAsOlderBuild(dedupeKey: string): number {
 }
 
 /** The older build's import of a source row, to the destination's server on `to`: no move id. */
-const olderImport = (id: number, to = port) =>
+const olderImport = (id: number, to = port, signal?: AbortSignal) =>
   fetch(`http://127.0.0.1:${to}/api/queue/import`, {
+    signal,
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -188,8 +185,42 @@ function startedAt(id: number): string {
 }
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
-/** What the older build's server is told, and tells, about its held write. */
-const hold = (name: "hold" | "held" | "release") => join(dir, "older", name);
+async function withHeldOlderImport(
+  id: number,
+  run: (release: () => Promise<Response>) => Promise<void>,
+) {
+  const holdDir = mkdtempSync(join(dir, "older-"));
+  const hold = (name: "hold" | "held" | "release") => join(holdDir, name);
+  const controller = new AbortController();
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  let pending: Promise<Response> | undefined;
+  try {
+    writeFileSync(hold("hold"), "");
+    child = Bun.spawn([process.execPath, OLDER_SERVER], {
+      env: { ...env("alpha"), OLDER_IMPORT_HOLD: holdDir },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    const said = await (child.stdout as ReadableStream<Uint8Array>).getReader().read();
+    const olderPort = Number(new TextDecoder().decode(said.value).trim());
+    pending = olderImport(id, olderPort, controller.signal);
+    // Observe rejection immediately, even while the scenario is checking the source.
+    void pending.catch(() => {});
+    for (let tries = 0; !existsSync(hold("held")) && tries < 500; tries++) await pause(20);
+    expect(existsSync(hold("held"))).toBe(true);
+    await run(() => {
+      writeFileSync(hold("release"), "");
+      return pending!;
+    });
+  } finally {
+    writeFileSync(hold("release"), "");
+    controller.abort();
+    await pending?.catch(() => {});
+    child?.kill("SIGKILL");
+    await child?.exited;
+    rmSync(holdDir, { recursive: true, force: true });
+  }
+}
 /** `write` while another writer holds the destination's ledger: a write there gives up. */
 async function whileLedgerBusy(write: () => Promise<void>, home = "alpha"): Promise<void> {
   const writer = new Database(join(dir, home, "ledger.sqlite"));
@@ -204,7 +235,7 @@ async function whileLedgerBusy(write: () => Promise<void>, home = "alpha"): Prom
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "oneshot-legacy-move-"));
-  for (const ws of ["default", "alpha", "alpha-other", "older"])
+  for (const ws of ["default", "alpha", "alpha-other"])
     mkdirSync(join(dir, ws), { recursive: true });
   source = new Ledger(join(dir, "default", "ledger.sqlite"));
   const held = (home = "alpha") => new Ledger(join(dir, home, "ledger.sqlite"));
@@ -230,13 +261,6 @@ beforeAll(async () => {
   ({ child: server, port } = await serve("alpha"));
   ({ child: otherServer, port: otherPort } = await serve("alpha-other"));
   register(port, "alpha");
-  olderServer = Bun.spawn([process.execPath, OLDER_SERVER], {
-    env: { ...env("alpha"), OLDER_IMPORT_HOLD: join(dir, "older") },
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  const said = await (olderServer.stdout as ReadableStream<Uint8Array>).getReader().read();
-  olderPort = Number(new TextDecoder().decode(said.value).trim());
 
   // Moved once each ledger held a row and an import count it has kept since.
   await pause(20);
@@ -244,15 +268,7 @@ beforeAll(async () => {
   // Its import reaches the destination's server while another writer holds the ledger:
   // the write gives up, and the older build hears a server error and records nothing.
   await whileLedgerBusy(async () => expect((await olderImport(failed)).status).toBe(500));
-  // One delivery of this row's import is taken by the older build's server, which stops at
-  // its write; another fails at the current server like the row above.
   const fenced = reserveAsOlderBuild(person(6));
-  writeFileSync(hold("hold"), "");
-  heldImport = olderImport(fenced, olderPort);
-  for (let tries = 0; !existsSync(hold("held")) && tries < 500; tries++) await pause(20);
-  expect(existsSync(hold("held"))).toBe(true);
-  rmSync(hold("hold"));
-  await whileLedgerBusy(async () => expect((await olderImport(fenced)).status).toBe(500));
   const heldElsewhere = reserveAsOlderBuild(person(4));
   const landed = reserveAsOlderBuild(person(3));
   expect((await olderImport(landed)).status).toBe(201);
@@ -266,7 +282,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  for (const child of [server, otherServer, olderServer]) {
+  for (const child of [server, otherServer]) {
     child?.kill("SIGKILL");
     await child?.exited;
   }
@@ -310,55 +326,59 @@ describe("an older build's move whose answer was lost, checked from the source",
 
   it("stays held with a persisted legacy refusal that still fences an older writer and permits a named import", async () => {
     const id = rows.fenced;
-    expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
-    // A prior build's persisted refusal still protects against its outstanding older writers.
-    destination.queueImportOutcome(`legacy:default:${id}`);
-    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
-    expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
-    expect(source.getQueueRow(id)).toMatchObject({
-      status: "rejected",
-      notes: "moved to alpha #0a0b0c0d",
-    });
-    // The older build's server goes on to its write: its handler asks nothing first.
-    writeFileSync(hold("release"), "");
-    expect((await heldImport).status).toBe(500);
-    expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
-    expect(source.getQueueRow(id)!.status).toBe("rejected");
-    const again = await fetch(`http://127.0.0.1:${port}/api/queue/import`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        playName: "show-hn",
-        dedupeKey: person(6),
-        source: "manual",
-        payload: { name: "Ada", email: person(6) },
-        movedFrom: { workspace: "default", queueId: id, moveId: `again-${id}` },
-      }),
-    });
-    expect(again.status).toBe(201);
-    expect(destination.getQueueRowByDedupe("show-hn", person(6))).toMatchObject({
-      status: "pending",
+    await withHeldOlderImport(id, async (release) => {
+      await whileLedgerBusy(async () => expect((await olderImport(id)).status).toBe(500));
+      expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
+      // A prior build's persisted refusal still protects against its outstanding older writers.
+      destination.queueImportOutcome(`legacy:default:${id}`);
+      expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
+      expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+      expect(source.getQueueRow(id)).toMatchObject({
+        status: "rejected",
+        notes: "moved to alpha #0a0b0c0d",
+      });
+      // The older build's server goes on to its write: its handler asks nothing first.
+      expect((await release()).status).toBe(500);
+      expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
+      expect(source.getQueueRow(id)!.status).toBe("rejected");
+      const again = await fetch(`http://127.0.0.1:${port}/api/queue/import`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          playName: "show-hn",
+          dedupeKey: person(6),
+          source: "manual",
+          payload: { name: "Ada", email: person(6) },
+          movedFrom: { workspace: "default", queueId: id, moveId: `again-${id}` },
+        }),
+      });
+      expect(again.status).toBe(201);
+      expect(destination.getQueueRowByDedupe("show-hn", person(6))).toMatchObject({
+        status: "pending",
+      });
     });
   }, 60_000);
 
   it("stays reserved while an older build's server sharing the destination ledger may still write the import, and is recorded imported once it has", async () => {
     const id = rows.held;
-    // The answering server never took this import: another server of the workspace holds it.
-    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
-    expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
-    expect(source.getQueueRow(id)).toMatchObject({
-      status: "rejected",
-      notes: "moved to alpha #0a0b0c0d",
-    });
-    expect(destination.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
-    // That server's write, by the older build's own handler: the row, with no question asked first.
-    expect((await olderImport(id, olderPort)).status).toBe(201);
-    expect(destination.getQueueRowByDedupe("show-hn", person(4))).not.toBeNull();
-    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
-    expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
-    expect(source.getQueueRow(id)).toMatchObject({
-      status: "rejected",
-      notes: "moved to alpha #0a0b0c0d",
+    await withHeldOlderImport(id, async (release) => {
+      // The answering server never took this import: another server of the workspace holds it.
+      expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
+      expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+      expect(source.getQueueRow(id)).toMatchObject({
+        status: "rejected",
+        notes: "moved to alpha #0a0b0c0d",
+      });
+      expect(destination.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
+      // That server's write, by the older build's own handler: the row, with no question asked first.
+      expect((await release()).status).toBe(201);
+      expect(destination.getQueueRowByDedupe("show-hn", person(4))).not.toBeNull();
+      expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
+      expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
+      expect(source.getQueueRow(id)).toMatchObject({
+        status: "rejected",
+        notes: "moved to alpha #0a0b0c0d",
+      });
     });
   }, 60_000);
 
