@@ -1,4 +1,14 @@
 import type { Database } from "bun:sqlite";
+import { getSharedDb, type PaymentHold } from "./shared-db.ts";
+
+export class PaymentLiabilityUnavailableError extends Error {
+  constructor(
+    readonly reservedUsd: number,
+    cause: unknown,
+  ) {
+    super("Unresolved payments could not be read", { cause });
+  }
+}
 
 /**
  * Daily-spend reservation persistence over a raw Database handle
@@ -28,14 +38,47 @@ export function releaseSpendReservation(db: Database, id: number): void {
   db.prepare(`DELETE FROM spend_reservations WHERE id = ?`).run(id);
 }
 
-/** Sum of currently-held reservations since `sinceIso` (the reservation cutoff). */
+/** Unexpired run reservations plus unsettled payment holds, which never expire. */
 export function reservedSpendUsd(db: Database, sinceIso: string): number {
-  const row = db
-    .query(
-      `SELECT COALESCE(SUM(amount_usd), 0) AS total FROM spend_reservations WHERE created_at >= ?`,
+  const reservations = db
+    .query<{ id: number; amount_usd: number }, [string]>(
+      "SELECT id, amount_usd FROM spend_reservations WHERE created_at >= ?",
     )
-    .get(sinceIso) as { total: number } | null;
-  return row?.total ?? 0;
+    .all(sinceIso);
+  const coverage = new Map(reservations.map((row) => [row.id, row.amount_usd]));
+  const identity = db
+    .query<{ token: string }, []>("SELECT token FROM ledger_identity WHERE id = 1")
+    .get()!.token;
+  const posted = db.query(
+    "SELECT 1 FROM receipts WHERE oneshot_request_id = ? AND cost_usd IS NOT NULL",
+  );
+  const settledClaim = db.query(
+    "SELECT 1 FROM receipts WHERE payment_claim_token = ? AND cost_usd IS NOT NULL",
+  );
+  let holds: PaymentHold[];
+  try {
+    holds = getSharedDb().paymentHolds();
+  } catch (error) {
+    throw new PaymentLiabilityUnavailableError(
+      reservations.reduce((sum, row) => sum + row.amount_usd, 0),
+      error,
+    );
+  }
+  const heldUsd = holds.reduce((sum, hold) => {
+    if (hold.ledger_identity !== identity || hold.amount_usd <= 0) return sum;
+    // Settlement replaces the estimate even if the retry-prevention hold remains.
+    if (hold.request_id && posted.get(hold.request_id)) return sum;
+    if (settledClaim.get(hold.claim_token)) return sum;
+    // Only this purchase's live reservation can cover it; excess liability still counts.
+    const covered = Math.min(hold.amount_usd, coverage.get(hold.spend_reservation_id ?? -1) ?? 0);
+    if (hold.spend_reservation_id != null)
+      coverage.set(
+        hold.spend_reservation_id,
+        (coverage.get(hold.spend_reservation_id) ?? 0) - covered,
+      );
+    return sum + hold.amount_usd - covered;
+  }, 0);
+  return reservations.reduce((sum, row) => sum + row.amount_usd, 0) + heldUsd;
 }
 
 /**
@@ -79,9 +122,8 @@ export function reserveSpendIfUnderCeiling(
   },
 ): number | null {
   const txn = db.transaction((): number | null => {
-    const effectiveUsd =
-      opts.postedSpendUsd(opts.sinceIso) +
-      reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso);
+    const reservedUsd = reservedSpendUsd(db, opts.reservationsSinceIso ?? opts.sinceIso);
+    const effectiveUsd = reservedUsd + opts.postedSpendUsd(opts.sinceIso);
     // Compare in integer cents: receipts are REALs and three $0.10 calls
     // sum to 0.30000000000000004, which would read as over a $0.30 ceiling.
     if (cents(effectiveUsd) + cents(opts.amountUsd) > cents(opts.ceilingUsd)) return null;

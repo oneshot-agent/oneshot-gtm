@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.ts";
 import { getLedger } from "./ledger.ts";
+import { PaymentLiabilityUnavailableError } from "./ledger-spend.ts";
 import { toSqliteUtc } from "./time.ts";
 import { todayStartSqliteUtc } from "./send-routing.ts";
 
@@ -15,18 +16,17 @@ import { todayStartSqliteUtc } from "./send-routing.ts";
  * Two numbers make up "effective" spend for the day:
  *  - `spentUsd`: already-posted receipts (`receipts.cost_usd`, the same
  *                   column every other spend rollup in this codebase reads).
- *  - `reservedUsd`: amounts held by calls CURRENTLY in flight, via
- *                    `reserveSpend`/`releaseSpendReservation`. Without this,
- *                    two automated calls racing the same tick could both
- *                    read "today's spend" as $0 and both start, together
- *                    blowing past the ceiling before either one's receipts
- *                    post. The reservation is released the instant the call
- *                    ends (success, failure, or halt): actual spend is
- *                    already reflected in `receipts` by then, so releasing
- *                    promptly never double-counts.
+ *  - `reservedUsd`: live run reservations plus attributed payment holds.
+ *                    Unsettled purchases must remain counted
+ *                    after a run ends, including across midnight, because
+ *                    the provider may already have charged for them.
  *
  * Posted receipts reset at local midnight. An unexpired reservation still
  * covers calls that may post receipts today, even when admitted yesterday.
+ * A paid call under `withPaymentLiability` counts at its estimate from its
+ * claim until its receipt posts. One with no known outcome has no receipt and
+ * outlives its run's reservation: it counts on every later day too, until its
+ * hold is resolved. With a ceiling set, unreadable holds refuse paid work.
  */
 
 /**
@@ -72,7 +72,7 @@ export interface DailySpendStatus {
   ceilingUsd: number | null;
   /** Sum of posted receipts since local midnight. */
   spentUsd: number;
-  /** Sum of unexpired reservations still held. */
+  /** Sum of unexpired run reservations and unsettled payment holds. */
   reservedUsd: number;
   /** spentUsd + reservedUsd: what the ceiling is actually compared against. */
   effectiveUsd: number;
@@ -80,6 +80,8 @@ export interface DailySpendStatus {
   remainingUsd: number | null;
   /** True when effectiveUsd has reached (>=) the ceiling. Always false when unlimited. */
   ceilingReached: boolean;
+  /** A ceiling is set and the unresolved paid calls cannot be read: it then reads as reached. */
+  unresolvedUnreadable?: true;
 }
 
 function activeReservationsSince(now: Date): string {
@@ -91,17 +93,29 @@ export function dailySpendStatus(now = new Date()): DailySpendStatus {
   const ceilingUsd = loadConfig().dailySpendCeilingUsd;
   const sinceIso = todayStartSqliteUtc(now);
   const ledger = getLedger();
+  // Read in the order a run moves a cost along (reservation, hold, receipt):
+  // one that moves mid-read is counted twice, never missed.
+  let reservedUsd: number;
+  let unreadable = false;
+  try {
+    reservedUsd = ledger.reservedSpendUsd(activeReservationsSince(now));
+  } catch (error) {
+    if (!(error instanceof PaymentLiabilityUnavailableError)) throw error;
+    reservedUsd = error.reservedUsd;
+    unreadable = ceilingUsd != null;
+  }
   const spentUsd = ledger.totalSpendUsd({ sinceIso });
-  const reservedUsd = ledger.reservedSpendUsd(activeReservationsSince(now));
   const effectiveUsd = spentUsd + reservedUsd;
-  const remainingUsd = ceilingUsd == null ? null : Math.max(0, ceilingUsd - effectiveUsd);
+  const remainingUsd =
+    ceilingUsd == null ? null : unreadable ? 0 : Math.max(0, ceilingUsd - effectiveUsd);
   return {
     ceilingUsd,
     spentUsd,
     reservedUsd,
     effectiveUsd,
     remainingUsd,
-    ceilingReached: ceilingUsd != null && effectiveUsd >= ceilingUsd,
+    ceilingReached: unreadable || (ceilingUsd != null && effectiveUsd >= ceilingUsd),
+    ...(unreadable ? { unresolvedUnreadable: true as const } : {}),
   };
 }
 
@@ -114,11 +128,19 @@ export function spendCeilingReason(status: DailySpendStatus): string {
   // $10, posted $1, a concurrent run holding a $9.50 reservation: refusing
   // at effectiveUsd=$10.50 while reporting "$1.00/$10.00 spent" reads as
   // the ceiling being reached with $9 of headroom still open).
+  if (status.unresolvedUnreadable)
+    return "daily spend ceiling reached (unresolved payments could not be read)";
   return `daily spend ceiling reached ($${status.effectiveUsd.toFixed(2)}/$${(status.ceilingUsd ?? 0).toFixed(2)} spent or reserved today)`;
 }
 
 export type SpendReservationOutcome =
-  | { granted: true; expiresAtMs: number; release: () => void; status: DailySpendStatus }
+  | {
+      granted: true;
+      id: number;
+      expiresAtMs: number;
+      release: () => void;
+      status: DailySpendStatus;
+    }
   | { granted: false; reason: string; status: DailySpendStatus };
 
 /**
@@ -152,23 +174,42 @@ export function tryReserveDailySpend(
 
   // With no ceiling, there is no reservation race. Reserve
   // directly so `reservedUsd` still reports accurately, same as before.
-  const id =
-    ceilingUsd == null
-      ? ledger.reserveSpend(amountUsd)
-      : ledger.reserveSpendIfUnderCeiling({
-          sinceIso: todayStartSqliteUtc(now),
-          reservationsSinceIso: activeReservationsSince(now),
-          ceilingUsd,
-          amountUsd,
-        });
+  let id: number | null = null;
+  let admissionUnreadable = false;
+  try {
+    id =
+      ceilingUsd == null
+        ? ledger.reserveSpend(amountUsd)
+        : ledger.reserveSpendIfUnderCeiling({
+            sinceIso: todayStartSqliteUtc(now),
+            reservationsSinceIso: activeReservationsSince(now),
+            ceilingUsd,
+            amountUsd,
+          });
+  } catch (error) {
+    if (!(error instanceof PaymentLiabilityUnavailableError)) throw error;
+    admissionUnreadable = true;
+  }
 
-  const status = dailySpendStatus(now);
-  if (id == null) {
+  let status: DailySpendStatus;
+  try {
+    status = dailySpendStatus(now);
+  } catch (error) {
+    // The caller has no release handle until status and admission both succeed.
+    if (id != null) ledger.releaseSpendReservation(id);
+    throw error;
+  }
+  if (admissionUnreadable) {
+    status = { ...status, unresolvedUnreadable: true, ceilingReached: true, remainingUsd: 0 };
+  }
+  if (id == null || status.unresolvedUnreadable) {
+    if (id != null) ledger.releaseSpendReservation(id);
     return { granted: false, reason: spendCeilingReason(status), status };
   }
   let released = false;
   return {
     granted: true,
+    id,
     expiresAtMs: Math.floor(now.getTime() / 1000) * 1000 + SPEND_RESERVATION_STALE_MS,
     status,
     release: () => {

@@ -116,6 +116,10 @@ export type TouchClaim = { held: ContactTouch } | { reservationId: number };
 
 export interface PaymentHold {
   key: string;
+  ledger_identity: string | null;
+  workspace: string | null;
+  amount_usd: number;
+  spend_reservation_id: number | null;
   wallet: string;
   method: string;
   claim_token: string;
@@ -222,11 +226,31 @@ export class SharedDb {
     SharedPeople.ensureSchema(this.db);
   }
 
-  claimPayment(key: string, wallet: string, method: string, claimToken: string): boolean {
+  claimPayment(
+    key: string,
+    wallet: string,
+    method: string,
+    claimToken: string,
+    spend?: {
+      workspace: string;
+      ledgerIdentity: string;
+      amountUsd: number;
+      reservationId?: number;
+    },
+  ): boolean {
     return (
       this.db.run(
-        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token) VALUES(?,?,?,?)",
-        [key, wallet, method, claimToken],
+        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity) VALUES(?,?,?,?,?,?,?,?)",
+        [
+          key,
+          wallet,
+          method,
+          claimToken,
+          spend?.workspace ?? null,
+          spend?.amountUsd ?? 0,
+          spend?.reservationId ?? null,
+          spend?.ledgerIdentity ?? null,
+        ],
       ).changes === 1
     );
   }
@@ -445,10 +469,22 @@ export class SharedDb {
         ["request_id", "TEXT"],
         ["idempotency_key", "TEXT"],
         ["execution_uncertain", "INTEGER NOT NULL DEFAULT 0"],
+        ["workspace", "TEXT"],
+        ["amount_usd", "REAL NOT NULL DEFAULT 0"],
+        ["spend_reservation_id", "INTEGER"],
+        ["ledger_identity", "TEXT"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);
       }
+      const legacyHolds = this.db
+        .query<{ key: string }, []>("SELECT key FROM payment_holds WHERE claim_token = ''")
+        .all();
+      for (const hold of legacyHolds)
+        this.db.run("UPDATE payment_holds SET claim_token = ? WHERE key = ? AND claim_token = ''", [
+          randomUUID(),
+          hold.key,
+        ]);
       // A phone row's write: a later check or delete acts only on the row it read.
       const phoneCols = this.db
         .query<{ name: string }, []>("PRAGMA table_info(member_phones)")

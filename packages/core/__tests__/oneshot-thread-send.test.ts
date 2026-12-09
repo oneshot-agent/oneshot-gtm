@@ -543,7 +543,11 @@ describe("oneshot: a follow-up into the first email's thread", () => {
             );
             expect(emailMock).toHaveBeenCalledTimes(2);
             const hold = listPaymentHolds().find((h) => !holdsBefore.has(h.key))!;
-            resolvePaymentHold(hold.key, "Confirmed non-execution and reconciled payment");
+            resolvePaymentHold(
+              hold.key,
+              hold.claim_token,
+              "Confirmed non-execution and reconciled payment",
+            );
             scratch.outboundSends.mark(key, "failed");
           }
           const out = await sendEmail(input, { playName: "alpha" });
@@ -602,7 +606,11 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     ).rejects.toThrow(/may have gone out/);
     expect(emailMock).toHaveBeenCalledTimes(2);
     const hold = listPaymentHolds().find((h) => !holdsBefore.has(h.key))!;
-    resolvePaymentHold(hold.key, "Confirmed non-execution and reconciled payment");
+    resolvePaymentHold(
+      hold.key,
+      hold.claim_token,
+      "Confirmed non-execution and reconciled payment",
+    );
     scratch.outboundSends.mark(key, "failed");
     await sendEmail(
       { to, subject: "Re: alpha", body: "b", idempotencyKey: key, thread },
@@ -765,7 +773,11 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     await expect(sendEmail(input, { playName: "alpha" })).rejects.toThrow(/may have gone out/);
     expect(scratch.outboundSends.get(key)).toMatchObject({ subject: "alpha", threadKey: null });
     const hold = listPaymentHolds().find((h) => !holdsBefore.has(h.key))!;
-    resolvePaymentHold(hold.key, "Confirmed non-execution and reconciled payment");
+    resolvePaymentHold(
+      hold.key,
+      hold.claim_token,
+      "Confirmed non-execution and reconciled payment",
+    );
     scratch.outboundSends.mark(key, "failed");
     await sendEmail(input, { playName: "alpha" });
     const calls = emailMock.mock.calls.map(

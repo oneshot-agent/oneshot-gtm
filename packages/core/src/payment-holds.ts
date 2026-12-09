@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { getSharedDb } from "./shared-db.ts";
+import { currentWorkspaceName, getSharedDb } from "./shared-db.ts";
+import { getLedger } from "./ledger.ts";
 import { logEvent } from "./events.ts";
 
 export function isSettlementAmbiguous(err: unknown): boolean {
@@ -109,6 +110,68 @@ const operation = new AsyncLocalStorage<string>();
 export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
   return operation.run(key, run);
 }
+const spendReservation = new AsyncLocalStorage<
+  { id: number; ledgerIdentity: string } | undefined
+>();
+export function withPaymentSpendReservation<T>(
+  id: number | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return spendReservation.run(
+    id == null ? undefined : { id, ledgerIdentity: getLedger().ledgerIdentity() },
+    run,
+  );
+}
+const lookupSpendEstimates: Readonly<Record<string, number>> = {
+  personFollowers: 0.04,
+  personPosts: 0.07,
+};
+// Carry the pre-dispatch claim to the workspace receipt even if shared-DB cleanup fails.
+const receiptClaims = new WeakMap<object, string>();
+export function paymentReceiptClaim(result: unknown): string | undefined {
+  return result && typeof result === "object" ? receiptClaims.get(result) : undefined;
+}
+
+interface Liability {
+  ledger: ReturnType<typeof getLedger>;
+  workspace: string;
+  ledgerIdentity: string;
+  amountUsd: number;
+  /** Holds of calls that returned, kept until the run that posts their receipts returns too. */
+  settled: Array<() => void>;
+  closed: boolean;
+}
+const liability = new AsyncLocalStorage<Liability>();
+
+/**
+ * Paid calls made by `run` carry `estimateUsd` on their hold from the claim,
+ * before dispatch, so the daily ceiling counts it through a failure or a
+ * crash. A returned call's hold goes only when `run` returns, with its receipt
+ * posted; a refusal the provider confirms drops it at once. Any other end
+ * leaves it counted until `resolvePaymentHold`.
+ */
+export async function withPaymentLiability<T>(
+  estimateUsd: number,
+  run: () => Promise<T>,
+): Promise<T> {
+  const ledger = getLedger();
+  const owed: Liability = {
+    ledger,
+    workspace: currentWorkspaceName(),
+    ledgerIdentity: ledger.ledgerIdentity(),
+    amountUsd: Number.isFinite(estimateUsd) && estimateUsd > 0 ? estimateUsd : 0,
+    settled: [],
+    closed: false,
+  };
+  try {
+    const out = await liability.run(owed, run);
+    for (const release of owed.settled.splice(0)) release();
+    return out;
+  } finally {
+    owed.closed = true;
+  }
+}
+
 const guarded = new Set([
   "email",
   "voice",
@@ -153,7 +216,29 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           .digest("hex");
         const db = getSharedDb();
         const claimToken = randomUUID();
-        if (!db.claimPayment(key, wallet.toLowerCase(), prop, claimToken)) {
+        const owed = liability.getStore();
+        const amountUsd = owed?.amountUsd ?? lookupSpendEstimates[prop];
+        const workspace = owed?.workspace ?? currentWorkspaceName();
+        const ledgerIdentity =
+          amountUsd == null ? undefined : (owed?.ledgerIdentity ?? getLedger().ledgerIdentity());
+        const reservation = spendReservation.getStore();
+        if (
+          !db.claimPayment(
+            key,
+            wallet.toLowerCase(),
+            prop,
+            claimToken,
+            amountUsd == null
+              ? undefined
+              : {
+                  workspace,
+                  ledgerIdentity: ledgerIdentity!,
+                  amountUsd,
+                  reservationId:
+                    reservation?.ledgerIdentity === ledgerIdentity ? reservation?.id : undefined,
+                },
+          )
+        ) {
           const hold = db.paymentHolds().find((h) => h.key === key);
           throw new PaymentHeldError(key, hold?.settlement_id ?? undefined, {
             requestId: hold?.request_id ?? undefined,
@@ -176,13 +261,36 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
           db.releasePayment(key, claimToken);
           throw err;
         }
+        if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);
         // A local cleanup failure must not turn a completed paid call into a
         // provider failure or attempt a second release. Leave it held for reconciliation.
+        let requestSaved = true;
+        const requestId = (out as { request_id?: unknown } | null)?.request_id;
         try {
-          db.releasePayment(key, claimToken);
+          if (amountUsd != null && typeof requestId === "string")
+            db.holdPayment(key, claimToken, { requestId });
         } catch {
+          requestSaved = false;
           logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
         }
+        const release = () => {
+          if (!requestSaved) return;
+          try {
+            if (
+              owed &&
+              !owed.ledger.hasSettledPaymentReceipt(
+                claimToken,
+                typeof requestId === "string" ? requestId : undefined,
+              )
+            )
+              return;
+            db.releasePayment(key, claimToken);
+          } catch {
+            logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
+          }
+        };
+        if (owed && !owed.closed) owed.settled.push(release);
+        else release();
         return out;
       };
     },
@@ -192,11 +300,10 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
 export function listPaymentHolds() {
   return getSharedDb().paymentHolds();
 }
-export function resolvePaymentHold(key: string, note: string): void {
-  if (!note.trim()) throw new Error("A reconciliation note is required");
-  const hold = listPaymentHolds().find((h) => h.key === key);
-  if (!hold) throw new Error("Unknown payment hold");
-  if (!getSharedDb().resolvePayment(key, hold.claim_token, note.trim()))
+export function resolvePaymentHold(key: string, claimToken: string, note: string): void {
+  if (!note?.trim()) throw new Error("A reconciliation note is required");
+  if (typeof claimToken !== "string") throw new Error("The inspected claim token is required");
+  if (!getSharedDb().resolvePayment(key, claimToken, note.trim()))
     throw new Error("Payment hold changed; inspect it again before resolving");
   logEvent("payment.hold_resolved", { key });
 }
