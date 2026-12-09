@@ -42,7 +42,8 @@ vi.mock("@oneshot-gtm/intel", async () => ({
 }));
 
 const { Ledger, getLinkedInInboxStore } = await import("@oneshot-gtm/core");
-const { enrollInCadence, runCadenceStepForProspect } = await import("../src/_cadence.ts");
+const { enrollInCadence, previewCadenceStep, runCadenceStepForProspect } =
+  await import("../src/_cadence.ts");
 await import("../src/repo-interest.ts"); // registers a one-step email sequence
 
 const ACCOUNT = "wallet:acct-1";
@@ -184,7 +185,7 @@ it("a LinkedIn step stops the same way and sends nothing", async () => {
   expect(ledger.getCadence(prospectId, "luma-events")!.status).toBe("replied");
 });
 
-it("a preview reports the reply and writes nothing", async () => {
+it("a dry run reports the reply and writes nothing", async () => {
   messagedOnLinkedIn();
   chatWith([{ id: "reply-1", text: "Happy to talk next week." }]);
   enroll("repo-interest");
@@ -198,6 +199,21 @@ it("a preview reports the reply and writes nothing", async () => {
   expect(out.note).toMatch(/^stopped: replied on LinkedIn/);
   expect(ledger.getCadence(prospectId, "repo-interest")!.status).toBe("active");
   expect(linkedInReplies()).toEqual([]);
+});
+
+it("a preview records the reply and drafts nothing", async () => {
+  messagedOnLinkedIn();
+  chatWith([{ id: "reply-1", text: "Happy to talk next week." }]);
+  enroll("repo-interest");
+
+  const out = await previewCadenceStep({ prospectId, playName: "repo-interest" });
+
+  expect(out).toMatchObject({
+    skipped: true,
+    message: expect.stringMatching(/^Replied on LinkedIn/),
+  });
+  expect(ledger.getCadence(prospectId, "repo-interest")!.status).toBe("replied");
+  expect(ledger.getCadenceDraft({ prospectId, playName: "repo-interest" })).toBeNull();
 });
 
 it("a deleted or automatic message is no reply: the step sends", async () => {

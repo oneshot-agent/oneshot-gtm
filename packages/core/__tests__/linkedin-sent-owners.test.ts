@@ -250,6 +250,55 @@ it("two prospects recorded for one chat attribute neither", () => {
   expect(status(beta, other)).toBe("active");
 });
 
+it("a chat renamed since the send is found through its saved alias", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "chat-new");
+  store.db
+    .query("INSERT INTO conversation_aliases VALUES(?,?,?)")
+    .run(LIVE, "chat-old", `linkedin:${LIVE}:chat-new`);
+  sentInto(alpha, dana, "chat-old");
+
+  sync();
+
+  expect(store.thread(`linkedin:${LIVE}:chat-new`)!.owner).toMatchObject({ prospectId: dana });
+  expect(status(alpha, dana)).toBe("replied");
+});
+
+it("a second prospect recorded for the chat later withdraws the owner the first gave", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "chat-1", { inbound: [] });
+  sentInto(alpha, dana, "chat-1");
+  attributeLinkedInChatsBySends(store, { write: true });
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toMatchObject({ prospectId: dana });
+
+  sentInto(alpha, sam, "chat-1");
+  attributeLinkedInChatsBySends(store, { write: true });
+
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toBeNull();
+});
+
+it("a removed copy claimed once does not lend its owner to a live copy two claim", () => {
+  account(OLD, true);
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  const reply = { text: "Building an agent runtime, you?", at: later(5) };
+  chat(OLD, "old-chat", { inbound: [reply] });
+  chat(LIVE, "live-chat", { inbound: [reply] });
+  sentInto(alpha, dana, "old-chat", "acct-old");
+  sentInto(alpha, dana, "live-chat");
+  sentInto(alpha, sam, "live-chat");
+
+  sync();
+
+  expect(store.thread(`linkedin:${OLD}:old-chat`)!.owner).toBeNull();
+  expect(store.thread(`linkedin:${LIVE}:live-chat`)!.owner).toBeNull();
+  expect(status(alpha, dana)).toBe("active");
+});
+
 it("a profile match replaces the owner the send gave", () => {
   const alpha = workspace("alpha");
   const dana = prospect(alpha, "Dana Lee", "dana-lee");
@@ -335,6 +384,18 @@ it("finds an unrecorded reply before a send, preferring the live copy", () => {
     occurredAt: reply.at,
   });
   expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+});
+
+it("skips a chat assigned to someone else", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "chat-1");
+  sentInto(alpha, dana, "chat-1");
+  store.assign(`linkedin:${LIVE}:chat-1`, { workspace: "alpha", prospectId: sam });
+
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+  expect(unrecordedLinkedInReplies(alpha.ledger, sam, store)).toEqual([]);
 });
 
 it("ignores deleted and automatic messages, and replies older than the first LinkedIn step", () => {

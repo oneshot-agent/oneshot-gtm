@@ -705,6 +705,14 @@ export class LinkedInInboxStore {
         ).changes > 0
     );
   }
+  /** Withdraws an owner the cadence's sends gave; any other owner stays. */
+  clearSentOwner(key: string) {
+    this.db
+      .query(
+        "UPDATE conversations SET data=json_set(data,'$.owner',json('null')) WHERE key=? AND json_extract(data,'$.owner.sent')",
+      )
+      .run(key);
+  }
   /** Returns the id each message is kept under, by its incoming id (a provider-id match keeps the old one). */
   saveMessages(
     accountKey: string,

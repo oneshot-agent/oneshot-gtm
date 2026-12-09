@@ -13,7 +13,7 @@ import {
 import { replacedLinkedInChats, sameLinkedInMessageCopy } from "./linkedin-replaced-chats.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { openLedgerDatabase, type Ledger } from "./ledger.ts";
-import { sharedDir } from "./shared-db.ts";
+import { currentWorkspaceName, sharedDir } from "./shared-db.ts";
 
 // A LinkedIn reply stops a cadence once the inbox knows whose it is. Profile
 // matching needs a public profile URL, and a connection can sync chats whose
@@ -86,28 +86,30 @@ export function linkedInSentChats(
   return out;
 }
 
-/** The ids a connection has had: its own, the ones it replaced, the one a merged chat came from. */
-function connectionIds(t: LinkedInThreadRecord, account: LinkedInAccountRecord | undefined) {
-  return new Set(
-    [account?.account.id, ...(account?.previousAccountIds ?? []), t.sourceAccountId].filter(
-      (id): id is string => !!id,
-    ),
-  );
-}
-
 const sameProspect = (a: LinkedInSentChat, b: LinkedInSentChat) =>
   a.workspace === b.workspace && a.prospectId === b.prospectId;
 
-/** The one prospect a cadence sent into this chat for, on this chat's connection; none when two claim it. */
-function sentOwnerOf(
-  t: LinkedInThreadRecord,
-  account: LinkedInAccountRecord | undefined,
+/**
+ * The sends recorded into each stored chat, by thread key: a recorded id
+ * resolves through the chat's saved aliases, on the connection it went out
+ * on (its own id or one it replaced).
+ */
+function claimsByThread(
+  store: LinkedInInboxStore,
+  accounts: LinkedInAccountRecord[],
   sent: Map<string, LinkedInSentChat[]>,
-): LinkedInSentChat | null {
-  const ids = connectionIds(t, account);
-  const claims = (sent.get(t.conversation.id) ?? []).filter((s) => ids.has(s.accountId));
-  const first = claims[0];
-  return first && claims.every((c) => sameProspect(c, first)) ? first : null;
+) {
+  const out = new Map<string, LinkedInSentChat[]>();
+  for (const a of accounts) {
+    const ids = new Set([a.account.id, ...(a.previousAccountIds ?? [])]);
+    for (const [conversationId, all] of sent) {
+      const claims = all.filter((c) => ids.has(c.accountId));
+      if (!claims.length) continue;
+      const t = store.threadForConversation(a.key, conversationId);
+      if (t) out.set(t.key, [...(out.get(t.key) ?? []), ...claims]);
+    }
+  }
+  return out;
 }
 
 /**
@@ -151,12 +153,14 @@ export function attributeLinkedInChatsBySends(
   const sent = opts.sent ?? linkedInSentChats();
   if (!sent.size) return [];
   const accounts = store.accounts();
-  const accountOf = new Map(accounts.map((a) => [a.key, a]));
   const threads = new Map(store.threads().map((t) => [t.key, t]));
+  // One prospect owns a chat; two claiming it make it nobody's.
   const own = new Map<string, LinkedInSentChat>();
-  for (const t of threads.values()) {
-    const owner = sentOwnerOf(t, accountOf.get(t.accountKey), sent);
-    if (owner) own.set(t.key, owner);
+  const ambiguous = new Set<string>();
+  for (const [key, claims] of claimsByThread(store, accounts, sent)) {
+    const first = claims[0]!;
+    if (claims.every((c) => sameProspect(c, first))) own.set(key, first);
+    else ambiguous.add(key);
   }
   const ownedOtherwise = (key: string) => {
     const owner = threads.get(key)?.owner;
@@ -171,8 +175,11 @@ export function attributeLinkedInChatsBySends(
   for (const [oldKey, live] of pairs) {
     const prior = decided.get(live.key);
     const owner = own.get(oldKey) ?? prior;
-    if (!owner) continue;
+    if (!owner && !ambiguous.has(oldKey) && !ambiguous.has(live.key)) continue;
     if (
+      !owner ||
+      ambiguous.has(oldKey) ||
+      ambiguous.has(live.key) ||
       conflicted.has(live.key) ||
       (prior && !sameProspect(owner, prior)) ||
       ownedOtherwise(oldKey) ||
@@ -186,6 +193,10 @@ export function attributeLinkedInChatsBySends(
     decided.set(oldKey, owner);
     decided.set(live.key, owner);
   }
+  // An owner the sends gave that they no longer support is withdrawn.
+  if (opts.write)
+    for (const t of threads.values())
+      if (t.owner?.sent && !decided.has(t.key)) store.clearSentOwner(t.key);
   const out: LinkedInSentAttribution[] = [];
   for (const [key, owner] of decided) {
     const t = threads.get(key);
@@ -262,6 +273,10 @@ export function unrecordedLinkedInReplies(
   const accounts = inbox.accounts();
   const removed = new Set(accounts.filter((a) => a.removedAt).map((a) => a.key));
 
+  // A chat delivery gives to someone else (a profile match, an assignment) is theirs.
+  const workspace = currentWorkspaceName();
+  const ours = (t: LinkedInThreadRecord | null) =>
+    !t?.owner || (t.owner.workspace === workspace && t.owner.prospectId === prospectId);
   const chats = new Map<string, LinkedInThreadRecord>();
   for (const e of sentSteps) {
     let meta: Record<string, unknown> = {};
@@ -276,7 +291,7 @@ export function unrecordedLinkedInReplies(
     for (const a of accounts) {
       if (a.account.id !== accountId && !a.previousAccountIds?.includes(accountId)) continue;
       const t = inbox.threadForConversation(a.key, conversationId);
-      if (t) chats.set(t.key, t);
+      if (t && ours(t)) chats.set(t.key, t);
     }
   }
   if (!chats.size) return [];
@@ -292,7 +307,9 @@ export function unrecordedLinkedInReplies(
   }
   for (const a of accounts)
     if (!removed.has(a.key))
-      for (const peer of peers) for (const m of inbox.messagesFrom(a.key, peer)) add(a.key, m);
+      for (const peer of peers)
+        for (const m of inbox.messagesFrom(a.key, peer))
+          if (ours(inbox.threadForConversation(a.key, m.conversation_id))) add(a.key, m);
 
   const recorded: RecordedReply[] = ledger
     .listChannelEventsForProspect(prospectId)

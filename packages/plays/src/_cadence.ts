@@ -40,6 +40,7 @@ import {
   trackSend,
   triggerAngleRefresh,
   unrecordedLinkedInReplies,
+  type LinkedInUnrecordedReply,
   voiceCall,
   angleBlockFromJson,
   type BounceKind,
@@ -2132,41 +2133,6 @@ export async function runCadenceStepForProspect(
       };
     }
   }
-  // A LinkedIn reply the inbox has not attributed yet (its chat carries no
-  // public profile) still stops the cadence, on every channel: the step
-  // records it and sends nothing. Stored inbox only, no provider call. A
-  // preview only reports it.
-  {
-    const replies = unrecordedLinkedInReplies(ledger, opts.prospectId);
-    const last = replies.at(-1);
-    if (last) {
-      if (!opts.dryRun) {
-        let fresh = false;
-        for (const r of replies) {
-          const recorded = ledger.recordLinkedInReply({
-            prospectId: opts.prospectId,
-            accountKey: r.accountKey,
-            source: "oneshot-linkedin",
-            externalEventId: `${r.accountKey}:${r.message.id}`,
-            occurredAt: r.message.sent_at,
-            body: r.message.text,
-          });
-          fresh ||= !recorded.duplicate;
-        }
-        if (fresh) triggerAngleRefresh(opts.prospectId);
-        logEvent("cadence.step.linkedin_reply_found", {
-          play: opts.playName,
-          replies: replies.length,
-        });
-      }
-      return {
-        action: "skipped",
-        payload: null,
-        receiptIds: [],
-        note: `stopped: replied on LinkedIn ${last.message.sent_at.slice(0, 10)}`,
-      };
-    }
-  }
   // Suppression check ahead of drafting: sendEmail would refuse anyway, but
   // only after paying for a draft, and its throw would misreport a permanent
   // failure as "send failed · retrying".
@@ -2338,6 +2304,21 @@ export async function runCadenceStepForProspect(
       emailClaim,
     );
     if (reconciled) return reconciled;
+  }
+
+  // A LinkedIn reply the inbox has not attributed yet (its chat carries no
+  // public profile) still stops the cadence, on every channel. After the
+  // reconciles above, so a send that already happened is still recorded.
+  {
+    const replies = unrecordedLinkedInReplies(ledger, opts.prospectId);
+    const last = replies.at(-1);
+    if (last && (opts.dryRun || recordLinkedInRepliesFound(opts, replies)))
+      return {
+        action: "skipped",
+        payload: null,
+        receiptIds: [],
+        note: `stopped: replied on LinkedIn ${last.message.sent_at.slice(0, 10)}`,
+      };
   }
 
   // The founder's call is never dispatched: logging its outcome on the Calls
@@ -2853,6 +2834,14 @@ export async function previewCadenceStep(input: {
   }
   const step = seq.steps[stepEntryIndex];
   if (!step) throw new Error("step undefined");
+  // Recorded here as the send would, like a refused invite: nothing is drafted.
+  const replies = unrecordedLinkedInReplies(ledger, input.prospectId);
+  const replied = replies.at(-1);
+  if (replied && recordLinkedInRepliesFound(input, replies))
+    return {
+      skipped: true,
+      message: `Replied on LinkedIn ${replied.message.sent_at.slice(0, 10)}: the cadence is stopped`,
+    };
   // The draft is stored only if the cadence is still on this step when the
   // (paid, slow) completion returns: the same index, enrolment and plan step.
   const guarded = {
@@ -5041,6 +5030,35 @@ export function continueCadencesOntoLinkedIn(
  * conversation a first message opened, kept so replies and the next message
  * find it. Shared by the send and the sweep that resolves a pending one.
  */
+/**
+ * Records LinkedIn replies the pre-send check found, which stops the
+ * prospect's cadences. False when the ledger holds them for someone else:
+ * that stops them, not this cadence.
+ */
+function recordLinkedInRepliesFound(
+  opts: { prospectId: number; playName: string },
+  replies: LinkedInUnrecordedReply[],
+): boolean {
+  const ledger = getLedger();
+  let fresh = false;
+  let stopped = false;
+  for (const r of replies) {
+    const recorded = ledger.recordLinkedInReply({
+      prospectId: opts.prospectId,
+      accountKey: r.accountKey,
+      source: "oneshot-linkedin",
+      externalEventId: `${r.accountKey}:${r.message.id}`,
+      occurredAt: r.message.sent_at,
+      body: r.message.text,
+    });
+    fresh ||= !recorded.duplicate;
+    stopped ||= recorded.prospectId === opts.prospectId;
+  }
+  if (fresh) triggerAngleRefresh(opts.prospectId);
+  logEvent("cadence.step.linkedin_reply_found", { play: opts.playName, replies: replies.length });
+  return stopped;
+}
+
 export function recordLinkedInMessageSent(input: {
   prospectId: number;
   playName: string;
