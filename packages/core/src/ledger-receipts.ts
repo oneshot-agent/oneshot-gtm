@@ -126,8 +126,11 @@ export class ReceiptStore {
           existing.some(
             (row) =>
               (row.cost_usd !== null && row.cost_usd !== input.costUsd) ||
-              row.oneshot_request_id !== input.requestId ||
-              (row.payment_claim_token != null && row.payment_claim_token !== input.claimToken),
+              (row.payment_claim_token != null && row.payment_claim_token !== input.claimToken) ||
+              // A receipt recorded by its claim alone (no request ID came back)
+              // takes the ID the operator found; any other ID is a different call.
+              (row.oneshot_request_id !== input.requestId &&
+                !(row.oneshot_request_id === null && row.payment_claim_token === input.claimToken)),
           )
         )
           throw new Error(
@@ -144,10 +147,11 @@ export class ReceiptStore {
           });
         this.db
           .prepare(`UPDATE receipts SET payment_claim_token = ?,
+            oneshot_request_id = COALESCE(oneshot_request_id, ?),
             created_at = CASE WHEN cost_usd IS NULL THEN CURRENT_TIMESTAMP ELSE created_at END,
             memo = CASE WHEN cost_usd IS NULL THEN ? ELSE memo END,
             cost_usd = COALESCE(cost_usd, ?) WHERE id = ?`)
-          .run(input.claimToken, input.note, input.costUsd, id);
+          .run(input.claimToken, input.requestId, input.note, input.costUsd, id);
         return id;
       })
       .immediate();
@@ -173,26 +177,6 @@ export class ReceiptStore {
     reservationId?: number;
   }): number {
     const paymentClaimToken = paymentReceiptClaim(input.signedReceipt);
-    // Idempotent on the job id: the SDK's idempotency replay returns the
-    // ORIGINAL request_id when a timed-out/double-fired send is retried, and a
-    // Gmail message id is unique per send, so a non-null request_id already in
-    // the table means "same underlying send". Return the existing receipt
-    // instead of inserting a duplicate that would double-count spend and caps.
-    // Null request_ids (cache hits, SDK omissions) are distinct events and skip
-    // this. They must never collapse together.
-    if (input.oneshotRequestId) {
-      const existing = this.db
-        .query("SELECT id FROM receipts WHERE oneshot_request_id = ?")
-        .get(input.oneshotRequestId) as { id: number } | undefined;
-      if (existing) {
-        if (paymentClaimToken)
-          this.db
-            .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
-            .run(paymentClaimToken, existing.id);
-        this.dropReservation(input.reservationId);
-        return existing.id;
-      }
-    }
     // Number.isFinite guard rejects undefined / Infinity / NaN. Those land
     // as NULL in the column, NOT silently distorted into a number.
     const costUsd =
@@ -216,25 +200,49 @@ export class ReceiptStore {
     `);
     // The receipt and the reservation it consumes change together, so a
     // concurrent reader sees the send once (as a receipt), never twice (#794).
-    const insert = this.db.transaction(() => {
-      const result = stmt.run(
-        input.playName,
-        input.callType,
-        costUsd,
-        input.signedReceipt
-          ? JSON.stringify(slimReceiptPayload(input.callType, input.signedReceipt))
-          : null,
-        input.oneshotRequestId ?? null,
-        input.senderIdentity ?? null,
-        memo,
-        JSON.stringify(decisionContext),
-        goalId,
-        paymentClaimToken ?? null,
-      );
-      this.dropReservation(input.reservationId);
-      return Number(result.lastInsertRowid);
-    });
-    return insert();
+    // IMMEDIATE takes the write lock before the request-ID lookup, so another
+    // process (e.g. `payments record`) cannot commit the same request ID
+    // between the lookup and the insert.
+    return this.db
+      .transaction(() => {
+        // Idempotent on the job id: the SDK's idempotency replay returns the
+        // ORIGINAL request_id when a timed-out/double-fired send is retried, and a
+        // Gmail message id is unique per send, so a non-null request_id already in
+        // the table means "same underlying send". Return the existing receipt
+        // instead of inserting a duplicate that would double-count spend and caps.
+        // Null request_ids (cache hits, SDK omissions) are distinct events and skip
+        // this. They must never collapse together.
+        if (input.oneshotRequestId) {
+          const existing = this.db
+            .query("SELECT id FROM receipts WHERE oneshot_request_id = ?")
+            .get(input.oneshotRequestId) as { id: number } | undefined;
+          if (existing) {
+            if (paymentClaimToken)
+              this.db
+                .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
+                .run(paymentClaimToken, existing.id);
+            this.dropReservation(input.reservationId);
+            return existing.id;
+          }
+        }
+        const result = stmt.run(
+          input.playName,
+          input.callType,
+          costUsd,
+          input.signedReceipt
+            ? JSON.stringify(slimReceiptPayload(input.callType, input.signedReceipt))
+            : null,
+          input.oneshotRequestId ?? null,
+          input.senderIdentity ?? null,
+          memo,
+          JSON.stringify(decisionContext),
+          goalId,
+          paymentClaimToken ?? null,
+        );
+        this.dropReservation(input.reservationId);
+        return Number(result.lastInsertRowid);
+      })
+      .immediate();
   }
 
   private dropReservation(id: number | undefined): void {

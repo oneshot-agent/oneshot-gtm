@@ -87,6 +87,26 @@ it("posts a confirmed charge once before resolving, including a hold with no req
   expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.03, reservedUsd: 0 });
 });
 
+it("fills the request ID on a receipt recorded by its claim token alone", async () => {
+  const hold = await heldLookup();
+  const id = ledger.recordReceipt({ playName: confirmed.play, callType: confirmed.callType });
+  (ledger as unknown as { db: Database }).db
+    .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
+    .run(hold.claim_token, id);
+  const opts = { ...confirmed, claimToken: hold.claim_token };
+  await commandPaymentsRecord(hold.key, opts);
+  expect(ledger.countReceipts()).toBe(1);
+  expect(ledger.getReceipt(id)).toMatchObject({
+    oneshot_request_id: confirmed.requestId,
+    payment_claim_token: hold.claim_token,
+    cost_usd: 0.03,
+  });
+  expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.03, reservedUsd: 0 });
+  await expect(
+    commandPaymentsRecord(hold.key, { ...opts, requestId: "another-request" }),
+  ).rejects.toThrow("Conflicting receipt");
+});
+
 it("refuses stale claims, another ledger, invalid costs and a different provider request", async () => {
   const hold = await heldLookup();
   const opts = { ...confirmed, claimToken: hold.claim_token };

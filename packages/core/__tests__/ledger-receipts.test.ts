@@ -69,6 +69,110 @@ describe("Ledger receipt methods delegate to ReceiptStore (issue #616)", () => {
     expect(ledger.countReceipts({ playName: "inbox-reply" })).toBe(1);
   });
 
+  it("recordReceipt looks up an existing request ID under the write lock, so no writer commits it in between", () => {
+    const first = ledger.recordReceipt({
+      playName: "inbox-reply",
+      callType: "email.reply",
+      costUsd: 0.01,
+      oneshotRequestId: "job-locked",
+    });
+    (ledger as unknown as { db: Database }).db.exec("PRAGMA busy_timeout = 0");
+    const other = new Database(dbPath);
+    try {
+      other.exec("PRAGMA busy_timeout = 0");
+      other.exec("BEGIN IMMEDIATE");
+      // Even the dedupe path waits for the other writer instead of reading past it.
+      expect(() =>
+        ledger.recordReceipt({
+          playName: "inbox-reply",
+          callType: "email.reply",
+          costUsd: 0.01,
+          oneshotRequestId: "job-locked",
+        }),
+      ).toThrow(/locked|busy/i);
+      other
+        .prepare(
+          "INSERT INTO receipts(play_name, call_type, cost_usd, oneshot_request_id) VALUES (?, ?, ?, ?)",
+        )
+        .run("payments", "research.following", 0.03, "job-raced");
+      other.exec("COMMIT");
+    } finally {
+      other.close();
+    }
+    const raced = ledger.recordReceipt({
+      playName: "influencer",
+      callType: "research.following",
+      costUsd: 0.03,
+      oneshotRequestId: "job-raced",
+    });
+    expect(ledger.getReceipt(raced)?.play_name).toBe("payments");
+    expect(ledger.countReceipts()).toBe(2);
+    expect(
+      ledger.recordReceipt({
+        playName: "inbox-reply",
+        callType: "email.reply",
+        oneshotRequestId: "job-locked",
+      }),
+    ).toBe(first);
+  });
+
+  it("reconciliation fills the request ID of a receipt recorded by its claim alone", () => {
+    const db = (ledger as unknown as { db: Database }).db;
+    const byClaim = (claim: string, costUsd?: number) => {
+      const id = ledger.recordReceipt({
+        playName: "influencer",
+        callType: "research.following",
+        ...(costUsd === undefined ? {} : { costUsd }),
+      });
+      db.prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?").run(claim, id);
+      return id;
+    };
+    const input = {
+      claimToken: "claim-a",
+      requestId: "found-request",
+      costUsd: 0.03,
+      playName: "influencer",
+      callType: "research.following",
+      note: "Provider confirmed completed lookup",
+    };
+    const noCost = byClaim("claim-a");
+    expect(ledger.recordReconciledPayment(input)).toBe(noCost);
+    expect(ledger.recordReconciledPayment(input)).toBe(noCost);
+    expect(ledger.getReceipt(noCost)).toMatchObject({
+      oneshot_request_id: "found-request",
+      payment_claim_token: "claim-a",
+      cost_usd: 0.03,
+      memo: input.note,
+    });
+    expect(() => ledger.recordReconciledPayment({ ...input, requestId: "other" })).toThrow(
+      "Conflicting receipt",
+    );
+
+    // A costed receipt keeps its cost and memo and only gains the ID.
+    const costed = byClaim("claim-b", 0.03);
+    expect(
+      ledger.recordReconciledPayment({ ...input, claimToken: "claim-b", requestId: "found-b" }),
+    ).toBe(costed);
+    expect(ledger.getReceipt(costed)).toMatchObject({
+      oneshot_request_id: "found-b",
+      cost_usd: 0.03,
+      memo: "influencer research.following",
+    });
+
+    // An ID already on another receipt, or a claimless row, is never claimed.
+    byClaim("claim-c");
+    expect(() =>
+      ledger.recordReconciledPayment({ ...input, claimToken: "claim-c", requestId: "found-b" }),
+    ).toThrow("Conflicting receipt");
+    const unclaimed = ledger.recordReceipt({
+      playName: "influencer",
+      callType: "research.following",
+    });
+    ledger.recordReconciledPayment({ ...input, claimToken: "claim-d", requestId: "found-d" });
+    expect(ledger.getReceipt(unclaimed)?.oneshot_request_id).toBeNull();
+    expect(ledger.countReceipts()).toBe(5);
+  });
+
   it("setReceiptValueTag/currentGoalValueTag/setReceiptValueTagByGoal/goalLabels delegate correctly", () => {
     const idA = ledger.recordReceipt({
       playName: "show-hn",
