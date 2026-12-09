@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  attributeLinkedInChatsBySends,
   verifiedLinkedInProfileKey,
   getLinkedInInboxStore,
   getReplyReviewStore,
@@ -173,7 +174,7 @@ export async function runLinkedInBackfill(accountKey: string) {
         }
       job.senders = {
         total: senders.size,
-        resolved: [...senders.keys()].filter((id) => store.identity(accountKey, id)).length,
+        resolved: [...senders.keys()].filter((id) => resolvedIdentity(accountKey, id)).length,
         failed: [...senders.keys()].filter((id) => store.identity(accountKey, id)?.failure).length,
       };
       const activeNames = new Set<string>();
@@ -196,7 +197,10 @@ export async function runLinkedInBackfill(accountKey: string) {
         }
       }
       // A completed identity write may survive a crash before the pending marker clears.
-      if (job.pending?.kind === "profile" && store.identity(accountKey, job.pending.identifier!)) {
+      if (
+        job.pending?.kind === "profile" &&
+        resolvedIdentity(accountKey, job.pending.identifier!)
+      ) {
         delete job.pending;
         save(job);
       }
@@ -210,7 +214,7 @@ export async function runLinkedInBackfill(accountKey: string) {
           .length;
       };
       const identifiers = [...senders.keys()]
-        .filter((id) => !store.identity(accountKey, id))
+        .filter((id) => !resolvedIdentity(accountKey, id))
         .toSorted((a, b) => priority(b) - priority(a));
       if (job.pending?.identifier) {
         const i = identifiers.indexOf(job.pending.identifier);
@@ -464,6 +468,7 @@ function replay(accountKey: string, matches: ReturnType<typeof linkedInMatches>)
   store.reconcileReplacementHistory(accountKey);
   for (const t of store.threads(accountKey))
     store.saveConversation(accountKey, t.conversation, matches);
+  attributeLinkedInChatsBySends(store, { write: true });
   store.deliverAll(store.threads(accountKey), matches);
 }
 async function paidStep(
@@ -514,7 +519,7 @@ export function unidentifiedInboundSenders(accountKey: string): number {
   for (const m of store.allMessages(accountKey))
     if (m.direction === "inbound" && !m.deleted && m.sender_provider_id)
       ids.add(m.sender_provider_id);
-  return [...ids].filter((id) => !store.identity(accountKey, id)).length;
+  return [...ids].filter((id) => !resolvedIdentity(accountKey, id)).length;
 }
 
 /**
@@ -571,4 +576,10 @@ export async function resumeLinkedInBackfills() {
   } finally {
     running = false;
   }
+}
+
+/** A send claim is provisional; only a provider lookup completes resolution. */
+function resolvedIdentity(accountKey: string, identifier: string) {
+  const cached = getLinkedInInboxStore().identity(accountKey, identifier);
+  return cached?.fromSend ? null : cached;
 }

@@ -1673,6 +1673,8 @@ export function recordSequenceEvent(
     channel: SequenceEventRecord["channel"];
     status: SequenceEventRecord["status"];
     metadata?: unknown;
+    /** Original recorded send time when recovering a completed LinkedIn send. */
+    createdAt?: string;
     /** The send receipt this step produced: links the step to its billable call
      *  so an outcome (reply/deal) can tag the receipt's value. */
     receiptId?: number;
@@ -1687,8 +1689,8 @@ export function recordSequenceEvent(
   },
 ): number {
   const stmt = db.prepare(`
-    INSERT INTO sequence_events(prospect_id, play_name, step_index, channel, status, metadata_json, receipt_id, bounced_at)
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO sequence_events(prospect_id, play_name, step_index, channel, status, metadata_json, receipt_id, bounced_at, created_at)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, COALESCE(datetime(?), datetime('now')))
   `);
   const result = stmt.run(
     input.prospectId,
@@ -1699,6 +1701,7 @@ export function recordSequenceEvent(
     input.metadata ? JSON.stringify(input.metadata) : null,
     input.receiptId ?? null,
     input.bouncedAt ?? null,
+    input.createdAt ?? null,
   );
   return Number(result.lastInsertRowid);
 }

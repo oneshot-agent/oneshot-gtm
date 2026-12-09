@@ -303,6 +303,7 @@ describe("a pending message whose conversation has since synced", () => {
     acceptedInvite();
     _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
     await sendMessage(caller({ message: () => accepted(), wait: stillRunning })).catch(() => {});
+    sql("UPDATE linkedin_pending_sends SET created_at = '2026-12-01 10:00:00'");
     _setLinkedInJobTimingForTests({ pauseMs: 0 });
     // LinkedIn delivered it: the message's own conversation is now in the inbox.
     conversation = { conversationId: "conv-new", accountId: "acct-1", workspace: "alpha" };
@@ -314,6 +315,7 @@ describe("a pending message whose conversation has since synced", () => {
     expect(kinds()).toEqual(["wait"]);
     expect(calls[0]).toMatchObject({ requestId: "job-1" });
     expect(messageEvents()).toHaveLength(1);
+    expect(messageEvents()[0]!.created_at).toBe("2026-12-01 10:00:00");
     expect(ledger.linkedInPending.list()).toEqual([]);
   });
 });
@@ -329,6 +331,7 @@ describe("the sweep resolves pending messages from OneShot's records", () => {
 
   it("a completed job is recorded as the send would have recorded it, and the cadence moves on", async () => {
     await pendingMessage();
+    sql("UPDATE linkedin_pending_sends SET created_at = '2026-12-01 10:00:00'");
     const out = await sweepLinkedInInvitations({
       linkedIn: caller({
         recover: () => ({
@@ -349,6 +352,7 @@ describe("the sweep resolves pending messages from OneShot's records", () => {
       }),
     });
     expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1, failed: 0, pending: 0 });
+    expect(messageEvents()[0]!.created_at).toBe("2026-12-01 10:00:00");
     expect(calls[0]).toMatchObject({
       kind: "recover",
       endpoint: "linkedin/message",
@@ -748,6 +752,12 @@ describe("a cadence reply into the conversation it already has", () => {
     expect(kinds().filter((k) => k === "message")).toEqual([]);
     expect(sentKeys("reply")).toEqual([MESSAGE_KEY(), `${MESSAGE_KEY()}:r1`]);
     expect(messageEvents()).toHaveLength(1);
+    // The chat it went into is recorded: a reply there is attributed by this send.
+    expect(JSON.parse(messageEvents()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+      accountWorkspace: "alpha",
+    });
   });
 
   it("past the deadline is pending, and the sweep records it from the job without replying", async () => {
@@ -775,6 +785,10 @@ describe("a cadence reply into the conversation it already has", () => {
     expect(calls[0]).toMatchObject({ kind: "wait", requestId: "job-r" });
     expect(calls.some((c) => SENDS.has(c.kind as string))).toBe(false);
     expect(messageEvents()).toHaveLength(1);
+    expect(JSON.parse(messageEvents()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+    });
     expect(liState()).toMatchObject({ current_step: 1, last_send_error: null });
     expect(ledger.linkedInPending.list()).toEqual([]);
   });
@@ -942,3 +956,31 @@ describe("OneShot unavailable before a LinkedIn send", () => {
     expect(sentKeys("message")).toEqual([MESSAGE_KEY()]);
   });
 });
+
+it.each([false, true])(
+  "keeps the dispatch time before a delayed response (pending=%s)",
+  async (pending) => {
+    acceptedInvite();
+    if (pending) _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    const before = Date.now();
+    await sendMessage(
+      caller({
+        message: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+          return pending ? accepted() : { status: "sent", conversation_id: "conv-new" };
+        },
+        wait: stillRunning,
+      }),
+    ).catch((e) => {
+      if (!pending) throw e;
+    });
+    const timestamp = pending
+      ? ledger.linkedInPending.get(MESSAGE_KEY())!.createdAt
+      : messageEvents()[0]!.created_at;
+    expect(Date.parse(timestamp.replace(" ", "T") + "Z")).toBeLessThanOrEqual(before);
+    if (pending) {
+      await sendMessage(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
+      expect(messageEvents()[0]!.created_at).toBe(timestamp);
+    }
+  },
+);
