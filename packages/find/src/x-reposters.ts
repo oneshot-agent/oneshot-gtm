@@ -53,6 +53,20 @@ function queuedByEitherFinder(ledger: Ledger, handle: string): boolean {
   );
 }
 
+/**
+ * The last check and the insert under one write lock, so the other finder in
+ * another process cannot queue this handle between them. Null when it has.
+ */
+function enqueueUnlessQueued(
+  ledger: Ledger,
+  handle: string,
+  input: Parameters<typeof enqueueScoredTarget>[1],
+): number | null {
+  return ledger.inTransaction(() =>
+    queuedByEitherFinder(ledger, handle) ? null : enqueueScoredTarget(ledger, input),
+  );
+}
+
 export interface XRepostersFinderOpts extends RunOpts {
   seeds: XSeed[];
   engine?: XEngineName;
@@ -465,11 +479,7 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
       // One small LLM call whenever an ICP is set. It counts against the
       // same SDK/LLM ceiling as research, sentence or not.
       if (icp) sdkCost += FIT_REASON_COST_ESTIMATE_USD;
-      if (queuedByEitherFinder(ledger, handle)) {
-        result.droppedDuplicate++;
-        return;
-      }
-      const id = enqueueScoredTarget(ledger, {
+      const id = enqueueUnlessQueued(ledger, handle, {
         playName: amplifierEmail ? "x-amplify" : "x-amplify-dm",
         channel: amplifierEmail ? "email" : "x",
         payload: target,
@@ -588,11 +598,7 @@ export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<F
         ? { seedEdge: edgeBySeed.get(seedHandle.toLowerCase())! }
         : {}),
     };
-    if (queuedByEitherFinder(ledger, handle)) {
-      result.droppedDuplicate++;
-      return;
-    }
-    const id = enqueueScoredTarget(ledger, {
+    const id = enqueueUnlessQueued(ledger, handle, {
       playName: "x-repost-intro",
       payload: target,
       dedupeKey,

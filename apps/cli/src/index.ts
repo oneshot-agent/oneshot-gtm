@@ -79,6 +79,7 @@ import {
   commandDomainsBuy,
   commandPaymentsList,
   commandPaymentsResolve,
+  commandPaymentsRecord,
   commandDomainsPause,
   commandDomainsResume,
   commandIdentitiesAdd,
@@ -660,8 +661,23 @@ payments
   .option("--json", "output as JSON")
   .action(runOrFail(commandPaymentsList));
 payments
+  .command("record <hold-key>")
+  .description("Record a confirmed charge in the originating workspace ledger; keeps the hold")
+  .requiredOption("--claim-token <token>", "exact claim_token inspected with payments list")
+  .requiredOption("--request-id <id>", "confirmed provider request ID")
+  .requiredOption("--cost-usd <amount>", "confirmed charge in USD")
+  .requiredOption("--play <name>", "play that made the purchase")
+  .requiredOption("--call-type <type>", "receipt call type, such as research.newsfeed")
+  .requiredOption("--note <note>", "how the charge was confirmed")
+  .option(
+    "--confirm-origin",
+    "confirm this is the originating ledger for a legacy unattributed hold",
+  )
+  .action(runOrFail(commandPaymentsRecord));
+payments
   .command("resolve <hold-key>")
   .description("Release a hold ONLY after checking settlement/credit; permits another attempt")
+  .requiredOption("--claim-token <token>", "exact claim_token inspected with payments list")
   .requiredOption("--note <note>", "how the settlement was reconciled")
   .action(runOrFail(commandPaymentsResolve));
 

@@ -444,7 +444,7 @@ describe("replyEmail — oneshot identity (SDK 0.19 threading + idempotency)", (
     ).rejects.toMatchObject({ name: "PaymentHeldError" });
     expect(emailMock).toHaveBeenCalledTimes(1);
     const hold = listPaymentHolds().find((h) => !before.has(h.key))!;
-    resolvePaymentHold(hold.key, "Confirmed not executed and payment reconciled");
+    resolvePaymentHold(hold.key, hold.claim_token, "Confirmed not executed and payment reconciled");
     await replyEmail({ ...input, body: "revised" }, { playName: "inbox-reply" });
     expect(emailMock.mock.calls[1]![0].idempotencyKey).toBe(
       emailMock.mock.calls[0]![0].idempotencyKey,
@@ -480,6 +480,7 @@ describe("replyEmail — oneshot identity (SDK 0.19 threading + idempotency)", (
     // Explicit reconciliation permits replaying the stored content.
     resolvePaymentHold(
       listPaymentHolds().find((h) => !holdsBefore.has(h.key))!.key,
+      listPaymentHolds().find((h) => !holdsBefore.has(h.key))!.claim_token,
       "Confirmed non-execution and payment reconciled",
     );
     scratch.outboundSends.mark(key, "failed");
@@ -507,6 +508,7 @@ describe("replyEmail — oneshot identity (SDK 0.19 threading + idempotency)", (
     ).rejects.toThrow();
     resolvePaymentHold(
       listPaymentHolds().find((h) => !holdsBefore.has(h.key))!.key,
+      listPaymentHolds().find((h) => !holdsBefore.has(h.key))!.claim_token,
       "Confirmed non-execution and payment reconciled",
     );
     scratch.outboundSends.mark(key, "failed");

@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Ledger, loadConfig, saveConfig } from "@oneshot-gtm/core";
+import {
+  currentWorkspaceName,
+  getSharedDb,
+  Ledger,
+  listPaymentHolds,
+  loadConfig,
+  protectPayments,
+  resolvePaymentHold,
+  saveConfig,
+} from "@oneshot-gtm/core";
 import { withFinderChannels } from "../src/_channels-context.ts";
 import { influencerPosts } from "../../plays/src/_influencer-ask.ts";
 
@@ -10,6 +19,10 @@ const following = vi.fn(),
   model = vi.fn();
 const deepResearch = vi.fn();
 const reserve = vi.fn();
+vi.mock("../../core/src/ledger.ts", async () => ({
+  ...(await vi.importActual<typeof import("../../core/src/ledger.ts")>("../../core/src/ledger.ts")),
+  getLedger: () => ledger,
+}));
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   getLedger: () => ledger,
@@ -26,9 +39,10 @@ vi.mock("@oneshot-gtm/intel", async () => ({
 const { runAudienceInfluencersFinder: run } = await import("../src/audience-influencers.ts");
 const { runTriggerNow, runDueTriggers, fireTriggerNow, TRIGGERS } =
   await import("../src/registry.ts");
-const { tryReserveDailySpend: realReserve } =
+const { tryReserveDailySpend: realReserve, dailySpendStatus } =
   await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
-const { _resetNewsfeed, _setNewsfeedSleep } = await import("../src/_newsfeed.ts");
+const { _resetNewsfeed, _setNewsfeedSleep, safePersonNewsfeed } =
+  await import("../src/_newsfeed.ts");
 const opts = { dryRun: false };
 const user = (username: string, extra = {}) => ({
   username,
@@ -52,6 +66,7 @@ function buyer(handle: string, extra = {}) {
   ledger.setProspectIcpVerdict(id, "pass", "buyer");
   return id;
 }
+const lost = () => Object.assign(new Error("socket hang up"), { name: "FetchError" });
 const queued = () => ledger.listPendingQueueAfterId(0).filter((r) => r.play_name === "influencer");
 const payloads = () => queued().map((r) => JSON.parse(r.payload_json));
 beforeEach(() => {
@@ -132,6 +147,36 @@ describe("audience influencers", () => {
     expect((await run(opts)).droppedDuplicate).toBe(2);
     expect(model).not.toHaveBeenCalled();
     expect(posts).not.toHaveBeenCalled();
+  });
+
+  it("holds one write lock over the last duplicate check and the insert", async () => {
+    let locked = false;
+    const lock = ledger.inTransaction.bind(ledger);
+    vi.spyOn(ledger, "inTransaction").mockImplementation((fn) =>
+      lock(() => {
+        locked = true;
+        try {
+          return fn();
+        } finally {
+          locked = false;
+        }
+      }),
+    );
+    const checks: boolean[] = [];
+    const check = ledger.isQueueDuplicate.bind(ledger);
+    vi.spyOn(ledger, "isQueueDuplicate").mockImplementation((play, key) => {
+      checks.push(locked);
+      return check(play, key);
+    });
+    const insert = ledger.enqueueTarget.bind(ledger);
+    const inserts: boolean[] = [];
+    vi.spyOn(ledger, "enqueueTarget").mockImplementation((row) => {
+      inserts.push(locked);
+      return insert(row);
+    });
+    expect((await run(opts)).enqueued).toBe(1);
+    expect(inserts).toEqual([true]);
+    expect(checks.at(-1)).toBe(true);
   });
 
   it("uses the organisation verdict and hard drops before buying posts", async () => {
@@ -427,6 +472,256 @@ describe("audience influencers", () => {
     });
   });
 
+  it.each(["now", "watch"])(
+    "clears the trigger claim after shared spend status fails from %s",
+    async (source) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 1 });
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify({ maxCostUsd: 0.04 }),
+      });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      const read = vi.spyOn(getSharedDb(), "paymentHolds").mockImplementation(() => {
+        throw new Error("shared database unavailable");
+      });
+      try {
+        const out =
+          source === "now"
+            ? await runTriggerNow(name)
+            : (await runDueTriggers()).find((r) => r.name === name)!;
+        expect(out.fired).toBe(false);
+        expect(JSON.parse(ledger.getTrigger(name)!.last_run_summary!).error).toContain(
+          "unresolved payments could not be read",
+        );
+        expect(ledger.getTrigger(name)!.running_started_at).toBeNull();
+        expect(ledger.getTrigger(name)!.last_polled_at).toBeNull();
+        expect(following).not.toHaveBeenCalled();
+        read.mockRestore();
+        expect(dailySpendStatus().reservedUsd).toBe(0);
+        expect((await runTriggerNow(name)).fired).toBe(true);
+      } finally {
+        read.mockRestore();
+        saveConfig(config);
+      }
+    },
+  );
+  it("admits queued unreserved purchases against the liability left by their predecessor", async () => {
+    const config = loadConfig();
+    saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });
+    reserve.mockImplementation((amount: number) => realReserve(amount));
+    const call = vi.fn().mockRejectedValue(lost());
+    const provider = protectPayments({ personPosts: call }, "test-wallet");
+    posts.mockImplementation(async (input, _ctx, options) => {
+      if (options?.cacheOnly) throw new Error("not cached");
+      return { result: await provider.personPosts(input), receiptId: 0 };
+    });
+    try {
+      const first = safePersonNewsfeed("https://x.com/first", { playName: "test" });
+      const second = safePersonNewsfeed("https://x.com/second", { playName: "test" });
+      expect((await first).status).toBe("failed");
+      expect(await second).toMatchObject({ status: "skipped", reason: "spend-ceiling" });
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.07 });
+    } finally {
+      saveConfig(config);
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
+  it("keeps an unreserved newsfeed charge held when its receipt write fails", async () => {
+    const provider = protectPayments(
+      {
+        personPosts: vi.fn().mockResolvedValue({ request_id: "posts-receipt-failed", cost: 0.07 }),
+      },
+      "test-wallet",
+    );
+    posts.mockImplementation(async (input, _ctx, options) => {
+      if (options?.cacheOnly) throw new Error("not cached");
+      await provider.personPosts(input);
+      throw new Error("receipt write failed");
+    });
+    try {
+      expect((await safePersonNewsfeed("https://x.com/writer", { playName: "test" })).status).toBe(
+        "failed",
+      );
+      expect(listPaymentHolds()).toMatchObject([{ request_id: "posts-receipt-failed" }]);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0, reservedUsd: 0.07 });
+    } finally {
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
+  it("keeps a purchase with no known outcome in the spend after the run, until its hold is resolved", async () => {
+    const followers = vi.fn();
+    const feedPosts = vi.fn();
+    // The production guard under the finder's wrappers, on the real shared database.
+    const agent = protectPayments(
+      { personFollowers: followers, personPosts: feedPosts },
+      "0xWallet",
+    );
+    following.mockImplementation(async (input) => {
+      const out = await agent.personFollowers(input);
+      ledger.recordReceipt({
+        playName: "test",
+        callType: "research.following",
+        signedReceipt: out,
+        costUsd: out.result.cost,
+      });
+      return out;
+    });
+    posts.mockImplementation(async (input, _ctx, o) => {
+      if (o?.cacheOnly) throw new Error("not cached");
+      return agent.personPosts(input);
+    });
+    try {
+      followers.mockRejectedValueOnce(lost()).mockResolvedValue(feed([user("writer")]));
+      const result = await run(opts);
+      expect(result.dropsByReason).toEqual({ "following failed": 1, "min buyers": 1 });
+      // The two answered reads left nothing behind; the lost one outlives the run.
+      expect(listPaymentHolds()).toHaveLength(1);
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.04);
+
+      feedPosts.mockRejectedValue(lost());
+      const spendReservation = { isActive: () => true, hold: () => {} };
+      const read = await run({ ...opts, minBuyers: 1, spendReservation });
+      // The held read is refused unsent and counted once.
+      expect(read.dropsByReason).toEqual({ "following failed": 1, "newsfeed failed": 1 });
+      expect(followers).toHaveBeenCalledTimes(5);
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.11);
+
+      const tomorrow = new Date(Date.now() + 86_400_000);
+      expect(dailySpendStatus(tomorrow).reservedUsd).toBeCloseTo(0.11);
+      const held = listPaymentHolds().find((h) => h.method === "personFollowers")!;
+      resolvePaymentHold(held.key, held.claim_token, "provider reported no charge");
+      expect(dailySpendStatus(tomorrow).reservedUsd).toBeCloseTo(0.07);
+    } finally {
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    }
+  });
+
+  it.each([false, true])(
+    "keeps a late post read counted through receipt posting (write fails: %s)",
+    async (writeFails) => {
+      vi.useFakeTimers();
+      const answer = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<void>();
+      const provider = (_input: unknown) => {
+        started.resolve();
+        return answer.promise;
+      };
+      const agent = protectPayments({ personPosts: provider }, "0xWallet");
+      posts.mockImplementation(async (input, _ctx, o) => {
+        if (o?.cacheOnly) throw new Error("not cached");
+        const result = (await agent.personPosts(input)) as { cost: number };
+        const receiptId = ledger.recordReceipt({
+          playName: "test",
+          callType: "research.newsfeed",
+          costUsd: result.cost,
+          signedReceipt: result,
+        });
+        return { result, receiptId };
+      });
+      try {
+        const spendReservation = { isActive: () => true, hold: () => {} };
+        const done = run({ ...opts, minBuyers: 1, spendReservation });
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(120_001);
+        expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
+        // The run is over and the purchase is still out.
+        expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+
+        if (writeFails)
+          vi.spyOn(ledger, "recordReceipt").mockImplementationOnce(() => {
+            throw new Error("receipt write failed");
+          });
+        answer.resolve({ result: [], cost: 0.07 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listPaymentHolds()).toHaveLength(writeFails ? 1 : 0);
+        expect(dailySpendStatus()).toMatchObject({
+          spentUsd: writeFails ? 0 : 0.07,
+          reservedUsd: writeFails ? 0.07 : 0,
+        });
+      } finally {
+        vi.useRealTimers();
+        for (const hold of listPaymentHolds())
+          getSharedDb().releasePayment(hold.key, hold.claim_token);
+      }
+    },
+  );
+
+  it("counts a direct run's post reads with no trigger reservation: one lost, one answered late", async () => {
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    reserve.mockImplementation((amount: number) => {
+      const admission = realReserve(amount);
+      if (!admission.granted) return admission;
+      const release = vi.fn(admission.release);
+      releases.push(release);
+      return { ...admission, release };
+    });
+    const provider = vi.fn();
+    const agent = protectPayments({ personPosts: provider }, "0xWallet");
+    posts.mockImplementation(async (input, _ctx, o) => {
+      if (o?.cacheOnly) throw new Error("not cached");
+      const result = (await agent.personPosts(input)) as { cost: number };
+      const receiptId = ledger.recordReceipt({
+        playName: "test",
+        callType: "research.newsfeed",
+        costUsd: result.cost,
+        signedReceipt: result,
+      });
+      return { result, receiptId };
+    });
+    const clear = () => {
+      for (const hold of listPaymentHolds())
+        getSharedDb().releasePayment(hold.key, hold.claim_token);
+    };
+    try {
+      provider.mockRejectedValueOnce(lost());
+      const failed = await run({ ...opts, minBuyers: 1 });
+      expect(failed.dropsByReason).toEqual({ "newsfeed failed": 1 });
+      expect(listPaymentHolds()).toMatchObject([
+        { method: "personPosts", workspace: currentWorkspaceName(), amount_usd: 0.07 },
+      ]);
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+      clear();
+
+      vi.useFakeTimers();
+      const answer = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<void>();
+      provider.mockImplementationOnce(() => {
+        started.resolve();
+        return answer.promise;
+      });
+      const done = run({ ...opts, minBuyers: 1 });
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect((await done).dropsByReason).toEqual({ "newsfeed failed": 1 });
+      // The run is over; unrelated work still sees the purchase until its receipt posts.
+      expect(dailySpendStatus().reservedUsd).toBeCloseTo(0.07);
+      expect(releases).toHaveLength(2);
+      expect(releases[0]).toHaveBeenCalledTimes(1);
+      expect(releases[1]).not.toHaveBeenCalled();
+
+      answer.resolve({ result: [], cost: 0.07 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listPaymentHolds()).toEqual([]);
+      expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.07, reservedUsd: 0 });
+      expect(releases[1]).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      clear();
+    }
+  });
+
   it("reserves the resolved finder budget for both Run now and watch", async () => {
     for (const spec of TRIGGERS) {
       ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
@@ -522,6 +817,244 @@ describe("audience influencers", () => {
       saveConfig(config);
     }
   });
+
+  it.each(["now", "watch"])(
+    "counts covered purchases once during a live run from %s",
+    async (source) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 10.01 });
+      const observations: { method: string; reservedUsd: number; admitted: boolean }[] = [];
+      const observe = (method: string) => {
+        const reservedUsd = dailySpendStatus().reservedUsd;
+        const other = realReserve(0.01);
+        observations.push({ method, reservedUsd, admitted: other.granted });
+        if (other.granted) other.release();
+      };
+      const provider = protectPayments(
+        {
+          personFollowers: async () => {
+            observe("following");
+            return feed([user("writer")], 0);
+          },
+          personPosts: async () => {
+            observe("posts");
+            return {
+              result: {
+                result: [
+                  { content: "Typed APIs", posted_at: new Date(Date.now() - 1000).toISOString() },
+                ],
+                cost: 0,
+              },
+            };
+          },
+        },
+        "test-wallet",
+      );
+      following.mockImplementation(async () => {
+        const out = await provider.personFollowers();
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.following",
+          signedReceipt: out,
+          costUsd: out.result.cost,
+        });
+        return out;
+      });
+      posts.mockImplementation(async (_input, _ctx, options) => {
+        if (options?.cacheOnly) throw new Error("not cached");
+        const out = await provider.personPosts();
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.newsfeed",
+          signedReceipt: out,
+          costUsd: out.result.cost,
+        });
+        return out;
+      });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      for (const spec of TRIGGERS) {
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      }
+      const name = "audience-influencers";
+      ledger.upsertTrigger({ name, enabled: true, configJson: JSON.stringify({ maxCostUsd: 10 }) });
+      try {
+        const out =
+          source === "now"
+            ? await runTriggerNow(name)
+            : (await runDueTriggers()).find((r) => r.name === name)!;
+        expect(observations).toEqual([
+          ...Array.from({ length: 3 }, () => ({
+            method: "following",
+            reservedUsd: 10,
+            admitted: true,
+          })),
+          { method: "posts", reservedUsd: 10, admitted: true },
+        ]);
+        expect(out.result?.enqueued).toBe(1);
+        expect(dailySpendStatus().reservedUsd).toBe(0);
+      } finally {
+        saveConfig(config);
+      }
+    },
+  );
+
+  it.each(["now", "watch"])(
+    "covers another finder's live payment reservation from %s",
+    async (source) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 1.01 });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      for (const spec of TRIGGERS)
+        ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+      const name = "hiring-signal";
+      ledger.upsertTrigger({
+        name,
+        enabled: true,
+        configJson: JSON.stringify({
+          roles: ["Engineer"],
+          yourClaim: "Less manual work",
+          maxCostUsd: 1,
+          productResearch: false,
+        }),
+      });
+      const observed: Array<{ reserved: number; admitted: boolean }> = [];
+      const provider = protectPayments(
+        {
+          personPosts: async () => {
+            const reserved = dailySpendStatus().reservedUsd;
+            const other = realReserve(0.01);
+            observed.push({ reserved, admitted: other.granted });
+            if (other.granted) other.release();
+            throw new Error("unknown outcome");
+          },
+        },
+        "test-wallet",
+      );
+      const spec = TRIGGERS.find((t) => t.name === name)!;
+      const run = vi.spyOn(spec, "run").mockImplementation(async () => {
+        await expect(provider.personPosts()).rejects.toMatchObject({ name: "PaymentHeldError" });
+        return {
+          source: name,
+          candidates: 0,
+          droppedIcp: 0,
+          droppedDuplicate: 0,
+          droppedEnrichment: 0,
+          enqueued: 0,
+          costUsd: 0.07,
+        };
+      });
+      try {
+        const result =
+          source === "now"
+            ? await runTriggerNow(name)
+            : (await runDueTriggers()).find((r) => r.name === name)!;
+        expect(result.result).toMatchObject({ costUsd: 0.07 });
+        expect(observed).toEqual([{ reserved: 1, admitted: true }]);
+        expect(dailySpendStatus().reservedUsd).toBe(0.07);
+      } finally {
+        run.mockRestore();
+        for (const hold of listPaymentHolds())
+          getSharedDb().releasePayment(hold.key, hold.claim_token);
+        saveConfig(config);
+      }
+    },
+  );
+
+  it("keeps a successful direct post read held until its receipt is written", async () => {
+    const result = { request_id: "direct-post", result: [], cost: 0.07 };
+    const provider = protectPayments(
+      { personPosts: vi.fn().mockResolvedValue(result) },
+      "test-wallet",
+    );
+    posts.mockImplementation(async (_input, _ctx, options) => {
+      if (options?.cacheOnly) throw new Error("not cached");
+      const out = await provider.personPosts();
+      expect(listPaymentHolds()).toMatchObject([{ method: "personPosts", amount_usd: 0.07 }]);
+      const receiptId = ledger.recordReceipt({
+        playName: "test",
+        callType: "research.newsfeed",
+        costUsd: out.cost,
+        signedReceipt: out,
+        oneshotRequestId: out.request_id,
+      });
+      return { result: out, receiptId };
+    });
+    await run({ ...opts, minBuyers: 1 });
+    expect(posts).toHaveBeenCalled();
+    expect(listPaymentHolds()).toEqual([]);
+    expect(dailySpendStatus()).toMatchObject({ spentUsd: 0.07, reservedUsd: 0 });
+  });
+
+  it.each(["charged", "refused"])(
+    "keeps a second trigger purchase gated until reconciliation: %s",
+    async (outcome) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 0.07 });
+      const provider = vi.fn().mockRejectedValue(
+        Object.assign(new Error("unknown settlement"), {
+          name: "SettlementAmbiguousError",
+          settlementId: "following-settlement",
+        }),
+      );
+      const agent = protectPayments({ personFollowers: provider }, "test-wallet");
+      following.mockImplementation(async (input) => {
+        const out = await agent.personFollowers(input);
+        ledger.recordReceipt({
+          playName: "test",
+          callType: "research.following",
+          costUsd: 0.04,
+          oneshotRequestId: "second-trigger-purchase",
+          signedReceipt: out,
+        });
+        return out;
+      });
+      reserve.mockImplementation((amount: number) => realReserve(amount));
+      ledger.upsertTrigger({
+        name: "audience-influencers",
+        enabled: true,
+        configJson: JSON.stringify({ maxCostUsd: 0.04 }),
+      });
+      try {
+        expect((await runTriggerNow("audience-influencers")).fired).toBe(true);
+        expect(provider).toHaveBeenCalledTimes(1);
+        expect(dailySpendStatus()).toMatchObject({
+          spentUsd: 0,
+          reservedUsd: 0.04,
+          effectiveUsd: 0.04,
+        });
+        expect(ledger.getTrigger("audience-influencers")?.running_started_at).toBeNull();
+        ledger.setProspectIcpVerdict(
+          ledger.findProspectByEmail("buyerone@example.com")!.id,
+          "reject",
+          "not selected",
+        );
+        expect((await runTriggerNow("audience-influencers")).fired).toBe(false);
+        expect(provider).toHaveBeenCalledTimes(1);
+        const hold = listPaymentHolds()[0]!;
+        if (outcome === "charged") {
+          ledger.recordReceipt({
+            playName: "test",
+            callType: "research.following",
+            costUsd: 0.04,
+            oneshotRequestId: "first-trigger-purchase",
+          });
+        }
+        resolvePaymentHold(hold.key, hold.claim_token, outcome);
+        expect(dailySpendStatus().effectiveUsd).toBe(outcome === "charged" ? 0.04 : 0);
+        provider.mockResolvedValue(feed([]));
+        expect((await runTriggerNow("audience-influencers")).fired).toBe(outcome === "refused");
+        expect(provider).toHaveBeenCalledTimes(outcome === "refused" ? 2 : 1);
+        if (outcome === "refused") {
+          expect(provider.mock.calls[0]![0]).not.toEqual(provider.mock.calls[1]![0]);
+          expect(dailySpendStatus()).toMatchObject({ reservedUsd: 0, spentUsd: 0.04 });
+        }
+      } finally {
+        for (const hold of listPaymentHolds())
+          resolvePaymentHold(hold.key, hold.claim_token, "Test cleanup");
+        saveConfig(config);
+      }
+    },
+  );
 
   it("a replaced trigger cannot start another purchase or clear its successor", async () => {
     const name = "audience-influencers";

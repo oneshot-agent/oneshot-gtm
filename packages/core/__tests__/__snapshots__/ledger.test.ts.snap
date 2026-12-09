@@ -377,6 +377,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_receipts_payment_claim",
+      "sql": "CREATE INDEX idx_receipts_payment_claim
+        ON receipts(payment_claim_token) WHERE payment_claim_token IS NOT NULL",
+      "tbl_name": "receipts",
+      "type": "index",
+    },
+    {
       "name": "idx_receipts_play",
       "sql": "CREATE INDEX idx_receipts_play ON receipts(play_name)",
       "tbl_name": "receipts",
@@ -1197,7 +1204,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         signed_receipt TEXT,
         oneshot_request_id TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      , sender_identity TEXT, memo TEXT, decision_context TEXT, value_tag TEXT, value_tagged_at TEXT, goal_id TEXT)",
+      , sender_identity TEXT, memo TEXT, decision_context TEXT, value_tag TEXT, value_tagged_at TEXT, goal_id TEXT, payment_claim_token TEXT)",
       "tbl_name": "receipts",
       "type": "table",
     },

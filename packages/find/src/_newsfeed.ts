@@ -1,5 +1,6 @@
 import {
-  dailySpendStatus,
+  tryReserveDailySpend,
+  withPaymentSpendReservation,
   demoMode,
   triggerConfigForSource,
   getLedger,
@@ -13,6 +14,7 @@ import {
   rateLimitRetryAfterS,
   readPersonHalf,
   withDeadline,
+  withPaymentLiability,
   newsfeedPostsFrom,
   newsfeedSeedUrl,
   getCachedNewsfeed as readCachedNewsfeed,
@@ -169,6 +171,7 @@ export function _resetNewsfeed(): void {
 }
 
 export interface FinderSpendReservation {
+  paymentReservationId?: number;
   isActive(): boolean;
   hold(live: Promise<unknown>): void;
 }
@@ -189,7 +192,8 @@ export type NewsfeedOutcome =
  * `fresh` buys again even when a capture is cached. `reservation` is for a
  * caller whose daily-spend reservation already covers this call (bounded by
  * `remainingUsd`): the day's ceiling counts that reservation, so checking it
- * again would refuse the very spend it admitted.
+ * again would refuse the very spend it admitted. Live purchases keep their
+ * estimate against the ceiling until their receipt posts.
  */
 export async function safePersonNewsfeed(
   url: string,
@@ -231,13 +235,6 @@ export async function safePersonNewsfeed(
   if (opts.remainingUsd !== undefined && opts.remainingUsd < NEWSFEED_COST_ESTIMATE_USD) {
     return { status: "skipped", reason: "cost-cap", costUsd: 0 };
   }
-  try {
-    if (!opts.reservation && dailySpendStatus().ceilingReached) {
-      return { status: "skipped", reason: "spend-ceiling", costUsd: 0 };
-    }
-  } catch {
-    // an unreadable spend status never blocks; the run-level gate still holds
-  }
   if (isNewsfeedCircuitOpen()) return { status: "skipped", reason: "circuit-open", costUsd: 0 };
 
   return serialized(async (hold) => {
@@ -245,9 +242,26 @@ export async function safePersonNewsfeed(
       if (opts.reservation && !opts.reservation.isActive()) {
         return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
       }
+      let admission: ReturnType<typeof tryReserveDailySpend> | undefined;
+      if (!opts.reservation) {
+        try {
+          admission = tryReserveDailySpend(NEWSFEED_COST_ESTIMATE_USD);
+        } catch {
+          return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+        }
+        if (!admission.granted)
+          return { status: "skipped" as const, reason: "spend-ceiling" as const, costUsd: 0 };
+      }
       try {
-        const live = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined);
-        opts.reservation?.hold(live);
+        let purchased!: ReturnType<typeof personNewsfeed>;
+        const buy = () =>
+          (purchased = personNewsfeed(input, ctx, opts.fresh ? { fresh: true } : undefined));
+        const purchase = () => withPaymentLiability(NEWSFEED_COST_ESTIMATE_USD, buy);
+        // A caller's deadline cannot release capacity still owed to a live purchase.
+        const live = admission?.granted
+          ? withPaymentSpendReservation(admission.id, purchase).finally(admission.release)
+          : purchase();
+        opts.reservation?.hold(purchased);
         hold(live);
         const out = await withDeadline(live, NEWSFEED_DEADLINE_MS, "personNewsfeed");
         recordOutcome(false);

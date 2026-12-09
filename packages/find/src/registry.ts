@@ -18,6 +18,7 @@ import {
   spendCeilingReason,
   startRun,
   tryReserveDailySpend,
+  withPaymentSpendReservation,
   type TriggerRow,
 } from "@oneshot-gtm/core";
 import { type CohortEntry, runAcceleratorBatchFinder } from "./accelerator-batch.ts";
@@ -85,6 +86,7 @@ export async function runFinderWithProductResearch(
   spec: TriggerSpec,
   config: Record<string, unknown>,
   reservation?: FinderSpendReservation,
+  paymentReservationId = reservation?.paymentReservationId,
 ): Promise<FinderResult> {
   const ledger = getLedger();
   const afterId = ledger.latestQueueId();
@@ -92,7 +94,9 @@ export async function runFinderWithProductResearch(
   const channels =
     parseChannels(config["channels"]) ??
     (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
-  const result = await withFinderChannels(channels, () => spec.run(config, reservation));
+  const result = await withPaymentSpendReservation(paymentReservationId, () =>
+    withFinderChannels(channels, () => spec.run(config, reservation)),
+  );
   // A payment halt also stops product/person research, address lookup and offer work.
   // Influencers use their own audience/post pipeline.
   if (result.stopPaid || spec.name === "audience-influencers") return result;
@@ -191,14 +195,22 @@ function reserveTriggerSpend(
   config: Record<string, unknown>,
   claim: string,
 ):
-  | { granted: true; release: () => void; finderSpend?: FinderSpendReservation }
+  | { granted: true; id?: number; release: () => void; finderSpend?: FinderSpendReservation }
   | { granted: false; reason: string } {
   if (isSpendFreeRun(spec, config)) return { granted: true, release: () => {} };
   const estimate =
     spec.name === "audience-influencers"
       ? audienceInfluencersMaxCost(config["maxCostUsd"])
       : estimatedTriggerSpendUsd(config);
-  const reserved = tryReserveDailySpend(estimate);
+  let reserved;
+  try {
+    reserved = tryReserveDailySpend(estimate);
+  } catch (error) {
+    return {
+      granted: false,
+      reason: `daily spend admission unavailable: ${(error as Error).message ?? "unknown error"}`,
+    };
+  }
   if (
     !reserved.granted ||
     !(
@@ -212,7 +224,9 @@ function reserveTriggerSpend(
   let lastPurchase: Promise<unknown> | undefined;
   return {
     granted: true,
+    id: reserved.id,
     finderSpend: {
+      paymentReservationId: reserved.id,
       isActive: () =>
         Date.now() < Math.min(reserved.expiresAtMs, Date.parse(claim) + MAX_RUN_AGE_MS) &&
         getLedger().getTrigger(spec.name)?.running_started_at === claim,
@@ -1863,7 +1877,7 @@ export async function runTriggerNow(
   const scope = newPlatformScope();
   try {
     const result = await inPlatformScope(scope, () =>
-      runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
+      runFinderWithProductResearch(spec, runConfig, reservation.finderSpend, reservation.id),
     );
     const nextDueInMs = recordTriggerRun(name, result, scope, intervalMs, claimNowIso);
     recordRunDone(name, result, startedAt, Date.now() - startedAt);
@@ -2035,7 +2049,7 @@ export async function runDueTriggers(
     const scope = newPlatformScope();
     try {
       const result = await inPlatformScope(scope, () =>
-        runFinderWithProductResearch(spec, runConfig, reservation.finderSpend),
+        runFinderWithProductResearch(spec, runConfig, reservation.finderSpend, reservation.id),
       );
       const durationMs = Date.now() - startedAt;
       const nextDueInMs = recordTriggerRun(spec.name, result, scope, intervalMs, claimNowIso);

@@ -1224,6 +1224,15 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 53,
+    name: "receipt-payment-claim",
+    up: (db) => {
+      addColumnIfMissing(db, "receipts", "payment_claim_token", "TEXT");
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_receipts_payment_claim
+        ON receipts(payment_claim_token) WHERE payment_claim_token IS NOT NULL`);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

@@ -3,6 +3,7 @@ import {
   findEmail,
   getLedger,
   personFollowers,
+  withPaymentLiability,
   xHandleFrom,
   type ProspectRecord,
 } from "@oneshot-gtm/core";
@@ -207,7 +208,8 @@ export async function runAudienceInfluencersFinder(
   ) => {
     // Failed calls can still be billed; retain the reservation when no receipt returns.
     result.costUsd += estimate;
-    const out = await fn();
+    // The run total ends with the run; a purchase with no known outcome must outlive it.
+    const out = await withPaymentLiability(estimate, fn);
     result.costUsd += option(cost(out), estimate) - estimate;
     return out;
   };
@@ -383,26 +385,28 @@ export async function runAudienceInfluencersFinder(
       drop(lookupFailed ? "email lookup failed" : "no email found");
       continue;
     }
-    if (duplicate()) {
-      drop("duplicate");
-      continue;
-    }
     if (!runActive()) break;
-    const id = ledger.enqueueTarget({
-      playName: PLAY,
-      source: `find:${SOURCE}`,
-      dedupeKey: `${SOURCE}:${handle}`,
-      channel,
-      payload: {
-        name: user.name,
-        handle,
-        twitterUrl: `https://x.com/${handle}`,
-        buyers: buyers.size,
-        followers: user.followers,
-        recentPosts,
-        ...(channel === "email" ? { email } : {}),
-      },
-    });
+    // One write lock over the recheck and the insert: x-reposters in another
+    // process cannot queue this handle between them.
+    const id = ledger.inTransaction(() =>
+      duplicate()
+        ? null
+        : ledger.enqueueTarget({
+            playName: PLAY,
+            source: `find:${SOURCE}`,
+            dedupeKey: `${SOURCE}:${handle}`,
+            channel,
+            payload: {
+              name: user.name,
+              handle,
+              twitterUrl: `https://x.com/${handle}`,
+              buyers: buyers.size,
+              followers: user.followers,
+              recentPosts,
+              ...(channel === "email" ? { email } : {}),
+            },
+          }),
+    );
     if (id !== null) result.enqueued++;
     else drop("duplicate");
   }
