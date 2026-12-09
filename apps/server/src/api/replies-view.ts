@@ -12,8 +12,10 @@ import {
   replyAvoidTermsOf,
   replyContextVersion,
   productBriefText,
+  replacedLinkedInChats,
+  sameLinkedInMessageCopy,
 } from "@oneshot-gtm/core";
-import type { LinkedInViewer } from "@oneshot-gtm/core";
+import type { LinkedInThreadRecord, LinkedInViewer } from "@oneshot-gtm/core";
 import type {
   InboxResult,
   ReplyMessage,
@@ -27,17 +29,59 @@ import { listInboxRoute } from "./inbox.ts";
 import { emailThreads } from "@oneshot-gtm/shared-types";
 
 /**
+ * A removed connection's chat that a live connection of the same member also
+ * holds is listed once, as the live copy. Nothing is deleted: the live copy
+ * takes the removed copy's owner and review state where it has none of its own.
+ */
+export function carryOverReplacedChats(
+  replaced: Map<string, LinkedInThreadRecord>,
+): ReadonlySet<string> {
+  const store = getLinkedInInboxStore();
+  const review = getReplyReviewStore();
+  for (const [oldKey, current] of replaced) {
+    const old = store.thread(oldKey);
+    const owner = old?.owner;
+    if (owner && !current.owner) store.carryOwner(current.key, owner);
+    const liveOwner = store.thread(current.key)?.owner;
+    // Drafts and archive decisions made for one workspace's prospect stay there.
+    if (!old || (owner && liveOwner && owner.workspace !== liveOwner.workspace)) continue;
+    // A carried archive covers only the live copies of replies it covered on the removed copy.
+    review.carryOver(oldKey, current.key, () => {
+      const held = store
+        .messages(old.accountKey, old.conversation.id)
+        .filter((h) => h.direction === "inbound");
+      return store
+        .messages(current.accountKey, current.conversation.id)
+        .filter(
+          (m) =>
+            m.direction === "inbound" &&
+            !m.deleted &&
+            classifyReply({ subject: "", body: m.text ?? "" }) === "human",
+        )
+        .map((m) => {
+          const i = held.findIndex((h) => sameLinkedInMessageCopy(h, m));
+          return { id: m.id, at: m.sent_at, heldId: i < 0 ? null : held.splice(i, 1)[0]!.id };
+        });
+    });
+  }
+  return new Set(replaced.keys());
+}
+
+/**
  * The LinkedIn conversations this workspace lists. With a viewer, only those
  * on accounts that member connected, matched to a prospect or not: every
- * route passes one.
+ * route passes one. `hidden` are removed copies listed through a live copy.
  */
-export function linkedInThreads(viewer?: LinkedInViewer): ReplyThread[] {
+export function linkedInThreads(
+  viewer?: LinkedInViewer,
+  hidden: ReadonlySet<string> = new Set(),
+): ReplyThread[] {
   const store = getLinkedInInboxStore();
   const workspace = currentWorkspaceName();
   const matches = linkedInMatches();
   return store
     .threads(undefined, viewer)
-    .filter((t) => !t.owner || t.owner.workspace === workspace)
+    .filter((t) => !hidden.has(t.key) && (!t.owner || t.owner.workspace === workspace))
     .flatMap((t) => {
       const a = store.account(t.accountKey, viewer);
       if (!a) return [];
@@ -173,6 +217,9 @@ export function threadContextVersion(
     // The composed brief: approving a code answer makes cached drafts stale.
     brief: productBriefText(cfg),
     voice: cfg.founderVoice,
+    productOneLiner: cfg.productOneLiner ?? "",
+    founderCalendarUrl:
+      (cfg as unknown as { founderCalendarUrl?: string }).founderCalendarUrl ?? "",
     dossier: prospect?.dossier_json,
     angle: prospect?.angle_json,
     // Approved guidance moved: a cached generation no longer reflects it (#813).
@@ -194,7 +241,25 @@ function guidanceVersionOrZero(): number {
   }
 }
 
-export async function collectReplies(req: Request): Promise<RepliesResult> {
+/**
+ * When every conversation was last read into the review store (0: not since
+ * boot). A member's list leaves out other members' LinkedIn accounts, so it
+ * does not count.
+ */
+let collectedAt = 0;
+export function repliesCollectedAt(): number {
+  return collectedAt;
+}
+
+/**
+ * Every conversation the request's member may see, saved to the review store
+ * first. `viewer` null lists every LinkedIn account's conversations: only the
+ * background pre-draft passes it, and it returns nothing to a browser.
+ */
+export async function collectReplies(
+  req: Request,
+  viewer: LinkedInViewer | null = linkedInViewer(req),
+): Promise<RepliesResult> {
   const inbox = (await (await listInboxRoute(req)).json()) as InboxResult;
   const workspace = currentWorkspaceName();
   if (demoMode()) {
@@ -212,15 +277,18 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     };
   }
   const review = getReplyReviewStore();
-  const viewer = linkedInViewer(req);
   const incoming = [
     ...emailThreads(inbox, workspace, (email) => getLedger().getProspectByEmail(email)?.id ?? null),
-    ...linkedInThreads(viewer),
+    ...linkedInThreads(
+      viewer ?? undefined,
+      carryOverReplacedChats(replacedLinkedInChats(getLinkedInInboxStore(), viewer ?? undefined)),
+    ),
   ];
   for (const t of incoming) {
     t.contextVersion = threadContextVersion(t, workspace);
     review.upsert(t.channel === "email" ? `email:${workspace}` : "linkedin", t);
   }
+  if (!viewer || viewer.onlyUser) collectedAt = Date.now();
   // Retain older unmatched email threads even after they leave the live provider window.
   const matchedInboundIds = new Set(
     incoming
@@ -264,7 +332,7 @@ export async function collectReplies(req: Request): Promise<RepliesResult> {
     .accounts()
     .filter((a) => !a.removedAt)
     .map((a) => {
-      const mine = store.visibleTo(a.key, viewer);
+      const mine = store.visibleTo(a.key, viewer ?? undefined);
       return {
         key: a.key,
         id: a.account.id,

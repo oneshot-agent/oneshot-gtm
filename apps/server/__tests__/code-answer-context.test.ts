@@ -38,3 +38,15 @@ it("the thread context version moves when a code answer is approved", () => {
   store.approve(record.id, { by: "founder" });
   expect(threadContextVersion(thread, "test")).not.toBe(before);
 });
+
+it.each(["productOneLiner", "founderCalendarUrl"])(
+  "generation cache follows %s and stays stable when unchanged",
+  (field) => {
+    const cfg = loadConfig();
+    saveConfig({ ...cfg, [field]: "before" });
+    const before = threadContextVersion(thread, "test");
+    expect(threadContextVersion(thread, "test")).toBe(before);
+    saveConfig({ ...loadConfig(), [field]: "after" });
+    expect(threadContextVersion(thread, "test")).not.toBe(before);
+  },
+);

@@ -28,6 +28,7 @@ import type {
   FindEmailInput,
   VerifyEmailInput,
 } from "@oneshot-gtm/core";
+import { rethrowPendingPaid } from "./_pending-paid.ts";
 import { markHeld, skippedHeld } from "./_held.ts";
 
 /**
@@ -133,14 +134,14 @@ export async function safePeopleSearch(
   input: PeopleSearchInput,
   ctx: CallContext,
   cache?: PaidCacheOptions,
+  policy?: { stopOnDeadline?: boolean },
 ): Promise<Awaited<ReturnType<typeof peopleSearch>>> {
+  let live: ReturnType<typeof peopleSearch> | undefined;
   try {
-    return await withDeadline(
-      peopleSearch(input, ctx, cache),
-      PEOPLE_SEARCH_DEADLINE_MS,
-      "peopleSearch",
-    );
+    live = peopleSearch(input, ctx, cache);
+    return await withDeadline(live, PEOPLE_SEARCH_DEADLINE_MS, "peopleSearch");
   } catch (err) {
+    if (policy?.stopOnDeadline) rethrowPendingPaid(err, "peopleSearch", live);
     const isHeld = swallow(ctx, "people_search", err);
     return markHeld(isHeld, {
       result: { status: "error", results: [], total_found: 0, cost: 0 },

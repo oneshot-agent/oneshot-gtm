@@ -120,6 +120,8 @@ export interface LinkedInOwner {
   workspace: string;
   prospectId: number;
   manual?: boolean;
+  /** Taken from a removed connection's copy of the chat; a match of its own replaces it. */
+  carried?: boolean;
 }
 export interface LinkedInThreadRecord {
   key: string;
@@ -535,7 +537,9 @@ export class LinkedInInboxStore {
           ? previous.owner
           : found.length === 1
             ? { workspace: found[0]!.workspace, prospectId: found[0]!.prospectId }
-            : null;
+            : previous?.owner?.carried
+              ? previous.owner
+              : null;
         const row: LinkedInThreadRecord = {
           key,
           accountKey,
@@ -664,6 +668,17 @@ export class LinkedInInboxStore {
         this.db.query("UPDATE conversations SET data=? WHERE key=?").run(JSON.stringify(t), key);
       })
       .immediate();
+  }
+  /** Gives an unowned conversation the owner of the removed copy it replaces. */
+  carryOwner(key: string, owner: LinkedInOwner) {
+    this.db
+      .query(
+        "UPDATE conversations SET data=json_set(data,'$.owner',json(?)) WHERE key=? AND json_extract(data,'$.owner') IS NULL",
+      )
+      .run(
+        JSON.stringify({ workspace: owner.workspace, prospectId: owner.prospectId, carried: true }),
+        key,
+      );
   }
   /** Returns the id each message is kept under, by its incoming id (a provider-id match keeps the old one). */
   saveMessages(
@@ -1671,7 +1686,12 @@ export function linkedInConversationIndex(
   );
   for (const t of store.threads()) {
     if (!live.has(t.accountKey)) continue;
-    if (t.owner?.workspace === workspace && !byProspect.has(t.owner.prospectId)) {
+    // A carried owner lists a chat in Replies; it does not choose where outreach goes.
+    if (
+      t.owner?.workspace === workspace &&
+      !t.owner.carried &&
+      !byProspect.has(t.owner.prospectId)
+    ) {
       byProspect.set(t.owner.prospectId, t.conversation.id);
     }
     const peer = oneToOnePeerKey(store, t);
@@ -1702,7 +1722,10 @@ export function linkedInConversationFor(input: {
   for (const t of store.threads(selected.key)) {
     const account = store.account(t.accountKey);
     if (!account || account.removedAt || account.account.status !== "connected") continue;
-    let match = t.owner?.workspace === input.workspace && t.owner.prospectId === input.prospectId;
+    let match =
+      t.owner?.workspace === input.workspace &&
+      !t.owner.carried &&
+      t.owner.prospectId === input.prospectId;
     if (!match && key) match = oneToOnePeerKey(store, t) === key;
     if (match) {
       return {

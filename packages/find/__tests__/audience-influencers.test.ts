@@ -1135,6 +1135,65 @@ describe("audience influencers", () => {
     }
   });
 
+  it.each(["run now", "scheduled"])(
+    "keeps local finder headroom after %s returns with an outstanding purchase",
+    async (path) => {
+      const config = loadConfig();
+      saveConfig({ ...config, dailySpendCeilingUsd: 10 });
+      reserve.mockImplementation(realReserve);
+      const live = Promise.withResolvers<void>();
+      const local = TRIGGERS.find((spec) => spec.name === "local-business")!;
+      const run = vi.spyOn(local, "run").mockImplementation(async (_cfg, reservation) => {
+        expect(reservation?.isActive()).toBe(true);
+        reservation!.hold(live.promise);
+        return {
+          source: "find:free-pilot",
+          candidates: 1,
+          enqueued: 0,
+          droppedIcp: 0,
+          droppedDuplicate: 0,
+          droppedEnrichment: 1,
+          costUsd: 0,
+          halted: "peopleSearch still outstanding",
+        };
+      });
+      try {
+        for (const spec of TRIGGERS)
+          ledger.upsertTrigger({ name: spec.name, configJson: "{}", enabled: false });
+        ledger.upsertTrigger({
+          name: local.name,
+          enabled: true,
+          configJson: JSON.stringify({
+            engine: "local",
+            industries: ["Dentists"],
+            locations: ["Vienna"],
+            yourEdge: "clinic operations",
+            researchProduct: false,
+            maxCostUsd: 8,
+          }),
+        });
+        if (path === "run now") expect((await runTriggerNow(local.name)).fired).toBe(true);
+        else
+          expect((await runDueTriggers()).find((result) => result.name === local.name)?.fired).toBe(
+            true,
+          );
+        const competing = realReserve(3);
+        if (competing.granted) competing.release();
+        expect(competing.granted).toBe(false);
+        live.resolve();
+        await Promise.resolve();
+        const afterSettlement = realReserve(3);
+        if (afterSettlement.granted) afterSettlement.release();
+        expect(afterSettlement.granted).toBe(true);
+      } finally {
+        live.resolve();
+        await Promise.resolve();
+        run.mockRestore();
+        saveConfig(config);
+      }
+    },
+  );
+
   it("runs a saved dry run without reserving budget, even at the ceiling", async () => {
     const config = loadConfig();
     saveConfig({ ...config, dailySpendCeilingUsd: 10 });
