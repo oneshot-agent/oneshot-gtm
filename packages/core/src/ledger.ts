@@ -3192,6 +3192,13 @@ export class Ledger {
     this.cache.setProductResearchCache(cacheKey, dossierJson);
   }
 
+  setProductResearchCacheBatch(
+    entries: ReadonlyArray<readonly [string, string]>,
+    isActive: () => boolean,
+  ): boolean {
+    return this.cache.setProductResearchCacheBatch(entries, isActive);
+  }
+
   /** @see ledger-queue.ts#QueueStore.setQueueNotes */
   setQueueNotes(input: { id: number; notes: string }): void {
     this.queue.setQueueNotes(input);
