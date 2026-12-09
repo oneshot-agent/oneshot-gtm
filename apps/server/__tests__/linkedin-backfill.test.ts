@@ -482,3 +482,19 @@ it("does not reopen without profile access", async () => {
   expect(reopenForNewSenders("account", 9_000_000)).toBe(false);
   expect(backfillStatus("account")?.stage).toBe("complete");
 });
+
+it("resolves a send-inferred identity with provider evidence instead of treating it as verified", async () => {
+  sender();
+  store.saveIdentity("account", {
+    providerId: "internal",
+    profile: "linkedin.com/in/inferred",
+    name: "Ada",
+    resolvedAt: new Date().toISOString(),
+    fromSend: true,
+  });
+  startLinkedInBackfill("account");
+  await runLinkedInBackfill("account");
+  expect(sdk.mock.calls.filter(([, op]) => op.kind === "profile")).toHaveLength(1);
+  expect(store.identity("account", "internal")?.profile).toBe("linkedin.com/in/ada");
+  expect(store.identity("account", "internal")?.fromSend).toBeUndefined();
+});

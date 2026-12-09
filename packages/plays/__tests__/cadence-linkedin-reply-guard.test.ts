@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
@@ -11,6 +11,13 @@ import type { Ledger as LedgerType } from "@oneshot-gtm/core";
 
 let ledger: LedgerType;
 let dbPath: string;
+const registry = vi.hoisted(() => ({ home: "" }));
+vi.mock("../../core/src/workspaces.ts", async () => ({
+  ...(await vi.importActual<typeof import("../../core/src/workspaces.ts")>(
+    "../../core/src/workspaces.ts",
+  )),
+  listWorkspaces: () => (registry.home ? [["alpha", { home: registry.home }]] : []),
+}));
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -123,7 +130,9 @@ const linkedInReplies = () =>
     .filter((e) => e.channel === "linkedin" && e.event_type === "reply");
 
 beforeEach(() => {
-  dbPath = join(tmpdir(), `oneshot-gtm-test-reply-guard-${Date.now()}-${Math.random()}.sqlite`);
+  registry.home = join(tmpdir(), `oneshot-gtm-test-reply-guard-${Date.now()}-${Math.random()}`);
+  mkdirSync(registry.home, { recursive: true });
+  dbPath = join(registry.home, "ledger.sqlite");
   ledger = new Ledger(dbPath);
   prospectId = ledger.upsertProspect({
     name: "Dana Lee",
@@ -144,7 +153,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   ledger.close();
-  for (const suffix of ["", "-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
+  rmSync(registry.home, { recursive: true, force: true });
+  registry.home = "";
 });
 
 it("an email follow-up records the unrecorded LinkedIn reply and stops instead of sending", async () => {

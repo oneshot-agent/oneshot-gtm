@@ -431,6 +431,7 @@ export class LinkedInInboxStore {
         for (const [from, to] of kept) {
           this.moveMessageIntent(discoveredKey, from, accountKey, to);
           this.moveDeliveries(discoveredKey, from, accountKey, to);
+          this.carryMessageEventIds(discoveredKey, from, accountKey, to);
         }
         // The source copies have now been merged by stable provider IDs in this same transaction.
         this.db.query("DELETE FROM conversations WHERE account_key=?").run(discoveredKey);
@@ -785,6 +786,8 @@ export class LinkedInInboxStore {
             "INSERT INTO messages VALUES(?,?,?,?) ON CONFLICT(account_key,id) DO UPDATE SET data=excluded.data,conversation_id=excluded.conversation_id",
           )
           .run(accountKey, m.id, m.conversation_id, JSON.stringify(m));
+        if (incoming.id !== m.id)
+          this.carryMessageEventIds(accountKey, incoming.id, accountKey, m.id);
         kept.set(incoming.id, m.id);
       }
       return kept;
@@ -870,6 +873,7 @@ export class LinkedInInboxStore {
                 .run(accountKey, id, old.key);
             merged.add(old.key);
           }
+          this.carryMessageEventIds(accountKey, pair.fresh.id, accountKey, pair.old.id);
           this.db
             .query("UPDATE messages SET data=?,conversation_id=? WHERE account_key=? AND id=?")
             .run(
@@ -1119,6 +1123,19 @@ export class LinkedInInboxStore {
       this.db
         .query(`DELETE FROM ${table} WHERE account_key=? AND message_id=?`)
         .run(fromKey, fromId);
+  }
+  /** Exact event identities carried by verified account/message replacement. */
+  messageEventIds(accountKey: string, messageId: string): string[] {
+    return [
+      `${accountKey}:${messageId}`,
+      ...(this.progress<string[]>(`message-events:${JSON.stringify([accountKey, messageId])}`) ??
+        []),
+    ];
+  }
+  private carryMessageEventIds(fromKey: string, fromId: string, toKey: string, toId: string) {
+    this.saveProgress(`message-events:${JSON.stringify([toKey, toId])}`, [
+      ...new Set([...this.messageEventIds(toKey, toId), ...this.messageEventIds(fromKey, fromId)]),
+    ]);
   }
   /** A message's stored label, or null when it has none. */
   messageIntent(accountKey: string, messageId: string): StoredLinkedInReplyLabel | null {

@@ -579,3 +579,44 @@ it("manual ownership still delivers a historical human reply", () => {
   sync();
   expect(replies(alpha, dana)).toHaveLength(1);
 });
+
+it("the pre-send reply check rejects an unowned chat with competing send claims", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "ambiguous");
+  sentInto(alpha, dana, "ambiguous");
+  sentInto(alpha, sam, "ambiguous");
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+  expect(unrecordedLinkedInReplies(alpha.ledger, sam, store)).toEqual([]);
+});
+
+it.each([false, true])(
+  "keeps recorded reply identity after replacement removes its source (deduped=%s)",
+  (duplicate) => {
+    const alpha = workspace("alpha");
+    const dana = prospect(alpha, "Dana Lee", "dana-lee");
+    account(OLD);
+    chat(LIVE, "chat-replaced", { inbound: [{ text: "Sounds good", at: later(5) }] });
+    sentInto(alpha, dana, "chat-replaced");
+    const message = {
+      ...store.messages(LIVE, "chat-replaced").find((m) => m.direction === "inbound")!,
+      provider_message_id: "stable-provider-reply",
+    };
+    store.saveMessages(LIVE, [message]);
+    if (duplicate) store.saveMessages(OLD, [{ ...message, id: "retained-reply" }]);
+    alpha.ledger.recordLinkedInReply({
+      prospectId: dana,
+      accountKey: LIVE,
+      source: "oneshot-linkedin",
+      externalEventId: `${LIVE}:${message.id}`,
+      occurredAt: message.sent_at,
+      body: message.text,
+    });
+    store.replaceAccount(OLD, store.account(LIVE)!.account, []);
+    expect(store.account(LIVE)).toBeNull();
+    expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+    store.saveMessages(OLD, [message]);
+    expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+  },
+);

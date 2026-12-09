@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { LinkedInMessage } from "./linkedin-fields.ts";
 import {
   getLinkedInInboxStore,
@@ -251,6 +251,11 @@ function alreadyRecorded(
 ) {
   return recorded.some((e) => {
     if (e.external_event_id === `${accountKey}:${m.id}`) return true;
+    if (
+      e.source === "oneshot-linkedin" &&
+      store.messageEventIds(accountKey, m.id).includes(e.external_event_id)
+    )
+      return true;
     if (!isNativeLinkedInReplySource(e.source))
       return (
         Date.parse(e.occurred_at) === Date.parse(m.sent_at) &&
@@ -307,10 +312,24 @@ export function unrecordedLinkedInReplies(
   const accounts = inbox.accounts();
   const removed = new Set(accounts.filter((a) => a.removedAt).map((a) => a.key));
 
-  // A chat delivery gives to someone else (a profile match, an assignment) is theirs.
-  const workspace = currentWorkspaceName();
-  const ours = (t: LinkedInThreadRecord | null) =>
-    !t?.owner || (t.owner.workspace === workspace && t.owner.prospectId === prospectId);
+  // Re-evaluate the scan without writing: an old inferred owner or an unowned
+  // ambiguous chat is not authority for the pre-send path.
+  const workspaces = replyWorkspaces();
+  const workspace =
+    workspaces.find((w) => resolve(w.home, "ledger.sqlite") === ledger.ledgerFile())?.name ??
+    currentWorkspaceName();
+  const sent = linkedInSentChats(workspaces);
+  const owners = new Map(
+    attributeLinkedInChatsBySends(inbox, { sent }).map((a) => [a.thread.key, a.owner]),
+  );
+  const isOurs = (owner: Pick<LinkedInSentChat, "workspace" | "prospectId">) =>
+    owner.workspace === workspace && owner.prospectId === prospectId;
+  const ours = (t: LinkedInThreadRecord | null) => {
+    if (!t) return false;
+    if (t.owner && !t.owner.sent) return isOurs(t.owner);
+    const owner = owners.get(t.key);
+    return !!owner && isOurs(owner);
+  };
   const chats = new Map<string, LinkedInThreadRecord>();
   for (const e of sentSteps) {
     let meta: Record<string, unknown> = {};
@@ -348,8 +367,15 @@ export function unrecordedLinkedInReplies(
           a.account.member_urn &&
           a.account.member_urn === account.account.member_urn
         )
-          for (const m of inbox.messagesFrom(a.key, peer))
-            if (ours(inbox.threadForConversation(a.key, m.conversation_id))) add(a.key, m);
+          for (const m of inbox.messagesFrom(a.key, peer)) {
+            const thread = inbox.threadForConversation(a.key, m.conversation_id);
+            // Messages can arrive before their conversation. The source chat
+            // is uncontested; reject any contrary claim on this new copy too.
+            const claims = (sent.get(m.conversation_id) ?? []).filter(
+              (c) => c.accountId === a.account.id || a.previousAccountIds?.includes(c.accountId),
+            );
+            if (thread ? ours(thread) : claims.every(isOurs)) add(a.key, m);
+          }
 
   const recorded: RecordedReply[] = ledger
     .listChannelEventsForProspect(prospectId)
