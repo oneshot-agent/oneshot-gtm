@@ -14,6 +14,7 @@ import {
   linkedInInviteTimeoutDays,
   reserveLinkedInInvite,
 } from "../src/linkedin-invite-quota.ts";
+import { isLinkedInNotSubmitted } from "../src/linkedin-error.ts";
 import { isSendDeferred } from "../src/send-routing.ts";
 import { RESERVATION_TTL_MS, SharedDb } from "../src/shared-db.ts";
 
@@ -214,6 +215,22 @@ describe("reserveLinkedInInvite", () => {
       },
     });
     slot.release();
+  });
+
+  it("refuses before submission, reserving nothing, when OneShot answers the account read with a 5xx", async () => {
+    setShare(5);
+    const err = await reserveLinkedInInvite({
+      accountId: "acct-503",
+      fetchAccount: async () => {
+        throw Object.assign(new Error("LinkedIn account failed: retry shortly"), {
+          statusCode: 503,
+        });
+      },
+    }).catch((e: unknown) => e);
+    expect(isLinkedInNotSubmitted(err)).toBe(true);
+    expect((err as Error).message).toContain("retry shortly");
+    const status = await linkedInInviteStatus("acct-503", account(9));
+    expect(status.used).toBe(0);
   });
 
   it("refreshes the account position at most every few minutes", async () => {

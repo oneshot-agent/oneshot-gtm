@@ -616,6 +616,13 @@ export interface OneShotConfig {
    */
   replyAvoidTerms?: string[];
   /**
+   * Draft reply options in the background for conversations that newly need
+   * a reply, so Replies opens with them ready. Each costs a model call, like
+   * opening the conversation does. Absent or true: on. `false`: drafting
+   * starts only when you open a conversation.
+   */
+  replyPredraft?: boolean;
+  /**
    * Companies this workspace never contacts, by email or website domain and
    * by company name. A match is queued as rejected, refused at every email
    * send and LinkedIn invite, and its cadence is stopped as do-not-contact

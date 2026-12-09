@@ -47,7 +47,10 @@ vi.mock("@oneshot-gtm/core", async () => {
     ...actual,
     NEWSFEED_DEADLINE_MS: 25,
     logEvent: () => {},
-    dailySpendStatus: () => ({ ceilingReached: state.ceilingReached }),
+    tryReserveDailySpend: (amount: number) =>
+      state.ceilingReached
+        ? { granted: false, reason: "daily spend ceiling reached" }
+        : actual.tryReserveDailySpend(amount),
     // The real paid cache in front of a fake purchase, as in the wrapper.
     personNewsfeed: (
       input: { socialMediaUrl: string },

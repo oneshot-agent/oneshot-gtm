@@ -12,6 +12,8 @@ let nextProfile: MockProfile | null = null;
 let nextCost = 0.005;
 let throwOnNextCall = false;
 let nextThrowMessage = "rate limited";
+let paymentError: Error | null = null;
+let hang = false;
 const calls = { enrichProfile: 0, lastEmail: "" };
 
 // enrichProfile runs the real paid cache around a fake purchase, so these
@@ -20,10 +22,13 @@ vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
   return {
     ...actual,
-    withDeadline: <T>(p: Promise<T>) => p,
+    withDeadline: <T>(p: Promise<T>, ms: number, label: string) =>
+      hang ? actual.withDeadline(p, ms, label) : p,
     enrichProfile: (input: { email?: string }, _ctx: unknown, cache?: unknown) =>
       actual.withPaidCache("enrich.profile", input, cache as never, async () => {
         calls.enrichProfile++;
+        if (hang) return new Promise<never>(() => {});
+        if (paymentError) throw paymentError;
         calls.lastEmail = input.email ?? "";
         if (throwOnNextCall) {
           throwOnNextCall = false;
@@ -73,6 +78,7 @@ beforeEach(() => {
   nextCost = 0.005;
   throwOnNextCall = false;
   nextThrowMessage = "rate limited";
+  paymentError = null;
   core._resetPaidCache();
 });
 
@@ -280,4 +286,31 @@ describe("enrichVerifiedContact — negative caching", () => {
     expect(r.phone).toBe("+1 555-1234");
     expect(stored("boom@x.dev")?.status).toBe("ok"); // success overwrites the failure
   });
+});
+
+it("propagates new enrichment holds to a runner that bounds unresolved payments", async () => {
+  paymentError = new core.PaymentHeldError("enrich-held", undefined, { executionUncertain: true });
+  await expect(
+    enrichVerifiedContact("held@example.com", {
+      playName: "free-pilot",
+      propagatePaymentHolds: true,
+    }),
+  ).rejects.toBe(paymentError);
+});
+
+it("does not turn a still-running enrichment into an empty profile", async () => {
+  vi.useFakeTimers();
+  hang = true;
+  try {
+    const p = enrichVerifiedContact("pending@acme.dev", {
+      playName: "test",
+      propagatePaymentHolds: true,
+    });
+    const assertion = expect(p).rejects.toThrow("enrichProfile is still outstanding");
+    await vi.advanceTimersByTimeAsync(core.ENRICH_DEADLINE_MS);
+    await assertion;
+  } finally {
+    hang = false;
+    vi.useRealTimers();
+  }
 });

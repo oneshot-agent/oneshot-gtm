@@ -377,6 +377,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_receipts_payment_claim",
+      "sql": "CREATE INDEX idx_receipts_payment_claim
+        ON receipts(payment_claim_token) WHERE payment_claim_token IS NOT NULL",
+      "tbl_name": "receipts",
+      "type": "index",
+    },
+    {
       "name": "idx_receipts_play",
       "sql": "CREATE INDEX idx_receipts_play ON receipts(play_name)",
       "tbl_name": "receipts",
@@ -967,7 +974,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           attempt    INTEGER NOT NULL DEFAULT 0,
           last_code  TEXT,
           updated_at TEXT
-        , sender_key TEXT, sender_workspace TEXT, sender_account_id TEXT)",
+        , sender_key TEXT, sender_workspace TEXT, sender_account_id TEXT, sender_kind TEXT, sender_conversation_id TEXT, sender_profile TEXT, sender_token TEXT, sender_admitted_at TEXT, sender_reserved_key TEXT)",
       "tbl_name": "linkedin_send_attempts",
       "type": "table",
     },
@@ -1213,7 +1220,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         signed_receipt TEXT,
         oneshot_request_id TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      , sender_identity TEXT, memo TEXT, decision_context TEXT, value_tag TEXT, value_tagged_at TEXT, goal_id TEXT)",
+      , sender_identity TEXT, memo TEXT, decision_context TEXT, value_tag TEXT, value_tagged_at TEXT, goal_id TEXT, payment_claim_token TEXT)",
       "tbl_name": "receipts",
       "type": "table",
     },
@@ -1368,6 +1375,24 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       )",
       "tbl_name": "x_harvested_tweets",
       "type": "table",
+    },
+    {
+      "name": "linkedin_dispatch_legacy_insert",
+      "sql": "CREATE TRIGGER linkedin_dispatch_legacy_insert
+          BEFORE INSERT ON linkedin_send_attempts WHEN NEW.sender_key IS NOT NULL BEGIN
+        SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+      END",
+      "tbl_name": "linkedin_send_attempts",
+      "type": "trigger",
+    },
+    {
+      "name": "linkedin_dispatch_legacy_update",
+      "sql": "CREATE TRIGGER linkedin_dispatch_legacy_update
+          BEFORE UPDATE OF sender_key ON linkedin_send_attempts WHEN NEW.sender_key IS NOT NULL BEGIN
+        SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+      END",
+      "tbl_name": "linkedin_send_attempts",
+      "type": "trigger",
     },
     {
       "name": "outbound_unresolved_accepted",

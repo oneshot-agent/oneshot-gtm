@@ -1,3 +1,4 @@
+import { sqliteToIso } from "./time.ts";
 import { triggerAngleRefresh } from "./angle.ts";
 import { Database } from "bun:sqlite";
 import { openStateDatabase } from "./sqlite-open.ts";
@@ -32,6 +33,8 @@ import {
  * source is history imported from another tool.
  */
 const NATIVE_LINKEDIN_REPLY_SOURCES: ReadonlySet<string> = new Set(["oneshot-linkedin", "manual"]);
+export const isNativeLinkedInReplySource = (source: string) =>
+  NATIVE_LINKEDIN_REPLY_SOURCES.has(source);
 
 export function isHumanLinkedInReply(m: LinkedInMessage): boolean {
   const kind = classifyReply({ subject: "", body: m.text ?? "" });
@@ -44,6 +47,8 @@ export interface LinkedInIdentity {
   resolvedAt: string;
   requestId?: string;
   failure?: { code: string; message: string };
+  /** Inferred from a cadence's send into the chat, not read from a profile: withdrawn with that owner. */
+  fromSend?: boolean;
 }
 export interface LinkedInWorkspaceCounts {
   imported: number;
@@ -120,6 +125,16 @@ export interface LinkedInOwner {
   workspace: string;
   prospectId: number;
   manual?: boolean;
+  /** Taken from a removed connection's copy of the chat; a match of its own replaces it. */
+  carried?: boolean;
+  /**
+   * The one prospect a cadence recorded sending into this chat
+   * (`attributeLinkedInChatsBySends`). A profile match or a manual assignment
+   * replaces it.
+   */
+  sent?: boolean;
+  /** Earliest qualifying send; an inferred owner cannot claim earlier history. */
+  sentAt?: string;
 }
 export interface LinkedInThreadRecord {
   key: string;
@@ -283,6 +298,7 @@ export class LinkedInInboxStore {
       CREATE TABLE IF NOT EXISTS messages(account_key TEXT NOT NULL,id TEXT NOT NULL,conversation_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(account_key,id));
       CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(account_key,conversation_id);
       CREATE INDEX IF NOT EXISTS messages_by_provider ON messages(account_key,json_extract(data,'$.provider_message_id'));
+      CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(account_key,json_extract(data,'$.sender_provider_id'));
       CREATE INDEX IF NOT EXISTS conversations_by_provider ON conversations(account_key,json_extract(data,'$.conversation.provider_chat_id'));
       CREATE INDEX IF NOT EXISTS conversations_by_id ON conversations(account_key,json_extract(data,'$.conversation.id'));
       CREATE TABLE IF NOT EXISTS progress(key TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -415,6 +431,7 @@ export class LinkedInInboxStore {
         for (const [from, to] of kept) {
           this.moveMessageIntent(discoveredKey, from, accountKey, to);
           this.moveDeliveries(discoveredKey, from, accountKey, to);
+          this.carryMessageEventIds(discoveredKey, from, accountKey, to);
         }
         // The source copies have now been merged by stable provider IDs in this same transaction.
         this.db.query("DELETE FROM conversations WHERE account_key=?").run(discoveredKey);
@@ -535,7 +552,9 @@ export class LinkedInInboxStore {
           ? previous.owner
           : found.length === 1
             ? { workspace: found[0]!.workspace, prospectId: found[0]!.prospectId }
-            : null;
+            : previous?.owner?.carried || previous?.owner?.sent
+              ? previous.owner
+              : null;
         const row: LinkedInThreadRecord = {
           key,
           accountKey,
@@ -575,8 +594,9 @@ export class LinkedInInboxStore {
   }
   senderProfile(accountKey: string, c: LinkedInConversation, m: LinkedInMessage): string | null {
     if (m.sender_provider_id) {
-      const cached = this.identity(accountKey, m.sender_provider_id)?.profile;
-      if (cached) return cached;
+      const cached = this.identity(accountKey, m.sender_provider_id);
+      // A send-derived identity is evidence for its chat, not a verified profile match.
+      if (cached?.profile && !cached.fromSend) return cached.profile;
       const attendee = c.attendees.find(
         (a) => !a.is_self && a.provider_id === m.sender_provider_id,
       );
@@ -665,6 +685,61 @@ export class LinkedInInboxStore {
       })
       .immediate();
   }
+  /** Gives an unowned conversation the owner of the removed copy it replaces. */
+  carryOwner(key: string, owner: LinkedInOwner) {
+    this.db
+      .query(
+        "UPDATE conversations SET data=json_set(data,'$.owner',json(?)) WHERE key=? AND json_extract(data,'$.owner') IS NULL",
+      )
+      .run(
+        JSON.stringify({ workspace: owner.workspace, prospectId: owner.prospectId, carried: true }),
+        key,
+      );
+  }
+  /**
+   * Gives a chat the prospect a cadence sent into it for. Only a chat with no
+   * owner, or one already owned this way, takes it: a profile match, a manual
+   * assignment or a carried owner stays.
+   */
+  setSentOwner(
+    key: string,
+    owner: Pick<LinkedInOwner, "workspace" | "prospectId"> & { sentAt: string },
+  ) {
+    return (
+      this.db
+        .query(
+          `UPDATE conversations SET data=json_set(data,'$.owner',json(?)) WHERE key=?
+            AND (json_extract(data,'$.owner') IS NULL OR json_extract(data,'$.owner.sent'))`,
+        )
+        .run(
+          JSON.stringify({
+            workspace: owner.workspace,
+            prospectId: owner.prospectId,
+            sent: true,
+            sentAt: owner.sentAt,
+          }),
+          key,
+        ).changes > 0
+    );
+  }
+  /**
+   * Withdraws an owner the cadence's sends gave, and the peer identity
+   * inferred from it; any other owner or identity stays.
+   */
+  clearSentOwner(key: string, peer: string | null) {
+    const t = this.thread(key);
+    this.db
+      .query(
+        "UPDATE conversations SET data=json_set(data,'$.owner',json('null')) WHERE key=? AND json_extract(data,'$.owner.sent')",
+      )
+      .run(key);
+    if (t && peer)
+      this.db
+        .query(
+          "DELETE FROM identities WHERE account_key=? AND provider_id=? AND json_extract(data,'$.fromSend')",
+        )
+        .run(t.accountKey, peer);
+  }
   /** Returns the id each message is kept under, by its incoming id (a provider-id match keeps the old one). */
   saveMessages(
     accountKey: string,
@@ -711,6 +786,8 @@ export class LinkedInInboxStore {
             "INSERT INTO messages VALUES(?,?,?,?) ON CONFLICT(account_key,id) DO UPDATE SET data=excluded.data,conversation_id=excluded.conversation_id",
           )
           .run(accountKey, m.id, m.conversation_id, JSON.stringify(m));
+        if (incoming.id !== m.id)
+          this.carryMessageEventIds(accountKey, incoming.id, accountKey, m.id);
         kept.set(incoming.id, m.id);
       }
       return kept;
@@ -796,6 +873,7 @@ export class LinkedInInboxStore {
                 .run(accountKey, id, old.key);
             merged.add(old.key);
           }
+          this.carryMessageEventIds(accountKey, pair.fresh.id, accountKey, pair.old.id);
           this.db
             .query("UPDATE messages SET data=?,conversation_id=? WHERE account_key=? AND id=?")
             .run(
@@ -837,6 +915,16 @@ export class LinkedInInboxStore {
         "SELECT data FROM messages WHERE account_key=? AND conversation_id=?",
       )
       .all(accountKey, conversationId)
+      .map((r) => JSON.parse(r.data) as LinkedInMessage)
+      .toSorted((a, b) => a.sent_at.localeCompare(b.sent_at) || a.id.localeCompare(b.id));
+  }
+  /** Every message one person sent on this account, in any chat, oldest first. */
+  messagesFrom(accountKey: string, senderProviderId: string): LinkedInMessage[] {
+    return this.db
+      .query<{ data: string }, [string, string]>(
+        "SELECT data FROM messages WHERE account_key=? AND json_extract(data,'$.sender_provider_id')=?",
+      )
+      .all(accountKey, senderProviderId)
       .map((r) => JSON.parse(r.data) as LinkedInMessage)
       .toSorted((a, b) => a.sent_at.localeCompare(b.sent_at) || a.id.localeCompare(b.id));
   }
@@ -1035,6 +1123,19 @@ export class LinkedInInboxStore {
       this.db
         .query(`DELETE FROM ${table} WHERE account_key=? AND message_id=?`)
         .run(fromKey, fromId);
+  }
+  /** Exact event identities carried by verified account/message replacement. */
+  messageEventIds(accountKey: string, messageId: string): string[] {
+    return [
+      `${accountKey}:${messageId}`,
+      ...(this.progress<string[]>(`message-events:${JSON.stringify([accountKey, messageId])}`) ??
+        []),
+    ];
+  }
+  private carryMessageEventIds(fromKey: string, fromId: string, toKey: string, toId: string) {
+    this.saveProgress(`message-events:${JSON.stringify([toKey, toId])}`, [
+      ...new Set([...this.messageEventIds(toKey, toId), ...this.messageEventIds(fromKey, fromId)]),
+    ]);
   }
   /** A message's stored label, or null when it has none. */
   messageIntent(accountKey: string, messageId: string): StoredLinkedInReplyLabel | null {
@@ -1367,6 +1468,30 @@ export class LinkedInInboxStore {
       handles.close();
     }
   }
+  /** The exact prospects whose cadences normal delivery will stop for a human reply. */
+  replyTargets(
+    t: LinkedInThreadRecord,
+    m: LinkedInMessage,
+    matches: LinkedInMatch[],
+  ): LinkedInMatch[] {
+    const targets = this.messageMatches(t.accountKey, t.conversation, m, matches);
+    // Manual ownership remains authoritative for attribution. It does not hide other verified matches.
+    // A chat our cadence sent into is that prospect's until a profile match replaces the owner.
+    if (
+      (t.owner?.manual ||
+        (t.owner?.sent &&
+          t.owner.sentAt &&
+          Date.parse(m.sent_at) >= Date.parse(sqliteToIso(t.owner.sentAt)))) &&
+      !targets.some(
+        (x) => x.workspace === t.owner!.workspace && x.prospectId === t.owner!.prospectId,
+      )
+    ) {
+      const home = replyWorkspaces().find((w) => w.name === t.owner!.workspace)?.home;
+      if (home) targets.push({ ...t.owner, home, name: "", profile: "" });
+    }
+    return targets;
+  }
+
   private deliverWithHandles(
     t: LinkedInThreadRecord,
     matches: LinkedInMatch[],
@@ -1375,17 +1500,7 @@ export class LinkedInInboxStore {
     const inbound = this.messages(t.accountKey, t.conversation.id).filter(isHumanLinkedInReply);
     if (!inbound.length) return;
     for (const m of inbound) {
-      const targets = this.messageMatches(t.accountKey, t.conversation, m, matches);
-      // Manual ownership remains authoritative for attribution. It does not hide other verified matches.
-      if (
-        t.owner?.manual &&
-        !targets.some(
-          (x) => x.workspace === t.owner!.workspace && x.prospectId === t.owner!.prospectId,
-        )
-      ) {
-        const home = replyWorkspaces().find((w) => w.name === t.owner!.workspace)?.home;
-        if (home) targets.push({ ...t.owner, home, name: "", profile: "" });
-      }
+      const targets = this.replyTargets(t, m, matches);
       for (const match of targets) {
         const ledger = handles.ledger(match.home);
         if (!ledger.getProspectById(match.prospectId)) continue;
@@ -1396,17 +1511,22 @@ export class LinkedInInboxStore {
         const imported = isOwner ? legacyLinkedInReplyEvents(ledger, match.prospectId, m) : [];
         const legacy = imported.length > 0;
         // Always replay suppression. Delivery markers deduplicate attribution, never suppression.
-        const eventId = `${t.accountKey}:${m.id}`;
+
         // The ledger rows a label is copied onto. When another prospect holds
         // the event (a reassigned thread), `optout:` records an opt-out for
         // this one instead, leaving that row's attribution alone.
         let targets: string[] = [];
-        const existing = handles
-          .database(match.home)
-          .query(
-            "SELECT prospect_id FROM channel_events WHERE source='oneshot-linkedin' AND external_event_id=?",
+        const existing = this.messageEventIds(t.accountKey, m.id)
+          .map((id) =>
+            handles
+              .database(match.home)
+              .query<{ prospect_id: number; external_event_id: string }, [string]>(
+                "SELECT prospect_id, external_event_id FROM channel_events WHERE source='oneshot-linkedin' AND external_event_id=?",
+              )
+              .get(id),
           )
-          .get(eventId) as { prospect_id: number } | null;
+          .find((row) => row != null);
+        const eventId = existing?.external_event_id ?? `${t.accountKey}:${m.id}`;
         // An imported reply an earlier owner here was delivered: it is that
         // prospect's, found by the row its delivery saved.
         const importedElsewhere =
@@ -1485,7 +1605,7 @@ function legacyLinkedInReplyEvents(ledger: Ledger, prospectId: number, m: Linked
       (e) =>
         e.channel === "linkedin" &&
         e.event_type === "reply" &&
-        !NATIVE_LINKEDIN_REPLY_SOURCES.has(e.source) &&
+        !isNativeLinkedInReplySource(e.source) &&
         Date.parse(e.occurred_at) === Date.parse(m.sent_at) &&
         (e.body ?? "").trim() === (m.text ?? "").trim(),
     );
@@ -1671,7 +1791,12 @@ export function linkedInConversationIndex(
   );
   for (const t of store.threads()) {
     if (!live.has(t.accountKey)) continue;
-    if (t.owner?.workspace === workspace && !byProspect.has(t.owner.prospectId)) {
+    // A carried owner lists a chat in Replies; it does not choose where outreach goes.
+    if (
+      t.owner?.workspace === workspace &&
+      !t.owner.carried &&
+      !byProspect.has(t.owner.prospectId)
+    ) {
       byProspect.set(t.owner.prospectId, t.conversation.id);
     }
     const peer = oneToOnePeerKey(store, t);
@@ -1702,7 +1827,10 @@ export function linkedInConversationFor(input: {
   for (const t of store.threads(selected.key)) {
     const account = store.account(t.accountKey);
     if (!account || account.removedAt || account.account.status !== "connected") continue;
-    let match = t.owner?.workspace === input.workspace && t.owner.prospectId === input.prospectId;
+    let match =
+      t.owner?.workspace === input.workspace &&
+      !t.owner.carried &&
+      t.owner.prospectId === input.prospectId;
     if (!match && key) match = oneToOnePeerKey(store, t) === key;
     if (match) {
       return {

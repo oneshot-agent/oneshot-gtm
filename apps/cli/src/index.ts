@@ -3,6 +3,7 @@ import { registerDirectMailCommand } from "./commands/direct-mail.ts";
 import {
   commandLinkedInContinueCadences,
   commandLinkedInImportTouched,
+  commandLinkedInReattribute,
   commandLinkedInReconcile,
 } from "./commands/linkedin.ts";
 import {
@@ -78,6 +79,7 @@ import {
   commandDomainsBuy,
   commandPaymentsList,
   commandPaymentsResolve,
+  commandPaymentsRecord,
   commandDomainsPause,
   commandDomainsResume,
   commandIdentitiesAdd,
@@ -501,6 +503,13 @@ linkedin
   .option("--write", "record the outcomes (default: print what would be recorded)")
   .action(runOrFail((opts: { write?: boolean }) => commandLinkedInReconcile(opts)));
 linkedin
+  .command("reattribute")
+  .description(
+    "Record LinkedIn replies in chats no profile matched but a cadence sent into, stopping that prospect's cadences. Prints only unless --write. Sends nothing.",
+  )
+  .option("--write", "record the replies (default: print what would be recorded)")
+  .action(runOrFail((opts: { write?: boolean }) => commandLinkedInReattribute(opts)));
+linkedin
   .command("continue-cadences")
   .description(
     "Give email cadences enrolled before linkedinContinuation was on their LinkedIn steps (connection request, first message, close). Counts only unless --write. Sends nothing.",
@@ -652,8 +661,23 @@ payments
   .option("--json", "output as JSON")
   .action(runOrFail(commandPaymentsList));
 payments
+  .command("record <hold-key>")
+  .description("Record a confirmed charge in the originating workspace ledger; keeps the hold")
+  .requiredOption("--claim-token <token>", "exact claim_token inspected with payments list")
+  .requiredOption("--request-id <id>", "confirmed provider request ID")
+  .requiredOption("--cost-usd <amount>", "confirmed charge in USD")
+  .requiredOption("--play <name>", "play that made the purchase")
+  .requiredOption("--call-type <type>", "receipt call type, such as research.newsfeed")
+  .requiredOption("--note <note>", "how the charge was confirmed")
+  .option(
+    "--confirm-origin",
+    "confirm this is the originating ledger for a legacy unattributed hold",
+  )
+  .action(runOrFail(commandPaymentsRecord));
+payments
   .command("resolve <hold-key>")
   .description("Release a hold ONLY after checking settlement/credit; permits another attempt")
+  .requiredOption("--claim-token <token>", "exact claim_token inspected with payments list")
   .requiredOption("--note <note>", "how the settlement was reconciled")
   .action(runOrFail(commandPaymentsResolve));
 

@@ -1491,6 +1491,14 @@ export class Ledger {
     return this.cache.countCachedEnrichmentSince(prefix, sinceIso);
   }
 
+  hasSettledPaymentReceipt(claimToken: string, requestId?: string): boolean {
+    return this.receipts.hasSettledPaymentReceipt(claimToken, requestId);
+  }
+
+  recordReconciledPayment(input: Parameters<ReceiptStore["recordReconciledPayment"]>[0]): number {
+    return this.receipts.recordReconciledPayment(input);
+  }
+
   recordReceipt(input: {
     playName: string;
     callType: string;
@@ -2001,6 +2009,8 @@ export class Ledger {
     channel: SequenceEventRecord["channel"];
     status: SequenceEventRecord["status"];
     metadata?: unknown;
+    /** Original recorded send time when recovering a completed LinkedIn send. */
+    createdAt?: string;
     /** The send receipt this step produced: links the step to its billable call
      *  so an outcome (reply/deal) can tag the receipt's value. */
     receiptId?: number;

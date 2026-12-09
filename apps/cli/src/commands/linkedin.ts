@@ -5,6 +5,8 @@ import {
   importLedgerInvites,
   importTouchedProfiles,
   parseTouchedFile,
+  reattributeLinkedInReplies,
+  type LinkedInReattribution,
 } from "@oneshot-gtm/core";
 import {
   continueCadencesOntoLinkedIn,
@@ -114,4 +116,34 @@ export async function commandLinkedInReconcile(
     note(`${who} · ${i.kind} · ${i.state} · ${i.action}`);
   }
   if (!opts.write) note(c.dim("Dry run: pass --write to record these."));
+}
+
+const who = (r: LinkedInReattribution) =>
+  `${r.workspace} #${r.prospectId} ${r.name || "(no name)"}`;
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * `linkedin reattribute`: record LinkedIn replies in chats no profile matched
+ * but a cadence sent into, which stops that prospect's cadences. Lists each
+ * prospect whose reply would be recorded; `--write` records them through the
+ * normal delivery path. Reads OneShot's stored inbox; sends nothing.
+ */
+export function commandLinkedInReattribute(opts: { write?: boolean }): void {
+  header(`linkedin reattribute ${opts.write ? "" : c.dim("(dry-run)")}`);
+  const rows = reattributeLinkedInReplies({ write: opts.write === true });
+  // A reply already recorded stopped the cadence then: more of its messages change nothing.
+  const listed = rows.filter((r) => !r.alreadyReplied || r.cadences > 0);
+  const more = rows.filter((r) => !listed.includes(r));
+  if (!listed.length) note("No unrecorded reply.");
+  for (const r of listed)
+    note(
+      `${who(r)} · ${plural(r.replies, "reply", "replies")} · ${opts.write ? "stopped" : "stops"} ${plural(r.cadences, "cadence", "cadences")}`,
+    );
+  if (more.length)
+    note(
+      c.dim(
+        `Further messages of replies already recorded: ${more.map((r) => `${who(r)} (${r.replies})`).join(", ")}`,
+      ),
+    );
+  if (!opts.write && rows.length) note(c.dim("Dry run: pass --write to record these."));
 }

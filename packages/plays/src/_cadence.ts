@@ -39,6 +39,8 @@ import {
   tagOutcomeValue,
   trackSend,
   triggerAngleRefresh,
+  unrecordedLinkedInReplies,
+  type LinkedInUnrecordedReply,
   voiceCall,
   angleBlockFromJson,
   type BounceKind,
@@ -75,6 +77,7 @@ import {
   canInviteOnLinkedInNow,
   guardFlag,
   type LinkedInGuardVerdict,
+  type LinkedInDispatchOperation,
   type LinkedInOperation,
   outboundSendKey,
   replySubject,
@@ -1979,6 +1982,20 @@ function withEmailStepClaim(
   });
 }
 
+/** A try held while another sent its step must not write its failure against the next one. */
+function stillOnStep(
+  opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
+  claim: EmailStepClaim,
+): boolean {
+  const current = getLedger().getCadence(opts.prospectId, opts.playName);
+  return (
+    !!current &&
+    current.enrolled_at === claim.enrolledAt &&
+    current.current_step === claim.currentStep &&
+    (current.status === "active" || current.status === "paused")
+  );
+}
+
 async function reconcileRequiredEmailStep(
   opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
   seq: Sequence,
@@ -2304,6 +2321,21 @@ export async function runCadenceStepForProspect(
     if (reconciled) return reconciled;
   }
 
+  // A LinkedIn reply the inbox has not attributed yet (its chat carries no
+  // public profile) still stops the cadence, on every channel. After the
+  // reconciles above, so a send that already happened is still recorded.
+  {
+    const replies = unrecordedLinkedInReplies(ledger, opts.prospectId);
+    const last = replies.at(-1);
+    if (last && (opts.dryRun || recordLinkedInRepliesFound(opts, replies)))
+      return {
+        action: "skipped",
+        payload: null,
+        receiptIds: [],
+        note: `stopped: replied on LinkedIn ${last.message.sent_at.slice(0, 10)}`,
+      };
+  }
+
   // The founder's call is never dispatched: logging its outcome on the Calls
   // page moves the cadence on (`recordCall`). Here it only waits, or, with no
   // usable number, calls off, or `holdDays` gone by unlogged, is skipped so
@@ -2312,7 +2344,12 @@ export async function runCadenceStepForProspect(
 
   // A step on a channel this person has no address for is skipped AND the
   // cadence moves on. Leaving it due re-drafted (and re-paid) it every run.
-  const missing = missingAddress(step.channel, cadence);
+  // A LinkedIn message on record is repeated from the record, not from the profile.
+  const missing =
+    step.channel === "linkedin" &&
+    linkedInMessageOnRecord(opts.prospectId, opts.playName, nextIndex)
+      ? null
+      : missingAddress(step.channel, cadence);
   if (missing) {
     if (!opts.dryRun) {
       ledger.recordSequenceEvent({
@@ -2627,7 +2664,7 @@ export async function runCadenceStepForProspect(
       if (built.kind === "email") {
         if (!withEmailStepClaim(opts, emailClaim, recordError))
           return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
-      } else recordError();
+      } else if (stillOnStep(opts, emailClaim)) recordError();
       // The send refused it and nothing went out: held and left due, not a failed pass.
       if (isThreadUnavailable(err)) {
         return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
@@ -2817,6 +2854,14 @@ export async function previewCadenceStep(input: {
   }
   const step = seq.steps[stepEntryIndex];
   if (!step) throw new Error("step undefined");
+  // Recorded here as the send would, like a refused invite: nothing is drafted.
+  const replies = unrecordedLinkedInReplies(ledger, input.prospectId);
+  const replied = replies.at(-1);
+  if (replied && recordLinkedInRepliesFound(input, replies))
+    return {
+      skipped: true,
+      message: `Replied on LinkedIn ${replied.message.sent_at.slice(0, 10)}: the cadence is stopped`,
+    };
   // The draft is stored only if the cadence is still on this step when the
   // (paid, slow) completion returns: the same index, enrolment and plan step.
   const guarded = {
@@ -3428,6 +3473,9 @@ function dispatchStep(
   return trackSend(() => dispatchStepImpl(input));
 }
 
+const LINKEDIN_SEND_TAKEN_OVER =
+  "another try took this LinkedIn send over: nothing was sent from here";
+
 async function dispatchStepImpl(input: {
   playName: string;
   prospectId: number;
@@ -3574,22 +3622,33 @@ async function dispatchStepImpl(input: {
     // up in the synced inbox, and a reply into it would be a second message.
     const pending = ledger.linkedInPending.get(idempotencyKey);
     // A send under this key that may have gone out stays with the connection
-    // it went to: neither a conversation on another connection nor another
-    // connection of the invite's member takes it over.
-    const dispatched = pending ? null : ledger.linkedInSendAttempts.dispatchSender(idempotencyKey);
-    const found = pending
+    // it went to and repeats what it sent: neither another connection nor a
+    // conversation or profile found since takes it over.
+    const attempts = ledger.linkedInSendAttempts;
+    let dispatched = pending ? null : attempts.dispatch(idempotencyKey);
+    if (dispatched && !dispatched.operation) {
+      // What it sent is not on record, so it cannot be repeated. Only a
+      // reservation that never reached its request is given up.
+      if (!attempts.releaseDispatch(idempotencyKey, dispatched.token))
+        return {
+          receiptIds,
+          skipReason:
+            "an earlier LinkedIn send for this step may have gone out and what it sent was not recorded: not sent again",
+        };
+      dispatched = null;
+    }
+    const recorded = dispatched?.operation ?? null;
+    const conversation = pending
       ? null
-      : (linkedInConversationFor({
-          workspace: currentWorkspaceName(),
-          prospectId: input.prospectId,
-          linkedinUrl: input.prospectLinkedinUrl ?? null,
-        }) ?? storedLinkedInConversation(input.prospectId, input.playName));
-    const conversation =
-      found &&
-      (!dispatched ||
-        (found.accountId === dispatched.accountId && found.workspace === dispatched.workspace))
-        ? found
-        : null;
+      : dispatched && recorded
+        ? recorded.kind === "reply"
+          ? { ...dispatched.sender, conversationId: recorded.conversationId }
+          : null
+        : (linkedInConversationFor({
+            workspace: currentWorkspaceName(),
+            prospectId: input.prospectId,
+            linkedinUrl: input.prospectLinkedinUrl ?? null,
+          }) ?? storedLinkedInConversation(input.prospectId, input.playName));
     // What LinkedIn received: a resumed job carries the text it was sent with,
     // whatever the draft says now.
     const text = input.payload.text;
@@ -3607,16 +3666,24 @@ async function dispatchStepImpl(input: {
         : "message";
     const sender = pending
       ? { workspace: pending.accountWorkspace, accountId: pending.accountId }
-      : (dispatched ?? conversation ?? linkedInFollowUpSenderFor(input.prospectId, input.playName));
+      : (dispatched?.sender ??
+        conversation ??
+        linkedInFollowUpSenderFor(input.prospectId, input.playName));
     if (!sender) return { receiptIds, skipReason: "no LinkedIn account connected" };
     const linkedIn = input.linkedIn;
     const call = (op: LinkedInOperation) => linkedIn(sender.workspace, op);
+    let reservation = dispatched?.token
+      ? { ledger: ledger.ledgerFile(), token: dispatched.token }
+      : null;
+    const reserved = () => (reservation ? { reservation } : {});
+    let operation: LinkedInDispatchOperation | null = null;
     // The send's first answer: a pending job's own id, or the send (a key
     // that already ran answers with its original job, polled the same way).
     let first: () => Promise<unknown>;
     if (pending) {
       first = async () => ({ status: "pending", request_id: pending.requestId });
     } else if (conversation) {
+      operation = { kind: "reply", conversationId: conversation.conversationId };
       first = () =>
         startLinkedInSend(() =>
           call({
@@ -3625,11 +3692,17 @@ async function dispatchStepImpl(input: {
             conversationId: conversation.conversationId,
             text,
             idempotencyKey,
+            ...reserved(),
           }),
         );
     } else {
-      const profile = normalizeLinkedInProfile(input.prospectLinkedinUrl)?.url;
+      // The profile the first try was addressed to, whatever the prospect's is now.
+      const profile =
+        recorded?.kind === "message"
+          ? recorded.profile
+          : normalizeLinkedInProfile(input.prospectLinkedinUrl)?.url;
       if (!profile) return { receiptIds, skipReason: "prospect has no LinkedIn profile" };
+      operation = { kind: "message", profile };
       first = () =>
         startLinkedInSend(() =>
           call({
@@ -3639,10 +3712,18 @@ async function dispatchStepImpl(input: {
             text,
             idempotencyKey,
             playName: input.playName,
+            ...reserved(),
           }),
         );
     }
-    if (!pending && !dispatched) ledger.linkedInSendAttempts.noteDispatch(idempotencyKey, sender);
+    if (operation && !dispatched) {
+      const token = attempts.noteDispatch(idempotencyKey, sender, operation);
+      // Another try reserved the key since it was read: that one sends.
+      if (!token) return { receiptIds, skipReason: LINKEDIN_SEND_TAKEN_OVER };
+      reservation = { ledger: ledger.ledgerFile(), token };
+    }
+    const sentAt =
+      pending?.createdAt ?? attempts.dispatchStartedAt(idempotencyKey) ?? new Date().toISOString();
     let sent: unknown;
     try {
       // OneShot paces messages per account: a send in a batch can wait
@@ -3652,6 +3733,7 @@ async function dispatchStepImpl(input: {
         ledger.linkedInPending.record({
           idempotencyKey,
           kind,
+          createdAt: sentAt,
           requestId: job.requestId,
           accountWorkspace: sender.workspace,
           accountId: sender.accountId,
@@ -3659,22 +3741,37 @@ async function dispatchStepImpl(input: {
           playName: input.playName,
           stepIndex: input.stepIndex,
           queueId: null,
-          detail: { text: sentText, label: input.label ?? null },
+          detail: {
+            text: sentText,
+            label: input.label ?? null,
+            ...(kind === "reply" && conversation
+              ? { conversationId: conversation.conversationId }
+              : {}),
+          },
         });
         throw new LinkedInSendPendingError(job.requestId, idempotencyKey);
       }
       sent = job.result;
     } catch (err) {
       if (isLinkedInSendPending(err)) throw err;
-      // This try was refused before it was submitted: release the connection
-      // it reserved. One an earlier, unresolved send recorded stays.
-      if (!pending && !dispatched && isLinkedInNotSubmitted(err))
-        ledger.linkedInSendAttempts.releaseDispatch(idempotencyKey);
+      if (reservation) {
+        // Held until another try released the reservation: that one sends.
+        if (
+          isLinkedInNotSubmitted(err) &&
+          attempts.dispatch(idempotencyKey)?.token !== reservation.token
+        )
+          return { receiptIds, skipReason: LINKEDIN_SEND_TAKEN_OVER };
+        // No error proves anything of an earlier try, and one raised before
+        // the submitter ran (its workspace or wallet is gone) carries no
+        // code: the release itself decides, and gives the key up only while
+        // no try under this reservation was admitted.
+        attempts.releaseDispatch(idempotencyKey, reservation.token);
+      }
       // A failed job is its outcome: no longer pending, and the next send
       // goes under a new key.
       if (pending && (err as { name?: unknown }).name === "JobError")
         ledger.linkedInPending.clear(idempotencyKey);
-      ledger.linkedInSendAttempts.noteFailed(idempotencyKey, err);
+      attempts.noteFailed(idempotencyKey, err);
       // Not connected yet, or over the daily limit: the step stays due.
       const deferral = linkedInMessageDeferral(err);
       const invite =
@@ -3700,10 +3797,18 @@ async function dispatchStepImpl(input: {
       throw err;
     }
     // A first message opens a conversation; missing from the result, the
-    // next inbox sync finds it.
-    const conversationId = kind === "message" ? linkedInMessageConversationId(sent) : null;
+    // next inbox sync finds it. A reply went into a known one. Either way the
+    // chat is recorded: the inbox attributes a reply in it by this send.
+    const conversationId =
+      kind === "message"
+        ? linkedInMessageConversationId(sent)
+        : (conversation?.conversationId ??
+          (typeof pending?.detail["conversationId"] === "string"
+            ? pending.detail["conversationId"]
+            : null));
     recordLinkedInMessageSent({
       prospectId: input.prospectId,
+      createdAt: sentAt,
       playName: input.playName,
       stepIndex: input.stepIndex,
       text: sentText,
@@ -4463,6 +4568,17 @@ function liveReadOf(
   };
 }
 
+/** A LinkedIn message at this step is pending, or was dispatched with what it sent on record. */
+function linkedInMessageOnRecord(prospectId: number, playName: string, stepIndex: number): boolean {
+  const ledger = getLedger();
+  const key = ledger.linkedInSendAttempts.key(
+    cadenceLinkedInMessageKey(currentWorkspaceName(), prospectId, playName, stepIndex),
+  );
+  return (
+    !!ledger.linkedInPending.get(key) || !!ledger.linkedInSendAttempts.dispatch(key)?.operation
+  );
+}
+
 /** Why this person can't be reached on the step's channel, or null when they can. */
 function missingAddress(
   channel: SequenceStep["channel"],
@@ -4992,11 +5108,41 @@ export function continueCadencesOntoLinkedIn(
  * conversation a first message opened, kept so replies and the next message
  * find it. Shared by the send and the sweep that resolves a pending one.
  */
+/**
+ * Records LinkedIn replies the pre-send check found, which stops the
+ * prospect's cadences. False when the ledger holds them for someone else:
+ * that stops them, not this cadence.
+ */
+function recordLinkedInRepliesFound(
+  opts: { prospectId: number; playName: string },
+  replies: LinkedInUnrecordedReply[],
+): boolean {
+  const ledger = getLedger();
+  let fresh = false;
+  let stopped = false;
+  for (const r of replies) {
+    const recorded = ledger.recordLinkedInReply({
+      prospectId: opts.prospectId,
+      accountKey: r.accountKey,
+      source: "oneshot-linkedin",
+      externalEventId: `${r.accountKey}:${r.message.id}`,
+      occurredAt: r.message.sent_at,
+      body: r.message.text,
+    });
+    fresh ||= !recorded.duplicate;
+    stopped ||= recorded.prospectId === opts.prospectId;
+  }
+  if (fresh) triggerAngleRefresh(opts.prospectId);
+  logEvent("cadence.step.linkedin_reply_found", { play: opts.playName, replies: replies.length });
+  return stopped;
+}
+
 export function recordLinkedInMessageSent(input: {
   prospectId: number;
   playName: string;
   stepIndex: number;
   text: string;
+  createdAt?: string;
   label: string | null;
   opened: { conversationId: string; accountId: string; workspace: string } | null;
 }): void {
@@ -5006,6 +5152,7 @@ export function recordLinkedInMessageSent(input: {
     stepIndex: input.stepIndex,
     channel: "linkedin",
     status: "sent",
+    createdAt: input.createdAt,
     metadata: {
       subject: "LinkedIn message",
       body: input.text,

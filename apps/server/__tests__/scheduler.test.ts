@@ -17,6 +17,7 @@ const calls = {
   pollInboxReplies: 0,
   sweepLinkedInInvitations: 0,
   postDailySendSummaryIfDue: 0,
+  predraftReplies: 0,
 };
 
 vi.mock("@oneshot-gtm/find", () => ({
@@ -70,6 +71,12 @@ vi.mock("@oneshot-gtm/plays", () => ({
   },
 }));
 vi.mock("../src/linkedin-client.ts", () => ({ callLinkedIn: async () => ({}) }));
+vi.mock("../src/reply-predraft.ts", () => ({
+  predraftReplies: async () => {
+    calls.predraftReplies++;
+    return null;
+  },
+}));
 
 vi.mock("@oneshot-gtm/core", () => ({
   loadConfig: () => ({}),
@@ -116,6 +123,20 @@ it("sweeps live profiles on the first tick and then hourly, recent posts every f
   handle.stop();
 });
 
+it("drafts replies ahead on the first tick and then at most every five minutes", async () => {
+  smartleadEnabled = true;
+  nextSleepValue = 60_000;
+  const handle = startScheduler();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(calls.predraftReplies).toBe(1);
+  await vi.advanceTimersByTimeAsync(3 * 60_000);
+  expect(calls.pollInboxReplies).toBeGreaterThan(2);
+  expect(calls.predraftReplies).toBe(1);
+  await vi.advanceTimersByTimeAsync(3 * 60_000);
+  expect(calls.predraftReplies).toBe(2);
+  handle.stop();
+});
+
 it("polls Smartlead workspaces at most a minute after a completed tick", async () => {
   smartleadEnabled = true;
   nextSleepValue = 600_000;
@@ -151,6 +172,7 @@ beforeEach(() => {
   calls.sweepInFlightNewsfeeds = 0;
   calls.sweepLinkedInInvitations = 0;
   calls.postDailySendSummaryIfDue = 0;
+  calls.predraftReplies = 0;
   nextOutcomes = [];
   nextSleepValue = 60_000;
   throwOnNextRun = null;

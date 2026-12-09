@@ -37,6 +37,7 @@ export class ReplyReviewStore {
         archived_at TEXT, snoozed_until TEXT, observed TEXT NOT NULL DEFAULT '[]', through_at TEXT, drafts TEXT, send TEXT);
       CREATE TABLE IF NOT EXISTS review_leases(key TEXT PRIMARY KEY, token TEXT NOT NULL, until_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS review_sends(id TEXT PRIMARY KEY, thread_key TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS review_carries(from_key TEXT PRIMARY KEY, to_key TEXT NOT NULL);
     `);
     this.learning = new ReplyLearningStore(this.db);
   }
@@ -179,6 +180,65 @@ export class ReplyReviewStore {
       })
       .immediate();
   }
+  /**
+   * Gives a conversation the hidden copy's drafts and archive or snooze, once
+   * per copy, each only when it has none of its own. `replies` are its human
+   * replies with the hidden copy's message each copies: copies of replies the
+   * archive or snooze saw count as seen, and any other from before it keeps it
+   * from carrying. An unsaved conversation starts from the hidden copy's
+   * snapshot until its own listing saves it.
+   */
+  carryOver(
+    fromKey: string,
+    toKey: string,
+    replies: () => { id: string; at: string; heldId: string | null }[],
+  ) {
+    const done = this.db.query("SELECT 1 FROM review_carries WHERE from_key=?");
+    if (done.get(fromKey)) return;
+    this.db
+      .transaction(() => {
+        if (
+          !this.db.query("INSERT OR IGNORE INTO review_carries VALUES(?,?)").run(fromKey, toKey)
+            .changes
+        )
+          return;
+        const from = this.row(fromKey);
+        if (!from) return;
+        this.db
+          .query(
+            "INSERT INTO review_threads(key,scope,data) SELECT ?,scope,json_set(data,'$.key',?) FROM review_threads WHERE key=? ON CONFLICT(key) DO NOTHING",
+          )
+          .run(toKey, toKey, fromKey);
+        const to = this.row(toKey)!;
+        if (!to.drafts && from.drafts)
+          this.db.query("UPDATE review_threads SET drafts=? WHERE key=?").run(from.drafts, toKey);
+        const snoozed = from.snoozed_until && Date.parse(from.snoozed_until) > Date.now();
+        if (
+          (from.archived_at || snoozed) &&
+          !to.archived_at &&
+          !to.snoozed_until &&
+          !to.through_at
+        ) {
+          const through = from.through_at ?? from.archived_at ?? from.snoozed_until!;
+          const covered = new Set(JSON.parse(from.observed) as string[]);
+          const all = replies();
+          const seen = all.filter((m) => m.heldId && covered.has(m.heldId));
+          if (all.some((m) => !seen.includes(m) && Date.parse(m.at) <= Date.parse(through))) return;
+          this.db
+            .query(
+              "UPDATE review_threads SET archived_at=?,snoozed_until=?,observed=?,through_at=? WHERE key=?",
+            )
+            .run(
+              from.archived_at,
+              snoozed ? from.snoozed_until : null,
+              JSON.stringify(seen.map((m) => m.id)),
+              through,
+              toKey,
+            );
+        }
+      })
+      .immediate();
+  }
   claim(key: string, duration = 240_000): string | null {
     const token = randomUUID();
     const r = this.db
@@ -187,6 +247,14 @@ export class ReplyReviewStore {
       )
       .run(key, token, Date.now() + duration, Date.now());
     return r.changes ? token : null;
+  }
+  /** Whether an unexpired lease holds `key`. */
+  held(key: string): boolean {
+    return !!this.db
+      .query<{ one: number }, [string, number]>(
+        "SELECT 1 AS one FROM review_leases WHERE key=? AND until_ms>=?",
+      )
+      .get(key, Date.now());
   }
   release(key: string, token: string) {
     this.db.query("DELETE FROM review_leases WHERE key=? AND token=?").run(key, token);

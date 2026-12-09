@@ -25,6 +25,8 @@ export interface FinderResult {
   sdkCostUsd?: number;
   /** Reason the run halted early, if any (e.g. "max-cost cap"). */
   halted?: string;
+  /** Stop subsequent paid stages while a purchase outcome needs reconciliation. */
+  stopPaid?: boolean;
   /**
    * Per-cohort fetch outcomes for the multi-cohort accelerator-batch sweep.
    * Surfaces "yc-w26: 28, spc-2026-1: 0 (no hits)" on the trigger card so

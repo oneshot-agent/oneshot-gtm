@@ -47,6 +47,8 @@ export interface ReplyDraftSet {
   /** The answer from the code captured for `ask`, when one was: the composer shows it. */
   codeAnswerId?: string;
 }
+/** What generating reply options answers: `saved` when it is the conversation's stored set. */
+export type ReplyGenerateResult = ReplyDraftSet & { saved?: boolean };
 export interface ReplySendState {
   id: string;
   status: "pending" | "uncertain" | "sent" | "failed";

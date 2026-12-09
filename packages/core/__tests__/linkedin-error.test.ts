@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { linkedInError, linkedInFailure } from "../src/linkedin-error.ts";
+import {
+  isLinkedInNotSubmitted,
+  linkedInError,
+  linkedInFailure,
+  linkedInNotSubmitted,
+} from "../src/linkedin-error.ts";
 import { linkedInMessageDeferral } from "../src/linkedin-message.ts";
 it("retains safe provider detail and request ID without serializing the raw response", () => {
   const e = linkedInError({
@@ -121,4 +126,11 @@ it("never takes a sentence in the body's `error` for a code", () => {
   });
   expect(e.code).toBeUndefined();
   expect(linkedInMessageDeferral(e)).toBeNull();
+});
+
+it("keeps a refusal before submission recognisable across the worker", () => {
+  // The worker writes linkedInError's fields; the caller rebuilds the error from them.
+  const carried = linkedInError(linkedInNotSubmitted("LinkedIn account check failed"));
+  expect(carried.code).toBe("not_submitted");
+  expect(isLinkedInNotSubmitted(Object.assign(new Error(carried.message), carried))).toBe(true);
 });

@@ -75,6 +75,8 @@ export * from "./linkedin-workspace.ts";
 export * from "./linkedin-message.ts";
 export * from "./linkedin-error.ts";
 export * from "./linkedin-inbox.ts";
+export * from "./linkedin-replaced-chats.ts";
+export * from "./linkedin-sent-owners.ts";
 export * from "./linkedin-invite-quota.ts";
 export * from "./linkedin-guard.ts";
 export * from "./linkedin-guard-now.ts";
@@ -117,4 +119,5 @@ export * from "./learning-decisions.ts";
 export * from "./draft-learning.ts";
 
 export * from "./payment-holds.ts";
+export * from "./payment-reconciliation.ts";
 export * from "./domain-setup.ts";

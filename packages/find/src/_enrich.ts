@@ -1,6 +1,8 @@
+import { rethrowPendingPaid } from "./_pending-paid.ts";
 import {
   ENRICH_DEADLINE_MS,
   enrichProfile,
+  isSettlementAmbiguous,
   isCachedPaidFailure,
   logEvent,
   withDeadline,
@@ -82,13 +84,14 @@ const EMPTY_ENRICHMENT: EnrichedContact = {
  */
 export async function enrichVerifiedContact(
   email: string,
-  opts: { playName: string; errKindPrefix?: string },
+  opts: { playName: string; errKindPrefix?: string; propagatePaymentHolds?: boolean },
 ): Promise<EnrichedContact> {
   // The paid cache under enrichProfile answers an email enriched before, by
   // any finder in any workspace, including a by-LinkedIn enrich that surfaced
   // this address: no second purchase for the same person.
+  let live: ReturnType<typeof enrichProfile> | undefined;
   try {
-    const live = enrichProfile(
+    live = enrichProfile(
       { email },
       {
         playName: opts.playName,
@@ -113,6 +116,8 @@ export async function enrichVerifiedContact(
       receiptId: enriched.receiptId || null,
     };
   } catch (err) {
+    if (opts.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile", live);
+    if (opts.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
     // A failure the cache remembers is not a new one.
     if (!isCachedPaidFailure(err)) {
       logEvent(

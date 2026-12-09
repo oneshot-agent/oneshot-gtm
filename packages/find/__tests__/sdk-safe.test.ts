@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 let findThrow = false;
 let verifyThrow = false;
 let peopleSearchThrow = false;
+let peopleHang = false;
 let companySearchThrow = false;
 let enrichCompanyThrow = false;
 // When set, companySearch/enrichCompany never settle (a request that hangs).
@@ -52,6 +53,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       };
     },
     peopleSearch: async () => {
+      if (peopleHang) return new Promise(() => {});
       if (thrown) throw thrown;
       if (peopleSearchThrow) throw new Error("Job 035ebe1e timed out after 121");
       return {
@@ -308,4 +310,23 @@ describe("a payment hold under the wrappers", () => {
       findThrow = false;
     }
   });
+});
+
+it("surfaces an outstanding people purchase instead of a miss at the local deadline", async () => {
+  vi.useFakeTimers();
+  peopleHang = true;
+  try {
+    const pending = safePeopleSearch(
+      { companyDomains: ["late.example"], limit: 10 },
+      { playName: "test" },
+      undefined,
+      { stopOnDeadline: true },
+    );
+    const assertion = expect(pending).rejects.toThrow("peopleSearch is still outstanding");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await assertion;
+  } finally {
+    peopleHang = false;
+    vi.useRealTimers();
+  }
 });

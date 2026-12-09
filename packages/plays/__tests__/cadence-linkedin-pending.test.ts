@@ -44,8 +44,13 @@ vi.mock("@oneshot-gtm/intel", async () => {
   };
 });
 
-const { Ledger, getSharedDb, _resetInviteLimitsCacheForTests, _setLinkedInJobTimingForTests } =
-  await import("@oneshot-gtm/core");
+const {
+  Ledger,
+  getSharedDb,
+  _resetInviteLimitsCacheForTests,
+  _setLinkedInJobTimingForTests,
+  linkedInNotSubmitted,
+} = await import("@oneshot-gtm/core");
 const { LINKEDIN_SEND_PENDING } = await import("@oneshot-gtm/shared-types");
 const { enrollInCadence, runCadenceStepForProspect, sweepLinkedInInvitations } =
   await import("../src/index.ts");
@@ -298,6 +303,7 @@ describe("a pending message whose conversation has since synced", () => {
     acceptedInvite();
     _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
     await sendMessage(caller({ message: () => accepted(), wait: stillRunning })).catch(() => {});
+    sql("UPDATE linkedin_pending_sends SET created_at = '2026-12-01 10:00:00'");
     _setLinkedInJobTimingForTests({ pauseMs: 0 });
     // LinkedIn delivered it: the message's own conversation is now in the inbox.
     conversation = { conversationId: "conv-new", accountId: "acct-1", workspace: "alpha" };
@@ -309,6 +315,7 @@ describe("a pending message whose conversation has since synced", () => {
     expect(kinds()).toEqual(["wait"]);
     expect(calls[0]).toMatchObject({ requestId: "job-1" });
     expect(messageEvents()).toHaveLength(1);
+    expect(messageEvents()[0]!.created_at).toBe("2026-12-01 10:00:00");
     expect(ledger.linkedInPending.list()).toEqual([]);
   });
 });
@@ -324,6 +331,7 @@ describe("the sweep resolves pending messages from OneShot's records", () => {
 
   it("a completed job is recorded as the send would have recorded it, and the cadence moves on", async () => {
     await pendingMessage();
+    sql("UPDATE linkedin_pending_sends SET created_at = '2026-12-01 10:00:00'");
     const out = await sweepLinkedInInvitations({
       linkedIn: caller({
         recover: () => ({
@@ -344,6 +352,7 @@ describe("the sweep resolves pending messages from OneShot's records", () => {
       }),
     });
     expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1, failed: 0, pending: 0 });
+    expect(messageEvents()[0]!.created_at).toBe("2026-12-01 10:00:00");
     expect(calls[0]).toMatchObject({
       kind: "recover",
       endpoint: "linkedin/message",
@@ -743,6 +752,12 @@ describe("a cadence reply into the conversation it already has", () => {
     expect(kinds().filter((k) => k === "message")).toEqual([]);
     expect(sentKeys("reply")).toEqual([MESSAGE_KEY(), `${MESSAGE_KEY()}:r1`]);
     expect(messageEvents()).toHaveLength(1);
+    // The chat it went into is recorded: a reply there is attributed by this send.
+    expect(JSON.parse(messageEvents()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+      accountWorkspace: "alpha",
+    });
   });
 
   it("past the deadline is pending, and the sweep records it from the job without replying", async () => {
@@ -770,6 +785,10 @@ describe("a cadence reply into the conversation it already has", () => {
     expect(calls[0]).toMatchObject({ kind: "wait", requestId: "job-r" });
     expect(calls.some((c) => SENDS.has(c.kind as string))).toBe(false);
     expect(messageEvents()).toHaveLength(1);
+    expect(JSON.parse(messageEvents()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+    });
     expect(liState()).toMatchObject({ current_step: 1, last_send_error: null });
     expect(ledger.linkedInPending.list()).toEqual([]);
   });
@@ -861,3 +880,107 @@ describe("OneShot's failed-job format and a 429 on a cadence invite", () => {
     expect(ledger.linkedInPending.list()).toEqual([]);
   });
 });
+
+describe("OneShot unavailable before a LinkedIn send", () => {
+  const UNAVAILABLE =
+    "LinkedIn account failed: The replay-protection store is unavailable, so the agent proof could not be checked. Nothing was run or charged; retry shortly.";
+  const unavailable = () => {
+    throw Object.assign(new Error(UNAVAILABLE), { name: "ToolError", statusCode: 503 });
+  };
+  /** What linkedInSdk throws when the account check before a send fails. */
+  const accountCheckFailed = () => {
+    throw linkedInNotSubmitted(`LinkedIn account check failed, nothing was sent: ${UNAVAILABLE}`);
+  };
+  const sentInvite = () =>
+    caller({
+      account: accountOk,
+      invite: () => accepted("job-inv"),
+      wait: () => ({ invitation_id: "inv-1", status: "sent" }),
+    });
+
+  it("an account read answered 503: no invite call, the claim and the day's slot freed, the step due with the error", async () => {
+    emailCadenceRunOut();
+    const err = await sendInvite(caller({ account: unavailable })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect(kinds()).not.toContain("invite");
+    expect(getSharedDb().linkedInTouch("dana-lee")).toBeNull();
+    expect(slotsToday()).toBe(0);
+    expect(emailState()).toMatchObject({ status: "active", current_step: 1 });
+    expect(emailState().last_send_error).toContain("replay-protection store is unavailable");
+    // The next run sends it, under the same key.
+    calls = [];
+    expect((await sendInvite(sentInvite())).action).toBe("step-sent");
+    expect(sentKeys("invite")).toEqual([INVITE_KEY()]);
+    expect(slotsToday()).toBe(1);
+  });
+
+  it("the invite's own account check failing frees the claim and the day's slot too", async () => {
+    emailCadenceRunOut();
+    const err = await sendInvite(caller({ account: accountOk, invite: accountCheckFailed })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect(getSharedDb().linkedInTouch("dana-lee")).toBeNull();
+    expect(slotsToday()).toBe(0);
+    expect(ledger.linkedInPending.list()).toEqual([]);
+    expect(emailState()).toMatchObject({ status: "active", current_step: 1 });
+    expect(emailState().last_send_error).toContain("nothing was sent");
+    calls = [];
+    expect((await sendInvite(sentInvite())).action).toBe("step-sent");
+    expect(sentKeys("invite")).toEqual([INVITE_KEY()]);
+  });
+
+  it("a 503 on the invite call itself may have gone out: the claim stays dispatched and the slot counted", async () => {
+    emailCadenceRunOut();
+    const err = await sendInvite(caller({ account: accountOk, invite: unavailable })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ statusCode: 503 });
+    expect(getSharedDb().linkedInTouch("dana-lee")?.status).toBe("dispatched");
+    expect(slotsToday()).toBe(1);
+    expect(emailState()).toMatchObject({ status: "active", current_step: 1 });
+  });
+
+  it("a message whose account check failed releases its connection and stays due with the error", async () => {
+    acceptedInvite();
+    const err = await sendMessage(caller({ message: accountCheckFailed })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "not_submitted" });
+    expect(ledger.linkedInSendAttempts.dispatchSender(MESSAGE_KEY())).toBeNull();
+    expect(liState()).toMatchObject({ current_step: 0 });
+    expect(liState().last_send_error).toContain("nothing was sent");
+    calls = [];
+    const out = await sendMessage(
+      caller({ message: () => ({ status: "sent", conversation_id: "conv-new" }) }),
+    );
+    expect(out.action).toBe("step-sent");
+    expect(sentKeys("message")).toEqual([MESSAGE_KEY()]);
+  });
+});
+
+it.each([false, true])(
+  "keeps the dispatch time before a delayed response (pending=%s)",
+  async (pending) => {
+    acceptedInvite();
+    if (pending) _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    const before = Date.now();
+    await sendMessage(
+      caller({
+        message: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+          return pending ? accepted() : { status: "sent", conversation_id: "conv-new" };
+        },
+        wait: stillRunning,
+      }),
+    ).catch((e) => {
+      if (!pending) throw e;
+    });
+    const timestamp = pending
+      ? ledger.linkedInPending.get(MESSAGE_KEY())!.createdAt
+      : messageEvents()[0]!.created_at;
+    expect(Date.parse(timestamp.replace(" ", "T") + "Z")).toBeLessThanOrEqual(before);
+    if (pending) {
+      await sendMessage(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
+      expect(messageEvents()[0]!.created_at).toBe(timestamp);
+    }
+  },
+);

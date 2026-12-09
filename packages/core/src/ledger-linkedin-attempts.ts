@@ -1,4 +1,5 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
+import { LEDGER_BUSY_TIMEOUT_MS } from "./ledger-admin.ts";
 import { linkedInFailure } from "./linkedin-error.ts";
 
 /**
@@ -36,6 +37,41 @@ export function isFailedLinkedInSend(err: unknown): boolean {
   );
 }
 
+/** What a dispatched send was: a first message to a profile, or a reply into a conversation. */
+export type LinkedInDispatchOperation =
+  | { kind: "message"; profile: string }
+  | { kind: "reply"; conversationId: string };
+
+export interface LinkedInDispatch {
+  sender: { workspace: string; accountId: string };
+  /** Null when it was not recorded (an older ledger) or cannot be read: it cannot be repeated. */
+  operation: LinkedInDispatchOperation | null;
+  /** The reservation's id. Null on an older ledger's dispatch, which is never released. */
+  token: string | null;
+}
+
+/** A reservation as the process that submits its send finds it: the ledger file and the row. */
+export interface LinkedInDispatchTicket {
+  ledger: string;
+  key: string;
+  token: string;
+}
+
+/**
+ * admitDispatch from whichever process submits the send, synced to disk so
+ * no crash after the request leaves the reservation looking unsubmitted.
+ */
+export function admitLinkedInDispatch(ticket: LinkedInDispatchTicket): boolean {
+  const db = new Database(ticket.ledger, { readwrite: true });
+  try {
+    db.exec(`PRAGMA busy_timeout = ${LEDGER_BUSY_TIMEOUT_MS}`);
+    db.exec("PRAGMA synchronous = FULL");
+    return new LinkedInSendAttemptStore(db).admitDispatch(ticket.key, ticket.token);
+  } finally {
+    db.close();
+  }
+}
+
 export class LinkedInSendAttemptStore {
   constructor(private readonly db: Database) {}
 
@@ -55,55 +91,131 @@ export class LinkedInSendAttemptStore {
   }
 
   /**
-   * Before a send under `key` goes out: the connection it goes to. A retry
-   * under the same key, or a recovery of it, uses this connection, never
-   * another one: OneShot's one-send-per-key holds per wallet.
+   * Reserve `key` for a connection and what it sends, before the send. A
+   * retry under the same key repeats that operation on that connection,
+   * never another: OneShot's one-send-per-key holds per wallet. Null when
+   * `key` is already reserved or no longer the send's current key.
    */
-  noteDispatch(key: string, sender: { workspace: string; accountId: string }): void {
-    const base = linkedInSendBaseKey(key);
-    this.db
+  noteDispatch(
+    key: string,
+    sender: { workspace: string; accountId: string },
+    operation: LinkedInDispatchOperation,
+  ): string | null {
+    const token = crypto.randomUUID();
+    const done = this.db
       .prepare(
-        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_key, sender_workspace,
-           sender_account_id, updated_at)
-         VALUES(?, 0, ?, ?, ?, datetime('now'))
-         ON CONFLICT(base_key) DO UPDATE SET sender_key = excluded.sender_key,
+        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
+           sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token,
+           updated_at)
+         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
            sender_workspace = excluded.sender_workspace,
-           sender_account_id = excluded.sender_account_id, updated_at = excluded.updated_at`,
+           sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
+           sender_conversation_id = excluded.sender_conversation_id,
+           sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
+           sender_admitted_at = NULL, updated_at = excluded.updated_at
+         WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
+           AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
+             CASE WHEN linkedin_send_attempts.attempt > 0
+               THEN ':r' || linkedin_send_attempts.attempt ELSE '' END`,
       )
-      .run(base, key, sender.workspace, sender.accountId);
+      .run(
+        linkedInSendBaseKey(key),
+        key,
+        sender.workspace,
+        sender.accountId,
+        operation.kind,
+        operation.kind === "reply" ? operation.conversationId : null,
+        operation.kind === "message" ? operation.profile : null,
+        token,
+      );
+    return done.changes > 0 ? token : null;
   }
 
   /**
-   * A send under `key` was refused before it was submitted: it went nowhere,
-   * so its connection no longer holds the key.
+   * Immediately before a send under the reservation is submitted: from here
+   * on it may have reached OneShot, and the reservation is never released.
+   * False when it was released or replaced: submit nothing. One write, as
+   * releaseDispatch is, so a send is admitted or released, never both.
    */
-  releaseDispatch(key: string): void {
-    this.db
+  admitDispatch(key: string, token: string): boolean {
+    const done = this.db
       .prepare(
-        `UPDATE linkedin_send_attempts SET sender_key = NULL, sender_workspace = NULL,
-           sender_account_id = NULL, updated_at = datetime('now')
-         WHERE base_key = ? AND sender_key = ?`,
+        `UPDATE linkedin_send_attempts
+         SET sender_admitted_at = COALESCE(sender_admitted_at, datetime('now'))
+         WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?`,
       )
-      .run(linkedInSendBaseKey(key), key);
+      .run(linkedInSendBaseKey(key), key, token);
+    return done.changes > 0;
+  }
+
+  /**
+   * Give up the reservation, only while no send under it was admitted: the
+   * proof that nothing reached OneShot. True when it was released.
+   */
+  releaseDispatch(key: string, token: string | null): boolean {
+    if (!token) return false;
+    const done = this.db
+      .prepare(
+        `UPDATE linkedin_send_attempts SET sender_reserved_key = NULL, sender_workspace = NULL,
+           sender_account_id = NULL, sender_kind = NULL, sender_conversation_id = NULL,
+           sender_profile = NULL, sender_token = NULL, updated_at = datetime('now')
+         WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?
+           AND sender_admitted_at IS NULL`,
+      )
+      .run(linkedInSendBaseKey(key), key, token);
+    return done.changes > 0;
+  }
+
+  /** Dispatch time retained across unresolved retries under this exact key. */
+  dispatchStartedAt(key: string): string | null {
+    return (
+      this.db
+        .query<{ updated_at: string }, [string, string]>(
+          "SELECT updated_at FROM linkedin_send_attempts WHERE base_key=? AND sender_reserved_key=?",
+        )
+        .get(linkedInSendBaseKey(key), key)?.updated_at ?? null
+    );
+  }
+
+  /** The dispatch recorded under exactly `key` (noteDispatch), or null. */
+  dispatch(key: string): LinkedInDispatch | null {
+    const row = this.db
+      .query<
+        {
+          sender_reserved_key: string | null;
+          sender_workspace: string | null;
+          sender_account_id: string | null;
+          sender_kind: string | null;
+          sender_conversation_id: string | null;
+          sender_profile: string | null;
+          sender_token: string | null;
+        },
+        [string]
+      >(
+        `SELECT sender_reserved_key, sender_workspace, sender_account_id, sender_kind,
+           sender_conversation_id, sender_profile, sender_token
+         FROM linkedin_send_attempts WHERE base_key = ?`,
+      )
+      .get(linkedInSendBaseKey(key));
+    if (row?.sender_reserved_key !== key || !row.sender_workspace || !row.sender_account_id)
+      return null;
+    const operation: LinkedInDispatchOperation | null =
+      row.sender_kind === "message" && row.sender_profile
+        ? { kind: "message", profile: row.sender_profile }
+        : row.sender_kind === "reply" && row.sender_conversation_id
+          ? { kind: "reply", conversationId: row.sender_conversation_id }
+          : null;
+    return {
+      sender: { workspace: row.sender_workspace, accountId: row.sender_account_id },
+      operation,
+      token: row.sender_token,
+    };
   }
 
   /** The connection a send under exactly `key` went to (noteDispatch), or null. */
   dispatchSender(key: string): { workspace: string; accountId: string } | null {
-    const row = this.db
-      .query<
-        {
-          sender_key: string | null;
-          sender_workspace: string | null;
-          sender_account_id: string | null;
-        },
-        [string]
-      >(
-        "SELECT sender_key, sender_workspace, sender_account_id FROM linkedin_send_attempts WHERE base_key = ?",
-      )
-      .get(linkedInSendBaseKey(key));
-    return row?.sender_key === key && row.sender_workspace && row.sender_account_id
-      ? { workspace: row.sender_workspace, accountId: row.sender_account_id }
-      : null;
+    return this.dispatch(key)?.sender ?? null;
   }
 
   /**

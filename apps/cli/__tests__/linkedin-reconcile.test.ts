@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `linkedin reconcile`: a message recorded as failed when the worker stopped
@@ -14,8 +15,13 @@ vi.mock("@oneshot-gtm/core", async () => {
   };
 });
 
-const { getLedger, getSharedDb, claimLinkedInProfile, normalizeLinkedInProfile } =
-  await import("@oneshot-gtm/core");
+const {
+  getLedger,
+  getSharedDb,
+  claimLinkedInProfile,
+  linkedInSentChats,
+  normalizeLinkedInProfile,
+} = await import("@oneshot-gtm/core");
 const { enrollInCadence } = await import("@oneshot-gtm/plays");
 const { commandLinkedInReconcile } = await import("../src/commands/linkedin.ts");
 
@@ -178,6 +184,72 @@ describe("linkedin reconcile", () => {
     expect(asked.every((c) => c["idempotencyKey"] === `${base}:r1`)).toBe(true);
     expect(sent()).toHaveLength(1);
     expect(getLedger().linkedInPending.list()).toEqual([]);
+  });
+
+  it("asks about a dispatched reply as a reply, and records it in the reply's conversation on its connection", async () => {
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    getLedger().linkedInSendAttempts.noteDispatch(
+      key,
+      { workspace: "acme", accountId: "acct-1" },
+      { kind: "reply", conversationId: "conv-1" },
+    );
+    await commandLinkedInReconcile({ write: true }, linkedIn);
+    expect(calls.filter((c) => c["kind"] === "recover" && c["idempotencyKey"] === key)).toEqual([
+      { kind: "recover", endpoint: "linkedin/reply", idempotencyKey: key },
+    ]);
+    expect(out).toContain(`#${prospectId} ${PLAY} · reply · completed`);
+    expect(sent()).toHaveLength(1);
+    // The reply's own chat, not the one a first message's answer would open.
+    expect(JSON.parse(sent()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+      accountWorkspace: "acme",
+    });
+    const home = dirname(getLedger().ledgerFile());
+    expect(linkedInSentChats([{ name: "acme", home }]).get("conv-1")).toMatchObject([
+      { workspace: "acme", prospectId, accountId: "acct-1" },
+    ]);
+    expect(getLedger().linkedInPending.list()).toEqual([]);
+  });
+
+  it("--write records a recovered send at the time it was dispatched, not the time of the reconcile", async () => {
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    getLedger().linkedInSendAttempts.noteDispatch(
+      key,
+      { workspace: "acme", accountId: "acct-1" },
+      { kind: "reply", conversationId: "conv-1" },
+    );
+    const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
+    db.exec("UPDATE linkedin_send_attempts SET updated_at = '2026-12-01 09:00:00'");
+    await commandLinkedInReconcile({ write: true }, linkedIn);
+    expect(sent().map((e) => e.created_at)).toEqual(["2026-12-01 09:00:00"]);
+  });
+
+  it("leaves alone a dispatch that does not say what it sent, never asking about it as a message", async () => {
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
+    const unrecorded = [
+      // An older ledger's dispatch, a missing kind, and a reply without its conversation.
+      "sender_kind = NULL, sender_conversation_id = NULL, sender_token = NULL",
+      "sender_kind = NULL",
+      "sender_conversation_id = NULL",
+    ];
+    for (const columns of unrecorded) {
+      db.exec("DELETE FROM linkedin_send_attempts");
+      getLedger().linkedInSendAttempts.noteDispatch(
+        key,
+        { workspace: "acme", accountId: "acct-1" },
+        { kind: "reply", conversationId: "conv-1" },
+      );
+      db.exec(`UPDATE linkedin_send_attempts SET ${columns}`);
+      calls = [];
+      out = "";
+      await commandLinkedInReconcile({ write: true }, linkedIn);
+      expect(calls.filter((c) => c["idempotencyKey"] === key)).toEqual([]);
+      expect(out).not.toContain(`#${prospectId} ${PLAY}`);
+      expect(sent()).toEqual([]);
+      expect(getLedger().getCadence(prospectId, PLAY)!.last_send_error).toBe(WORKER_STOPPED);
+    }
   });
 
   it("--write records the message as sent, moves the cadence on and frees the profile, sending nothing", async () => {

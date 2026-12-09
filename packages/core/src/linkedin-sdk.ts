@@ -2,13 +2,17 @@ import { assertSendClaim } from "./send-fence.ts";
 import { getAgent, buildAuditOpts } from "./oneshot.ts";
 import { demoMode } from "./demo.ts";
 import { getLedger } from "./ledger.ts";
-import { linkedInNotSubmitted } from "./linkedin-error.ts";
+import { admitLinkedInDispatch } from "./ledger-linkedin-attempts.ts";
+import { linkedInError, linkedInNotSubmitted } from "./linkedin-error.ts";
 import { withLegacyLinkedInNames } from "./linkedin-fields.ts";
 import type {
   LinkedInConversationsOptions,
   LinkedInInvitationsOptions,
   LinkedInMessagesOptions,
 } from "@oneshot-agent/sdk";
+
+/** A send's dispatch reservation, by ledger file: its submitter may run from another workspace's home. */
+export type LinkedInSendReservation = { ledger: string; token: string };
 
 export type LinkedInOperation =
   | { kind: "accounts" }
@@ -35,6 +39,7 @@ export type LinkedInOperation =
       conversationId: string;
       text: string;
       idempotencyKey: string;
+      reservation?: LinkedInSendReservation;
     }
   | {
       /** First message to a connection that has no conversation yet. */
@@ -46,6 +51,7 @@ export type LinkedInOperation =
       idempotencyKey: string;
       /** The play the cadence belongs to, for the receipt. */
       playName: string;
+      reservation?: LinkedInSendReservation;
     }
   | { kind: "invitation"; accountId: string; invitationId: string }
   | {
@@ -64,7 +70,7 @@ export type LinkedInOperation =
        * has no submission for.
        */
       kind: "recover";
-      endpoint: "linkedin/message" | "linkedin/invite";
+      endpoint: "linkedin/message" | "linkedin/reply" | "linkedin/invite";
       idempotencyKey: string;
     }
   | { kind: "account"; accountId: string }
@@ -192,11 +198,12 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       return result;
     }
     case "reply": {
-      const account = await agent.getLinkedInAccount(operation.accountId);
+      const account = await accountBeforeSend(agent, operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("reply"))
         throw linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
       if (!operation.text.trim() || operation.text.length > 4000)
         throw linkedInNotSubmitted("LinkedIn replies must contain 1–4000 characters");
+      admitReserved(operation);
       // The SDK convenience method adds a timeout field rejected by the API.
       const result = await agent.tool("linkedin/reply", {
         account_id: operation.accountId,
@@ -210,7 +217,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       return result;
     }
     case "message": {
-      const account = await agent.getLinkedInAccount(operation.accountId);
+      const account = await accountBeforeSend(agent, operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("reply"))
         throw linkedInNotSubmitted("Reconnect this LinkedIn account with permission to reply");
       if (!operation.text.trim() || operation.text.length > 4000)
@@ -221,6 +228,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       // once: OneShot paces sends per account, so a job can outlive the
       // worker's limit, and the caller polls it with "wait" (awaitLinkedInJob).
       assertSendClaim("LinkedIn message");
+      admitReserved(operation);
       const result = await agent.tool("linkedin/message", {
         account_id: operation.accountId,
         profile: operation.profile,
@@ -266,7 +274,7 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     case "account":
       return agent.getLinkedInAccount(operation.accountId);
     case "invite": {
-      const account = await agent.getLinkedInAccount(operation.accountId);
+      const account = await accountBeforeSend(agent, operation.accountId);
       if (account.status !== "connected" || !account.allowed_actions.includes("invite"))
         throw linkedInNotSubmitted(
           "Reconnect this LinkedIn account with permission to send invitations",
@@ -308,6 +316,29 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
     }
   }
 }
+/** The last step before a reserved send's request: nothing that can still refuse the send may follow. */
+function admitReserved(operation: {
+  idempotencyKey: string;
+  reservation?: LinkedInSendReservation;
+}): void {
+  const { reservation, idempotencyKey } = operation;
+  if (reservation && !admitLinkedInDispatch({ ...reservation, key: idempotencyKey }))
+    throw linkedInNotSubmitted(
+      "Another try took this LinkedIn send over; nothing was sent from here",
+    );
+}
+
+// This read precedes submission, so a failed answer cannot hide a sent invitation or message.
+async function accountBeforeSend(agent: Awaited<ReturnType<typeof getAgent>>, accountId: string) {
+  try {
+    return await agent.getLinkedInAccount(accountId);
+  } catch (err) {
+    throw linkedInNotSubmitted(
+      `LinkedIn account check failed, nothing was sent: ${linkedInError(err).message}`,
+    );
+  }
+}
+
 function record(
   result: unknown,
   callType: string,

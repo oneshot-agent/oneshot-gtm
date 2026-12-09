@@ -440,3 +440,38 @@ it("answers a committed decision or setting when an example cannot be checked, w
     warn.mockRestore();
   }
 });
+
+it.each([undefined, null, 123, "invalid"])(
+  "does not invent a provider send time for sent_at=%s",
+  async (sentAt) => {
+    seedAccount("untimed", OWNER, 1);
+    sdk.mockResolvedValue({ status: "sent", sent_at: sentAt });
+    await sendReply(OWNER, "untimed", 1);
+    const key = "linkedin:wallet:untimed:untimed-chat-1";
+    expect(review.get(key)?.send?.sentAt).toBeUndefined();
+    store.saveMessages("wallet:untimed", [
+      {
+        id: "provider-out",
+        conversation_id: "untimed-chat-1",
+        direction: "outbound",
+        text: "Sent by untimed, number 1",
+        sent_at: "2026-11-01T10:01:00Z",
+        attachments: [],
+      },
+      {
+        id: "after-send-before-confirmation",
+        conversation_id: "untimed-chat-1",
+        direction: "inbound",
+        sender_provider_id: "untimed-peer-1",
+        text: "One more question",
+        sent_at: "2026-11-01T10:02:00Z",
+        attachments: [],
+      },
+    ] as never);
+    const listed = await collectReplies(get(as(OWNER), "/api/replies"));
+    const t = listed.threads.find((t) => t.key === key)!;
+    expect(t.messages.filter((m) => m.direction === "outbound")).toHaveLength(1);
+    expect(t.messages.some((m) => m.id.startsWith("sent:"))).toBe(false);
+    expect(t.needsReply).toBe(true);
+  },
+);

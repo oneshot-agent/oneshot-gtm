@@ -63,8 +63,8 @@ describe("payment settlement holds", () => {
         "warn",
       );
       const hold = listPaymentHolds()[0]!;
-      expect(() => resolvePaymentHold(hold.key, "")).toThrow();
-      resolvePaymentHold(hold.key, "Confirmed credit received");
+      expect(() => resolvePaymentHold(hold.key, hold.claim_token, "")).toThrow();
+      resolvePaymentHold(hold.key, hold.claim_token, "Confirmed credit received");
       call.mockResolvedValue({ status: "completed" });
       await restarted[method]!(...args);
       expect(call).toHaveBeenCalledTimes(2);
@@ -89,7 +89,11 @@ describe("payment settlement holds", () => {
       const agent = protectPayments({ personFind: call }, "wallet");
       const first = agent.personFind({ limit: 25 });
       const firstOutcome = first.catch(() => undefined);
-      resolvePaymentHold(listPaymentHolds()[0]!.key, "Reconciled first attempt");
+      resolvePaymentHold(
+        listPaymentHolds()[0]!.key,
+        listPaymentHolds()[0]!.claim_token,
+        "Reconciled first attempt",
+      );
       await expect(agent.personFind({ limit: 25 })).rejects.toBeInstanceOf(PaymentHeldError);
       const replacement = listPaymentHolds()[0]!;
       if (outcome === "success") finish({ status: "completed" });
@@ -192,7 +196,7 @@ describe("payment settlement holds", () => {
     const agent = protectPayments({ sms: vi.fn().mockRejectedValue(ambiguous()) }, "wallet");
     await agent.sms({}).catch(() => {});
     const hold = listPaymentHolds()[0]!;
-    resolvePaymentHold(hold.key, "private reconciliation detail");
+    resolvePaymentHold(hold.key, hold.claim_token, "private reconciliation detail");
     const db = new Database(sharedDbPath(), { readonly: true });
     try {
       expect(
@@ -214,7 +218,9 @@ describe("payment settlement holds", () => {
       throw new Error("write failed");
     });
     try {
-      expect(() => resolvePaymentHold(hold.key, "reconciled")).toThrow("write failed");
+      expect(() => resolvePaymentHold(hold.key, hold.claim_token, "reconciled")).toThrow(
+        "write failed",
+      );
     } finally {
       release.mockRestore();
     }
