@@ -1546,6 +1546,9 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
       req,
     );
   }
+  if (typeof body.movedFrom.moveId === "string" && body.movedFrom.moveId.startsWith("legacy:")) {
+    return jsonResponse({ error: "moveId uses the reserved legacy: prefix" }, 400, req);
+  }
   // The sender checked who held this port before posting; a different
   // workspace that took the port since must not keep the row.
   if (body.toWorkspace !== undefined && body.toWorkspace !== currentWorkspaceName()) {
@@ -1595,10 +1598,16 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
   // delivery of the same move cannot land after its source restored the row.
   const record = (queueId: number): void => {
     if (moveId && !ledger.recordQueueImport({ moveId, queueId })) throw new Refused("withdrawn");
+    ledger.countQueueImport(moveId);
   };
   const landed = (): void => {
     const earlier = moveId ? ledger.importedQueueId(moveId) : null;
     if (earlier != null) throw new Landed(earlier);
+    // An older build's move names no id: its source was told by row that it did not land.
+    if (!moveId && ledger.legacyImportRefused(movedFrom))
+      throw new Refused(
+        `the move of row #${movedFrom.queueId} from ${movedFrom.workspace} was already answered as not imported; move it again from a current build`,
+      );
   };
   const answer = (err: unknown): Response => {
     if (err instanceof Landed) {
@@ -1614,10 +1623,15 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
     }
     return jsonResponse({ error: err.message }, 409, req);
   };
+  // The ledger takes a row whose unnamed move it refused only from a move that names itself.
+  const writing = <T>(write: () => T): T =>
+    ledger.inTransaction(() => {
+      landed();
+      return moveId ? ledger.asNamedImport(movedFrom, write) : write();
+    });
   let inserted: number | null;
   try {
-    inserted = ledger.inTransaction(() => {
-      landed();
+    inserted = writing(() => {
       const id = ledger.enqueueTarget({
         playName,
         payload,
@@ -1649,8 +1663,7 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
   // The person is back from where an earlier move took them: that move holds the row no longer.
   let reopened: number;
   try {
-    reopened = ledger.inTransaction(() => {
-      landed();
+    reopened = writing(() => {
       const existing = ledger.getQueueRowByDedupe(playName, dedupeKey);
       if (!existing) throw new Refused("could not enqueue the row");
       if (
@@ -1689,20 +1702,53 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
   return jsonResponse(out, 200, req);
 }
 
+/** The row an older build's move handed over, as its source names it when asking. */
+function legacyMoveOf(
+  value: unknown,
+): { workspace: string; queueId: number; playName: string; dedupeKey: string } | null {
+  const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { workspace, queueId, playName, dedupeKey } = v;
+  return typeof workspace === "string" &&
+    typeof queueId === "number" &&
+    typeof playName === "string" &&
+    typeof dedupeKey === "string" &&
+    playName.trim() !== "" &&
+    dedupeKey.trim() !== ""
+    ? { workspace, queueId, playName: playName.trim(), dedupeKey: dedupeKey.trim() }
+    : null;
+}
+
 /**
- * POST /api/queue/import/outcome {moveId, toWorkspace}: the destination's
- * final word on a move, for its source. `imported` (with the row) when the
- * import landed; otherwise `refused`, recorded so that it never lands after.
+ * POST /api/queue/import/outcome {moveId, toWorkspace, startedAt, session}:
+ * the destination's final word on a move, for its source. `imported` (with the
+ * row) when the import landed; otherwise `refused`, recorded so that it never
+ * lands after. A move an older build made sent no id, so its source names the
+ * row instead (`legacy`). `unknown`, which settles nothing, when this server
+ * cannot say (`QueueStore.queueImportOutcome`, `legacyQueueImportOutcome`).
  */
 export async function queueImportOutcomeRoute(req: Request): Promise<Response> {
-  let body: { moveId?: unknown; toWorkspace?: unknown } = {};
+  let body: Partial<
+    Record<"moveId" | "toWorkspace" | "startedAt" | "session" | "legacy", unknown>
+  > = {};
   try {
     body = ((await req.json()) as typeof body | null) ?? {};
   } catch {
     // fall through to the guard
   }
-  if (typeof body.moveId !== "string" || !body.moveId) {
-    return jsonResponse({ error: "body must be {moveId: string, toWorkspace?: string}" }, 400, req);
+  const legacy = legacyMoveOf(body.legacy);
+  const moveId = typeof body.moveId === "string" ? body.moveId : "";
+  if (moveId.startsWith("legacy:")) {
+    return jsonResponse({ error: "moveId uses the reserved legacy: prefix" }, 400, req);
+  }
+  if (!moveId && !legacy) {
+    return jsonResponse(
+      {
+        error:
+          "body must be {moveId: string, toWorkspace?: string, startedAt?: string, session?: string} or {legacy: {workspace, queueId, playName, dedupeKey}, …}",
+      },
+      400,
+      req,
+    );
   }
   if (body.toWorkspace !== undefined && body.toWorkspace !== currentWorkspaceName()) {
     return jsonResponse(
@@ -1712,10 +1758,14 @@ export async function queueImportOutcomeRoute(req: Request): Promise<Response> {
     );
   }
   const ledger = getLedger();
-  const out: QueueImportOutcome = {
-    ...ledger.queueImportOutcome(body.moveId),
-    ledger: ledger.ledgerIdentity(),
+  const asked = {
+    ...(typeof body.startedAt === "string" ? { startedAt: body.startedAt } : {}),
+    ...(typeof body.session === "string" ? { session: body.session } : {}),
   };
+  const word = moveId
+    ? ledger.queueImportOutcome(moveId, asked)
+    : ledger.legacyQueueImportOutcome({ ...legacy!, ...asked });
+  const out: QueueImportOutcome = { ...word, ledger: ledger.ledgerIdentity() };
   return jsonResponse(out, 200, req);
 }
 
@@ -1729,18 +1779,24 @@ const IMPORT_WAIT_MS = 10_000;
 export const QUEUE_MOVE_REPORTS = "queueMoveReports";
 
 /**
- * The ledger token of the server on `port` when it can report a move's
- * outcome; null for an older build, which cannot.
+ * The ledger token and session of the server on `port` when it can report a
+ * move's outcome; null for an older build, which cannot.
  */
-async function reportingLedger(port: number): Promise<string | null> {
+async function reportingLedger(port: number): Promise<{ ledger: string; session: string } | null> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
       signal: AbortSignal.timeout(2_000),
     });
     const out = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     const ledger = out?.["ledger"];
-    return res.ok && out?.[QUEUE_MOVE_REPORTS] === true && typeof ledger === "string" && ledger
-      ? ledger
+    const session = out?.["ledgerSession"];
+    return res.ok &&
+      out?.[QUEUE_MOVE_REPORTS] === true &&
+      typeof ledger === "string" &&
+      ledger &&
+      typeof session === "string" &&
+      session
+      ? { ledger, session }
       : null;
   } catch {
     return null;
@@ -1751,7 +1807,8 @@ async function reportingLedger(port: number): Promise<string | null> {
  * Ask the destinations of the row's unreported moves how each ended and settle
  * on the answers. Asking is final (an import not landed yet never will), so a
  * move younger than its own wait is left to its mover. Only the ledger a move
- * went to is believed. Returns how many of the row's moves are still unreported.
+ * went to is believed, and that it never landed only from the server session
+ * it was sent to. Returns how many of the row's moves are still unreported.
  */
 export async function settleQueueMoves(id: number): Promise<number> {
   const ledger = getLedger();
@@ -1767,15 +1824,34 @@ async function settleQueueMoveOutcome(
   id: number,
   move: PendingQueueMove,
 ): Promise<QueueImportOutcome | null> {
-  if (!move.destination || !move.destinationLedger) return null;
+  if (!move.destination) return null;
   const target = resolveOtherWorkspace(move.destination);
   if (!target.ok) return null;
+  // A move an older build made sent its destination no id: it is asked about the row instead,
+  // which names a move only while the row has no other on record.
+  const row = move.destinationLedger || !move.alone ? null : getLedger().getQueueRow(id);
+  if (!move.destinationLedger && !row) return null;
+  const ask = row
+    ? {
+        legacy: {
+          workspace: currentWorkspaceName(),
+          queueId: id,
+          playName: row.play_name,
+          dedupeKey: row.dedupe_key,
+        },
+      }
+    : { moveId: move.moveId };
   let out: Partial<QueueImportOutcome> | null;
   try {
     const res = await fetch(`http://127.0.0.1:${target.entry.port}/api/queue/import/outcome`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ moveId: move.moveId, toWorkspace: move.destination }),
+      body: JSON.stringify({
+        ...ask,
+        toWorkspace: move.destination,
+        startedAt: move.startedAt,
+        ...(move.destinationSession ? { session: move.destinationSession } : {}),
+      }),
       signal: AbortSignal.timeout(IMPORT_WAIT_MS),
     });
     out = (await res.json().catch(() => null)) as Partial<QueueImportOutcome> | null;
@@ -1783,8 +1859,16 @@ async function settleQueueMoveOutcome(
   } catch {
     return null;
   }
-  if (out?.ledger !== move.destinationLedger) return null;
+  if (typeof out?.ledger !== "string") return null;
+  if (move.destinationLedger && out.ledger !== move.destinationLedger) return null;
   if (out.outcome !== "imported" && out.outcome !== "refused") return null;
+  // Whatever is on disk can be put back from a backup: only the session the move was sent
+  // to knows that it never landed.
+  if (
+    out.outcome === "refused" &&
+    (!move.destinationLedger || !move.destinationSession || out.session !== move.destinationSession)
+  )
+    return null;
   getLedger().settleQueueMove({
     moveId: move.moveId,
     id,
@@ -1845,8 +1929,8 @@ export async function moveQueueRowRoute(
   if (!target.ok) return jsonResponse({ error: target.error }, target.status, req);
   const dest = await ensureWorkspaceRunning(workspace);
   if (!dest.ok) return jsonResponse({ error: dest.error }, dest.status, req);
-  const destinationLedger = await reportingLedger(dest.port);
-  if (!destinationLedger) {
+  const reporting = await reportingLedger(dest.port);
+  if (!reporting) {
     return jsonResponse(
       {
         error: `${workspace} runs an older build that cannot report whether it imported a row; update it before moving rows there`,
@@ -1862,7 +1946,8 @@ export async function moveQueueRowRoute(
   const found = ledger.reserveQueueMove({
     moveId,
     destination: workspace,
-    destinationLedger,
+    destinationLedger: reporting.ledger,
+    destinationSession: reporting.session,
     id,
     decidedBy: "human",
     member: currentMember(req)?.email ?? null,
@@ -1899,7 +1984,7 @@ export async function moveQueueRowRoute(
     payload: portable,
     movedFrom: { workspace: currentWorkspaceName(), queueId: found.id, moveId },
     toWorkspace: workspace,
-    toLedger: destinationLedger,
+    toLedger: reporting.ledger,
   };
   let res: Response;
   let out: Partial<ImportQueueRowResult> & { error?: string };
@@ -1950,12 +2035,8 @@ export async function moveQueueRowRoute(
 
   /** Ask the destination how this move ended; it succeeded if it says imported. */
   async function unsettled(error: string, status: number): Promise<Response> {
-    const word = await settleQueueMoveOutcome(id, {
-      moveId,
-      destination: workspace,
-      destinationLedger,
-      startedAt: "",
-    });
+    const move = ledger.pendingQueueMoves(id).find((pending) => pending.moveId === moveId);
+    const word = move ? await settleQueueMoveOutcome(id, move) : null;
     if (word?.outcome === "imported" && word.queueId != null) return moved(word.queueId, false);
     const waiting = word
       ? ""

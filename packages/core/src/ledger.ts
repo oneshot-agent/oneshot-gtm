@@ -497,6 +497,12 @@ export class Ledger {
     this.inbox = new InboxStore(this.db);
     this.mailboxes = new MailboxStore(this.db);
     this.queue = new QueueStore(this.db);
+    try {
+      // Found at open, so only moves begun before this process are left unanswered.
+      this.queue.restoredAt();
+    } catch {
+      // A busy ledger: the next import or question about a move looks again.
+    }
     this.drafts = new DraftVersionStore(this.db);
     this.learning = new LearningStore(this.db);
     this.icpProposals = new IcpProposalStore(this.learning);
@@ -3231,6 +3237,11 @@ export class Ledger {
     return this.absolutePath;
   }
 
+  /** @see ledger-queue.ts#QueueStore.session */
+  ledgerSession(): string {
+    return this.queue.session;
+  }
+
   /** @see ledger-queue.ts#QueueStore.ledgerIdentity */
   ledgerIdentity(): string {
     return this.queue.ledgerIdentity();
@@ -3247,8 +3258,38 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.queueImportOutcome */
-  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
-    return this.queue.queueImportOutcome(moveId);
+  queueImportOutcome(
+    moveId: string,
+    asked?: Parameters<QueueStore["queueImportOutcome"]>[1],
+  ): ReturnType<QueueStore["queueImportOutcome"]> {
+    return this.queue.queueImportOutcome(moveId, asked);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.legacyQueueImportOutcome */
+  legacyQueueImportOutcome(
+    input: Parameters<QueueStore["legacyQueueImportOutcome"]>[0],
+  ): ReturnType<QueueStore["legacyQueueImportOutcome"]> {
+    return this.queue.legacyQueueImportOutcome(input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.legacyImportRefused */
+  legacyImportRefused(from: { workspace: string; queueId: number }): boolean {
+    return this.queue.legacyImportRefused(from);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.asNamedImport */
+  asNamedImport<T>(from: { workspace: string; queueId: number }, write: () => T): T {
+    return this.queue.asNamedImport(from, write);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.countQueueImport */
+  countQueueImport(moveId?: string | null): void {
+    this.queue.countQueueImport(moveId);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.restoredAt */
+  restoredAt(): string | null {
+    return this.queue.restoredAt();
   }
 
   /** @see ledger-queue.ts#QueueStore.hasPendingMove */
@@ -3455,4 +3496,9 @@ export function getLedger(): Ledger {
   }
   singleton.refreshSharedPeople();
   return singleton;
+}
+
+/** The open ledger's session, without opening one: a health probe never waits on the ledger. */
+export function openLedgerSession(): string | null {
+  return singleton?.ledgerSession() ?? null;
 }

@@ -6,6 +6,7 @@ import { buildProspectTimeline } from "../src/api/_prospect-timeline.ts";
 import { memberDecision } from "../../web/src/lib/queueCase.ts";
 import {
   configDir,
+  currentWorkspaceName,
   getLedger,
   getSharedDb,
   loadConfig,
@@ -61,19 +62,33 @@ const req = (body: unknown = {}, path = "/api/queue", who = member) =>
 const params = (id: number) => ({ id: String(id) });
 const ledger = getLedger();
 /** The destination workspace's answer to a source asking how a move ended; null: no answer. */
-let moveOutcome: "imported" | "refused" | null = null;
+let moveOutcome: "imported" | "refused" | "unknown" | null = null;
+/** The destination server's open ledger handle, as its answer names it. */
+let moveSession = "other-session";
+/** What each source asked the destination about a move. */
+let moveAsks: unknown[] = [];
 /**
  * The destination's server: a build that reports a move's outcome, answering
  * imports with `answer`.
  */
 const destination = (answer: () => Response | Promise<Response>) =>
-  vi.fn(async (input: string | URL | Request) => {
+  vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.endsWith("/api/health"))
-      return Response.json({ queueMoveReports: true, ledger: "other-ledger" });
+      return Response.json({
+        queueMoveReports: true,
+        ledger: "other-ledger",
+        ledgerSession: "other-session",
+      });
+    if (url.endsWith("/api/queue/import/outcome")) moveAsks.push(JSON.parse(String(init?.body)));
     if (url.endsWith("/api/queue/import/outcome"))
       return moveOutcome
-        ? Response.json({ outcome: moveOutcome, queueId: null, ledger: "other-ledger" })
+        ? Response.json({
+            outcome: moveOutcome,
+            queueId: null,
+            ledger: "other-ledger",
+            session: moveSession,
+          })
         : Response.json({ error: "busy" }, { status: 503 });
     return answer();
   });
@@ -128,6 +143,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   moveOutcome = null;
+  moveSession = "other-session";
+  moveAsks = [];
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -404,6 +421,152 @@ it("a move whose answer was lost holds the row until the destination says how it
   expect((await approve({ revision: restored.revision })).status).toBe(200);
   expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", decided_by_member: owner });
 });
+it("a destination that cannot say how a move ended, as a ledger put back from a backup, settles nothing", async () => {
+  const id = row();
+  moveOutcome = "unknown";
+  vi.stubGlobal(
+    "fetch",
+    destination(() => Response.json({}, { status: 500 })),
+  );
+  expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(500);
+  const [move] = read("SELECT move_id, started_at FROM queue_moves WHERE queue_id = ?", id);
+  // The destination is told when the move began: it answers only for moves it could not have lost.
+  expect(moveAsks).toEqual([
+    {
+      moveId: move!["move_id"],
+      toWorkspace: "other",
+      startedAt: move!["started_at"],
+      session: "other-session",
+    },
+  ]);
+  const raw = new Database(join(configDir(), "ledger.sqlite"));
+  try {
+    raw
+      .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), id);
+  } finally {
+    raw.close();
+  }
+  const held = ledger.getQueueRow(id)!;
+  const checked = await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id));
+  expect(await checked.json()).toMatchObject({ unreported: 1 });
+  expect(read("SELECT state FROM queue_moves WHERE queue_id = ?", id)).toEqual([
+    { state: "pending" },
+  ]);
+  const approval = await queue.approveQueueRoute(
+    req({ revision: held.revision, reviewedReservation: held.notes }, "/api/queue", owner),
+    params(id),
+  );
+  expect(approval.status).toBe(409);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+});
+it.each([
+  ["restarted since, as on a ledger put back from a backup with every file beside it", "restarted"],
+  ["on a build that names no session", undefined],
+] as const)(
+  "a destination server %s cannot tell the source that a move never landed",
+  async (_what, session) => {
+    const id = row();
+    vi.stubGlobal(
+      "fetch",
+      destination(() => Response.json({}, { status: 500 })),
+    );
+    // The same ledger answers refused, from another open handle than the move was sent to.
+    moveOutcome = "refused";
+    moveSession = session as string;
+    expect((await queue.moveQueueRowRoute(req({ workspace: "other" }), params(id))).status).toBe(
+      500,
+    );
+    expect(
+      read("SELECT state, destination_session FROM queue_moves WHERE queue_id = ?", id),
+    ).toEqual([{ state: "pending", destination_session: "other-session" }]);
+    const raw = new Database(join(configDir(), "ledger.sqlite"));
+    try {
+      raw
+        .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+        .run(new Date(Date.now() - 60_000).toISOString(), id);
+    } finally {
+      raw.close();
+    }
+    const held = ledger.getQueueRow(id)!;
+    const checked = await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id));
+    expect(await checked.json()).toMatchObject({ unreported: 1 });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+    const approval = await queue.approveQueueRoute(
+      req({ revision: held.revision, reviewedReservation: held.notes }, "/api/queue", owner),
+      params(id),
+    );
+    expect(approval.status).toBe(409);
+
+    // That it landed is on the ledger itself: any session of it is believed.
+    moveOutcome = "imported";
+    expect(
+      await (await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id))).json(),
+    ).toMatchObject({ unreported: 0 });
+    expect(read("SELECT state FROM queue_moves WHERE queue_id = ?", id)).toEqual([
+      { state: "imported" },
+    ]);
+  },
+);
+it.each([
+  ["refused", "pending", "rejected"],
+  ["imported", "imported", "rejected"],
+  ["unknown", "pending", "rejected"],
+] as const)(
+  "an older build's move whose answer was lost is settled by asking its destination about the row: %s",
+  async (word, state, status) => {
+    const id = row();
+    const before = ledger.getQueueRow(id)!;
+    const note = "moved to other #0a0b0c0d";
+    const startedAt = new Date(Date.now() - 86_400_000).toISOString();
+    // That build's reservation: no destination, no destination ledger, and no id sent with the import.
+    ledger.setQueueStatus({ id, status: "rejected", decidedBy: "human", notes: note });
+    const raw = new Database(join(configDir(), "ledger.sqlite"));
+    try {
+      raw
+        .query(
+          "INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note) VALUES (?, ?, 'pending', ?, ?, ?)",
+        )
+        .run(
+          `legacy-lost-${id}`,
+          id,
+          startedAt,
+          JSON.stringify({ status: "pending", notes: before.notes, revision: before.revision }),
+          note,
+        );
+    } finally {
+      raw.close();
+    }
+    moveOutcome = word;
+    vi.stubGlobal(
+      "fetch",
+      destination(() => Response.json({}, { status: 500 })),
+    );
+    const checked = await queue.checkQueueMoveRoute(req({}, "/api/queue", owner), params(id));
+    expect(await checked.json()).toMatchObject({ unreported: word === "imported" ? 0 : 1 });
+    expect(moveAsks).toEqual([
+      {
+        legacy: {
+          workspace: currentWorkspaceName(),
+          queueId: id,
+          playName: "show-hn",
+          dedupeKey: before.dedupe_key,
+        },
+        toWorkspace: "other",
+        startedAt,
+      },
+    ]);
+    expect(read("SELECT state FROM queue_moves WHERE queue_id = ?", id)).toEqual([{ state }]);
+    const after = ledger.getQueueRow(id)!;
+    expect(after.status).toBe(status);
+    const approval = await queue.approveQueueRoute(
+      req({ revision: after.revision, reviewedReservation: after.notes }, "/api/queue", owner),
+      params(id),
+    );
+    // Only a confirmed import permits a reviewed override; negative answers prove no receiver identity.
+    expect(approval.status).toBe(word === "imported" ? 200 : 409);
+  },
+);
 it.each(["imports", "refuses"] as const)(
   "an older build's move, which names no destination, holds the row until that build records that its destination %s",
   async (outcome) => {
@@ -507,6 +670,88 @@ it("does not ask a destination about a move younger than its mover's own wait", 
   expect(checked).toMatchObject({ unreported: 1 });
   expect(ledger.getQueueRow(id)!.status).toBe("rejected");
 });
+it("an approval refused for an unreported move never asks its destination", async () => {
+  const id = row();
+  const asked = destination(() => Response.json({}, { status: 500 }));
+  vi.stubGlobal("fetch", asked);
+  ledger.reserveQueueMove({
+    moveId: `unasked-${id}`,
+    destination: "other",
+    destinationLedger: "other-ledger",
+    id,
+    notes: "moved to other #0a0b0c0d",
+  });
+  // Past its mover's wait, and the destination would answer refused: asking would end the move.
+  const raw = new Database(join(configDir(), "ledger.sqlite"));
+  try {
+    raw
+      .query("UPDATE queue_moves SET started_at = ? WHERE queue_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), id);
+  } finally {
+    raw.close();
+  }
+  moveOutcome = "refused";
+  const held = ledger.getQueueRow(id)!;
+  const refused = await queue.approveQueueRoute(
+    req({ revision: held.revision, reviewedReservation: held.notes }, "/api/queue", owner),
+    params(id),
+  );
+  expect(refused.status).toBe(409);
+  expect(asked).not.toHaveBeenCalled();
+  expect(ledger.hasPendingMove(id)).toBe(true);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: held.notes });
+});
+it("a Send click and a rejection leave a marker inside the drain's 15-minute window alone", async () => {
+  const id = row();
+  draft(id);
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  // A drain's claim from ten minutes ago: its send may still be running.
+  const marker = new Date(Date.now() - 10 * 60_000).toISOString();
+  expect(ledger.claimQueueSendingMarker({ id, startedAtIso: marker })).toBe(true);
+  const send = await queue.sendDraftRoute(req({ confirmStale: true }), params(id));
+  expect(send.status).toBe(409);
+  expect(((await send.json()) as { error: string }).error).toMatch(/already sending/);
+  expect((await queue.rejectQueueRoute(req({}, "/api/queue", owner), params(id))).status).toBe(409);
+  expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: marker });
+});
+it("a cold boot leaves the marker of a drain still running in another process, and no Send click sends beside it", async () => {
+  const id = row();
+  draft(id);
+  ledger.setQueueStatus({ id, status: "approved", member: owner });
+  const marker = new Date().toISOString();
+  // A CLI drain on this ledger: it claimed the row, and its provider request has not answered.
+  const drain = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `import { getLedger } from "@oneshot-gtm/core";
+       const [id, startedAtIso] = process.argv.slice(1);
+       console.log(getLedger().claimQueueSendingMarker({ id: Number(id), startedAtIso }));
+       setInterval(() => {}, 1000);`,
+      String(id),
+      marker,
+    ],
+    { env: process.env, stdout: "pipe", stderr: "inherit" },
+  );
+  // The dashboard's cold boot, as bin.ts runs it.
+  const boot = () =>
+    ledger.sweepStaleQueueSends({ now: new Date(), maxAgeMs: 0 }).filter((s) => s.id === id);
+  try {
+    const claimed = await drain.stdout.getReader().read();
+    expect(new TextDecoder().decode(claimed.value).trim()).toBe("true");
+    expect(boot()).toEqual([]);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: marker });
+    const send = await queue.sendDraftRoute(req({ confirmStale: true }), params(id));
+    expect(send.status).toBe(409);
+    expect(((await send.json()) as { error: string }).error).toMatch(/already sending/);
+  } finally {
+    drain.kill("SIGKILL");
+    await drain.exited;
+  }
+  // Its process is gone: the marker is a stopped sender's, and the next boot clears it.
+  expect(boot()).toMatchObject([{ id, startedAt: marker, actuallySent: false }]);
+  expect(ledger.getQueueRow(id)!.send_started_at).toBeNull();
+}, 60_000);
 it("an imported move leaves the source to an explicit reviewed approval", async () => {
   const id = row();
   const staleRevision = seen(id);

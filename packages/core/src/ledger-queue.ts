@@ -1,5 +1,8 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -395,17 +398,60 @@ const NEWEST_REVISION = "MAX(seq, COALESCE((SELECT MAX(revision) FROM target_que
 /** A move that has not reported, as the source asks its destination about it. */
 export type PendingQueueMove = {
   moveId: string;
+  /** For a move an older build recorded, the workspace its reservation note names. */
   destination: string | null;
   destinationLedger: string | null;
+  /** The destination's open handle the move was sent to; null when its source recorded none. */
+  destinationSession: string | null;
   startedAt: string;
+  /** Whether it is the only move on record for its row. */
+  alone: boolean;
 };
 
 /** A move whose destination has not yet said whether it imported the row. */
 const UNREPORTED = "state = 'pending'";
 
+/** The workspace a move's reservation note names (`moved to <workspace> #<8 hex>`). */
+const notedDestination = (note: string | null): string | null =>
+  /(?:^|\s·\s)moved to (\S+) #[0-9a-f]{8}$/.exec(note ?? "")?.[1] ?? null;
+
+/** What an older build's import, which carries no move id, is recorded under. */
+const legacyMoveKey = (from: { workspace: string; queueId: number }): string =>
+  `legacy:${from.workspace}:${from.queueId}`;
+
+/** The row an older build's move handed over, and the person it is on which play. */
+type LegacyMove = { workspace: string; queueId: number; playName: string; dedupeKey: string };
+
+/** A destination's word on a move; `unknown` settles nothing. */
+type ImportOutcome = {
+  outcome: "imported" | "refused" | "unknown";
+  queueId: number | null;
+  /** The handle a refusal was recorded by; for any other word, the answering one. */
+  session?: string;
+};
+
+/** Whether `pid` is a process other than this one that still runs. */
+function runsElsewhere(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export class QueueStore {
   /** Draft-version mirror for intro drafts (ledger-drafts.ts); stateless, shares the handle. */
   private readonly drafts: DraftVersionStore;
+  /**
+   * This open handle, in memory only. Everything on disk can be put back from
+   * a backup, so a move's source believes that an import never landed only
+   * from the handle it sent the move to (`queueImportOutcome`).
+   */
+  readonly session = randomUUID();
+  /** The moves this handle imported: one it no longer finds was lost beneath it. */
+  private readonly importedHere = new Set<string>();
   constructor(private readonly db: Database) {
     this.drafts = new DraftVersionStore(db);
   }
@@ -1246,17 +1292,28 @@ export class QueueStore {
       : "send_started_at IS NULL";
     const args: Array<string | number> = [input.startedAtIso, input.id];
     if (input.staleCutoffIso) args.push(input.staleCutoffIso);
-    const result = this.db
-      .prepare(
-        // sent_at IS NULL is belt-and-braces alongside status = 'approved':
-        // the same guard setQueueStatus and dequeueApproved apply, closed
-        // here too so a row desynced back to 'approved' with a stale
-        // sent_at can't be claimed and re-sent through this path (#561).
-        `UPDATE target_queue SET send_started_at = ?
-         WHERE id = ? AND status = 'approved' AND sent_at IS NULL AND ${markerWhere}`,
-      )
-      .run(...args);
-    return result.changes > 0;
+    return this.db
+      .transaction((): boolean => {
+        const result = this.db
+          .prepare(
+            // sent_at IS NULL is belt-and-braces alongside status = 'approved':
+            // the same guard setQueueStatus and dequeueApproved apply, closed
+            // here too so a row desynced back to 'approved' with a stale
+            // sent_at can't be claimed and re-sent through this path (#561).
+            `UPDATE target_queue SET send_started_at = ?
+             WHERE id = ? AND status = 'approved' AND sent_at IS NULL AND ${markerWhere}`,
+          )
+          .run(...args);
+        if (result.changes === 0) return false;
+        // Whose claim it is, so a cold boot can tell a running sender's from a dead one's.
+        this.db
+          .prepare(
+            "INSERT OR REPLACE INTO queue_send_owners (queue_id, marker, pid) VALUES (?, ?, ?)",
+          )
+          .run(input.id, input.startedAtIso, process.pid);
+        return true;
+      })
+      .immediate();
   }
 
   /** Clear the marker; with `startedAtIso`, only the claim made at that time. */
@@ -1301,9 +1358,22 @@ export class QueueStore {
     const clear = this.db.prepare(
       `UPDATE target_queue SET send_started_at = NULL WHERE id = ? AND send_started_at = ?`,
     );
+    const owners = new Map(
+      (
+        this.db.query("SELECT queue_id AS id, marker, pid FROM queue_send_owners").all() as Array<{
+          id: number;
+          marker: string;
+          pid: number;
+        }>
+      ).map((owner) => [owner.id, owner]),
+    );
     for (const row of rows) {
       const startedMs = new Date(row.send_started_at).getTime();
       if (Number.isFinite(startedMs) && startedMs > cutoffMs) continue;
+      // Another running process's claim stays, whatever its age: its send may be with
+      // the provider, and the claim paths take a stale marker over themselves.
+      const owner = owners.get(row.id);
+      if (owner?.marker === row.send_started_at && runsElsewhere(owner.pid)) continue;
       const ageMs = Number.isFinite(startedMs) ? input.now.getTime() - startedMs : -1;
       if (clear.run(row.id, row.send_started_at).changes === 0) continue;
       swept.push({
@@ -1313,6 +1383,12 @@ export class QueueStore {
         actuallySent: row.status === "sent",
       });
     }
+    this.db
+      .prepare(
+        `DELETE FROM queue_send_owners WHERE NOT EXISTS (
+           SELECT 1 FROM target_queue q WHERE q.id = queue_id AND q.send_started_at = marker)`,
+      )
+      .run();
     return swept;
   }
 
@@ -2270,8 +2346,7 @@ export class QueueStore {
       .all(id) as Array<{ moveId: string; destination: string | null; note: string | null }>;
     return rows.map(({ moveId, destination, note }) => ({
       moveId,
-      destination:
-        destination ?? /(?:^|\s·\s)moved to (\S+) #[0-9a-f]{8}$/.exec(note ?? "")?.[1] ?? null,
+      destination: destination ?? notedDestination(note),
     }));
   }
 
@@ -2312,11 +2387,14 @@ export class QueueStore {
       moveId: string;
       destination: string;
       destinationLedger: string;
+      /** The destination's `session`; a move reserved without one settles only as imported. */
+      destinationSession?: string;
       /** The move's note, written from the row as the reservation reads it. */
       noteFor?: (row: QueueRow) => string;
     } & Omit<Parameters<QueueStore["setQueueStatus"]>[0], "status">,
   ): QueueRow | null {
-    const { moveId, destination, destinationLedger, noteFor, ...reservation } = input;
+    const { moveId, destination, destinationLedger, destinationSession, noteFor, ...reservation } =
+      input;
     return this.db
       .transaction((): QueueRow | null => {
         const found = this.getQueueRow(input.id);
@@ -2341,8 +2419,8 @@ export class QueueStore {
           },
         });
         this.db
-          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination, destination_ledger)
-          VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)`)
+          .prepare(`INSERT INTO queue_moves (move_id, queue_id, state, started_at, restore_json, reserved_note, destination, destination_ledger, destination_session)
+          VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)`)
           .run(
             moveId,
             input.id,
@@ -2351,6 +2429,7 @@ export class QueueStore {
             notes,
             destination,
             destinationLedger,
+            destinationSession ?? null,
           );
         this.writeQueueStatus({ ...reservation, notes, status: "rejected" });
         return found;
@@ -2379,12 +2458,22 @@ export class QueueStore {
 
   /** The row's moves that have not reported, with the workspace and ledger each went to. */
   pendingQueueMoves(id: number): PendingQueueMove[] {
-    return this.db
+    const moves = this.db
       .query(
-        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger, started_at AS startedAt
+        `SELECT move_id AS moveId, destination, destination_ledger AS destinationLedger,
+           destination_session AS destinationSession, started_at AS startedAt, reserved_note AS note,
+           (SELECT COUNT(*) FROM queue_moves n WHERE n.queue_id = queue_moves.queue_id) AS moves
          FROM queue_moves WHERE queue_id = ? AND ${UNREPORTED} ORDER BY rowid`,
       )
-      .all(id) as PendingQueueMove[];
+      .all(id) as Array<PendingQueueMove & { note: string | null; moves: number }>;
+    return moves.map((move) => ({
+      moveId: move.moveId,
+      destination: move.destination ?? notedDestination(move.note),
+      destinationLedger: move.destinationLedger,
+      destinationSession: move.destinationSession,
+      startedAt: move.startedAt,
+      alone: move.moves === 1,
+    }));
   }
 
   /** This ledger's own token, which a move's source keeps to know whom it asked. */
@@ -2423,22 +2512,195 @@ export class QueueStore {
   /**
    * The destination's final word on `moveId`: `imported` when its import
    * landed, else `refused`, recorded so that the import never lands after.
-   * Under the write lock, so it and the import are ordered.
+   * Under the write lock, so it and the import are ordered. `asked` is the
+   * source's later question. Only the `session` it sent the move to knows the
+   * import did not land; any other handle, or one that lost imports since the
+   * move began (`restoredAt`), answers `unknown` and records nothing.
    */
-  queueImportOutcome(moveId: string): { outcome: "imported" | "refused"; queueId: number | null } {
+  queueImportOutcome(
+    moveId: string,
+    asked?: { startedAt?: string; session?: string },
+  ): ImportOutcome {
+    const forgotten =
+      this.importedHere.has(moveId) ||
+      (asked !== undefined &&
+        (asked.session !== this.session || this.mayHaveForgotten(asked.startedAt)));
     return this.db
-      .transaction(() => {
+      .transaction((): ImportOutcome => {
+        const recorded = () =>
+          this.db
+            .query("SELECT outcome, queue_id, session FROM queue_imports WHERE move_id = ?")
+            .get(moveId) as {
+            outcome: "imported" | "refused";
+            queue_id: number | null;
+            session: string | null;
+          } | null;
+        if (forgotten && !recorded())
+          return { outcome: "unknown", queueId: null, session: this.session };
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at) VALUES (?, 'refused', ?)",
+            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at, session) VALUES (?, 'refused', ?, ?)",
           )
-          .run(moveId, new Date().toISOString());
-        const row = this.db
-          .query("SELECT outcome, queue_id FROM queue_imports WHERE move_id = ?")
-          .get(moveId) as { outcome: "imported" | "refused"; queue_id: number | null };
-        return { outcome: row.outcome, queueId: row.queue_id };
+          .run(moveId, new Date().toISOString(), this.session);
+        const row = recorded()!;
+        // A refusal stands on the handle that gave it, whichever handle reads it back.
+        const session = row.outcome === "refused" ? row.session : this.session;
+        return { outcome: row.outcome, queueId: row.queue_id, ...(session ? { session } : {}) };
       })
       .immediate();
+  }
+
+  /** Without a recorded receiver identity, absence cannot prove that a legacy move never landed. */
+  legacyQueueImportOutcome(input: LegacyMove & { startedAt?: string }): ImportOutcome {
+    const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
+    return held
+      ? { outcome: "imported", queueId: held.id, session: this.session }
+      : { outcome: "unknown", queueId: null, session: this.session };
+  }
+
+  /** Whether the source of an older build's move was already told that it did not land. */
+  legacyImportRefused(from: { workspace: string; queueId: number }): boolean {
+    return !!this.db
+      .query("SELECT 1 FROM queue_imports WHERE move_id = ? AND outcome = 'refused'")
+      .get(legacyMoveKey(from));
+  }
+
+  /**
+   * `write`, marked as a named move's import: the ledger takes it for a source
+   * row whose unnamed move it refused (`queue_legacy_refused_import`). No
+   * commit holds the mark, so an older build's write never passes on it.
+   */
+  asNamedImport<T>(from: { workspace: string; queueId: number }, write: () => T): T {
+    const source = legacyMoveKey(from);
+    return this.db
+      .transaction((): T => {
+        this.db
+          .prepare("INSERT OR IGNORE INTO queue_named_imports (source) VALUES (?)")
+          .run(source);
+        const out = write();
+        this.db.prepare("DELETE FROM queue_named_imports WHERE source = ?").run(source);
+        return out;
+      })
+      .immediate();
+  }
+
+  /**
+   * Count an import in its own write, and in a file beside the database that
+   * a backup of it does not carry, written before the commit: a ledger later
+   * holding fewer imports than the file was put back from a backup. The
+   * import's last write: `moveId` is then remembered as imported by this handle.
+   */
+  countQueueImport(moveId?: string | null): void {
+    const file = this.importWitness();
+    if (file) {
+      this.restoredAt();
+      this.db
+        .prepare("UPDATE ledger_identity SET imports = COALESCE(imports, 0) + 1 WHERE id = 1")
+        .run();
+      this.writeImportWitness(file);
+    }
+    if (moveId) this.importedHere.add(moveId);
+  }
+
+  /**
+   * The time from which this ledger can show it kept every import: when it
+   * was last found with no file vouching for it (`witnessedSince`), which is
+   * also when a build that counts first opened it. It cannot say that a move
+   * begun before then never landed. Null only for a ledger in memory.
+   */
+  restoredAt(): string | null {
+    const file = this.importWitness();
+    const settled = (): boolean => {
+      const own = this.importCount();
+      return (
+        own.imports != null && own.since != null && this.witnessedSince(file!, own) === own.since
+      );
+    };
+    if (file && !settled()) {
+      // Under the write lock: an import in another process writes the file before it commits.
+      this.db
+        .transaction((): void => {
+          if (settled()) return;
+          const own = this.importCount();
+          const seen = this.witnessedSince(file, own);
+          // A backup put back keeps neither time: the later of the two stands.
+          const kept = seen != null && own.since != null && own.since > seen ? own.since : seen;
+          this.db
+            .prepare(
+              "UPDATE ledger_identity SET imports = COALESCE(imports, ?), restored_at = ? WHERE id = 1",
+            )
+            .run(this.importsBeforeCount(), kept ?? new Date().toISOString());
+          // Before the commit: a time whose write is rolled back is read from the file again.
+          this.writeImportWitness(file);
+        })
+        .immediate();
+    }
+    return this.importCount().since;
+  }
+
+  /** Whether an import of a move begun at `startedAt` may be one this ledger lost. */
+  private mayHaveForgotten(startedAt: string | undefined): boolean {
+    const restoredAt = this.restoredAt();
+    return restoredAt != null && !(Date.parse(startedAt ?? "") > Date.parse(restoredAt));
+  }
+
+  /** The import count's file beside an on-disk ledger; null for one in memory. */
+  private importWitness(): string | null {
+    const file = this.db.filename;
+    return file && file !== ":memory:" && !file.startsWith("file:")
+      ? `${resolve(file)}.imports`
+      : null;
+  }
+
+  /** `imports` is null until this ledger first counts (`importsBeforeCount`). */
+  private importCount(): { token: string; imports: number | null; since: string | null } {
+    return this.db
+      .query("SELECT token, imports, restored_at AS since FROM ledger_identity WHERE id = 1")
+      .get() as { token: string; imports: number | null; since: string | null };
+  }
+
+  /**
+   * The imports a ledger holds from before it counted them: each move it
+   * recorded, and each row that carries another workspace's provenance without
+   * one (an older build's import). A backup from before any of them holds fewer.
+   */
+  private importsBeforeCount(): number {
+    const held = this.db
+      .query(
+        `SELECT (SELECT COUNT(*) FROM queue_imports WHERE outcome = 'imported') +
+           (SELECT COUNT(*) FROM target_queue
+            WHERE CASE WHEN json_valid(payload_json)
+                THEN json_extract(payload_json, '$.movedFrom.workspace') END IS NOT NULL
+              AND id NOT IN (SELECT queue_id FROM queue_imports
+                WHERE outcome = 'imported' AND queue_id IS NOT NULL)) AS n`,
+      )
+      .get() as { n: number };
+    return held.n;
+  }
+
+  /**
+   * The time the file lets this ledger vouch from. Null when it vouches for
+   * nothing: it is gone or unreadable, is another ledger's, or counts imports
+   * this ledger lacks. A ledger with no such file cannot show it was not put
+   * back, whatever it holds.
+   */
+  private witnessedSince(file: string, own: ReturnType<QueueStore["importCount"]>): string | null {
+    const seen = ((): { token?: unknown; imports?: unknown; since?: unknown } | null => {
+      try {
+        return JSON.parse(readFileSync(file, "utf8"));
+      } catch {
+        return null;
+      }
+    })();
+    if (typeof seen?.imports !== "number" || typeof seen.since !== "string") return null;
+    const behind = seen.imports > (own.imports ?? this.importsBeforeCount());
+    return seen.token !== own.token || behind ? null : seen.since;
+  }
+
+  private writeImportWitness(file: string): void {
+    const pending = `${file}.${process.pid}`;
+    writeFileSync(pending, JSON.stringify(this.importCount()), { mode: 0o600 });
+    renameSync(pending, file);
   }
 
   /**

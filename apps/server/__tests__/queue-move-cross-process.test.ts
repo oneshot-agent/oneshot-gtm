@@ -154,7 +154,9 @@ beforeEach(() => {
       if (path === "/api/health")
         return Response.json({
           workspace: "alpha",
-          ...(reports ? { queueMoveReports: true, ledger: destinationLedger } : {}),
+          ...(reports
+            ? { queueMoveReports: true, ledger: destinationLedger, ledgerSession: "alpha-session" }
+            : {}),
         });
       if (path === "/api/queue/import/outcome") {
         return outcome
@@ -162,6 +164,7 @@ beforeEach(() => {
               outcome,
               queueId: outcome === "imported" ? 77 : null,
               ledger: destinationLedger,
+              session: "alpha-session",
             })
           : Response.json({ error: "busy" }, { status: 503 });
       }

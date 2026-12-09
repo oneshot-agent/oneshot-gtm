@@ -1265,6 +1265,79 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 56,
+    name: "queue-send-owner",
+    up: (db) => {
+      // The process holding each sending marker: a cold boot leaves a running
+      // process's claim alone (`sweepStaleQueueSends`).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_send_owners (
+          queue_id INTEGER PRIMARY KEY,
+          marker TEXT NOT NULL,
+          pid INTEGER NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 57,
+    name: "queue-import-count",
+    up: (db) => {
+      // `imports` counts the imports this ledger committed, from those it held
+      // when it first counted (null until then); a file beside the database
+      // holds the same count where a backup of it does not reach.
+      // `restored_at` is when that file last did not vouch for this ledger, the
+      // first time it was counted included (`QueueStore.restoredAt`).
+      addColumnIfMissing(db, "ledger_identity", "imports", "INTEGER");
+      addColumnIfMissing(db, "ledger_identity", "restored_at", "TEXT");
+    },
+  },
+  {
+    version: 58,
+    name: "queue-move-session",
+    up: (db) => {
+      // The destination server's open handle the move was sent to
+      // (`QueueStore.session`): only it can say the import never landed, and
+      // a refusal is recorded with the handle that gave it.
+      addColumnIfMissing(db, "queue_moves", "destination_session", "TEXT");
+      addColumnIfMissing(db, "queue_imports", "session", "TEXT");
+    },
+  },
+  {
+    version: 59,
+    name: "queue-legacy-refusal-fence",
+    up: (db) => {
+      // A refusal told to the source of a move that sent no id must hold
+      // against every build on this ledger, and an older one writes the row
+      // unasked. So the ledger refuses it, unless the write carries the mark
+      // of a named move (`QueueStore.asNamedImport`), which no commit holds.
+      const moved =
+        "CASE WHEN json_valid(NEW.payload_json) THEN json_extract(NEW.payload_json, '$.movedFrom') END";
+      const source = `CASE WHEN json_valid(NEW.payload_json)
+            THEN 'legacy:' || json_extract(NEW.payload_json, '$.movedFrom.workspace')
+              || ':' || json_extract(NEW.payload_json, '$.movedFrom.queueId') END`;
+      const refused = `EXISTS (SELECT 1 FROM queue_imports
+            WHERE move_id = ${source} AND outcome = 'refused')
+          AND NOT EXISTS (SELECT 1 FROM queue_named_imports WHERE source = ${source})`;
+      const abort = `SELECT RAISE(ABORT, 'this move was already answered as not imported: move the row again from the current oneshot-gtm build');`;
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_named_imports (source TEXT PRIMARY KEY);
+        DROP TRIGGER IF EXISTS queue_legacy_refused_import;
+        CREATE TRIGGER queue_legacy_refused_import BEFORE INSERT ON target_queue
+        WHEN ${refused}
+        BEGIN
+          ${abort}
+        END;
+        DROP TRIGGER IF EXISTS queue_legacy_refused_reopen;
+        CREATE TRIGGER queue_legacy_refused_reopen BEFORE UPDATE OF payload_json ON target_queue
+        WHEN ${moved} IS NOT ${moved.replaceAll("NEW.", "OLD.")} AND ${refused}
+        BEGIN
+          ${abort}
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

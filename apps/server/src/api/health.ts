@@ -1,6 +1,12 @@
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { activeSendCount, configDir, currentWorkspaceName, isDraining } from "@oneshot-gtm/core";
+import {
+  activeSendCount,
+  configDir,
+  currentWorkspaceName,
+  isDraining,
+  openLedgerSession,
+} from "@oneshot-gtm/core";
 import { jsonResponse } from "../server.ts";
 
 /**
@@ -22,13 +28,20 @@ export function health(req: Request): Response {
       inFlightSends: activeSendCount(),
       draining: isDraining(),
       // This build answers a move's source on how the move ended (queue.ts),
-      // from the ledger this token names; without one, no move is sent here.
+      // from the ledger this token names and the open handle this session
+      // names; without both, no move is sent here.
       queueMoveReports: true,
       ...ledgerToken(),
+      ...ledgerSession(),
     },
     200,
     req,
   );
+}
+
+function ledgerSession(): { ledgerSession?: string } {
+  const session = openLedgerSession();
+  return session ? { ledgerSession: session } : {};
 }
 
 let token: string | undefined;

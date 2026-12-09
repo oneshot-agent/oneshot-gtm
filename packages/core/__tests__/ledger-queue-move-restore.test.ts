@@ -33,6 +33,15 @@ afterEach(() => {
   }
 });
 
+/** The row an import from beta's row `queueId` writes, as every build's handler writes it. */
+const imported = (to: Ledger, queueId: number, dedupeKey: string) =>
+  to.enqueueTarget({
+    playName: "show-hn",
+    payload: { email: dedupeKey, movedFrom: { workspace: "beta", queueId, at: "now" } },
+    dedupeKey,
+    source: "manual",
+  });
+
 /** The decision columns an older build's reject or approve statement binds. */
 const decided = (status: string, member: string | null) => ({
   $status: status,
@@ -718,6 +727,25 @@ describe("a move of this build", () => {
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: "not a fit" });
   });
 
+  it("restores nothing a person rejected during the move without changing its note", () => {
+    const id = row();
+    reserve(id);
+    // A reject click with no reason: status and note stay as the reservation wrote them.
+    expect(
+      ledger.rejectUnlessSending(
+        { id, decidedBy: "human", member: "ada@example.com" },
+        new Date().toISOString(),
+      ),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "rejected", notes: NOTE });
+    expect(ledger.settleQueueMove({ moveId: "m", id, imported: false, restore: true })).toBe(false);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "rejected",
+      notes: NOTE,
+      decided_by_member: "ada@example.com",
+    });
+  });
+
   it("holds the source once imported, until a person reads the reservation and takes it back", () => {
     const id = row();
     reserve(id);
@@ -911,12 +939,21 @@ describe("a move of this build", () => {
   describe("the destination's word", () => {
     it("is imported once the import is recorded, with its row", () => {
       expect(ledger.recordQueueImport({ moveId: "a", queueId: 7 })).toBe(true);
-      expect(ledger.queueImportOutcome("a")).toEqual({ outcome: "imported", queueId: 7 });
+      expect(ledger.queueImportOutcome("a")).toEqual({
+        outcome: "imported",
+        queueId: 7,
+        session: ledger.ledgerSession(),
+      });
       expect(ledger.importedQueueId("a")).toBe(7);
     });
 
     it("is refused when asked first, and the import then never lands", () => {
-      expect(ledger.queueImportOutcome("b")).toEqual({ outcome: "refused", queueId: null });
+      // The refusal names the handle that gave it.
+      expect(ledger.queueImportOutcome("b")).toEqual({
+        outcome: "refused",
+        queueId: null,
+        session: ledger.ledgerSession(),
+      });
       expect(ledger.recordQueueImport({ moveId: "b", queueId: 8 })).toBe(false);
       expect(ledger.queueImportOutcome("b").outcome).toBe("refused");
       expect(ledger.importedQueueId("b")).toBeNull();
@@ -929,6 +966,45 @@ describe("a move of this build", () => {
         expect(ledger.recordQueueImport({ moveId: "c", queueId: 9 })).toBe(false);
       } finally {
         other.close();
+      }
+    });
+
+    it("a legacy refusal already persisted bars every write of that row but a named move's, on any connection", () => {
+      const from = { workspace: "beta", queueId: 41 };
+      const person = "fenced@example.com";
+      const move = { ...from, playName: "show-hn", dedupeKey: person };
+      // A preceding build persisted this refusal; its fence must survive the upgrade.
+      ledger.queueImportOutcome(`legacy:${from.workspace}:${from.queueId}`);
+      expect(ledger.legacyImportRefused(from)).toBe(true);
+      const odd = { ...move, queueId: 1e21 };
+      expect(ledger.legacyQueueImportOutcome(odd).outcome).toBe("unknown");
+      expect(ledger.legacyQueueImportOutcome(move).outcome).toBe("unknown");
+      // An older build's server on this ledger: its handler writes the row and asks nothing.
+      const older = new Ledger(dbPath);
+      const raw = new Database(dbPath);
+      try {
+        expect(() => imported(older, 41, person)).toThrow(/already answered as not imported/);
+        expect(older.getQueueRowByDedupe("show-hn", person)).toBeNull();
+        // Another row of that source lands, and cannot then be rewritten as the refused one.
+        const other = imported(older, 42, "other@example.com")!;
+        expect(() =>
+          older.updateQueuePayload({
+            id: other,
+            payload: { email: "other@example.com", movedFrom: { ...from, at: "later" } },
+            clearDraft: true,
+          }),
+        ).toThrow(/already answered as not imported/);
+        expect(JSON.parse(older.getQueueRow(other)!.payload_json).movedFrom.queueId).toBe(42);
+        // The row moved again by a build that names its moves.
+        const again = ledger.asNamedImport(from, () => imported(ledger, 41, person));
+        expect(again).not.toBeNull();
+        expect(raw.query("SELECT COUNT(*) AS n FROM queue_named_imports").get()).toEqual({ n: 0 });
+        expect(() => imported(older, 41, "third@example.com")).toThrow(
+          /already answered as not imported/,
+        );
+      } finally {
+        raw.close();
+        older.close();
       }
     });
   });

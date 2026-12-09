@@ -72,6 +72,7 @@ const {
   outboundSendKey,
 } = await import("../src/oneshot.ts");
 const { listPaymentHolds, resolvePaymentHold } = await import("../src/payment-holds.ts");
+const { SendClaimLostError, withSendFence } = await import("../src/send-fence.ts");
 const { _resetGmailCache } = await import("../src/gmail.ts");
 const { Ledger } = await import("../src/ledger.ts");
 let scratch: InstanceType<typeof Ledger>;
@@ -386,6 +387,26 @@ describe("oneshot: a follow-up into the first email's thread", () => {
     );
     expect(scratch.outboundSends.get(key)?.status).toBe("confirmed");
   });
+  it("sends nothing when the claim is lost while the SDK initializes", async () => {
+    const to = recipient();
+    const key = `claim:${to}`;
+    // Held at the routing check, taken over by the time the SDK is ready.
+    let asked = 0;
+    const err = await withSendFence(
+      { ledger: "unused", queueId: 1, marker: "m" },
+      () =>
+        sendEmail(
+          { to, subject: "hello", body: "body", idempotencyKey: key },
+          { playName: "alpha" },
+        ),
+      () => asked++ === 0,
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SendClaimLostError);
+    expect(asked).toBe(2);
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(scratch.outboundSends.get(key) ?? null).toBeNull();
+  });
+
   const thread = { identityId: ONESHOT, oneshotEmailId: "em-intro" };
 
   it("passes reply_to_email_id with the Re: subject", async () => {
