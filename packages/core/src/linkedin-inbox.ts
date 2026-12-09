@@ -1468,6 +1468,30 @@ export class LinkedInInboxStore {
       handles.close();
     }
   }
+  /** The exact prospects whose cadences normal delivery will stop for a human reply. */
+  replyTargets(
+    t: LinkedInThreadRecord,
+    m: LinkedInMessage,
+    matches: LinkedInMatch[],
+  ): LinkedInMatch[] {
+    const targets = this.messageMatches(t.accountKey, t.conversation, m, matches);
+    // Manual ownership remains authoritative for attribution. It does not hide other verified matches.
+    // A chat our cadence sent into is that prospect's until a profile match replaces the owner.
+    if (
+      (t.owner?.manual ||
+        (t.owner?.sent &&
+          t.owner.sentAt &&
+          Date.parse(m.sent_at) >= Date.parse(sqliteToIso(t.owner.sentAt)))) &&
+      !targets.some(
+        (x) => x.workspace === t.owner!.workspace && x.prospectId === t.owner!.prospectId,
+      )
+    ) {
+      const home = replyWorkspaces().find((w) => w.name === t.owner!.workspace)?.home;
+      if (home) targets.push({ ...t.owner, home, name: "", profile: "" });
+    }
+    return targets;
+  }
+
   private deliverWithHandles(
     t: LinkedInThreadRecord,
     matches: LinkedInMatch[],
@@ -1476,21 +1500,7 @@ export class LinkedInInboxStore {
     const inbound = this.messages(t.accountKey, t.conversation.id).filter(isHumanLinkedInReply);
     if (!inbound.length) return;
     for (const m of inbound) {
-      const targets = this.messageMatches(t.accountKey, t.conversation, m, matches);
-      // Manual ownership remains authoritative for attribution. It does not hide other verified matches.
-      // A chat our cadence sent into is that prospect's until a profile match replaces the owner.
-      if (
-        (t.owner?.manual ||
-          (t.owner?.sent &&
-            t.owner.sentAt &&
-            Date.parse(m.sent_at) >= Date.parse(sqliteToIso(t.owner.sentAt)))) &&
-        !targets.some(
-          (x) => x.workspace === t.owner!.workspace && x.prospectId === t.owner!.prospectId,
-        )
-      ) {
-        const home = replyWorkspaces().find((w) => w.name === t.owner!.workspace)?.home;
-        if (home) targets.push({ ...t.owner, home, name: "", profile: "" });
-      }
+      const targets = this.replyTargets(t, m, matches);
       for (const match of targets) {
         const ledger = handles.ledger(match.home);
         if (!ledger.getProspectById(match.prospectId)) continue;
@@ -1501,17 +1511,22 @@ export class LinkedInInboxStore {
         const imported = isOwner ? legacyLinkedInReplyEvents(ledger, match.prospectId, m) : [];
         const legacy = imported.length > 0;
         // Always replay suppression. Delivery markers deduplicate attribution, never suppression.
-        const eventId = `${t.accountKey}:${m.id}`;
+
         // The ledger rows a label is copied onto. When another prospect holds
         // the event (a reassigned thread), `optout:` records an opt-out for
         // this one instead, leaving that row's attribution alone.
         let targets: string[] = [];
-        const existing = handles
-          .database(match.home)
-          .query(
-            "SELECT prospect_id FROM channel_events WHERE source='oneshot-linkedin' AND external_event_id=?",
+        const existing = this.messageEventIds(t.accountKey, m.id)
+          .map((id) =>
+            handles
+              .database(match.home)
+              .query<{ prospect_id: number; external_event_id: string }, [string]>(
+                "SELECT prospect_id, external_event_id FROM channel_events WHERE source='oneshot-linkedin' AND external_event_id=?",
+              )
+              .get(id),
           )
-          .get(eventId) as { prospect_id: number } | null;
+          .find((row) => row != null);
+        const eventId = existing?.external_event_id ?? `${t.accountKey}:${m.id}`;
         // An imported reply an earlier owner here was delivered: it is that
         // prospect's, found by the row its delivery saved.
         const importedElsewhere =

@@ -956,3 +956,31 @@ describe("OneShot unavailable before a LinkedIn send", () => {
     expect(sentKeys("message")).toEqual([MESSAGE_KEY()]);
   });
 });
+
+it.each([false, true])(
+  "keeps the dispatch time before a delayed response (pending=%s)",
+  async (pending) => {
+    acceptedInvite();
+    if (pending) _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    const before = Date.now();
+    await sendMessage(
+      caller({
+        message: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+          return pending ? accepted() : { status: "sent", conversation_id: "conv-new" };
+        },
+        wait: stillRunning,
+      }),
+    ).catch((e) => {
+      if (!pending) throw e;
+    });
+    const timestamp = pending
+      ? ledger.linkedInPending.get(MESSAGE_KEY())!.createdAt
+      : messageEvents()[0]!.created_at;
+    expect(Date.parse(timestamp.replace(" ", "T") + "Z")).toBeLessThanOrEqual(before);
+    if (pending) {
+      await sendMessage(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
+      expect(messageEvents()[0]!.created_at).toBe(timestamp);
+    }
+  },
+);

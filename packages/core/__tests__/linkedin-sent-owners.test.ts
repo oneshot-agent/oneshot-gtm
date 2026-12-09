@@ -643,3 +643,80 @@ it("rejects a conflicting peer chat while the source chat has a sole claim", () 
   sentInto(alpha, sam, "new-chat");
   expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
 });
+
+it.each(["manual", "profile"])(
+  "reaches an authoritative %s live copy from its removed send source",
+  (authority) => {
+    const alpha = workspace("alpha");
+    const dana = prospect(alpha, "Dana Lee", "dana-lee");
+    account(OLD, true);
+    const inbound = [{ text: "A reply on the new connection", at: later(5) }];
+    chat(OLD, "old-authority", { inbound });
+    chat(LIVE, "live-authority", {
+      inbound,
+      ...(authority === "profile" ? { profileUrl: "https://www.linkedin.com/in/dana-lee" } : {}),
+    });
+    if (authority === "manual")
+      store.assign(`linkedin:${LIVE}:live-authority`, { workspace: "alpha", prospectId: dana });
+    sentInto(alpha, dana, "old-authority", "acct-old");
+    expect(unrecordedLinkedInReplies(alpha.ledger, dana, store).map((r) => r.message.id)).toEqual([
+      "live-authority-in-0",
+    ]);
+  },
+);
+
+it("delivery reuses the event alias after replacing a recorded source connection", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  account(OLD);
+  chat(LIVE, "alias-delivery");
+  sentInto(alpha, dana, "alias-delivery");
+  const m = store.messages(LIVE, "alias-delivery").find((m) => m.direction === "inbound")!;
+  alpha.ledger.recordLinkedInReply({
+    prospectId: dana,
+    accountKey: LIVE,
+    source: "oneshot-linkedin",
+    externalEventId: `${LIVE}:${m.id}`,
+    occurredAt: m.sent_at,
+    body: m.text,
+  });
+  store.replaceAccount(OLD, store.account(LIVE)!.account, []);
+  sync([OLD]);
+  const replies = alpha.ledger
+    .listChannelEventsForProspect(dana)
+    .filter((e) => e.channel === "linkedin" && e.event_type === "reply");
+  expect(replies).toHaveLength(1);
+  expect(replies[0]!.external_event_id).toBe(`${LIVE}:${m.id}`);
+});
+
+it("preview lists every cadence suppressed by verified message targets", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "mixed-profiles");
+  store.saveIdentity(LIVE, {
+    providerId: OTHER_PEER,
+    profile: "linkedin.com/in/sam-park",
+    name: "Sam",
+    resolvedAt: new Date().toISOString(),
+  });
+  store.saveMessages(LIVE, [
+    {
+      id: "sam-reply",
+      conversation_id: "mixed-profiles",
+      direction: "inbound",
+      sender_provider_id: OTHER_PEER,
+      text: "My reply",
+      sent_at: later(6),
+      attachments: [],
+    },
+  ] as never);
+  sentInto(alpha, dana, "mixed-profiles");
+  const preview = reattributeLinkedInReplies({ store });
+  expect(preview.map((r) => [r.prospectId, r.cadences])).toEqual([
+    [dana, 1],
+    [sam, 1],
+  ]);
+  expect(reattributeLinkedInReplies({ store, write: true })).toEqual(preview);
+  expect(alpha.ledger.getCadence(sam, PLAY)?.status).toBe("replied");
+});

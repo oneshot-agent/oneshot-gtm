@@ -3668,6 +3668,10 @@ async function dispatchStepImpl(input: {
         );
     }
     if (!pending && !dispatched) ledger.linkedInSendAttempts.noteDispatch(idempotencyKey, sender);
+    const sentAt =
+      pending?.createdAt ??
+      ledger.linkedInSendAttempts.dispatchStartedAt(idempotencyKey) ??
+      new Date().toISOString();
     let sent: unknown;
     try {
       // OneShot paces messages per account: a send in a batch can wait
@@ -3677,6 +3681,7 @@ async function dispatchStepImpl(input: {
         ledger.linkedInPending.record({
           idempotencyKey,
           kind,
+          createdAt: sentAt,
           requestId: job.requestId,
           accountWorkspace: sender.workspace,
           accountId: sender.accountId,
@@ -3742,7 +3747,7 @@ async function dispatchStepImpl(input: {
             : null));
     recordLinkedInMessageSent({
       prospectId: input.prospectId,
-      createdAt: pending?.createdAt,
+      createdAt: sentAt,
       playName: input.playName,
       stepIndex: input.stepIndex,
       text: sentText,

@@ -90,8 +90,10 @@ export function linkedInSentChats(
   return out;
 }
 
-const sameProspect = (a: LinkedInSentChat, b: LinkedInSentChat) =>
-  a.workspace === b.workspace && a.prospectId === b.prospectId;
+const sameProspect = (
+  a: Pick<LinkedInSentChat, "workspace" | "prospectId">,
+  b: Pick<LinkedInSentChat, "workspace" | "prospectId">,
+) => a.workspace === b.workspace && a.prospectId === b.prospectId;
 
 /**
  * The sends recorded into each stored chat, by thread key: a recorded id
@@ -168,10 +170,11 @@ function sentChatDecisions(store: LinkedInInboxStore, sent: Map<string, LinkedIn
   const groups = new Map<string, string[]>();
   for (const [oldKey, live] of pairs)
     groups.set(live.key, [...(groups.get(live.key) ?? [live.key]), oldKey]);
+  const authoritativeCopies = new Map<string, LinkedInThreadRecord>();
   for (const keys of groups.values()) {
     const claims = keys.flatMap((key) => (own.has(key) ? [own.get(key)!] : []));
     if (
-      keys.some((key) => ambiguous.has(key) || ownedOtherwise(key)) ||
+      keys.some((key) => ambiguous.has(key)) ||
       claims.some((claim) => !sameProspect(claim, claims[0]!))
     ) {
       for (const key of keys) {
@@ -180,11 +183,28 @@ function sentChatDecisions(store: LinkedInInboxStore, sent: Map<string, LinkedIn
       }
       continue;
     }
+    const authorities = keys.flatMap((key) =>
+      ownedOtherwise(key) ? [threads.get(key)!.owner!] : [],
+    );
+    if (authorities.length) {
+      for (const key of keys) decided.delete(key);
+      if (
+        claims.length &&
+        [...claims, ...authorities].every((owner) => sameProspect(owner, claims[0]!))
+      ) {
+        const live = threads.get(keys[0]!)!;
+        if (ownedOtherwise(live.key))
+          for (const key of keys.slice(1)) authoritativeCopies.set(key, live);
+      } else {
+        for (const key of keys) ambiguous.add(key);
+      }
+      continue;
+    }
     if (!claims.length) continue;
     const owner = earliestClaim(claims);
     for (const key of keys) decided.set(key, owner);
   }
-  return { threads, decided, pairs, ownedOtherwise, ambiguous };
+  return { threads, decided, pairs, ownedOtherwise, ambiguous, authoritativeCopies };
 }
 
 /**
@@ -327,7 +347,7 @@ export function unrecordedLinkedInReplies(
     workspaces.find((w) => resolve(w.home, "ledger.sqlite") === ledger.ledgerFile())?.name ??
     currentWorkspaceName();
   const sent = linkedInSentChats(workspaces);
-  const { decided: owners, ambiguous } = sentChatDecisions(inbox, sent);
+  const { decided: owners, ambiguous, authoritativeCopies } = sentChatDecisions(inbox, sent);
   const isOurs = (owner: Pick<LinkedInSentChat, "workspace" | "prospectId">) =>
     owner.workspace === workspace && owner.prospectId === prospectId;
   const ours = (t: LinkedInThreadRecord | null) => {
@@ -351,6 +371,10 @@ export function unrecordedLinkedInReplies(
       if (a.account.id !== accountId && !a.previousAccountIds?.includes(accountId)) continue;
       const t = inbox.threadForConversation(a.key, conversationId);
       if (t && ours(t)) chats.set(t.key, t);
+      else if (t) {
+        const live = authoritativeCopies.get(t.key);
+        if (live && ours(live)) chats.set(live.key, live);
+      }
     }
   }
   if (!chats.size) return [];
@@ -439,14 +463,37 @@ export function reattributeLinkedInReplies(
   const sent = linkedInSentChats();
   const attributions = attributeLinkedInChatsBySends(store, { sent });
   const homes = new Map(replyWorkspaces().map((w) => [w.name, w.home]));
-  const byProspect = new Map<string, LinkedInSentAttribution[]>();
+  const matches = linkedInMatches();
+  type Effect = {
+    workspace: string;
+    prospectId: number;
+    attribution: LinkedInSentAttribution;
+    message: LinkedInMessage;
+    attributed: boolean;
+  };
+  const byProspect = new Map<string, Effect[]>();
   for (const a of attributions) {
-    const id = `${a.owner.workspace}\u0000${a.owner.prospectId}`;
-    byProspect.set(id, [...(byProspect.get(id) ?? []), a]);
+    if (a.replacedBy) continue;
+    const thread = { ...a.thread, owner: { ...a.owner, sent: true as const } };
+    for (const message of store
+      .messages(thread.accountKey, thread.conversation.id)
+      .filter(isHumanLinkedInReply)) {
+      for (const target of store.replyTargets(thread, message, matches)) {
+        const id = `${target.workspace}\u0000${target.prospectId}`;
+        const effect = {
+          workspace: target.workspace,
+          prospectId: target.prospectId,
+          attribution: a,
+          message,
+          attributed: sameProspect(target, a.owner),
+        };
+        byProspect.set(id, [...(byProspect.get(id) ?? []), effect]);
+      }
+    }
   }
   const rows: LinkedInReattribution[] = [];
   for (const group of byProspect.values()) {
-    const { workspace, prospectId } = group[0]!.owner;
+    const { workspace, prospectId } = group[0]!;
     const home = homes.get(workspace);
     if (!home) continue;
     const db = openLedgerDatabase(join(home, "ledger.sqlite"), { readonly: true });
@@ -460,21 +507,13 @@ export function reattributeLinkedInReplies(
           "SELECT source, external_event_id, occurred_at, body FROM channel_events WHERE prospect_id=? AND channel='linkedin' AND event_type='reply'",
         )
         .all(prospectId);
-      const humanOf = (a: LinkedInSentAttribution) =>
-        store
-          .messages(a.thread.accountKey, a.thread.conversation.id)
-          .filter(
-            (m) => isHumanLinkedInReply(m) && Date.parse(m.sent_at) >= ledgerTime(a.owner.sentAt),
-          );
-      const delivered = group.filter((a) => !a.replacedBy);
-      const human = delivered.map((a) => ({ a, replies: humanOf(a) }));
-      // Delivery stops cadences only for a chat holding a human reply.
-      if (!human.some((h) => h.replies.length)) continue;
-      const fresh = human.flatMap(({ a, replies }) =>
-        replies.filter((m) => !alreadyRecorded(recorded, a.thread.accountKey, m, store)),
+      const attributed = group.filter((effect) => effect.attributed);
+      const fresh = attributed.filter(
+        ({ attribution: a, message }) =>
+          !alreadyRecorded(recorded, a.thread.accountKey, message, store),
       );
-      const alreadyReplied = group.some((a) =>
-        humanOf(a).some((m) => alreadyRecorded(recorded, a.thread.accountKey, m, store)),
+      const alreadyReplied = attributed.some(({ attribution: a, message }) =>
+        alreadyRecorded(recorded, a.thread.accountKey, message, store),
       );
       const cadences = db
         .query<{ n: number }, [number]>(
@@ -489,7 +528,7 @@ export function reattributeLinkedInReplies(
         replies: fresh.length,
         alreadyReplied,
         cadences,
-        threadKeys: delivered.map((a) => a.thread.key),
+        threadKeys: [...new Set(group.map((effect) => effect.attribution.thread.key))],
       });
     } finally {
       db.close();
@@ -497,11 +536,10 @@ export function reattributeLinkedInReplies(
   }
   if (opts.write) {
     attributeLinkedInChatsBySends(store, { sent, write: true });
-    const threads = rows
-      .flatMap((r) => r.threadKeys)
+    const threads = [...new Set(rows.flatMap((r) => r.threadKeys))]
       .map((key) => store.thread(key))
       .filter((t): t is LinkedInThreadRecord => !!t);
-    store.deliverAll(threads, linkedInMatches());
+    store.deliverAll(threads, matches);
   }
   return rows.toSorted(
     (a, b) => a.workspace.localeCompare(b.workspace) || a.prospectId - b.prospectId,

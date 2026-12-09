@@ -100,6 +100,31 @@ The file is a CSV with a `profile_url`, `linkedin_url` or `url` column, or a JSO
 
 `oneshot-gtm linkedin reconcile [--write]` checks sends that were marked failed while OneShot was still sending them, and invites LinkedIn never sent. It reads OneShot's records and prints what it would record; `--write` records it. It sends nothing.
 
+## Rolling back send-based reply attribution
+
+After this version has synced or run `linkedin reattribute --write`, a binary-only downgrade is unsafe. The shared inbox contains provisional identities (`identities.data.fromSend`) and owners (`conversations.data.owner.sent`); an older reader may treat them as verified. Reply event aliases also preserve identity across reconnects. Prefer a rollback build that retains these readers and alias-aware delivery, even if it disables new attribution.
+
+If returning to an older reader is necessary:
+
+1. Stop every GTM server, sweep, cadence runner and CLI writer using the shared inbox, across all workspaces. Keep outbound sends stopped throughout recovery.
+2. Back up the shared `linkedin-inbox.sqlite` and every registered workspace's `ledger.sqlite` using SQLite's backup API, with writers stopped. Retain the current binary and backups together. Inventory provisional identities and owners before changing them.
+3. In a transaction on the shared inbox, remove only provisional evidence:
+
+   ```sql
+   BEGIN IMMEDIATE;
+   DELETE FROM identities WHERE json_extract(data, '$.fromSend') = 1;
+   UPDATE conversations SET data = json_set(data, '$.owner', json('null'))
+   WHERE json_extract(data, '$.owner.sent') = 1;
+   COMMIT;
+   ```
+
+   Confirm both provisional counts are zero. Verified profile identities and manual or carried owners must remain. Keep messages, assignments, delivery markers, event aliases and reply events; they are audit evidence, not provisional identity claims.
+
+4. Review the saved owners against each workspace's reply events and stopped cadences. Removing an owner does not undo a reply or reopen a cadence. Keep real replies and opt-outs suppressed; correct any misattribution explicitly. Never bulk-reopen cadences or delete events to make a downgrade appear clean.
+5. Before any inbox delivery resumes, the rollback build must retain alias-aware event lookup (`messageEventIds` in `deliverWithHandles`), or reconcile every retained alias against the ledger with a separately verified migration. Otherwise an old reader can duplicate a reply after reconnecting. Test the rollback against copies of the backed-up databases, including a reconnected chat, an existing reply and a manual owner. Resume writers and sending only after those checks pass.
+
+Do not drop or reset the inbox to roll back. Restoring an old ledger snapshot after live sends can lose idempotency records and is not a substitute for this procedure.
+
 ## Continuing an email cadence on LinkedIn
 
 Set `linkedinContinuation: true` for the workspace or on one trigger; the trigger wins. For `multiplier` it is on unless the workspace or the trigger sets it to `false`. An email cadence that ends without a reply then carries on three days later:
