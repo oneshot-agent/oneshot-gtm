@@ -225,7 +225,7 @@ describe("payment settlement holds", () => {
             note: string;
           }
         ).note,
-      ).toContain(`request ${body.request_id} failed`);
+      ).toContain(`request ${body.request_id}`);
     } finally {
       db.close();
     }
@@ -323,6 +323,29 @@ describe("payment settlement holds", () => {
       executionUncertain: true,
     });
     expect(listPaymentHolds()[0]).toMatchObject({ execution_uncertain: 1, ...row });
+  });
+  it("keeps the claim when the failed job's note cannot be written", async () => {
+    const err = toolError(
+      502,
+      JSON.stringify({
+        status: "failed",
+        request_id: "req_unrecorded",
+        error: "service_unavailable",
+      }),
+    );
+    const resolve = vi.spyOn(getSharedDb(), "resolvePayment").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    try {
+      const agent = protectPayments({ webRead: vi.fn().mockRejectedValue(err) }, "wallet");
+      await expect(agent.webRead({ url: "https://example.com" })).rejects.toBe(err);
+    } finally {
+      resolve.mockRestore();
+    }
+    expect(listPaymentHolds()[0]).toMatchObject({
+      request_id: "req_unrecorded",
+      execution_uncertain: 1,
+    });
   });
   it("a refusal code read while polling describes the poll, so the job stays held", async () => {
     const err = Object.assign(

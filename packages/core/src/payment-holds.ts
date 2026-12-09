@@ -325,18 +325,37 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
             // The reply is the evidence: keep it with the released claim.
             const note =
               failure.kind === "failed"
-                ? `OneShot reported request ${failure.requestId} failed (${failure.code ?? "no code"}, HTTP ${failure.status}); a settled charge comes back as credit`
+                ? `OneShot reported request ${failure.requestId}${failure.receiptId ? ` (receipt ${failure.receiptId})` : ""} failed (${failure.code ?? "no code"}, HTTP ${failure.status}); a settled charge comes back as credit`
                 : `OneShot refused the call before payment (${failure.code}, HTTP ${failure.status})`;
+            let resolved = false;
             try {
-              db.resolvePayment(key, claimToken, note);
+              resolved = db.resolvePayment(key, claimToken, note);
             } catch {
-              db.releasePayment(key, claimToken);
+              // Without the note there is no record of the handoff: keep the claim.
+              try {
+                db.holdPayment(key, claimToken, {
+                  requestId: failure.kind === "failed" ? failure.requestId : undefined,
+                  executionUncertain: true,
+                });
+              } catch {
+                // The claim row itself still blocks a retry.
+              }
+              logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
             }
-            logEvent(
-              failure.kind === "failed" ? "payment.refund_pending" : "payment.refused",
-              { key, method: prop, ...failure },
-              "warn",
-            );
+            if (resolved)
+              logEvent(
+                failure.kind === "failed" ? "payment.refund_pending" : "payment.refused",
+                failure.kind === "failed"
+                  ? {
+                      key,
+                      method: prop,
+                      status: failure.status,
+                      requestId: failure.requestId,
+                      receiptId: failure.receiptId,
+                    }
+                  : { key, method: prop, status: failure.status, code: failure.code },
+                "warn",
+              );
           }
           throw err;
         }
