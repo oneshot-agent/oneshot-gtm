@@ -166,7 +166,7 @@ Releasing a hold permits a subsequent attempt; it does not itself purchase or se
 
 A guarded call stores its identifiers on the hold as soon as OneShot gives them: the submission key before the request is sent, and the request ID when OneShot accepts the job. A process that dies mid-call still leaves them. The hold also records the play and receipt call type from the call's audit context, and every claim names its workspace ledger (`amount_usd` stays 0 when there is no estimate).
 
-Every 15 minutes the dashboard's scheduler checks up to 5 open holds, oldest first, one at a time. It checks only holds for its own wallet, in its own ledger or with no ledger, that are at least an hour old: a younger claim may still belong to a call in flight. Each check is a read-only lookup. `GET /v1/requests/:id` reads a stored request ID. Without one, `GET /v1/submissions/recover` reads the submission key (person profile, email and email-status lookups, email, SMS, voice and browser).
+Every 15 minutes the dashboard's scheduler checks up to 5 open holds, one at a time. Holds never checked go first, then the ones checked longest ago, so a hold that keeps waiting cannot crowd out newer ones. A hold with neither a request ID nor a recoverable key is reported as left without a lookup and does not use up the batch. It checks only holds for its own wallet, in its own ledger or with no ledger, that are at least an hour old: a younger claim may still belong to a call in flight. Each check is a read-only lookup. `GET /v1/requests/:id` reads a stored request ID. Without one, `GET /v1/submissions/recover` reads the submission key (person profile, email and email-status lookups, email, SMS, voice and browser).
 
 | OneShot says                                                                                                                                               | What happens                                                                                                      |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -187,7 +187,7 @@ oneshot-gtm payments reconcile            # what each hold would get, nothing ch
 oneshot-gtm payments reconcile --write    # record and release as above
 ```
 
-`--limit` sets how many holds are checked (default 25), and `--json` prints the decisions.
+`--limit` sets how many holds are looked up (default 25), and `--json` prints the decisions.
 
 Direct following-list and newsfeed lookups keep their estimated charge held until a receipt with a usable cost is stored. A failed receipt write or a response without cost leaves the estimate counted and the purchase held for reconciliation, just as it does inside a finder.
 

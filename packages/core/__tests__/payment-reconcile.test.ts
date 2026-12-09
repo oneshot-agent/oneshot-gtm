@@ -204,6 +204,37 @@ describe("reconcilePaymentHolds", () => {
     expect(listPaymentHolds()).toHaveLength(2);
   });
 
+  it("holds with nothing to look up never fill the batch, and waiting ones rotate", async () => {
+    for (const n of [1, 2, 3]) {
+      const agent = protectPayments(
+        { webRead: vi.fn().mockRejectedValue(new TypeError("fetch failed")) },
+        WALLET,
+      );
+      await agent.webRead({ url: `https://example.com/${n}` }).catch(() => {});
+    }
+    await lostAfterAccept("personProfile", { requestId: "req_wait" });
+    await lostAfterAccept("personEmail", { requestId: "req_next" });
+    const read = lookups({
+      request: { req_wait: job("processing", "pending"), req_next: job("processing", "pending") },
+    });
+    const first = await reconcilePaymentHolds({
+      write: true,
+      limit: 1,
+      lookups: read,
+      now: later(),
+    });
+    expect(first.map((o) => o.decision.code)).toEqual(["no_ids", "no_ids", "no_ids", "running"]);
+    const second = await reconcilePaymentHolds({
+      write: true,
+      limit: 1,
+      lookups: read,
+      now: later() + 1,
+    });
+    expect(second.at(-1)!.method).toBe("personEmail");
+    // The waiting oldest hold went to the back; the next one got its turn.
+    expect(read.request.mock.calls.map(([id]) => id)).toEqual(["req_wait", "req_next"]);
+  });
+
   it("skips young holds, other wallets and other ledgers", async () => {
     await lostAfterAccept("personEmail", { requestId: "req_1" });
     const read = lookups({ request: { req_1: job("failed", "failed") } });

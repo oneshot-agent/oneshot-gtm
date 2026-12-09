@@ -4,6 +4,7 @@ import { getAgent } from "./oneshot.ts";
 import { listPaymentHolds, resolvePaymentHold } from "./payment-holds.ts";
 import { recordPaymentReceipt } from "./payment-reconciliation.ts";
 import { getSharedDb, type PaymentHold } from "./shared-db.ts";
+import { sqliteToIso } from "./time.ts";
 
 /** OneShot's read-only answers about a paid call. `null`: OneShot has nothing under that id. */
 export interface HoldLookups {
@@ -151,13 +152,22 @@ async function agentLookups(): Promise<HoldLookups> {
 }
 
 const MIN_AGE_MS = 60 * 60_000;
+// Holds still waiting go to the back of the line, so they cannot keep newer
+// ones out of the batch. Per process: a restart just starts the rotation again.
+const lastChecked = new Map<string, number>();
+
+/** Whether OneShot can be asked about this hold at all. */
+function lookupable(hold: PaymentHold): boolean {
+  return !!hold.request_id || (!!hold.idempotency_key && !!recoverEndpoints[hold.method]);
+}
 
 /**
  * Checks the oldest open holds of this wallet and ledger, one at a time, with
  * read-only OneShot lookups. With `write`, a completed charge is posted to the
  * originating ledger and released; a failed or never-admitted call is
  * released. Holds younger than an hour are skipped: their call may still be
- * in flight in another process.
+ * in flight in another process. A hold with nothing to look up is reported
+ * as left and does not count against `limit`.
  */
 export async function reconcilePaymentHolds(
   opts: { write?: boolean; limit?: number; lookups?: HoldLookups; now?: number } = {},
@@ -170,10 +180,30 @@ export async function reconcilePaymentHolds(
     (h) =>
       h.wallet === lookups.wallet.toLowerCase() &&
       (h.ledger_identity == null || h.ledger_identity === ledgerIdentity) &&
-      now - Date.parse(`${h.created_at.replace(" ", "T")}Z`) >= MIN_AGE_MS,
+      now - Date.parse(sqliteToIso(h.created_at)) >= MIN_AGE_MS,
   );
-  const out: ReconcileOutcome[] = [];
-  for (const hold of due.slice(0, opts.limit ?? 5)) {
+  const out: ReconcileOutcome[] = due
+    .filter((h) => !lookupable(h))
+    .map((h) => ({
+      key: h.key,
+      claimToken: h.claim_token,
+      method: h.method,
+      decision: {
+        action: "leave",
+        code: "no_ids",
+        note: "No request ID or recoverable submission key was stored: reconcile it by hand",
+      },
+      applied: false,
+    }));
+  if (out.length) logEvent("payment.reconcile_unreadable", { holds: out.length });
+  const open = new Set(listPaymentHolds().map((h) => h.key));
+  for (const key of lastChecked.keys()) if (!open.has(key)) lastChecked.delete(key);
+  const batch = due
+    .filter(lookupable)
+    .toSorted((a, b) => (lastChecked.get(a.key) ?? 0) - (lastChecked.get(b.key) ?? 0))
+    .slice(0, opts.limit ?? 5);
+  for (const hold of batch) {
+    lastChecked.set(hold.key, now);
     const row: ReconcileOutcome = {
       key: hold.key,
       claimToken: hold.claim_token,
