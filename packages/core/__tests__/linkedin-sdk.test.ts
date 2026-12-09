@@ -363,6 +363,13 @@ it("reads a submission's outcome by idempotency key from the recover route, neve
   );
   expect(
     await linkedInSdk({ kind: "recover", endpoint: "linkedin/invite", idempotencyKey: "k" }),
+  ).toEqual({ status: "unknown", acceptance: "unknown", submission: "not_found" });
+  // Any other 404 is unknown too, and does not say the key has no submission.
+  route.mockRejectedValueOnce(
+    Object.assign(new Error("GET /v1/submissions/recover failed"), { statusCode: 404 }),
+  );
+  expect(
+    await linkedInSdk({ kind: "recover", endpoint: "linkedin/reply", idempotencyKey: "k" }),
   ).toEqual({ status: "unknown", acceptance: "unknown" });
   expect(tool).not.toHaveBeenCalled();
 });

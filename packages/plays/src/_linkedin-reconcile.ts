@@ -373,19 +373,18 @@ function buildPending(input: {
     queueId: null,
   };
   if (payload.kind === "linkedin_message") {
-    // The key the latest send went under, and the account it went to: the
-    // one recorded at dispatch, else the invite's own connection.
+    // The key the latest send went under, the account it went to and what it
+    // sent: as recorded at dispatch, else a message from the invite's connection.
     const attempts = getLedger().linkedInSendAttempts;
     const idempotencyKey = attempts.key(
       cadenceLinkedInMessageKey(workspace, cadence.prospect_id, cadence.play_name, stepIndex),
     );
-    const sender =
-      attempts.dispatchSender(idempotencyKey) ??
-      linkedInSenderFor(cadence.prospect_id, cadence.play_name);
+    const dispatched = attempts.dispatch(idempotencyKey);
+    const sender = dispatched?.sender ?? linkedInSenderFor(cadence.prospect_id, cadence.play_name);
     if (!sender) return null;
     return {
       ...base,
-      kind: "message",
+      kind: dispatched?.operation?.kind ?? "message",
       idempotencyKey,
       accountWorkspace: sender.workspace,
       accountId: sender.accountId,
@@ -431,7 +430,7 @@ async function reconcileOne(
     recovery = parseLinkedInRecovery(
       await call({
         kind: "recover",
-        endpoint: candidate.kind === "invite" ? "linkedin/invite" : "linkedin/message",
+        endpoint: `linkedin/${candidate.kind}`,
         idempotencyKey: candidate.idempotencyKey,
       }),
     );

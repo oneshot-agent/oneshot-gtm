@@ -1233,6 +1233,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         ON receipts(payment_claim_token) WHERE payment_claim_token IS NOT NULL`);
     },
   },
+  {
+    // What a dispatched LinkedIn send was (a first message, or a reply and its
+    // conversation), written with its connection so a retry repeats it.
+    version: 54,
+    name: "linkedin-send-dispatch-operation",
+    up: (db) => {
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_kind", "TEXT");
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_conversation_id", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

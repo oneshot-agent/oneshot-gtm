@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Ledger } from "../src/ledger.ts";
 import {
@@ -96,7 +97,7 @@ describe("dispatch sender", () => {
   it("is the connection a send under the current key went to, kept across the same key", () => {
     const attempts = ledger.linkedInSendAttempts;
     expect(attempts.dispatchSender(BASE)).toBeNull();
-    attempts.noteDispatch(BASE, OLD);
+    attempts.noteDispatch(BASE, OLD, { kind: "message" });
     expect(attempts.dispatchSender(BASE)).toEqual(OLD);
     // Recording a dispatch never moves the key.
     expect(attempts.key(BASE)).toBe(BASE);
@@ -104,10 +105,10 @@ describe("dispatch sender", () => {
 
   it("is released once a proven failure moves the key, and recorded again for the new key", () => {
     const attempts = ledger.linkedInSendAttempts;
-    attempts.noteDispatch(BASE, OLD);
+    attempts.noteDispatch(BASE, OLD, { kind: "message" });
     attempts.noteFailed(BASE, failed("internal_error"));
     expect(attempts.dispatchSender(`${BASE}:r1`)).toBeNull();
-    attempts.noteDispatch(`${BASE}:r1`, NEW);
+    attempts.noteDispatch(`${BASE}:r1`, NEW, { kind: "message" });
     expect(attempts.dispatchSender(`${BASE}:r1`)).toEqual(NEW);
     expect(attempts.key(BASE)).toBe(`${BASE}:r1`);
   });
@@ -116,11 +117,52 @@ describe("dispatch sender", () => {
 describe("a send refused before it was submitted", () => {
   it("releases its connection, and only for the key it was recorded under", () => {
     const attempts = ledger.linkedInSendAttempts;
-    attempts.noteDispatch(BASE, { workspace: "gtm", accountId: "acct-old" });
+    attempts.noteDispatch(BASE, { workspace: "gtm", accountId: "acct-old" }, { kind: "message" });
     attempts.releaseDispatch(`${BASE}:r1`);
     expect(attempts.dispatchSender(BASE)).toEqual({ workspace: "gtm", accountId: "acct-old" });
     attempts.releaseDispatch(BASE);
     expect(attempts.dispatchSender(BASE)).toBeNull();
     expect(attempts.key(BASE)).toBe(BASE);
+  });
+});
+
+describe("what a dispatch sent", () => {
+  const OLD = { workspace: "gtm", accountId: "acct-old" };
+  const rawDb = () => (ledger as unknown as { db: Database }).db;
+
+  it("is recorded with its connection: a first message, or a reply and its conversation", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    attempts.noteDispatch(BASE, OLD, { kind: "reply", conversationId: "chat-1" });
+    expect(attempts.dispatch(BASE)).toMatchObject({
+      sender: OLD,
+      operation: { kind: "reply", conversationId: "chat-1" },
+    });
+    attempts.releaseDispatch(BASE);
+    expect(attempts.dispatch(BASE)).toBeNull();
+    attempts.noteDispatch(BASE, OLD, { kind: "message" });
+    expect(attempts.dispatch(BASE)?.operation).toEqual({ kind: "message" });
+    // A failed job moves the key: the new key has no dispatch yet.
+    attempts.noteFailed(BASE, failed("internal_error"));
+    expect(attempts.dispatch(`${BASE}:r1`)).toBeNull();
+  });
+
+  it("is unknown for a dispatch an older ledger recorded, or a reply without its conversation", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    attempts.noteDispatch(BASE, OLD, { kind: "reply", conversationId: "chat-1" });
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_conversation_id = NULL");
+    expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = NULL");
+    expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
+    expect(attempts.dispatchSender(BASE)).toEqual(OLD);
+  });
+
+  it("is settled only once no request of it can still be on its way", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    attempts.noteDispatch(BASE, OLD, { kind: "message" });
+    expect(attempts.dispatch(BASE)?.settled).toBe(false);
+    rawDb().exec("UPDATE linkedin_send_attempts SET updated_at = datetime('now', '-4 minutes')");
+    expect(attempts.dispatch(BASE)?.settled).toBe(false);
+    rawDb().exec("UPDATE linkedin_send_attempts SET updated_at = datetime('now', '-6 minutes')");
+    expect(attempts.dispatch(BASE)?.settled).toBe(true);
   });
 });

@@ -180,6 +180,23 @@ describe("linkedin reconcile", () => {
     expect(getLedger().linkedInPending.list()).toEqual([]);
   });
 
+  it("asks about a dispatched reply as a reply, and records it without opening a conversation", async () => {
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    getLedger().linkedInSendAttempts.noteDispatch(
+      key,
+      { workspace: "acme", accountId: "acct-1" },
+      { kind: "reply", conversationId: "conv-1" },
+    );
+    await commandLinkedInReconcile({ write: true }, linkedIn);
+    expect(calls.filter((c) => c["kind"] === "recover" && c["idempotencyKey"] === key)).toEqual([
+      { kind: "recover", endpoint: "linkedin/reply", idempotencyKey: key },
+    ]);
+    expect(out).toContain(`#${prospectId} ${PLAY} · reply · completed`);
+    expect(sent()).toHaveLength(1);
+    expect(JSON.parse(sent()[0]!.metadata_json!)).not.toHaveProperty("conversationId");
+    expect(getLedger().linkedInPending.list()).toEqual([]);
+  });
+
   it("--write records the message as sent, moves the cadence on and frees the profile, sending nothing", async () => {
     await commandLinkedInReconcile({ write: true }, linkedIn);
     expect(sent()).toHaveLength(1);

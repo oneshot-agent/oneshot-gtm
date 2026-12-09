@@ -169,3 +169,37 @@ export function parseLinkedInRecovery(answer: unknown): LinkedInRecovery {
           : "unknown";
   return { state: requestId || state === "unknown" ? state : "unknown", requestId, invitationId };
 }
+
+/** Whether a `recover` answer is OneShot's own `submission_not_found`, not one GTM cannot read. */
+export function linkedInSubmissionNotFound(answer: unknown): boolean {
+  const r = asRecord(answer);
+  return (
+    r?.["status"] === "unknown" &&
+    r["submission"] === "not_found" &&
+    typeof r["request_id"] !== "string"
+  );
+}
+
+/**
+ * Whether OneShot has no submission under `idempotencyKey` on the wallet
+ * `call` runs as, for the operation the send used (both, when that is not
+ * known). A lookup that fails or cannot be read proves nothing.
+ */
+export async function linkedInNeverSubmitted(
+  call: (operation: LinkedInOperation) => Promise<unknown>,
+  idempotencyKey: string,
+  kind: "message" | "reply" | null,
+): Promise<boolean> {
+  const endpoints = kind
+    ? ([`linkedin/${kind}`] as const)
+    : (["linkedin/message", "linkedin/reply"] as const);
+  try {
+    for (const endpoint of endpoints) {
+      const answer = await call({ kind: "recover", endpoint, idempotencyKey });
+      if (!linkedInSubmissionNotFound(answer)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

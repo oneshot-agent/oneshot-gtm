@@ -64,7 +64,7 @@ export type LinkedInOperation =
        * has no submission for.
        */
       kind: "recover";
-      endpoint: "linkedin/message" | "linkedin/invite";
+      endpoint: "linkedin/message" | "linkedin/reply" | "linkedin/invite";
       idempotencyKey: string;
     }
   | { kind: "account"; accountId: string }
@@ -259,8 +259,16 @@ async function runLinkedInSdk(operation: LinkedInOperation): Promise<unknown> {
       } catch (err) {
         // `submission_not_found`: OneShot has no submission under this key.
         // Unknown, never "failed" or "not sent".
+        // Only OneShot's own `submission_not_found` says the key has no
+        // submission (linkedInSubmissionNotFound); another 404 says nothing.
         if ((err as { statusCode?: unknown }).statusCode === 404)
-          return { status: "unknown", acceptance: "unknown" };
+          return {
+            status: "unknown",
+            acceptance: "unknown",
+            ...(linkedInError(err).code === "submission_not_found"
+              ? { submission: "not_found" }
+              : {}),
+          };
         throw err;
       }
     case "account":

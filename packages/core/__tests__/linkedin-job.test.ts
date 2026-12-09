@@ -5,6 +5,7 @@ import {
   linkedInDuplicateRequestId,
   linkedInError,
   linkedInJobInFlight,
+  linkedInNeverSubmitted,
   parseLinkedInRecovery,
   startLinkedInSend,
   withdrawLinkedInInvite,
@@ -129,6 +130,40 @@ describe("parseLinkedInRecovery", () => {
       "unknown",
     );
     expect(parseLinkedInRecovery({ status: "completed" }).state).toBe("unknown");
+  });
+});
+
+describe("linkedInNeverSubmitted", () => {
+  const notFound = { status: "unknown", acceptance: "unknown", submission: "not_found" };
+
+  it("is true only on OneShot's own no-submission answer, for every operation the send could be", async () => {
+    const one = poller([notFound]);
+    expect(await linkedInNeverSubmitted(one.call, "k", "reply")).toBe(true);
+    expect(one.ops).toEqual([{ kind: "recover", endpoint: "linkedin/reply", idempotencyKey: "k" }]);
+    // The operation is not known: both are asked.
+    const both = poller([notFound, notFound]);
+    expect(await linkedInNeverSubmitted(both.call, "k", null)).toBe(true);
+    expect(both.ops.map((op) => (op as { endpoint: string }).endpoint)).toEqual([
+      "linkedin/message",
+      "linkedin/reply",
+    ]);
+    const replied = poller([notFound, { status: "completed", request_id: "job-1" }]);
+    expect(await linkedInNeverSubmitted(replied.call, "k", null)).toBe(false);
+  });
+
+  it("is false for a submission, an answer it cannot read and a failed lookup", async () => {
+    for (const answer of [
+      { status: "processing", request_id: "job-1" },
+      { status: "failed", request_id: "job-1" },
+      // A 404 that is not OneShot's `submission_not_found`.
+      { status: "unknown", acceptance: "unknown" },
+      { ...notFound, request_id: "job-1" },
+      {},
+      null,
+      new Error("network"),
+    ]) {
+      expect(await linkedInNeverSubmitted(poller([answer]).call, "k", "message")).toBe(false);
+    }
   });
 });
 
