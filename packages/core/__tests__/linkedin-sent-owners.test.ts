@@ -620,3 +620,26 @@ it.each([false, true])(
     expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
   },
 );
+
+it("finds a new reply in an unclaimed chat with the same verified account and peer", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "sent-chat", { inbound: [] });
+  sentInto(alpha, dana, "sent-chat");
+  chat(LIVE, "new-chat", { inbound: [{ text: "A new reply", at: later(5) }] });
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store).map((r) => r.message.id)).toEqual([
+    "new-chat-in-0",
+  ]);
+});
+
+it("rejects a conflicting peer chat while the source chat has a sole claim", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "sent-chat", { inbound: [] });
+  sentInto(alpha, dana, "sent-chat");
+  chat(LIVE, "new-chat", { inbound: [{ text: "A new reply", at: later(5) }] });
+  sentInto(alpha, dana, "new-chat");
+  sentInto(alpha, sam, "new-chat");
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+});

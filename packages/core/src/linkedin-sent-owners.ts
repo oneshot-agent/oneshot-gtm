@@ -144,17 +144,7 @@ export interface LinkedInSentAttribution {
   replacedBy?: string;
 }
 
-/**
- * Owns each unowned chat a cadence sent into by its one prospect
- * (`owner.sent`); a removed connection's copy and its live copy share it.
- * Never replaces a profile, manual or carried owner. Remembers the chat's
- * peer as the prospect's profile. Saves nothing without `write`.
- */
-export function attributeLinkedInChatsBySends(
-  store: LinkedInInboxStore = getLinkedInInboxStore(),
-  opts: { write?: boolean; sent?: Map<string, LinkedInSentChat[]> } = {},
-): LinkedInSentAttribution[] {
-  const sent = opts.sent ?? linkedInSentChats();
+function sentChatDecisions(store: LinkedInInboxStore, sent: Map<string, LinkedInSentChat[]>) {
   const accounts = store.accounts();
   const threads = new Map(store.threads().map((t) => [t.key, t]));
   // One prospect owns a chat; two claiming it make it nobody's.
@@ -180,17 +170,35 @@ export function attributeLinkedInChatsBySends(
     groups.set(live.key, [...(groups.get(live.key) ?? [live.key]), oldKey]);
   for (const keys of groups.values()) {
     const claims = keys.flatMap((key) => (own.has(key) ? [own.get(key)!] : []));
-    if (!claims.length) continue;
     if (
       keys.some((key) => ambiguous.has(key) || ownedOtherwise(key)) ||
       claims.some((claim) => !sameProspect(claim, claims[0]!))
     ) {
-      for (const key of keys) decided.delete(key);
+      for (const key of keys) {
+        decided.delete(key);
+        ambiguous.add(key);
+      }
       continue;
     }
+    if (!claims.length) continue;
     const owner = earliestClaim(claims);
     for (const key of keys) decided.set(key, owner);
   }
+  return { threads, decided, pairs, ownedOtherwise, ambiguous };
+}
+
+/**
+ * Owns each unowned chat a cadence sent into by its one prospect
+ * (`owner.sent`); a removed connection's copy and its live copy share it.
+ * Never replaces a profile, manual or carried owner. Remembers the chat's
+ * peer as the prospect's profile. Saves nothing without `write`.
+ */
+export function attributeLinkedInChatsBySends(
+  store: LinkedInInboxStore = getLinkedInInboxStore(),
+  opts: { write?: boolean; sent?: Map<string, LinkedInSentChat[]> } = {},
+): LinkedInSentAttribution[] {
+  const sent = opts.sent ?? linkedInSentChats();
+  const { threads, decided, pairs, ownedOtherwise } = sentChatDecisions(store, sent);
   // An owner the sends gave that they no longer support is withdrawn.
   if (opts.write)
     for (const t of threads.values())
@@ -319,9 +327,7 @@ export function unrecordedLinkedInReplies(
     workspaces.find((w) => resolve(w.home, "ledger.sqlite") === ledger.ledgerFile())?.name ??
     currentWorkspaceName();
   const sent = linkedInSentChats(workspaces);
-  const owners = new Map(
-    attributeLinkedInChatsBySends(inbox, { sent }).map((a) => [a.thread.key, a.owner]),
-  );
+  const { decided: owners, ambiguous } = sentChatDecisions(inbox, sent);
   const isOurs = (owner: Pick<LinkedInSentChat, "workspace" | "prospectId">) =>
     owner.workspace === workspace && owner.prospectId === prospectId;
   const ours = (t: LinkedInThreadRecord | null) => {
@@ -374,7 +380,9 @@ export function unrecordedLinkedInReplies(
             const claims = (sent.get(m.conversation_id) ?? []).filter(
               (c) => c.accountId === a.account.id || a.previousAccountIds?.includes(c.accountId),
             );
-            if (thread ? ours(thread) : claims.every(isOurs)) add(a.key, m);
+            const decided =
+              thread && (thread.owner || owners.has(thread.key) || ambiguous.has(thread.key));
+            if (decided ? ours(thread) : claims.every(isOurs)) add(a.key, m);
           }
 
   const recorded: RecordedReply[] = ledger
