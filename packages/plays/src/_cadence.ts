@@ -3701,12 +3701,17 @@ async function dispatchStepImpl(input: {
       sent = job.result;
     } catch (err) {
       if (isLinkedInSendPending(err)) throw err;
-      // Refused before it was submitted, which proves nothing of an earlier
-      // try: the key is released only if none was ever admitted.
-      if (reservation && isLinkedInNotSubmitted(err)) {
+      if (reservation) {
         // Held until another try released the reservation: that one sends.
-        if (attempts.dispatch(idempotencyKey)?.token !== reservation.token)
+        if (
+          isLinkedInNotSubmitted(err) &&
+          attempts.dispatch(idempotencyKey)?.token !== reservation.token
+        )
           return { receiptIds, skipReason: LINKEDIN_SEND_TAKEN_OVER };
+        // No error proves anything of an earlier try, and one raised before
+        // the submitter ran (its workspace or wallet is gone) carries no
+        // code: the release itself decides, and gives the key up only while
+        // no try under this reservation was admitted.
         attempts.releaseDispatch(idempotencyKey, reservation.token);
       }
       // A failed job is its outcome: no longer pending, and the next send

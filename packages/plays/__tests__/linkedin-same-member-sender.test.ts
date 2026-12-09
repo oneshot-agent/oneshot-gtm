@@ -568,8 +568,100 @@ it("a reservation whose request may have left keeps its connection, whatever a r
     expect(oneshot.requests.map((r) => r.account)).toEqual(["acct-prior"]);
   }));
 
-/** A send whose answer never came back. */
-const lost = async (): Promise<unknown> => {
+// The pinned connection's workspace can no longer run a send at all: it left
+// the registry, or its wallet credentials are gone. Such a try fails before
+// its submitter runs, with an error that carries no code.
+it("a reservation whose request never left moves on when its workspace or wallet is gone, and one that may have left does not", () =>
+  inHome("sdk-unusable", async (home) => {
+    const t = await twoConnections(home);
+    const attempts = t.ledger.linkedInSendAttempts;
+    const profile = "https://www.linkedin.com/in/pinned";
+    const walletKeys = ["CDP_API_KEY_ID", "CDP_API_KEY_SECRET", "CDP_WALLET_SECRET"];
+    const env = [...walletKeys, "AGENT_PRIVATE_KEY", "ONESHOT_GTM_WORKSPACES"];
+    const before = env.map((name) => [name, process.env[name]] as const);
+    for (const name of env) delete process.env[name];
+    // A registry of this test's own, in which `gtm` was never registered.
+    process.env["ONESHOT_GTM_WORKSPACES"] = join(home, "workspaces");
+    /** The real send path for the workspace that cannot send; the other one answers. */
+    const without =
+      (gone: string) =>
+      (owner: string, op: LinkedInOperation): Promise<unknown> =>
+        owner === gone ? t.core.callLinkedInAs(owner, op) : answered(owner, op);
+    try {
+      // The process died after reserving `gtm`, whose registration is gone.
+      const unregistered = t.due(1);
+      attempts.noteDispatch(t.keyFor(unregistered), PRIOR, { kind: "message", profile });
+      await expect(t.send(unregistered, without("gtm"))).rejects.toThrow(/no workspace named/);
+      expect(attempts.dispatch(t.keyFor(unregistered))).toBeNull();
+      expect((await t.send(unregistered, without("gtm"))).action).toBe("step-sent");
+      expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "sdk"]);
+      expect(attempts.dispatchSender(t.keyFor(unregistered))).toEqual(NEXT);
+
+      // The same, reserved for this workspace, whose wallet credentials are gone.
+      t.calls.length = 0;
+      t.select("prior:acct-prior");
+      const noWallet = t.due(2);
+      attempts.noteDispatch(t.keyFor(noWallet), NEXT, { kind: "message", profile });
+      await expect(t.send(noWallet, without("sdk"))).rejects.toThrow(/wallet credentials missing/);
+      expect(attempts.dispatch(t.keyFor(noWallet))).toBeNull();
+      expect((await t.send(noWallet, without("sdk"))).action).toBe("step-sent");
+      expect(t.sends().map((c) => c.owner)).toEqual(["sdk", "gtm"]);
+      expect(attempts.dispatchSender(t.keyFor(noWallet))).toEqual(PRIOR);
+
+      // A request under the reservation may have left: the key stays, in both cases.
+      t.calls.length = 0;
+      for (const [n, pinned] of [
+        [3, PRIOR],
+        [4, NEXT],
+      ] as const) {
+        const admitted = t.due(n);
+        const token = attempts.noteDispatch(t.keyFor(admitted), pinned, {
+          kind: "message",
+          profile,
+        })!;
+        expect(attempts.admitDispatch(t.keyFor(admitted), token)).toBe(true);
+        t.select(pinned === PRIOR ? "next:acct-next" : "prior:acct-prior");
+        await expect(t.send(admitted, without(pinned.workspace))).rejects.toThrow();
+        await expect(t.send(admitted, without(pinned.workspace))).rejects.toThrow();
+        expect(attempts.dispatch(t.keyFor(admitted))).toMatchObject({ sender: pinned, token });
+      }
+      expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "gtm", "sdk", "sdk"]);
+
+      // A try held before its request fails after the key moved on: its own
+      // reservation is gone, and the other connection's is not released.
+      t.calls.length = 0;
+      t.select("prior:acct-prior");
+      const stalled = t.due(5);
+      const reached = gate();
+      const resume = gate();
+      const original = t.send(stalled, async () => {
+        reached.open();
+        await resume.opened;
+        throw new Error("socket hang up");
+      });
+      await reached.opened;
+      t.select("next:acct-next");
+      await expect(t.send(stalled, without("gtm"))).rejects.toThrow(/no workspace named/);
+      expect((await t.send(stalled, without("gtm"))).action).toBe("step-sent");
+      const moved = attempts.dispatch(t.keyFor(stalled));
+      expect(moved?.sender).toEqual(NEXT);
+      resume.open();
+      await expect(original).rejects.toThrow(/socket/);
+      expect(attempts.dispatch(t.keyFor(stalled))).toEqual(moved);
+      expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "gtm", "sdk"]);
+    } finally {
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  }));
+
+/** A send whose request left (its submitter admits it first) and whose answer never came back. */
+const lost = async (_owner: string, op: LinkedInOperation): Promise<unknown> => {
+  const { admitLinkedInDispatch } = await import("@oneshot-gtm/core");
+  if ((op.kind === "message" || op.kind === "reply") && op.reservation)
+    admitLinkedInDispatch({ ...op.reservation, key: op.idempotencyKey });
   throw new Error("socket hang up");
 };
 const answered = async (_owner: string, op: LinkedInOperation): Promise<unknown> =>
