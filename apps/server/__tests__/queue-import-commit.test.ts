@@ -104,6 +104,57 @@ describe("the destination of a move", () => {
     expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
   });
 
+  it.each(["outcome", "outcome with legacy", "import", "import/v2"])(
+    "rejects reserved legacy ids at %s ingress without fencing an unnamed import",
+    async (ingress) => {
+      const dedupeKey = key();
+      const queueId = 40 + serial;
+      const startedAt = begunNow();
+      const moveId = `legacy:beta:${queueId}`;
+      let res: Response;
+      if (ingress.startsWith("outcome")) {
+        res = await queueImportOutcomeRoute(
+          post("import/outcome", {
+            moveId,
+            session: ledger.ledgerSession(),
+            startedAt,
+            ...(ingress === "outcome with legacy"
+              ? { legacy: { workspace: "beta", queueId, playName: "show-hn", dedupeKey } }
+              : {}),
+          }),
+        );
+      } else {
+        const blockedKey = key();
+        const id = ledger.enqueueTarget({ ...request(blockedKey, moveId) })!;
+        ledger.setQueueStatus({ id, status: "sent" });
+        const before = ledger.getQueueRow(id);
+        const route = ingress === "import" ? importQueueRowRoute : importMovedQueueRowRoute;
+        res = await route(
+          post(ingress, {
+            ...request(blockedKey, moveId),
+            movedFrom: { workspace: "beta", queueId, moveId },
+            toLedger: ledger.ledgerIdentity(),
+          }),
+        );
+        expect(ledger.getQueueRow(id)).toEqual(before);
+      }
+      const refused = ledger.legacyImportRefused({ workspace: "beta", queueId });
+      const before = await askedLegacy(queueId, dedupeKey, startedAt);
+      const late = await importedLegacy(queueId, dedupeKey);
+      await importRederiveSettled();
+      expect({ status: res.status, refused, before: before.outcome, late: late.status }).toEqual({
+        status: 400,
+        refused: false,
+        before: "unknown",
+        late: 201,
+      });
+      expect(await askedLegacy(queueId, dedupeKey, startedAt)).toMatchObject({
+        outcome: "imported",
+        queueId: ledger.getQueueRowByDedupe("show-hn", dedupeKey)!.id,
+      });
+    },
+  );
+
   it("answers unknown, and records nothing, for a move begun before it was first opened or at no stated time", async () => {
     const dedupeKey = key();
     expect(await asked("begun-earlier", minutesAgo(60))).toMatchObject({ outcome: "unknown" });
