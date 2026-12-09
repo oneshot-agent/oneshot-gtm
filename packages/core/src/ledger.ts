@@ -3262,11 +3262,6 @@ export class Ledger {
     return this.queue.legacyQueueImportOutcome(input);
   }
 
-  /** @see ledger-queue.ts#QueueStore.legacyImportEnded */
-  legacyImportEnded(...args: Parameters<QueueStore["legacyImportEnded"]>): void {
-    this.queue.legacyImportEnded(...args);
-  }
-
   /** @see ledger-queue.ts#QueueStore.legacyImportRefused */
   legacyImportRefused(from: { workspace: string; queueId: number }): boolean {
     return this.queue.legacyImportRefused(from);

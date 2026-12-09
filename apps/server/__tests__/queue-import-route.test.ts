@@ -35,7 +35,6 @@ vi.mock("@oneshot-gtm/core", async () => {
       recordQueueImport: () => true,
       countQueueImport: () => {},
       legacyImportRefused: () => false,
-      legacyImportEnded: () => {},
       hasPendingMove: () => false,
       importedMoves: () => [],
       ledgerIdentity: () => "this-ledger",

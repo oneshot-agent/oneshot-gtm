@@ -969,20 +969,16 @@ describe("a move of this build", () => {
       }
     });
 
-    it("refused for a move that sent no id, bars every write of that row but a named move's, on any connection", async () => {
+    it("a legacy refusal already persisted bars every write of that row but a named move's, on any connection", () => {
       const from = { workspace: "beta", queueId: 41 };
       const person = "fenced@example.com";
       const move = { ...from, playName: "show-hn", dedupeKey: person };
-      ledger.restoredAt();
-      await new Promise((done) => setTimeout(done, 5));
-      const startedAt = new Date().toISOString();
-      await new Promise((done) => setTimeout(done, 5));
-      ledger.legacyImportEnded(move, false);
-      // A row id the ledger would read differently from the import is never answered refused.
+      // A preceding build persisted this refusal; its fence must survive the upgrade.
+      ledger.queueImportOutcome(`legacy:${from.workspace}:${from.queueId}`);
+      expect(ledger.legacyImportRefused(from)).toBe(true);
       const odd = { ...move, queueId: 1e21 };
-      ledger.legacyImportEnded(odd, false);
-      expect(ledger.legacyQueueImportOutcome({ ...odd, startedAt }).outcome).toBe("unknown");
-      expect(ledger.legacyQueueImportOutcome({ ...move, startedAt }).outcome).toBe("refused");
+      expect(ledger.legacyQueueImportOutcome(odd).outcome).toBe("unknown");
+      expect(ledger.legacyQueueImportOutcome(move).outcome).toBe("unknown");
       // An older build's server on this ledger: its handler writes the row and asks nothing.
       const older = new Ledger(dbPath);
       const raw = new Database(dbPath);

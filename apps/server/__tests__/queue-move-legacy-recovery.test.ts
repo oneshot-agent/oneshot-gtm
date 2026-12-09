@@ -10,9 +10,8 @@ import { Ledger } from "@oneshot-gtm/core";
 // production check route, which asks the destination's production outcome
 // route over HTTP, found through the workspace registry. Nothing answers for
 // the destination but its own ledger, and no move is aged by hand. The
-// destination says a move never landed only when its own running server took
-// that row's import and did not land it: nothing else shows that it is the
-// ledger the move went to, or that no other server still holds the import.
+// source has no recorded receiver identity, so only a confirmed import settles
+// the move; absence or a failed duplicate cannot authorize source restoration.
 // An older build's server shares the destination's ledger, as a process of its
 // own running that build's import handler: what it may still write is its own.
 
@@ -291,30 +290,40 @@ describe("an older build's move whose answer was lost, checked from the source",
     });
   }, 60_000);
 
-  it("is recorded failed and the source row restored when the destination's server took the import and did not land it, and the late import is refused", async () => {
+  it("stays held after a failed legacy delivery and settles imported when a late delivery lands", async () => {
     const id = rows.failed;
     expect(destination.getQueueRowByDedupe("show-hn", person(2))).toBeNull();
-    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
-    expect(move(id)).toEqual({ state: "failed", destination: null, destination_ledger: null });
-    expect(source.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
-    // The older build's import of that row, arriving after the answer.
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
+    expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+    expect(source.getQueueRow(id)).toMatchObject({
+      status: "rejected",
+      notes: "moved to alpha #0a0b0c0d",
+    });
+    expect(destination.legacyImportRefused({ workspace: "default", queueId: id })).toBe(false);
     const late = await olderImport(id);
-    expect(late.status).toBe(409);
-    expect(((await late.json()) as { error: string }).error).toMatch(/answered as not imported/);
-    expect(destination.getQueueRowByDedupe("show-hn", person(2))).toBeNull();
+    expect(late.status).toBe(201);
+    expect(destination.getQueueRowByDedupe("show-hn", person(2))).not.toBeNull();
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
+    expect(move(id)).toEqual({ state: "imported", destination: null, destination_ledger: null });
+    expect(source.getQueueRow(id)!.status).toBe("rejected");
   }, 60_000);
 
-  it("is restored on a refusal the older build's server holding another delivery cannot write past: the ledger refuses its write, and takes the row moved again by a build that names its moves", async () => {
+  it("stays held with a persisted legacy refusal that still fences an older writer and permits a named import", async () => {
     const id = rows.fenced;
     expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
-    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 0 });
-    expect(move(id)).toEqual({ state: "failed", destination: null, destination_ledger: null });
-    expect(source.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
+    // A prior build's persisted refusal still protects against its outstanding older writers.
+    destination.queueImportOutcome(`legacy:default:${id}`);
+    expect(await check(id)).toEqual({ status: 200, ok: true, unreported: 1 });
+    expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });
+    expect(source.getQueueRow(id)).toMatchObject({
+      status: "rejected",
+      notes: "moved to alpha #0a0b0c0d",
+    });
     // The older build's server goes on to its write: its handler asks nothing first.
     writeFileSync(hold("release"), "");
     expect((await heldImport).status).toBe(500);
     expect(destination.getQueueRowByDedupe("show-hn", person(6))).toBeNull();
-    expect(source.getQueueRow(id)).toMatchObject({ status: "pending", notes: null });
+    expect(source.getQueueRow(id)!.status).toBe("rejected");
     const again = await fetch(`http://127.0.0.1:${port}/api/queue/import`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -401,16 +410,6 @@ describe("an older build's move whose answer was lost, checked from the source",
       const word = await (await ask()).json();
       const checked = await check(id);
       const original = destination.getQueueRowByDedupe("show-hn", person(7));
-      console.log(
-        "replacement replay evidence",
-        JSON.stringify({
-          word,
-          checked,
-          move: move(id),
-          sourceStatus: source.getQueueRow(id)?.status,
-          originalStatus: original?.status,
-        }),
-      );
       expect(checked).toEqual({ status: 200, ok: true, unreported: 1 });
       expect(word).toMatchObject({ outcome: "unknown", queueId: null });
       expect(move(id)).toEqual({ state: "pending", destination: null, destination_ledger: null });

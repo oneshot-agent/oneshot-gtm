@@ -422,9 +422,6 @@ const legacyMoveKey = (from: { workspace: string; queueId: number }): string =>
 /** The row an older build's move handed over, and the person it is on which play. */
 type LegacyMove = { workspace: string; queueId: number; playName: string; dedupeKey: string };
 
-const legacyAttemptKey = (move: LegacyMove): string =>
-  JSON.stringify([move.workspace, move.queueId, move.playName, move.dedupeKey]);
-
 /** A destination's word on a move; `unknown` settles nothing. */
 type ImportOutcome = {
   outcome: "imported" | "refused" | "unknown";
@@ -455,8 +452,6 @@ export class QueueStore {
   readonly session = randomUUID();
   /** The moves this handle imported: one it no longer finds was lost beneath it. */
   private readonly importedHere = new Set<string>();
-  /** When this handle last took an older build's import of a row and did not land it. */
-  private readonly unlanded = new Map<string, number>();
   constructor(private readonly db: Database) {
     this.drafts = new DraftVersionStore(db);
   }
@@ -2555,43 +2550,12 @@ export class QueueStore {
       .immediate();
   }
 
-  /**
-   * The destination's word on a move an older build made, which sent no id:
-   * `imported` while this ledger holds the person on that play, whoever
-   * brought them; `refused`, recorded (`legacyImportRefused`), only when this
-   * handle took that row's import after the move began and did not land it,
-   * and from then the ledger bars that row's unnamed import from any build
-   * (`queue_legacy_refused_import`). Else `unknown`: nothing shows that this
-   * is the ledger the move went to, or that no other server holds the import.
-   */
+  /** Without a recorded receiver identity, absence cannot prove that a legacy move never landed. */
   legacyQueueImportOutcome(input: LegacyMove & { startedAt?: string }): ImportOutcome {
-    const forgotten = this.mayHaveForgotten(input.startedAt);
-    const ended = this.unlanded.get(legacyAttemptKey(input));
-    // The ledger's refusal matches the row id as the import wrote it: a whole number reads the same.
-    const took =
-      Number.isSafeInteger(input.queueId) &&
-      ended !== undefined &&
-      ended > Date.parse(input.startedAt ?? "");
-    return this.db
-      .transaction((): ImportOutcome => {
-        const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
-        const { session } = this;
-        if (held) return { outcome: "imported", queueId: held.id, session };
-        if (forgotten || !took) return { outcome: "unknown", queueId: null, session };
-        this.db
-          .prepare(
-            "INSERT OR IGNORE INTO queue_imports (move_id, outcome, recorded_at, session) VALUES (?, 'refused', ?, ?)",
-          )
-          .run(legacyMoveKey(input), new Date().toISOString(), session);
-        return { outcome: "refused", queueId: null, session };
-      })
-      .immediate();
-  }
-
-  /** How this handle's import of an older build's move ended: `landed`, or with nothing written. */
-  legacyImportEnded(move: LegacyMove, landed: boolean): void {
-    if (landed) this.unlanded.delete(legacyAttemptKey(move));
-    else this.unlanded.set(legacyAttemptKey(move), Date.now());
+    const held = this.getQueueRowByDedupe(input.playName, input.dedupeKey);
+    return held
+      ? { outcome: "imported", queueId: held.id, session: this.session }
+      : { outcome: "unknown", queueId: null, session: this.session };
   }
 
   /** Whether the source of an older build's move was already told that it did not land. */

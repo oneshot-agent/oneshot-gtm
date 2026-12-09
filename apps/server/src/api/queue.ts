@@ -1589,17 +1589,12 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
       req,
     );
   }
-  // An older build's move names no id: what this server did with its row is all its source can ask.
-  const ended = (landed: boolean): void => {
-    if (!moveId) ledger.legacyImportEnded({ ...movedFrom, playName, dedupeKey }, landed);
-  };
   // Each write below runs under the write lock and starts by asking whether
   // this move already landed or was refused: a repeated or late delivery then
   // edits nothing. An import refused here is recorded refused, so a later
   // delivery of the same move cannot land after its source restored the row.
   const record = (queueId: number): void => {
     if (moveId && !ledger.recordQueueImport({ moveId, queueId })) throw new Refused("withdrawn");
-    ended(true);
     ledger.countQueueImport(moveId);
   };
   const landed = (): void => {
@@ -1616,7 +1611,6 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
       const out: ImportQueueRowResult = { queueId: err.queueId, reused: true };
       return jsonResponse(out, 200, req);
     }
-    ended(false);
     if (!(err instanceof Refused)) throw err;
     // The ledger's word on the move, not this delivery's: another may have landed it.
     const word = moveId ? ledger.queueImportOutcome(moveId) : null;
@@ -1866,8 +1860,7 @@ async function settleQueueMoveOutcome(
   // to knows that it never landed.
   if (
     out.outcome === "refused" &&
-    move.destinationLedger &&
-    (!move.destinationSession || out.session !== move.destinationSession)
+    (!move.destinationLedger || !move.destinationSession || out.session !== move.destinationSession)
   )
     return null;
   getLedger().settleQueueMove({

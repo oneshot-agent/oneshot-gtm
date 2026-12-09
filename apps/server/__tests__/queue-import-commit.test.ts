@@ -313,7 +313,7 @@ describe("the destination of a move", () => {
     });
   });
 
-  it("answers refused for an older build's move only after taking its import and not landing it, and then never imports it", async () => {
+  it("answers unknown after a failed legacy import and confirms a later delivery only when it lands", async () => {
     const dedupeKey = key();
     const startedAt = begunNow();
     await new Promise((done) => setTimeout(done, 5));
@@ -323,13 +323,18 @@ describe("the destination of a move", () => {
     });
     await expect(importedLegacy(32, dedupeKey)).rejects.toThrow("database is locked");
     expect(await askedLegacy(32, dedupeKey, startedAt)).toMatchObject({
-      outcome: "refused",
+      outcome: "unknown",
       queueId: null,
     });
+    expect(ledger.legacyImportRefused({ workspace: "beta", queueId: 32 })).toBe(false);
     const late = await importedLegacy(32, dedupeKey);
-    expect(late.status).toBe(409);
-    expect(((await late.json()) as { error: string }).error).toMatch(/answered as not imported/);
-    expect(ledger.getQueueRowByDedupe("show-hn", dedupeKey)).toBeFalsy();
+    expect(late.status).toBe(201);
+    await importRederiveSettled();
+    const { queueId } = (await late.json()) as { queueId: number };
+    expect(await askedLegacy(32, dedupeKey, startedAt)).toMatchObject({
+      outcome: "imported",
+      queueId,
+    });
     // Another row of that source is not held back by it.
     expect((await importedLegacy(33, key())).status).toBe(201);
     await importRederiveSettled();
