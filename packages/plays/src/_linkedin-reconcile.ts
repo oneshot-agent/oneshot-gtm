@@ -373,23 +373,31 @@ function buildPending(input: {
     queueId: null,
   };
   if (payload.kind === "linkedin_message") {
-    // The key the latest send went under, and the account it went to: the
-    // one recorded at dispatch, else the invite's own connection.
+    // The key the latest send went under, the account it went to and what it
+    // sent, as recorded at dispatch (none: a message from the invite's
+    // connection). One that does not say what it sent is not guessed at.
     const attempts = getLedger().linkedInSendAttempts;
     const idempotencyKey = attempts.key(
       cadenceLinkedInMessageKey(workspace, cadence.prospect_id, cadence.play_name, stepIndex),
     );
-    const sender =
-      attempts.dispatchSender(idempotencyKey) ??
-      linkedInSenderFor(cadence.prospect_id, cadence.play_name);
+    const dispatched = attempts.dispatch(idempotencyKey);
+    if (dispatched && !dispatched.operation) return null;
+    const sender = dispatched?.sender ?? linkedInSenderFor(cadence.prospect_id, cadence.play_name);
     if (!sender) return null;
+    const operation = dispatched?.operation;
     return {
       ...base,
-      kind: "message",
+      kind: operation?.kind ?? "message",
       idempotencyKey,
       accountWorkspace: sender.workspace,
       accountId: sender.accountId,
-      detail: { text: payload.text, label: input.label },
+      detail: {
+        text: payload.text,
+        label: input.label,
+        // A reply's answer names no conversation: the sent event takes it
+        // from here, and the inbox attributes a reply in the chat by it.
+        ...(operation?.kind === "reply" ? { conversationId: operation.conversationId } : {}),
+      },
     };
   }
   const account = linkedInOutreachAccount();
@@ -431,7 +439,7 @@ async function reconcileOne(
     recovery = parseLinkedInRecovery(
       await call({
         kind: "recover",
-        endpoint: candidate.kind === "invite" ? "linkedin/invite" : "linkedin/message",
+        endpoint: `linkedin/${candidate.kind}`,
         idempotencyKey: candidate.idempotencyKey,
       }),
     );
@@ -458,8 +466,14 @@ async function reconcileOne(
     }
     return { ...item, state: recovery.state, action: `would ${action}` };
   }
-  // Recorded as pending under the key, then resolved exactly as the sweep does.
-  ledger.linkedInPending.record({ ...candidate, requestId: recovery.requestId });
+  // Recorded as pending under the key, dated at its dispatch (the inbox credits
+  // a reply only from the send's time on), then resolved exactly as the sweep does.
+  const createdAt = ledger.linkedInSendAttempts.dispatchStartedAt(candidate.idempotencyKey);
+  ledger.linkedInPending.record({
+    ...candidate,
+    requestId: recovery.requestId,
+    ...(createdAt ? { createdAt } : {}),
+  });
   const pending = ledger.linkedInPending.get(candidate.idempotencyKey);
   if (!pending) return { ...item, state: recovery.state, action: "could not record" };
   const resolution = await resolveLinkedInPendingSend(pending, input.linkedIn);

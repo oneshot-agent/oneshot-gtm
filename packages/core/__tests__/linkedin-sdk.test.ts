@@ -366,3 +366,71 @@ it("reads a submission's outcome by idempotency key from the recover route, neve
   ).toEqual({ status: "unknown", acceptance: "unknown" });
   expect(tool).not.toHaveBeenCalled();
 });
+
+// The process that submits a reserved send admits it in the reserving ledger
+// after every check that can still refuse it, immediately before the request.
+it("admits a reserved send as the last step before its request, and submits nothing once the reservation is gone", async () => {
+  const { Ledger } = await vi.importActual<typeof import("../src/ledger.ts")>("../src/ledger.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const ledger = new Ledger(join(mkdtempSync(join(tmpdir(), "reserved-")), "ledger.db"));
+  try {
+    const attempts = ledger.linkedInSendAttempts;
+    const sender = { workspace: "gtm", accountId: "account" };
+    const reserve = (key: string, kind: "message" | "reply") => {
+      const token = attempts.noteDispatch(
+        key,
+        sender,
+        kind === "reply" ? { kind, conversationId: "chat" } : { kind, profile: "dana" },
+      )!;
+      const reserved = {
+        accountId: "account",
+        text: "Hi",
+        idempotencyKey: key,
+        reservation: { ledger: ledger.ledgerFile(), token },
+      };
+      const send = () =>
+        linkedInSdk(
+          kind === "reply"
+            ? { kind, conversationId: "chat", ...reserved }
+            : { kind, profile: "dana", playName: "accelerator-batch", ...reserved },
+        );
+      return { token, send };
+    };
+    const connected = { status: "connected", allowed_actions: ["reply"] };
+    tool.mockReset();
+    for (const kind of ["message", "reply"] as const) {
+      // Released while the try was held at its account read: the try wakes
+      // up, is not admitted, and its request never leaves.
+      const held = reserve(`${kind}-held`, kind);
+      account.mockImplementationOnce(async () => {
+        expect(attempts.releaseDispatch(`${kind}-held`, held.token)).toBe(true);
+        return connected;
+      });
+      await expect(held.send()).rejects.toMatchObject({ code: "not_submitted" });
+      expect(tool).not.toHaveBeenCalled();
+
+      // A refusal before the request leaves the reservation releasable.
+      const refused = reserve(`${kind}-refused`, kind);
+      account.mockResolvedValueOnce({ status: "revoked", allowed_actions: ["reply"] });
+      await expect(refused.send()).rejects.toMatchObject({ code: "not_submitted" });
+      expect(attempts.releaseDispatch(`${kind}-refused`, refused.token)).toBe(true);
+
+      // By the time the request leaves, the reservation can no longer be released.
+      const sent = reserve(`${kind}-sent`, kind);
+      account.mockResolvedValueOnce(connected);
+      tool.mockImplementationOnce(async () => {
+        expect(attempts.releaseDispatch(`${kind}-sent`, sent.token)).toBe(false);
+        return { status: "pending", request_id: "job" };
+      });
+      await sent.send();
+      expect(tool).toHaveBeenCalledTimes(1);
+      expect(tool.mock.calls[0]![1]).not.toHaveProperty("reservation");
+      tool.mockReset();
+    }
+  } finally {
+    ledger.close();
+    account.mockReset();
+  }
+});
