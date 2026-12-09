@@ -3,6 +3,7 @@ import {
   protectPayments,
   isSettlementAmbiguous,
   withPaymentOperation,
+  withPaymentLiability,
   isPaymentExecutionUncertain,
 } from "./payment-holds.ts";
 import { captureSdkBusinessAddress } from "./mail-enrichment.ts";
@@ -1927,21 +1928,23 @@ export async function personNewsfeed(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ) {
-  return withPaidCache("research.newsfeed", input, cache, async () => {
-    const agent = await getAgent();
-    const result: PersonNewsfeedResult = await agent.personPosts({
-      social_media_url: input.socialMediaUrl,
-      ...buildAuditOpts(ctx, "research.newsfeed"),
-    });
-    const receiptId = recordCallReceipt({
-      ctx,
-      callType: "research.newsfeed",
-      signedReceipt: result,
-      costUsd: result.cost,
-      oneshotRequestId: result.request_id,
-    });
-    return { result, receiptId };
-  });
+  return withPaidCache("research.newsfeed", input, cache, () =>
+    withPaymentLiability(0.07, async () => {
+      const agent = await getAgent();
+      const result: PersonNewsfeedResult = await agent.personPosts({
+        social_media_url: input.socialMediaUrl,
+        ...buildAuditOpts(ctx, "research.newsfeed"),
+      });
+      const receiptId = recordCallReceipt({
+        ctx,
+        callType: "research.newsfeed",
+        signedReceipt: result,
+        costUsd: result.cost,
+        oneshotRequestId: result.request_id,
+      });
+      return { result, receiptId };
+    }),
+  );
 }
 
 export interface PersonFollowersInput {
@@ -1954,22 +1957,24 @@ export async function personFollowers(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ) {
-  return withPaidCache("research.following", input, cache, async () => {
-    const agent = await getAgent();
-    const result = await agent.personFollowers({
-      social_media_url: input.socialMediaUrl,
-      type: input.type,
-      ...buildAuditOpts(ctx, "research.following"),
-    });
-    const receiptId = recordCallReceipt({
-      ctx,
-      callType: "research.following",
-      signedReceipt: result,
-      costUsd: result.cost,
-      oneshotRequestId: result.request_id,
-    });
-    return { result, receiptId };
-  });
+  return withPaidCache("research.following", input, cache, () =>
+    withPaymentLiability(0.04, async () => {
+      const agent = await getAgent();
+      const result = await agent.personFollowers({
+        social_media_url: input.socialMediaUrl,
+        type: input.type,
+        ...buildAuditOpts(ctx, "research.following"),
+      });
+      const receiptId = recordCallReceipt({
+        ctx,
+        callType: "research.following",
+        signedReceipt: result,
+        costUsd: result.cost,
+        oneshotRequestId: result.request_id,
+      });
+      return { result, receiptId };
+    }),
+  );
 }
 
 export interface FindEmailInput {
