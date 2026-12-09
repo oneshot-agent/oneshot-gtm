@@ -1,3 +1,4 @@
+import { sqliteToIso } from "./time.ts";
 import { triggerAngleRefresh } from "./angle.ts";
 import { Database } from "bun:sqlite";
 import { openStateDatabase } from "./sqlite-open.ts";
@@ -32,6 +33,8 @@ import {
  * source is history imported from another tool.
  */
 const NATIVE_LINKEDIN_REPLY_SOURCES: ReadonlySet<string> = new Set(["oneshot-linkedin", "manual"]);
+export const isNativeLinkedInReplySource = (source: string) =>
+  NATIVE_LINKEDIN_REPLY_SOURCES.has(source);
 
 export function isHumanLinkedInReply(m: LinkedInMessage): boolean {
   const kind = classifyReply({ subject: "", body: m.text ?? "" });
@@ -130,6 +133,8 @@ export interface LinkedInOwner {
    * replaces it.
    */
   sent?: boolean;
+  /** Earliest qualifying send; an inferred owner cannot claim earlier history. */
+  sentAt?: string;
 }
 export interface LinkedInThreadRecord {
   key: string;
@@ -695,7 +700,10 @@ export class LinkedInInboxStore {
    * owner, or one already owned this way, takes it: a profile match, a manual
    * assignment or a carried owner stays.
    */
-  setSentOwner(key: string, owner: Pick<LinkedInOwner, "workspace" | "prospectId">) {
+  setSentOwner(
+    key: string,
+    owner: Pick<LinkedInOwner, "workspace" | "prospectId"> & { sentAt: string },
+  ) {
     return (
       this.db
         .query(
@@ -703,7 +711,12 @@ export class LinkedInInboxStore {
             AND (json_extract(data,'$.owner') IS NULL OR json_extract(data,'$.owner.sent'))`,
         )
         .run(
-          JSON.stringify({ workspace: owner.workspace, prospectId: owner.prospectId, sent: true }),
+          JSON.stringify({
+            workspace: owner.workspace,
+            prospectId: owner.prospectId,
+            sent: true,
+            sentAt: owner.sentAt,
+          }),
           key,
         ).changes > 0
     );
@@ -1450,7 +1463,10 @@ export class LinkedInInboxStore {
       // Manual ownership remains authoritative for attribution. It does not hide other verified matches.
       // A chat our cadence sent into is that prospect's until a profile match replaces the owner.
       if (
-        (t.owner?.manual || t.owner?.sent) &&
+        (t.owner?.manual ||
+          (t.owner?.sent &&
+            t.owner.sentAt &&
+            Date.parse(m.sent_at) >= Date.parse(sqliteToIso(t.owner.sentAt)))) &&
         !targets.some(
           (x) => x.workspace === t.owner!.workspace && x.prospectId === t.owner!.prospectId,
         )
@@ -1557,7 +1573,7 @@ function legacyLinkedInReplyEvents(ledger: Ledger, prospectId: number, m: Linked
       (e) =>
         e.channel === "linkedin" &&
         e.event_type === "reply" &&
-        !NATIVE_LINKEDIN_REPLY_SOURCES.has(e.source) &&
+        !isNativeLinkedInReplySource(e.source) &&
         Date.parse(e.occurred_at) === Date.parse(m.sent_at) &&
         (e.body ?? "").trim() === (m.text ?? "").trim(),
     );

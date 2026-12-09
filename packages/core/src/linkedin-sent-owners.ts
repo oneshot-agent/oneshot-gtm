@@ -4,6 +4,7 @@ import type { LinkedInMessage } from "./linkedin-fields.ts";
 import {
   getLinkedInInboxStore,
   isHumanLinkedInReply,
+  isNativeLinkedInReplySource,
   linkedInMatches,
   replyWorkspaces,
   type LinkedInAccountRecord,
@@ -13,7 +14,8 @@ import {
 import { replacedLinkedInChats, sameLinkedInMessageCopy } from "./linkedin-replaced-chats.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { openLedgerDatabase, type Ledger } from "./ledger.ts";
-import { currentWorkspaceName, sharedDir } from "./shared-db.ts";
+import { sqliteToIso } from "./time.ts";
+import { currentWorkspaceName, getSharedDb, sharedDir } from "./shared-db.ts";
 
 // A LinkedIn reply stops a cadence once the inbox knows whose it is. Profile
 // matching needs a public profile URL, and a connection can sync chats whose
@@ -28,12 +30,12 @@ export interface LinkedInSentChat {
   accountId: string;
   /** The prospect's public profile key, when the ledger has one. */
   profile: string | null;
+  /** Earliest recorded send into the chat, in SQLite UTC or ISO form. */
+  sentAt: string;
 }
 
 /** The ledger statuses of a LinkedIn step that went out. */
 const SENT_STATUSES = "('sent','replied')";
-/** Two copies of one reply (or a reply and its import) carry times this close. */
-const SAME_REPLY_MS = 5_000;
 
 /**
  * Every conversation a cadence recorded sending into, in every workspace that
@@ -50,6 +52,7 @@ export function linkedInSentChats(
         .query<
           {
             prospect_id: number;
+            sent_at: string;
             conversation_id: string;
             account_id: string | null;
             linkedin_url: string | null;
@@ -57,7 +60,7 @@ export function linkedInSentChats(
           },
           []
         >(
-          `SELECT DISTINCT se.prospect_id,
+          `SELECT DISTINCT se.prospect_id, se.created_at AS sent_at,
                   json_extract(se.metadata_json,'$.conversationId') AS conversation_id,
                   json_extract(se.metadata_json,'$.accountId') AS account_id,
                   p.linkedin_url, p.source_profile_url
@@ -73,6 +76,7 @@ export function linkedInSentChats(
           workspace: w.name,
           prospectId: r.prospect_id,
           accountId: r.account_id,
+          sentAt: r.sent_at,
           profile:
             canonicalLinkedInProfileKey(r.linkedin_url ?? "") ??
             canonicalLinkedInProfileKey(r.source_profile_url ?? ""),
@@ -151,7 +155,6 @@ export function attributeLinkedInChatsBySends(
   opts: { write?: boolean; sent?: Map<string, LinkedInSentChat[]> } = {},
 ): LinkedInSentAttribution[] {
   const sent = opts.sent ?? linkedInSentChats();
-  if (!sent.size) return [];
   const accounts = store.accounts();
   const threads = new Map(store.threads().map((t) => [t.key, t]));
   // One prospect owns a chat; two claiming it make it nobody's.
@@ -159,7 +162,7 @@ export function attributeLinkedInChatsBySends(
   const ambiguous = new Set<string>();
   for (const [key, claims] of claimsByThread(store, accounts, sent)) {
     const first = claims[0]!;
-    if (claims.every((c) => sameProspect(c, first))) own.set(key, first);
+    if (claims.every((c) => sameProspect(c, first))) own.set(key, earliestClaim(claims));
     else ambiguous.add(key);
   }
   const ownedOtherwise = (key: string) => {
@@ -170,28 +173,23 @@ export function attributeLinkedInChatsBySends(
   const pairs = accounts.some((a) => a.removedAt)
     ? replacedLinkedInChats(store)
     : new Map<string, LinkedInThreadRecord>();
-  // Copies that disagree, or one owned another way, are left alone.
-  const conflicted = new Set<string>();
-  for (const [oldKey, live] of pairs) {
-    const prior = decided.get(live.key);
-    const owner = own.get(oldKey) ?? prior;
-    if (!owner && !ambiguous.has(oldKey) && !ambiguous.has(live.key)) continue;
+  // Decide a whole replacement group at once: a late conflicting copy must
+  // withdraw every earlier copy too.
+  const groups = new Map<string, string[]>();
+  for (const [oldKey, live] of pairs)
+    groups.set(live.key, [...(groups.get(live.key) ?? [live.key]), oldKey]);
+  for (const keys of groups.values()) {
+    const claims = keys.flatMap((key) => (own.has(key) ? [own.get(key)!] : []));
+    if (!claims.length) continue;
     if (
-      !owner ||
-      ambiguous.has(oldKey) ||
-      ambiguous.has(live.key) ||
-      conflicted.has(live.key) ||
-      (prior && !sameProspect(owner, prior)) ||
-      ownedOtherwise(oldKey) ||
-      ownedOtherwise(live.key)
+      keys.some((key) => ambiguous.has(key) || ownedOtherwise(key)) ||
+      claims.some((claim) => !sameProspect(claim, claims[0]!))
     ) {
-      conflicted.add(live.key);
-      decided.delete(oldKey);
-      decided.delete(live.key);
+      for (const key of keys) decided.delete(key);
       continue;
     }
-    decided.set(oldKey, owner);
-    decided.set(live.key, owner);
+    const owner = earliestClaim(claims);
+    for (const key of keys) decided.set(key, owner);
   }
   // An owner the sends gave that they no longer support is withdrawn.
   if (opts.write)
@@ -228,23 +226,57 @@ function rememberPeer(store: LinkedInInboxStore, t: LinkedInThreadRecord, owner:
 }
 
 /** sqlite `datetime('now')` text is UTC without a zone. */
-const ledgerTime = (at: string) => Date.parse(at.includes("T") ? at : `${at.replace(" ", "T")}Z`);
+const ledgerTime = (at: string) => Date.parse(sqliteToIso(at));
+const earliestClaim = (claims: LinkedInSentChat[]) =>
+  claims.reduce((a, b) => (ledgerTime(a.sentAt) <= ledgerTime(b.sentAt) ? a : b));
+
+function sameAccountPerson(a: LinkedInAccountRecord, b: LinkedInAccountRecord) {
+  const owner = getSharedDb().ownerMember()?.email ?? null;
+  return (a.ownerMember || owner) === (b.ownerMember || owner);
+}
 
 interface RecordedReply {
+  source: string;
   external_event_id: string;
   occurred_at: string;
   body: string | null;
 }
 
-/** Recorded already: under this copy's id, or as the same reply at the same time (another copy, an import). */
-function alreadyRecorded(recorded: RecordedReply[], accountKey: string, m: LinkedInMessage) {
-  const at = Date.parse(m.sent_at);
-  return recorded.some(
-    (e) =>
-      e.external_event_id === `${accountKey}:${m.id}` ||
-      (Math.abs(Date.parse(e.occurred_at) - at) <= SAME_REPLY_MS &&
-        (e.body == null || e.body.trim() === (m.text ?? "").trim())),
-  );
+/** Native events keep their IDs. Time/text can only identify an import or a stored copy on another connection. */
+function alreadyRecorded(
+  recorded: RecordedReply[],
+  accountKey: string,
+  m: LinkedInMessage,
+  store: LinkedInInboxStore,
+) {
+  return recorded.some((e) => {
+    if (e.external_event_id === `${accountKey}:${m.id}`) return true;
+    if (!isNativeLinkedInReplySource(e.source))
+      return (
+        Date.parse(e.occurred_at) === Date.parse(m.sent_at) &&
+        (e.body ?? "").trim() === (m.text ?? "").trim()
+      );
+    if (e.source !== "oneshot-linkedin" || e.external_event_id.startsWith(`${accountKey}:`))
+      return false;
+    const current = store.account(accountKey);
+    if (!current?.account.member_urn) return false;
+    const copyAccount = store
+      .accounts()
+      .find(
+        (a) =>
+          a.key !== accountKey &&
+          e.external_event_id.startsWith(`${a.key}:`) &&
+          a.account.member_urn === current.account.member_urn &&
+          sameAccountPerson(a, current),
+      );
+    if (!copyAccount) return false;
+    const row = store.db
+      .query<{ data: string }, [string, string]>(
+        "SELECT data FROM messages WHERE account_key=? AND id=?",
+      )
+      .get(copyAccount.key, e.external_event_id.slice(copyAccount.key.length + 1));
+    return !!row && sameLinkedInMessageCopy(JSON.parse(row.data), m);
+  });
 }
 
 export interface LinkedInUnrecordedReply {
@@ -301,17 +333,23 @@ export function unrecordedLinkedInReplies(
   const candidates = new Map<string, LinkedInUnrecordedReply>();
   const add = (accountKey: string, m: LinkedInMessage) =>
     candidates.set(`${accountKey}\u0000${m.id}`, { accountKey, message: m });
-  const peers = new Set<string>();
+  const peers: { peer: string; account: LinkedInAccountRecord }[] = [];
   for (const t of chats.values()) {
     for (const m of inbox.messages(t.accountKey, t.conversation.id)) add(t.accountKey, m);
     const peer = linkedInChatPeer(inbox, t);
-    if (peer) peers.add(peer);
+    const account = inbox.account(t.accountKey);
+    if (peer && account) peers.push({ peer, account });
   }
   for (const a of accounts)
     if (!removed.has(a.key))
-      for (const peer of peers)
-        for (const m of inbox.messagesFrom(a.key, peer))
-          if (ours(inbox.threadForConversation(a.key, m.conversation_id))) add(a.key, m);
+      for (const { peer, account } of peers)
+        if (
+          sameAccountPerson(a, account) &&
+          a.account.member_urn &&
+          a.account.member_urn === account.account.member_urn
+        )
+          for (const m of inbox.messagesFrom(a.key, peer))
+            if (ours(inbox.threadForConversation(a.key, m.conversation_id))) add(a.key, m);
 
   const recorded: RecordedReply[] = ledger
     .listChannelEventsForProspect(prospectId)
@@ -320,7 +358,7 @@ export function unrecordedLinkedInReplies(
     (r) =>
       isHumanLinkedInReply(r.message) &&
       Date.parse(r.message.sent_at) > firstAt &&
-      !alreadyRecorded(recorded, r.accountKey, r.message),
+      !alreadyRecorded(recorded, r.accountKey, r.message, inbox),
   );
   // One reply synced through two connections: the live copy is the one kept.
   const byPreference = open.toSorted(
@@ -385,20 +423,24 @@ export function reattributeLinkedInReplies(
       if (!prospect) continue;
       const recorded = db
         .query<RecordedReply, [number]>(
-          "SELECT external_event_id, occurred_at, body FROM channel_events WHERE prospect_id=? AND channel='linkedin' AND event_type='reply'",
+          "SELECT source, external_event_id, occurred_at, body FROM channel_events WHERE prospect_id=? AND channel='linkedin' AND event_type='reply'",
         )
         .all(prospectId);
-      const humanOf = (t: LinkedInThreadRecord) =>
-        store.messages(t.accountKey, t.conversation.id).filter(isHumanLinkedInReply);
+      const humanOf = (a: LinkedInSentAttribution) =>
+        store
+          .messages(a.thread.accountKey, a.thread.conversation.id)
+          .filter(
+            (m) => isHumanLinkedInReply(m) && Date.parse(m.sent_at) >= ledgerTime(a.owner.sentAt),
+          );
       const delivered = group.filter((a) => !a.replacedBy);
-      const human = delivered.map((a) => ({ a, replies: humanOf(a.thread) }));
+      const human = delivered.map((a) => ({ a, replies: humanOf(a) }));
       // Delivery stops cadences only for a chat holding a human reply.
       if (!human.some((h) => h.replies.length)) continue;
       const fresh = human.flatMap(({ a, replies }) =>
-        replies.filter((m) => !alreadyRecorded(recorded, a.thread.accountKey, m)),
+        replies.filter((m) => !alreadyRecorded(recorded, a.thread.accountKey, m, store)),
       );
       const alreadyReplied = group.some((a) =>
-        humanOf(a.thread).some((m) => alreadyRecorded(recorded, a.thread.accountKey, m)),
+        humanOf(a).some((m) => alreadyRecorded(recorded, a.thread.accountKey, m, store)),
       );
       const cadences = db
         .query<{ n: number }, [number]>(
@@ -410,9 +452,7 @@ export function reattributeLinkedInReplies(
         workspace,
         prospectId,
         name: prospect.name ?? "",
-        replies: fresh.filter(
-          (m, i) => !fresh.slice(0, i).some((n) => sameLinkedInMessageCopy(m, n)),
-        ).length,
+        replies: fresh.length,
         alreadyReplied,
         cadences,
         threadKeys: delivered.map((a) => a.thread.key),

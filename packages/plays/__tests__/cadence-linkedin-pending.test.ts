@@ -303,6 +303,7 @@ describe("a pending message whose conversation has since synced", () => {
     acceptedInvite();
     _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
     await sendMessage(caller({ message: () => accepted(), wait: stillRunning })).catch(() => {});
+    sql("UPDATE linkedin_pending_sends SET created_at = '2026-12-01 10:00:00'");
     _setLinkedInJobTimingForTests({ pauseMs: 0 });
     // LinkedIn delivered it: the message's own conversation is now in the inbox.
     conversation = { conversationId: "conv-new", accountId: "acct-1", workspace: "alpha" };
@@ -314,6 +315,7 @@ describe("a pending message whose conversation has since synced", () => {
     expect(kinds()).toEqual(["wait"]);
     expect(calls[0]).toMatchObject({ requestId: "job-1" });
     expect(messageEvents()).toHaveLength(1);
+    expect(messageEvents()[0]!.created_at).toBe("2026-12-01 10:00:00");
     expect(ledger.linkedInPending.list()).toEqual([]);
   });
 });

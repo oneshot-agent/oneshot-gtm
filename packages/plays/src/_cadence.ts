@@ -3742,6 +3742,7 @@ async function dispatchStepImpl(input: {
             : null));
     recordLinkedInMessageSent({
       prospectId: input.prospectId,
+      createdAt: pending?.createdAt,
       playName: input.playName,
       stepIndex: input.stepIndex,
       text: sentText,

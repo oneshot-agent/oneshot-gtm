@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -77,10 +77,11 @@ function sentInto(
   });
 }
 
-function account(key: string, removed = false) {
+function account(key: string, removed = false, ownerMember?: string) {
   const [wallet, id] = key.split(":") as [string, string];
   store.saveAccount({
     key,
+    ownerMember,
     wallet,
     workspace: "alpha",
     account: {
@@ -189,6 +190,7 @@ it("a reply in a chat known only by the cadence's own send stops the cadence", (
     workspace: "alpha",
     prospectId: dana,
     sent: true,
+    sentAt: expect.any(String),
   });
   expect(status(alpha, dana)).toBe("replied");
   expect(replies(alpha, dana).map((e) => e.external_event_id)).toEqual([`${LIVE}:chat-1-in-0`]);
@@ -208,7 +210,7 @@ it("a reply on a removed connection's copy, paired with the live copy, stops the
 
   sync();
 
-  const owner = { workspace: "alpha", prospectId: dana, sent: true };
+  const owner = { workspace: "alpha", prospectId: dana, sent: true, sentAt: expect.any(String) };
   expect(store.thread(`linkedin:${OLD}:old-chat`)!.owner).toEqual(owner);
   expect(store.thread(`linkedin:${LIVE}:live-chat`)!.owner).toEqual(owner);
   expect(status(alpha, dana)).toBe("replied");
@@ -468,4 +470,112 @@ it("operator regression: ordinary sync withdraws contested inferred identity bef
   expect(replies(alpha, dana)).toEqual([]);
   expect(replies(alpha, sam)).toEqual([]);
   expect(store.thread(`linkedin:${LIVE}:chat-contested`)!.owner).toBeNull();
+});
+
+it("operator regression: send ownership does not deliver messages predating that send", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "chat-old", {
+    inbound: [{ text: "A reply before this outreach", at: "2025-01-01T10:00:00Z" }],
+  });
+  sentInto(alpha, dana, "chat-old");
+  sync();
+  expect(replies(alpha, dana)).toEqual([]);
+});
+
+it("operator regression: an explicitly successful empty send scan withdraws inferred owners", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "chat-gone", { inbound: [] });
+  sentInto(alpha, dana, "chat-gone");
+  attributeLinkedInChatsBySends(store, { write: true });
+  expect(store.thread(`linkedin:${LIVE}:chat-gone`)!.owner?.sent).toBe(true);
+  attributeLinkedInChatsBySends(store, { write: true, sent: new Map() });
+  expect(store.thread(`linkedin:${LIVE}:chat-gone`)!.owner).toBeNull();
+});
+
+it("distinct native replies with the same text and timestamp remain unrecorded separately", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const reply = { text: "Sounds good", at: later(5) };
+  chat(LIVE, "chat-repeat", { inbound: [reply, reply] });
+  sentInto(alpha, dana, "chat-repeat");
+  alpha.ledger.recordLinkedInReply({
+    prospectId: dana,
+    accountKey: LIVE,
+    source: "oneshot-linkedin",
+    externalEventId: `${LIVE}:chat-repeat-in-0`,
+    occurredAt: reply.at,
+    body: reply.text,
+  });
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store).map((r) => r.message.id)).toEqual([
+    "chat-repeat-in-1",
+  ]);
+});
+
+it("reattribution preview counts distinct native messages exactly as delivery does", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const reply = { text: "Sounds good", at: later(5) };
+  chat(LIVE, "chat-repeat", { inbound: [reply, reply] });
+  sentInto(alpha, dana, "chat-repeat");
+  expect(reattributeLinkedInReplies({ store })[0]!.replies).toBe(2);
+  reattributeLinkedInReplies({ store, write: true });
+  expect(replies(alpha, dana)).toHaveLength(2);
+});
+
+it("a conflict on a live copy withdraws every paired removed copy", () => {
+  const secondOld = "wallet:acct-old2";
+  account(OLD, true);
+  account(secondOld, true);
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  const reply = { text: "Sounds good", at: later(5) };
+  chat(OLD, "old-a", { inbound: [reply] });
+  chat(secondOld, "old-b", { inbound: [reply] });
+  chat(LIVE, "live", { inbound: [reply] });
+  sentInto(alpha, dana, "old-a", "acct-old");
+  sentInto(alpha, sam, "old-b", "acct-old2");
+  attributeLinkedInChatsBySends(store, { write: true });
+  expect(store.threads().map((t) => t.owner)).toEqual([null, null, null]);
+});
+
+it("unrecorded replies never expand into a different dashboard person's connection", () => {
+  const alice = "wallet:alice";
+  const bob = "wallet:bob";
+  account(alice, true, "alice@example.com");
+  account(bob, false, "bob@example.com");
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(alice, "alice-chat", { inbound: [] });
+  chat(bob, "bob-chat", { inbound: [{ text: "Bob's private reply", at: later(5) }] });
+  sentInto(alpha, dana, "alice-chat", "alice");
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+});
+
+it("a failed send scan preserves existing owners", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "chat-1", { inbound: [] });
+  sentInto(alpha, dana, "chat-1");
+  attributeLinkedInChatsBySends(store, { write: true });
+  const corrupt = join(configDir(), `corrupt-${randomUUID()}`);
+  mkdirSync(corrupt);
+  writeFileSync(join(corrupt, "ledger.sqlite"), "not a database");
+  registry.list.push(["corrupt", { home: corrupt }]);
+  expect(() => attributeLinkedInChatsBySends(store, { write: true })).toThrow();
+  expect(store.thread(`linkedin:${LIVE}:chat-1`)!.owner).toMatchObject({
+    prospectId: dana,
+    sent: true,
+  });
+});
+
+it("manual ownership still delivers a historical human reply", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  chat(LIVE, "manual", { inbound: [{ text: "Earlier discussion", at: "2025-01-01T10:00:00Z" }] });
+  store.assign(`linkedin:${LIVE}:manual`, { workspace: "alpha", prospectId: dana });
+  sync();
+  expect(replies(alpha, dana)).toHaveLength(1);
 });
