@@ -253,7 +253,6 @@ describe("payment settlement holds", () => {
       409,
       JSON.stringify({ error: "request_in_flight", idempotency_key: "0x49d116688b54d3ee" }),
     ],
-    ["plain-text refusal", 503, "Service Unavailable: nothing was taken"],
     [
       "refusal message without a code",
       503,
@@ -288,6 +287,13 @@ describe("payment settlement holds", () => {
       {},
     ],
     ["proxy 502 page", 502, "<html><body>502 Bad Gateway</body></html>", {}],
+    ["refusal wording outside JSON", 503, "Service Unavailable. Nothing was run or charged.", {}],
+    [
+      "refusal wording that is not a refusal",
+      502,
+      JSON.stringify({ message: "Cannot confirm that no payment has been taken." }),
+      {},
+    ],
     ["empty 504", 504, "", {}],
     [
       "failed without a request id",

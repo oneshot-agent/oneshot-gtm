@@ -59,7 +59,9 @@ const refusalCodes = new Set([
   "payment_processing_unavailable",
   "request_in_flight",
 ]);
-const refusalText = /nothing was (run or charged|taken)|no payment has been taken/i;
+// OneShot's own wording, as a clause of its own: "...; no payment has been
+// taken." A page that merely mentions the words ("cannot confirm that...") is not it.
+const refusalText = /(?:^|[.;]\s+)(?:nothing was run or charged|no payment has been taken)[.;]/i;
 
 function replyBody(text: unknown): Record<string, unknown> | null {
   if (typeof text !== "string") return null;
@@ -90,8 +92,6 @@ export function classifyPaidCallFailure(err: unknown): PaidCallFailure {
   if (body?.["status"] === "failed" && requestId)
     return { kind: "failed", status, code, requestId, receiptId: text(body["receipt_id"]) };
   if (code && refusalCodes.has(code)) return { kind: "refused", status, code };
-  if (!body && typeof e.responseBody === "string" && refusalText.test(e.responseBody))
-    return { kind: "refused", status, code: "refused_before_payment" };
   if (body && !code && refusalText.test(text(body["message"]) ?? ""))
     return { kind: "refused", status, code: "refused_before_payment" };
   return {
