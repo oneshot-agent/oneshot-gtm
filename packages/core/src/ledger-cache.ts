@@ -112,4 +112,18 @@ export class LedgerCache {
       )
       .run(cacheKey, dossierJson, new Date().toISOString());
   }
+
+  /** Check ownership under the write lock, then commit related progress together. */
+  setProductResearchCacheBatch(
+    entries: ReadonlyArray<readonly [string, string]>,
+    isActive: () => boolean,
+  ): boolean {
+    return this.db
+      .transaction(() => {
+        if (!isActive()) return false;
+        for (const [key, value] of entries) this.setProductResearchCache(key, value);
+        return true;
+      })
+      .immediate();
+  }
 }
