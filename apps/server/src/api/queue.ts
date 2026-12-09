@@ -1546,6 +1546,9 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
       req,
     );
   }
+  if (typeof body.movedFrom.moveId === "string" && body.movedFrom.moveId.startsWith("legacy:")) {
+    return jsonResponse({ error: "moveId uses the reserved legacy: prefix" }, 400, req);
+  }
   // The sender checked who held this port before posting; a different
   // workspace that took the port since must not keep the row.
   if (body.toWorkspace !== undefined && body.toWorkspace !== currentWorkspaceName()) {
@@ -1734,6 +1737,9 @@ export async function queueImportOutcomeRoute(req: Request): Promise<Response> {
   }
   const legacy = legacyMoveOf(body.legacy);
   const moveId = typeof body.moveId === "string" ? body.moveId : "";
+  if (moveId.startsWith("legacy:")) {
+    return jsonResponse({ error: "moveId uses the reserved legacy: prefix" }, 400, req);
+  }
   if (!moveId && !legacy) {
     return jsonResponse(
       {
