@@ -178,3 +178,44 @@ describe("LinkedIn cache (delegated to SharedDb) — hits, misses, replacement",
     });
   });
 });
+
+describe("atomic progress cache", () => {
+  it("rolls back the cursor if storing its retry list fails", () => {
+    ledger.setProductResearchCache("cursor", "old");
+    const db = (ledger as unknown as { db: { exec(sql: string): void } }).db;
+    db.exec(`CREATE TRIGGER reject_retry BEFORE INSERT ON product_research_cache
+      WHEN NEW.cache_key = 'retry' BEGIN SELECT RAISE(ABORT, 'disk write failed'); END`);
+    expect(() =>
+      ledger.setProductResearchCacheBatch(
+        [
+          ["cursor", "new"],
+          ["retry", "work"],
+        ],
+        () => true,
+      ),
+    ).toThrow("disk write failed");
+    expect(ledger.getProductResearchCache("cursor", 60_000)).toBe("old");
+    expect(ledger.getProductResearchCache("retry", 60_000)).toBeNull();
+  });
+
+  it("checks ownership inside the transaction and leaves successor values intact", () => {
+    ledger.setProductResearchCache("cursor", "successor");
+    const db = (ledger as unknown as { db: { inTransaction: boolean } }).db;
+    const guard = vi.fn(() => {
+      expect(db.inTransaction).toBe(true);
+      return false;
+    });
+    expect(
+      ledger.setProductResearchCacheBatch(
+        [
+          ["cursor", "stale"],
+          ["retry", "stale"],
+        ],
+        guard,
+      ),
+    ).toBe(false);
+    expect(guard).toHaveBeenCalledOnce();
+    expect(ledger.getProductResearchCache("cursor", 60_000)).toBe("successor");
+    expect(ledger.getProductResearchCache("retry", 60_000)).toBeNull();
+  });
+});

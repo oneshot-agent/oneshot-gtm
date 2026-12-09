@@ -77,6 +77,7 @@ let findEmailMissing = false;
 let afterPeople = () => {};
 let afterLocal = () => {};
 let afterFind = () => {};
+let beforeProgressCommit = () => {};
 let peopleThrows: (input: Record<string, unknown>) => Error | null = () => null;
 let peopleFails = false;
 let peopleHeld = false;
@@ -208,6 +209,15 @@ vi.mock("@oneshot-gtm/core", async () => {
       setProductResearchCache: (key: string, value: string) => {
         researchCache.set(key, value);
       },
+      setProductResearchCacheBatch: (
+        entries: ReadonlyArray<readonly [string, string]>,
+        isActive: () => boolean,
+      ) => {
+        beforeProgressCommit();
+        if (!isActive()) return false;
+        for (const [key, value] of entries) researchCache.set(key, value);
+        return true;
+      },
       isLinkedInProfileKnown: () => false,
       enqueueTarget: (row: EnqueuedRow) => {
         enqueued.push(row);
@@ -287,6 +297,7 @@ beforeEach(() => {
   afterPeople = () => {};
   afterLocal = () => {};
   afterFind = () => {};
+  beforeProgressCommit = () => {};
   peopleThrows = () => null;
   peopleFails = false;
   peopleHeld = false;
@@ -1160,7 +1171,8 @@ describe("local engine review regressions", () => {
       active = false;
     };
     await run({ spendReservation: { isActive: () => active, hold: () => {} } });
-    expect(cursor()).toEqual({ next: 0 });
+    // An expired owner writes nothing; a missing cursor still starts at zero.
+    expect(cursor()).toBeNull();
     afterFind = () => {};
     active = true;
     expect((await run({ locationsPerRun: 1 })).enqueued).toBe(1);
@@ -1340,6 +1352,15 @@ describe("local engine — held candidates and the cursor", () => {
         ],
       }),
     );
+    researchCache.set(
+      "local-sites:held.example",
+      JSON.stringify({
+        sites: [
+          { key: "one", location: "Phoenix, AZ", seenAt: Date.now() },
+          { key: "two", location: "Phoenix, AZ", seenAt: Date.now() },
+        ],
+      }),
+    );
     heldDomains.add("held.example");
     await run();
     expect(domainsSearched()).toEqual(["held.example"]);
@@ -1397,5 +1418,85 @@ describe("local engine — held candidates and the cursor", () => {
       "free-pilot:local:den.example",
     ]);
     expect(cursor()).toEqual({ next: 4 });
+  });
+  async function saveHeldGroup() {
+    placesFor = (loc) => (loc === "Phoenix, AZ" ? twoSites("held.example") : []);
+    heldDomains.add("held.example");
+    await run();
+    heldDomains.clear();
+    placesFor = () => [];
+    localSearchCalls.length = 0;
+    peopleSearchCalls.length = 0;
+  }
+
+  it.each(["raised threshold", "expired sites", "single-site mode"])(
+    "revalidates retries after %s before paying for contact work",
+    async (change) => {
+      await saveHeldGroup();
+      if (change === "expired sites") {
+        const sites = JSON.parse(researchCache.get("local-sites:held.example")!);
+        for (const site of sites.sites) site.seenAt = Date.now() - 91 * 24 * 3600_000;
+        researchCache.set("local-sites:held.example", JSON.stringify(sites));
+      }
+      const out = await run(
+        change === "raised threshold"
+          ? { minSites: 3 }
+          : change === "single-site mode"
+            ? { minSites: undefined }
+            : {},
+      );
+      expect(out.enqueued).toBe(0);
+      expect(domainsSearched()).toEqual([]);
+      expect(retryList()).toEqual([]);
+    },
+  );
+
+  it("does not search locations when the last retry exhausts the budget with no email", async () => {
+    await saveHeldGroup();
+    findEmailMissing = true;
+    findEmailCost = 0.04;
+    const out = await run({ maxCostUsd: 0.04 });
+    expect(out.costUsd).toBe(0.04);
+    expect(out.halted).toContain("max-cost cap");
+    expect(localSearchCalls).toHaveLength(0);
+    expect(retryList()).toEqual([]);
+    expect(cursor()).toEqual({ next: 2 });
+  });
+
+  it("resumes unworked groups when the enqueue limit stops the run", async () => {
+    placesFor = (loc) =>
+      loc === "Phoenix, AZ"
+        ? twoSites("first.example")
+        : loc === "Tucson, AZ"
+          ? twoSites("second.example")
+          : [];
+    expect((await run({ limit: 1 })).enqueued).toBe(1);
+    expect(cursor()).toEqual({ next: 1 });
+    knownKeys.add("free-pilot:local:first.example");
+    expect((await run({ limit: 1 })).enqueued).toBe(1);
+    expect(enqueued.at(-1)!.dedupeKey).toBe("free-pilot:local:second.example");
+  });
+
+  it("does not call an empty fresh search a failure after enqueueing a retry", async () => {
+    await saveHeldGroup();
+    const out = await run();
+    expect(out.enqueued).toBe(1);
+    expect(out.candidates).toBe(0);
+    expect(out.halted).toBeUndefined();
+  });
+
+  it("preserves successor progress when ownership changes just before commit", async () => {
+    await saveHeldGroup();
+    let active = true;
+    const successorRetries = researchCache.get(localSearchRetryKey(INDUSTRIES, METROS))!;
+    beforeProgressCommit = () => {
+      active = false;
+      researchCache.set(localSearchProgressKey(INDUSTRIES, METROS), JSON.stringify({ next: 4 }));
+      researchCache.set(localSearchRetryKey(INDUSTRIES, METROS), successorRetries);
+    };
+    const out = await run({ spendReservation: { isActive: () => active, hold: () => {} } });
+    expect(out.stopPaid).toBe(true);
+    expect(cursor()).toEqual({ next: 4 });
+    expect(researchCache.get(localSearchRetryKey(INDUSTRIES, METROS))).toBe(successorRetries);
   });
 });

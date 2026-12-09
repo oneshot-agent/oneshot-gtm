@@ -1483,6 +1483,27 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       break;
     }
     const key = entry.candidate.dedupeKey;
+    // Retry data is only a work hint: today's mode and unexpired evidence
+    // must still qualify it before we spend on enrichment.
+    if (!!entry.candidate.group !== (minSites != null)) {
+      retries.delete(key);
+      continue;
+    }
+    if (minSites != null) {
+      const sites = parseRememberedSites(
+        ledger.getProductResearchCache(sitesMemoryKey(entry.candidate.domain), LOCAL_SITES_TTL_MS),
+        Date.now(),
+      );
+      if (sites.length < minSites) {
+        retries.delete(key);
+        continue;
+      }
+      const cities = [...new Set(sites.map((s) => s.location).filter((l): l is string => !!l))];
+      entry.candidate.group = {
+        siteCount: sites.length,
+        signal: sitesEvidence(sites.length, cities),
+      };
+    }
     retried.add(key);
     const { goOn, outcome } = await workIsolated(entry.candidate);
     if (outcome === "done") retries.delete(key);
@@ -1506,8 +1527,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
 
   for (const [position, searchLocations] of plan.entries()) {
     if (stop || result.enqueued >= limit || !active()) break;
-    // Checked after each search, so a rotation stops part-way at the cap.
-    if (position > 0 && capReached()) {
+    // Retries can also exhaust the budget before the first location search.
+    if (capReached()) {
       result.halted = `max-cost cap (${opts.maxCostUsd})`;
       break;
     }
@@ -1598,6 +1619,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     }
   }
 
+  const progress: Array<readonly [string, string]> = [];
   if (groups) {
     // A group may show one site per metro, so the sites remembered from
     // earlier runs' locations count too.
@@ -1612,10 +1634,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       for (const s of remembered) if (!sites.has(s.key)) sites.set(s.key, s);
       if (!opts.dryRun) {
         const newest = [...sites.values()].toSorted((a, b) => b.seenAt - a.seenAt);
-        ledger.setProductResearchCache(
+        progress.push([
           sitesMemoryKey(g.domain),
           JSON.stringify({ sites: newest.slice(0, MAX_REMEMBERED_SITES) }),
-        );
+        ]);
       }
       return { group: g, sites, dedupeKey: `${PLAY_NAME}:local:${g.domain}` };
     });
@@ -1634,7 +1656,10 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         result.droppedIcp++;
         continue;
       }
-      if (result.enqueued >= limit) break;
+      if (result.enqueued >= limit) {
+        unworkedFrom = i;
+        break;
+      }
       if (retried.has(dedupeKey)) continue;
       if (capReached()) {
         result.halted = `max-cost cap (${opts.maxCostUsd})`;
@@ -1679,17 +1704,20 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   // past the last answered location; a failed search at the end is retried.
   if (locationsPerRun != null && !opts.dryRun && lastRead >= 0) {
     const next = (start + (resumeAt ?? lastRead + 1)) % locations.length;
-    ledger.setProductResearchCache(cursorKey, JSON.stringify({ next }));
+    progress.push([cursorKey, JSON.stringify({ next })]);
   }
   if (locationsPerRun != null && !opts.dryRun && (savedRetries.length > 0 || retries.size > 0)) {
     // Newest last in the map: keep the newest MAX_LOCAL_RETRIES.
     const kept = [...retries.values()].slice(-MAX_LOCAL_RETRIES);
-    ledger.setProductResearchCache(retryKey, JSON.stringify({ candidates: kept }));
+    progress.push([retryKey, JSON.stringify({ candidates: kept })]);
   }
+  // The synchronous ownership check runs inside the same immediate SQLite
+  // transaction as these writes, so an expired run cannot clobber its successor.
+  if (progress.length > 0) ledger.setProductResearchCacheBatch(progress, active);
 
   if (!result.halted && read === 0 && failed > 0) {
     result.halted = "localSearch failed (platform error) — see logs";
-  } else if (!result.halted && read > 0 && result.candidates === 0) {
+  } else if (!result.halted && read > 0 && result.candidates === 0 && result.enqueued === 0) {
     result.halted = "localSearch returned no businesses — widen locations or try another category";
   }
 
