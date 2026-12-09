@@ -320,11 +320,24 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
             logEvent("payment.held", { key, method: prop }, "warn");
             throw new PaymentHeldError(key, settlementId, failure.execution);
           }
-          db.releasePayment(key, claimToken);
-          if (failure.kind === "failed")
-            logEvent("payment.refund_pending", { key, method: prop, ...failure }, "warn");
-          else if (failure.kind === "refused")
-            logEvent("payment.refused", { key, method: prop, ...failure }, "warn");
+          if (failure.kind === "definite") db.releasePayment(key, claimToken);
+          else {
+            // The reply is the evidence: keep it with the released claim.
+            const note =
+              failure.kind === "failed"
+                ? `OneShot reported request ${failure.requestId} failed (${failure.code ?? "no code"}, HTTP ${failure.status}); a settled charge comes back as credit`
+                : `OneShot refused the call before payment (${failure.code}, HTTP ${failure.status})`;
+            try {
+              db.resolvePayment(key, claimToken, note);
+            } catch {
+              db.releasePayment(key, claimToken);
+            }
+            logEvent(
+              failure.kind === "failed" ? "payment.refund_pending" : "payment.refused",
+              { key, method: prop, ...failure },
+              "warn",
+            );
+          }
           throw err;
         }
         if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);

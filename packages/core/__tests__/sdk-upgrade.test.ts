@@ -217,6 +217,18 @@ describe("payment settlement holds", () => {
     const agent = protectPayments({ webRead: vi.fn().mockRejectedValue(err) }, "wallet");
     await expect(agent.webRead({ url: "https://example.com" })).rejects.toBe(err);
     expect(listPaymentHolds()).toEqual([]);
+    const db = new Database(sharedDbPath(), { readonly: true });
+    try {
+      expect(
+        (
+          db.query("SELECT note FROM payment_resolutions ORDER BY id DESC LIMIT 1").get() as {
+            note: string;
+          }
+        ).note,
+      ).toContain(`request ${body.request_id} failed`);
+    } finally {
+      db.close();
+    }
     expect(logEvent).toHaveBeenLastCalledWith(
       "payment.refund_pending",
       expect.objectContaining({
