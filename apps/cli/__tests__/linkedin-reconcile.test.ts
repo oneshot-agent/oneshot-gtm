@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `linkedin reconcile`: a message recorded as failed when the worker stopped
@@ -14,8 +15,13 @@ vi.mock("@oneshot-gtm/core", async () => {
   };
 });
 
-const { getLedger, getSharedDb, claimLinkedInProfile, normalizeLinkedInProfile } =
-  await import("@oneshot-gtm/core");
+const {
+  getLedger,
+  getSharedDb,
+  claimLinkedInProfile,
+  linkedInSentChats,
+  normalizeLinkedInProfile,
+} = await import("@oneshot-gtm/core");
 const { enrollInCadence } = await import("@oneshot-gtm/plays");
 const { commandLinkedInReconcile } = await import("../src/commands/linkedin.ts");
 
@@ -180,7 +186,7 @@ describe("linkedin reconcile", () => {
     expect(getLedger().linkedInPending.list()).toEqual([]);
   });
 
-  it("asks about a dispatched reply as a reply, and records it without opening a conversation", async () => {
+  it("asks about a dispatched reply as a reply, and records it in the reply's conversation on its connection", async () => {
     const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
     getLedger().linkedInSendAttempts.noteDispatch(
       key,
@@ -193,7 +199,16 @@ describe("linkedin reconcile", () => {
     ]);
     expect(out).toContain(`#${prospectId} ${PLAY} · reply · completed`);
     expect(sent()).toHaveLength(1);
-    expect(JSON.parse(sent()[0]!.metadata_json!)).not.toHaveProperty("conversationId");
+    // The reply's own chat, not the one a first message's answer would open.
+    expect(JSON.parse(sent()[0]!.metadata_json!)).toMatchObject({
+      conversationId: "conv-1",
+      accountId: "acct-1",
+      accountWorkspace: "acme",
+    });
+    const home = dirname(getLedger().ledgerFile());
+    expect(linkedInSentChats([{ name: "acme", home }]).get("conv-1")).toMatchObject([
+      { workspace: "acme", prospectId, accountId: "acct-1" },
+    ]);
     expect(getLedger().linkedInPending.list()).toEqual([]);
   });
 

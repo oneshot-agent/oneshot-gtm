@@ -384,13 +384,20 @@ function buildPending(input: {
     if (dispatched && !dispatched.operation) return null;
     const sender = dispatched?.sender ?? linkedInSenderFor(cadence.prospect_id, cadence.play_name);
     if (!sender) return null;
+    const operation = dispatched?.operation;
     return {
       ...base,
-      kind: dispatched?.operation?.kind ?? "message",
+      kind: operation?.kind ?? "message",
       idempotencyKey,
       accountWorkspace: sender.workspace,
       accountId: sender.accountId,
-      detail: { text: payload.text, label: input.label },
+      detail: {
+        text: payload.text,
+        label: input.label,
+        // A reply's answer names no conversation: the sent event takes it
+        // from here, and the inbox attributes a reply in the chat by it.
+        ...(operation?.kind === "reply" ? { conversationId: operation.conversationId } : {}),
+      },
     };
   }
   const account = linkedInOutreachAccount();
