@@ -159,6 +159,7 @@ async function resolveMessage(
           : str(p.detail["conversationId"]);
       recordLinkedInMessageSent({
         ...cadence,
+        createdAt: p.createdAt,
         text: str(p.detail["text"]) ?? "",
         label: str(p.detail["label"]),
         opened: conversationId

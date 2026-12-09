@@ -588,8 +588,9 @@ export class LinkedInInboxStore {
   }
   senderProfile(accountKey: string, c: LinkedInConversation, m: LinkedInMessage): string | null {
     if (m.sender_provider_id) {
-      const cached = this.identity(accountKey, m.sender_provider_id)?.profile;
-      if (cached) return cached;
+      const cached = this.identity(accountKey, m.sender_provider_id);
+      // A send-derived identity is evidence for its chat, not a verified profile match.
+      if (cached?.profile && !cached.fromSend) return cached.profile;
       const attendee = c.attendees.find(
         (a) => !a.is_self && a.provider_id === m.sender_provider_id,
       );

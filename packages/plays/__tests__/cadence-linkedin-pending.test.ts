@@ -329,6 +329,7 @@ describe("the sweep resolves pending messages from OneShot's records", () => {
 
   it("a completed job is recorded as the send would have recorded it, and the cadence moves on", async () => {
     await pendingMessage();
+    sql("UPDATE linkedin_pending_sends SET created_at = '2026-12-01 10:00:00'");
     const out = await sweepLinkedInInvitations({
       linkedIn: caller({
         recover: () => ({
@@ -349,6 +350,7 @@ describe("the sweep resolves pending messages from OneShot's records", () => {
       }),
     });
     expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1, failed: 0, pending: 0 });
+    expect(messageEvents()[0]!.created_at).toBe("2026-12-01 10:00:00");
     expect(calls[0]).toMatchObject({
       kind: "recover",
       endpoint: "linkedin/message",

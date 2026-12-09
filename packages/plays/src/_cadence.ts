@@ -5064,6 +5064,7 @@ export function recordLinkedInMessageSent(input: {
   playName: string;
   stepIndex: number;
   text: string;
+  createdAt?: string;
   label: string | null;
   opened: { conversationId: string; accountId: string; workspace: string } | null;
 }): void {
@@ -5073,6 +5074,7 @@ export function recordLinkedInMessageSent(input: {
     stepIndex: input.stepIndex,
     channel: "linkedin",
     status: "sent",
+    createdAt: input.createdAt,
     metadata: {
       subject: "LinkedIn message",
       body: input.text,

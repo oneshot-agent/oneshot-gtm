@@ -431,3 +431,41 @@ it("ignores deleted and automatic messages, and replies older than the first Lin
 
   expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
 });
+
+it("operator regression: contested send-derived identity must not recreate its owner on the next sync", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "chat-contested", { inbound: [] });
+  sentInto(alpha, dana, "chat-contested");
+  attributeLinkedInChatsBySends(store, { write: true });
+  expect(store.identity(LIVE, PEER)?.profile).toBe("linkedin.com/in/dana-lee");
+  sentInto(alpha, sam, "chat-contested");
+  attributeLinkedInChatsBySends(store, { write: true });
+  expect(store.thread(`linkedin:${LIVE}:chat-contested`)!.owner).toBeNull();
+  chat(LIVE, "chat-contested", {
+    inbound: [{ text: "A new reply after the competing claim", at: later(10) }],
+  });
+  sync();
+  expect(replies(alpha, dana)).toEqual([]);
+  expect(replies(alpha, sam)).toEqual([]);
+  expect(store.thread(`linkedin:${LIVE}:chat-contested`)!.owner).toBeNull();
+});
+
+it("operator regression: ordinary sync withdraws contested inferred identity before profile promotion", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  chat(LIVE, "chat-contested", { inbound: [] });
+  sentInto(alpha, dana, "chat-contested");
+  attributeLinkedInChatsBySends(store, { write: true });
+  expect(store.identity(LIVE, PEER)?.profile).toBe("linkedin.com/in/dana-lee");
+  sentInto(alpha, sam, "chat-contested");
+  chat(LIVE, "chat-contested", {
+    inbound: [{ text: "A new reply after the competing claim", at: later(10) }],
+  });
+  sync();
+  expect(replies(alpha, dana)).toEqual([]);
+  expect(replies(alpha, sam)).toEqual([]);
+  expect(store.thread(`linkedin:${LIVE}:chat-contested`)!.owner).toBeNull();
+});
