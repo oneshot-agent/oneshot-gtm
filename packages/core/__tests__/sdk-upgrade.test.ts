@@ -24,6 +24,14 @@ function ambiguous() {
     settlementId: "st_123",
   });
 }
+function toolError(statusCode: number, responseBody: string) {
+  return Object.assign(new Error("Tool request failed"), {
+    name: "ToolError",
+    statusCode,
+    responseBody,
+    phase: "submission",
+  });
+}
 
 describe("payment settlement holds", () => {
   const methods = [
@@ -179,6 +187,180 @@ describe("payment settlement holds", () => {
     const agent = protectPayments({ personFind: vi.fn().mockRejectedValue(error) }, "wallet");
     await expect(agent.personFind({ limit: 25 })).rejects.toBe(error);
     expect(listPaymentHolds()).toEqual([]);
+  });
+  it.each([
+    [
+      "web read 502, job failed",
+      502,
+      {
+        error: "service_unavailable",
+        message: "Upstream service temporarily unavailable. Please retry. (ref: 1a2b3c4d)",
+        request_id: "fc57d37c-2e42-41a7-be66-a01b44b30976",
+        receipt_id: "rcpt_01M8PZYHR53PD3DX95F08JWEQM",
+        status: "failed",
+        error_code: "service_unavailable",
+      },
+    ],
+    [
+      "web read 500, job failed",
+      500,
+      {
+        error: "internal_error",
+        message: "An internal error occurred. (ref: f5cb950f)",
+        request_id: "44fc2f74-d6c0-457c-8cd0-1671782b7566",
+        status: "failed",
+        error_code: "internal_error",
+      },
+    ],
+  ])("releases a %s: the failed job is refunded, no hold", async (_case, statusCode, body) => {
+    const err = toolError(statusCode, JSON.stringify(body));
+    const agent = protectPayments({ webRead: vi.fn().mockRejectedValue(err) }, "wallet");
+    await expect(agent.webRead({ url: "https://example.com" })).rejects.toBe(err);
+    expect(listPaymentHolds()).toEqual([]);
+    const db = new Database(sharedDbPath(), { readonly: true });
+    try {
+      expect(
+        (
+          db.query("SELECT note FROM payment_resolutions ORDER BY id DESC LIMIT 1").get() as {
+            note: string;
+          }
+        ).note,
+      ).toContain(`request ${body.request_id}`);
+    } finally {
+      db.close();
+    }
+    expect(logEvent).toHaveBeenLastCalledWith(
+      "payment.refund_pending",
+      expect.objectContaining({
+        method: "webRead",
+        requestId: body.request_id,
+        status: statusCode,
+      }),
+      "warn",
+    );
+  });
+  it.each([
+    [
+      "replay store down",
+      503,
+      JSON.stringify({
+        error: "proof_store_unavailable",
+        message:
+          "The replay-protection store is unavailable, so the agent proof could not be checked. Nothing was run or charged; retry shortly.",
+      }),
+    ],
+    [
+      "verification transport failure",
+      503,
+      JSON.stringify({
+        error: "payment_processing_unavailable",
+        message:
+          "Payment processing is temporarily unavailable. Retry the same request; no payment has been taken.",
+        payment_attempt_id: "pa_1",
+        stage: "verification_transport",
+      }),
+    ],
+    [
+      "409 on the unpaid first request",
+      409,
+      JSON.stringify({ error: "request_in_flight", idempotency_key: "0x49d116688b54d3ee" }),
+    ],
+    [
+      "refusal message without a code",
+      503,
+      JSON.stringify({ message: "Nothing was run or charged." }),
+    ],
+  ])("releases a refusal before payment (%s)", async (_case, statusCode, body) => {
+    const err = toolError(statusCode, body);
+    const agent = protectPayments({ personEmail: vi.fn().mockRejectedValue(err) }, "wallet");
+    await expect(agent.personEmail({ name: "A B" })).rejects.toBe(err);
+    expect(listPaymentHolds()).toEqual([]);
+    expect(logEvent).toHaveBeenLastCalledWith(
+      "payment.refused",
+      expect.objectContaining({ method: "personEmail", status: statusCode }),
+      "warn",
+    );
+  });
+  it.each([
+    [
+      "admission unavailable, acceptance unknown",
+      503,
+      JSON.stringify({
+        error: "admission_unavailable",
+        idempotency_key: "0xkey",
+        acceptance: "unknown",
+      }),
+      { idempotency_key: "0xkey" },
+    ],
+    [
+      "authorization already settled",
+      409,
+      JSON.stringify({ error: "payment_already_used", settlement_id: "st_1" }),
+      {},
+    ],
+    ["proxy 502 page", 502, "<html><body>502 Bad Gateway</body></html>", {}],
+    ["refusal wording outside JSON", 503, "Service Unavailable. Nothing was run or charged.", {}],
+    [
+      "refusal wording that is not a refusal",
+      502,
+      JSON.stringify({ message: "Cannot confirm that no payment has been taken." }),
+      {},
+    ],
+    ["empty 504", 504, "", {}],
+    [
+      "failed without a request id",
+      502,
+      JSON.stringify({ error: "service_unavailable", status: "failed" }),
+      {},
+    ],
+  ])("holds an unknown outcome (%s)", async (_case, statusCode, body, row) => {
+    const agent = protectPayments(
+      { personEmail: vi.fn().mockRejectedValue(toolError(statusCode, body)) },
+      "wallet",
+    );
+    await expect(agent.personEmail({ name: "A B" })).rejects.toMatchObject({
+      name: "PaymentHeldError",
+      executionUncertain: true,
+    });
+    expect(listPaymentHolds()[0]).toMatchObject({ execution_uncertain: 1, ...row });
+  });
+  it("keeps the claim when the failed job's note cannot be written", async () => {
+    const err = toolError(
+      502,
+      JSON.stringify({
+        status: "failed",
+        request_id: "req_unrecorded",
+        error: "service_unavailable",
+      }),
+    );
+    const resolve = vi.spyOn(getSharedDb(), "resolvePayment").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    try {
+      const agent = protectPayments({ webRead: vi.fn().mockRejectedValue(err) }, "wallet");
+      await expect(agent.webRead({ url: "https://example.com" })).rejects.toMatchObject({
+        name: "PaymentHeldError",
+        requestId: "req_unrecorded",
+      });
+    } finally {
+      resolve.mockRestore();
+    }
+    expect(listPaymentHolds()[0]).toMatchObject({
+      request_id: "req_unrecorded",
+      execution_uncertain: 1,
+    });
+  });
+  it("a refusal code read while polling describes the poll, so the job stays held", async () => {
+    const err = Object.assign(
+      toolError(503, JSON.stringify({ error: "proof_store_unavailable" })),
+      {
+        phase: "polling",
+        requestId: "req_running",
+      },
+    );
+    const agent = protectPayments({ personFind: vi.fn().mockRejectedValue(err) }, "wallet");
+    await expect(agent.personFind({ limit: 25 })).rejects.toBeInstanceOf(PaymentHeldError);
+    expect(listPaymentHolds()[0]).toMatchObject({ request_id: "req_running" });
   });
   it.each(["voice", "sms", "browser", "build"])(
     "holds %s when a paid response is lost without metadata",

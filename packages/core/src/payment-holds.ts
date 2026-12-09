@@ -41,6 +41,68 @@ export function isLocalPaymentRefusal(err: unknown): boolean {
 export function isPaymentExecutionUncertain(err: unknown): boolean {
   return (err as { executionUncertain?: unknown } | null)?.executionUncertain === true;
 }
+/**
+ * What a failed paid call left behind. `refused`: OneShot answered before
+ * running or charging it. `failed`: OneShot ran it and reports the job failed,
+ * so a settled charge comes back as credit. `held`: the outcome is unknown.
+ */
+export type PaidCallFailure =
+  | { kind: "definite" }
+  | { kind: "refused"; status?: number; code: string }
+  | { kind: "failed"; status?: number; code?: string; requestId: string; receiptId?: string }
+  | { kind: "held"; execution: HeldExecution };
+
+// Error codes OneShot sends only when the request took nothing: the replay
+// store, the payment rail, or a same-key twin refused it before the handler.
+const refusalCodes = new Set([
+  "proof_store_unavailable",
+  "payment_processing_unavailable",
+  "request_in_flight",
+]);
+// OneShot's own wording, as a clause of its own: "...; no payment has been
+// taken." A page that merely mentions the words ("cannot confirm that...") is not it.
+const refusalText = /(?:^|[.;]\s+)(?:nothing was run or charged|no payment has been taken)[.;]/i;
+
+function replyBody(text: unknown): Record<string, unknown> | null {
+  if (typeof text !== "string") return null;
+  try {
+    const body: unknown = JSON.parse(text);
+    return body && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+
+/** Reads OneShot's reply to a failed paid call; only a missing or unreadable answer holds. */
+export function classifyPaidCallFailure(err: unknown): PaidCallFailure {
+  const execution = uncertainExecution(err);
+  if (isSettlementAmbiguous(err)) return { kind: "held", execution: execution ?? {} };
+  if (!execution) return { kind: "definite" };
+  const e = err as { phase?: string; statusCode?: number; responseBody?: unknown } | null;
+  // A reply while polling describes the poll, not the submitted job.
+  if (e?.phase === "polling" || typeof e?.statusCode !== "number")
+    return { kind: "held", execution };
+  const status = e.statusCode;
+  const body = replyBody(e.responseBody);
+  const code = text(body?.["error_code"]) ?? text(body?.["error"]);
+  const requestId = text(body?.["request_id"]);
+  if (body?.["status"] === "failed" && requestId)
+    return { kind: "failed", status, code, requestId, receiptId: text(body["receipt_id"]) };
+  if (code && refusalCodes.has(code)) return { kind: "refused", status, code };
+  if (body && !code && refusalText.test(text(body["message"]) ?? ""))
+    return { kind: "refused", status, code: "refused_before_payment" };
+  return {
+    kind: "held",
+    execution: {
+      ...execution,
+      idempotencyKey: execution.idempotencyKey ?? text(body?.["idempotency_key"]),
+    },
+  };
+}
+
 function uncertainExecution(err: unknown): HeldExecution | null {
   const e = err as {
     name?: string;
@@ -251,14 +313,54 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         try {
           out = await value.apply(target, args);
         } catch (err) {
-          const execution = uncertainExecution(err);
-          if (isSettlementAmbiguous(err) || execution) {
+          const failure = classifyPaidCallFailure(err);
+          if (failure.kind === "held") {
             const settlementId = (err as { settlementId?: string }).settlementId;
-            db.holdPayment(key, claimToken, { settlementId, ...execution });
+            db.holdPayment(key, claimToken, { settlementId, ...failure.execution });
             logEvent("payment.held", { key, method: prop }, "warn");
-            throw new PaymentHeldError(key, settlementId, execution ?? undefined);
+            throw new PaymentHeldError(key, settlementId, failure.execution);
           }
-          db.releasePayment(key, claimToken);
+          if (failure.kind === "definite") db.releasePayment(key, claimToken);
+          else {
+            // The reply is the evidence: keep it with the released claim.
+            const note =
+              failure.kind === "failed"
+                ? `OneShot reported request ${failure.requestId}${failure.receiptId ? ` (receipt ${failure.receiptId})` : ""} failed (${failure.code ?? "no code"}, HTTP ${failure.status}); a settled charge comes back as credit`
+                : `OneShot refused the call before payment (${failure.code}, HTTP ${failure.status})`;
+            let resolved = false;
+            try {
+              resolved = db.resolvePayment(key, claimToken, note);
+            } catch {
+              // Without the note there is no record of the handoff: keep the claim.
+              try {
+                db.holdPayment(key, claimToken, {
+                  requestId: failure.kind === "failed" ? failure.requestId : undefined,
+                  executionUncertain: true,
+                });
+              } catch {
+                // The claim row itself still blocks a retry.
+              }
+              logEvent("payment.hold_cleanup_failed", { key, method: prop }, "warn");
+              throw new PaymentHeldError(key, undefined, {
+                requestId: failure.kind === "failed" ? failure.requestId : undefined,
+                executionUncertain: true,
+              });
+            }
+            if (resolved)
+              logEvent(
+                failure.kind === "failed" ? "payment.refund_pending" : "payment.refused",
+                failure.kind === "failed"
+                  ? {
+                      key,
+                      method: prop,
+                      status: failure.status,
+                      requestId: failure.requestId,
+                      receiptId: failure.receiptId,
+                    }
+                  : { key, method: prop, status: failure.status, code: failure.code },
+                "warn",
+              );
+          }
           throw err;
         }
         if (amountUsd != null && out && typeof out === "object") receiptClaims.set(out, claimToken);
