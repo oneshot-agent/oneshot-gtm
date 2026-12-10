@@ -62,6 +62,8 @@ A lookup bought once is not bought again. Every paid lookup goes through one cac
 | People search, local business search       | 7 days   |
 | Page read, web search, federal notices     | 12 hours |
 
+Recent posts are bought again after 14 days, but the capture stays stored for a year. Reply drafting reads the latest stored capture at any age, with its date. Person research is likewise shown, with its date, for a year.
+
 A cached answer costs nothing and writes no receipt. A genuine failure is remembered for 3 days (12 hours for the 12-hour lookups); an outage, a rate limit or an empty wallet never is. Sends, replies, invites, messages, letters, builds and browser tasks are actions, never cached.
 
 `--rebuy` on `research-queue` and `research-prospects`, and **Find business address** on a mail step, buy again. `--refresh` alone re-derives researched rows from the cache. `doctor` shows how much the cache answered over the last 7 days; `find cache-stats` breaks it down per lookup.

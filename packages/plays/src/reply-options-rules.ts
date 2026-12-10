@@ -88,7 +88,12 @@ export interface DraftInput {
   /** `prospects.angle_json`, verbatim; rendered through the shared ANGLE block. */
   angleJson?: string | null;
   /** Their latest message is a pleasantry (`acknowledgementReply`): the options turn curious. */
-  acknowledgement?: { text: string; recentPosts: string[] } | null;
+  acknowledgement?: {
+    text: string;
+    recentPosts: string[];
+    /** When those posts were captured: a stored capture can be months old. */
+    postsCapturedAt?: string | null;
+  } | null;
   /** `productNameOf(cfg)`: a curious option that names it is a pitch. */
   productName?: string | null;
 }

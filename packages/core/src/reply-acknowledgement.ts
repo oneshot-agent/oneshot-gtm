@@ -1,11 +1,11 @@
 import type { ReplyIntent } from "@oneshot-gtm/shared-types";
 
 /**
- * Two kinds of short inbound LinkedIn message that are not something to
- * answer: a reaction LinkedIn writes as text ("Ada reacted 👍"), and a
- * pleasantry or acceptance ("Definitely", "happy to connect", "🙌") that asks
- * for nothing. Text rules only, with no word lists, so they hold in any
- * language the person writes in.
+ * Replies that ask for nothing: a pleasantry or acceptance ("Definitely",
+ * "happy to connect", "🙌") and a reaction LinkedIn stores as text ("Ada
+ * reacted 👍"). Both are replies; they only change what the options say.
+ * Text rules only, with no word lists, so they hold in any language the
+ * person writes in.
  */
 
 const EMOJI = String.raw`(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\u200d|\ufe0f|\u20e3)`;
@@ -14,7 +14,7 @@ const REACTION = new RegExp(String.raw`^(\S.{0,79}?)\s+reacted\s*(${EMOJI}+)$`, 
 
 /**
  * A reaction stored as a message. With the sender's name known, the text must
- * name them, so a person who writes "the team reacted 👍" still sent a reply.
+ * name them, so a person who writes "the team reacted 👍" is read as words.
  */
 export function isLinkedInReaction(text: string, senderName?: string | null): boolean {
   const match = REACTION.exec(text.trim());
@@ -78,5 +78,9 @@ export function acknowledgementReply(
   if (lastOut >= 0 && QUESTION.test(live[lastOut]!.body)) return null;
   if (live.slice(0, Math.max(lastOut, 0)).filter(theirs).length > MAX_EARLIER_INBOUND) return null;
   const text = latest.map((m) => m.body.trim()).join("\n");
-  return isAcknowledgementText(text) ? { text } : null;
+  const words = latest
+    .filter((m) => !isLinkedInReaction(m.body))
+    .map((m) => m.body.trim())
+    .join("\n");
+  return !words || isAcknowledgementText(words) ? { text } : null;
 }

@@ -1,8 +1,10 @@
 import {
   getCachedNewsfeed,
+  getStoredNewsfeed,
   isPersonResearchDossier,
   newsfeedSeedUrl,
   sliceText,
+  type CapturedNewsfeed,
 } from "@oneshot-gtm/core";
 
 /**
@@ -40,15 +42,34 @@ export function recentPosts(
 }
 
 /** The same lines for the first profile URL among `candidates` that has a feed seed. */
-export function recentPostsFromSeeds(
+function recentPostsFromSeeds(
   candidates: ReadonlyArray<unknown>,
   now: Date = new Date(),
   opts: { requireDated?: boolean } = {},
 ): string[] {
   const seed = newsfeedSeedUrl(candidates);
-  if (!seed) return [];
-  const feed = getCachedNewsfeed(seed);
-  if (!feed) return [];
+  const feed = seed ? getCachedNewsfeed(seed) : null;
+  return feed ? postLines(feed, now, opts) : [];
+}
+
+/**
+ * The lines from the latest capture stored for the first seed, however old,
+ * with the day it was captured: the reader decides whether "recent" holds.
+ */
+export function storedPostsFromSeeds(
+  candidates: ReadonlyArray<unknown>,
+  now: Date = new Date(),
+): { capturedAt: string; lines: string[] } | null {
+  const seed = newsfeedSeedUrl(candidates);
+  const feed = seed ? getStoredNewsfeed(seed) : null;
+  return feed ? { capturedAt: feed.fetchedAt, lines: postLines(feed, now) } : null;
+}
+
+function postLines(
+  feed: CapturedNewsfeed,
+  now: Date,
+  opts: { requireDated?: boolean } = {},
+): string[] {
   const cutoff = now.getTime() - MAX_POST_AGE_DAYS * 24 * 3600 * 1000;
   const posts = feed.posts
     .filter((p) => !p.isRepost && (p.content ?? "").trim() !== "")

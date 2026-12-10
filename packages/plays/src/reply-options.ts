@@ -19,7 +19,7 @@ export {
   lintLinkedInDrafts as lintReplyOptions,
   parseAsk as parseReplyAsk,
 } from "./reply-options-rules.ts";
-export { recentPostsFromSeeds } from "./_recent-posts.ts";
+export { storedPostsFromSeeds } from "./_recent-posts.ts";
 
 export async function generateReplyOptions(input: DraftInput) {
   const reservation = tryReserveDailySpend(2);

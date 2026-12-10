@@ -102,8 +102,10 @@ describe("LinkedIn reactions", () => {
     expect(isLinkedInReaction("Mara reacted well to the demo 👍", "Mara Quist")).toBe(false);
   });
 
-  it("never counts a reaction as a human reply", () => {
-    expect(isHumanLinkedInReply(message("Mara reacted 🤝"))).toBe(false);
-    expect(isHumanLinkedInReply(message("Definitely"))).toBe(true);
+  it("counts a reaction as a reply, and as one that asks for nothing", () => {
+    expect(isHumanLinkedInReply(message("Mara reacted 🤝"))).toBe(true);
+    const long = "Maria Fernanda de los Santos Ortega y Villanueva Ruiz reacted 👍";
+    expect(acknowledgementReply([note, reply(long)], "other")).toEqual({ text: long });
+    expect(acknowledgementReply([note, reply(long), reply("When can we talk?")], null)).toBeNull();
   });
 });

@@ -8,7 +8,6 @@ import {
   getLinkedInInboxStore,
   getReplyReviewStore,
   isHumanLinkedInReply,
-  isLinkedInReaction,
   loadConfig,
   linkedInMatches,
   replyAvoidTermsOf,
@@ -102,13 +101,6 @@ export function linkedInThreads(
           : found.length
             ? ("ambiguous" as const)
             : ("no_prospect" as const);
-      const reactions = new Set(
-        rawMessages
-          .filter(
-            (m) => m.direction === "inbound" && isLinkedInReaction(m.text ?? "", m.sender_name),
-          )
-          .map((m) => m.id),
-      );
       const history: ReplyMessage[] = rawMessages.map((m) => ({
         id: m.id,
         direction: m.direction,
@@ -116,13 +108,11 @@ export function linkedInThreads(
         at: m.sent_at,
         human:
           m.direction === "outbound" ||
-          (classifyReply({ subject: "", body: m.text ?? "" }) === "human" && !reactions.has(m.id)),
+          classifyReply({ subject: "", body: m.text ?? "" }) === "human",
         attachment: m.attachments.length > 0,
         deleted: m.deleted,
       }));
-      // A reaction after their message leaves that message the one to answer.
-      const inbound = history.filter((m) => m.direction === "inbound" && !m.deleted);
-      const latest = inbound.findLast((m) => !reactions.has(m.id)) ?? inbound.at(-1);
+      const latest = history.findLast((m) => m.direction === "inbound" && !m.deleted);
       if (!latest) return [];
       // The label of the newest human reply only, as email reads its latest
       // reply. An older label never stands in for an unlabelled newer reply:

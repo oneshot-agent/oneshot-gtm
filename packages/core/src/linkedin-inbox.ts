@@ -18,7 +18,6 @@ import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { Ledger, openLedgerDatabase } from "./ledger.ts";
 import { hasChannelEventIntent } from "./contact-optout.ts";
 import { classifyReply } from "./reply-classify.ts";
-import { isLinkedInReaction } from "./reply-acknowledgement.ts";
 import { logEvent } from "./events.ts";
 import type { InboxEmail } from "./oneshot.ts";
 import {
@@ -37,15 +36,9 @@ const NATIVE_LINKEDIN_REPLY_SOURCES: ReadonlySet<string> = new Set(["oneshot-lin
 export const isNativeLinkedInReplySource = (source: string) =>
   NATIVE_LINKEDIN_REPLY_SOURCES.has(source);
 
-/** A reaction is stored as a message but is not a reply: it never stops a cadence or gets a label. */
 export function isHumanLinkedInReply(m: LinkedInMessage): boolean {
   const kind = classifyReply({ subject: "", body: m.text ?? "" });
-  return (
-    m.direction === "inbound" &&
-    !m.deleted &&
-    (kind === "human" || kind === "unsubscribe") &&
-    !isLinkedInReaction(m.text ?? "", m.sender_name)
-  );
+  return m.direction === "inbound" && !m.deleted && (kind === "human" || kind === "unsubscribe");
 }
 export interface LinkedInIdentity {
   providerId: string;

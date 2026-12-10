@@ -48,6 +48,7 @@ const input = {
   acknowledgement: {
     text: "Definitely",
     recentPosts: ["- 2026-11-28: Moving our dispatch board off spreadsheets this quarter"],
+    postsCapturedAt: "2026-11-29T08:00:00.000Z",
   },
 };
 const curiousMoves = {
@@ -66,6 +67,8 @@ it("puts role, company and post hooks in the prompt and drops the interest direc
   expect(user).toContain("role: Head of Platform at Lumenrail since Mar 2026");
   expect(user).toContain("company: Lumenrail · Logistics software");
   expect(user).toContain("Moving our dispatch board off spreadsheets");
+  // A stored capture can be months old: the prompt carries its date and today's.
+  expect(user).toMatch(/RECENT POSTS \(.*captured 2026-11-29; today is \d{4}-\d{2}-\d{2}/);
   expect(user).not.toContain("INTENT DIRECTIVE");
   // The founder's own note sets the register when nothing else of theirs is in the thread.
   expect(user).toContain("YOUR REGISTER IN THIS THREAD: lowercase-casual");

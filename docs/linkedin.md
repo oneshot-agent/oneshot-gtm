@@ -29,7 +29,7 @@ Clearing the picker restores automatic selection only when exactly one account i
 
 A new connection asks for `read`, `reply`, `view_profile` and `invite`. An older one adds a missing permission with **Allow profile access** or **Allow connection requests**: you sign in to the same account again and nothing is re-imported.
 
-Conversations are matched to prospects. A human reply stops every live cadence for that person, email included. Auto-responses are recorded and do not count. Neither does a reaction LinkedIn stores as a message ("Ada reacted 👍"): it is kept, but it does not stop a cadence, get a label, or put the conversation in Needs reply.
+Conversations are matched to prospects. A human reply stops every live cadence for that person, email included. Auto-responses are recorded and do not count. A reaction LinkedIn stores as a message ("Ada reacted 👍") is a reply like any other.
 
 - **By profile.** A conversation whose other person has a public profile URL, or a provider id a profile read resolved, belongs to the prospect with that profile.
 - **By your own send.** Some connections sync people with only a provider id, or with no participants at all. A conversation a cadence recorded sending into on that connection still belongs to that prospect, when exactly one prospect claims it. Their provider id is then remembered as that profile, so their other conversations match too. A profile match or a manual assignment replaces this owner. Message text alone never attributes a conversation: connection notes are shared templates.

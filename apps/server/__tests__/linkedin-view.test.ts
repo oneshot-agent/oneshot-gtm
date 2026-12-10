@@ -180,7 +180,7 @@ const message = (id: string, direction: string, text: string, at: string) => ({
   attachments: [],
 });
 
-it("never treats a reaction as a reply that needs one", () => {
+it("treats a reaction as a reply that needs one", () => {
   const chat = {
     id: "chat",
     attendees: [
@@ -195,14 +195,6 @@ it("never treats a reaction as a reply that needs one", () => {
     message("reaction", "inbound", "Ada reacted 👍", "2020-01-03"),
   ] as never);
   const [reacted] = linkedInThreads();
-  // The earlier "Tell me more" was answered by the note; the reaction asks for nothing.
-  expect(reacted).toMatchObject({ needsReply: false });
-  expect(reacted!.messages.find((m) => m.id === "reaction")).toMatchObject({ human: false });
-
-  // A reaction after their question leaves the question to answer.
-  store.saveMessages("account", [
-    message("question", "inbound", "What does it cost?", "2020-01-04"),
-    message("reaction-2", "inbound", "Ada reacted ❤️", "2020-01-05"),
-  ] as never);
-  expect(linkedInThreads()[0]).toMatchObject({ needsReply: true, canGenerate: true });
+  expect(reacted).toMatchObject({ needsReply: true, canGenerate: true });
+  expect(reacted!.messages.find((m) => m.id === "reaction")).toMatchObject({ human: true });
 });
