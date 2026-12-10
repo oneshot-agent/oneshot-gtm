@@ -113,6 +113,7 @@ import {
   commandMembersRemove,
 } from "./commands/members.ts";
 import { commandEnrichLinkedIn } from "./commands/enrich-linkedin.ts";
+import { commandLinkedInAttendees } from "./commands/linkedin-attendees.ts";
 import { commandResearchProspects } from "./commands/research-prospects.ts";
 import { commandResearchProducts } from "./commands/research-products.ts";
 import {
@@ -522,6 +523,14 @@ linkedin
       commandLinkedInContinueCadences(opts),
     ),
   );
+
+linkedin
+  .command("attendees")
+  .description(
+    "Fill in who each LinkedIn chat is with where OneShot has not read its participants: copies what a removed connection of the same member knew, then buys one bounded sync run per account (OneShot fills up to 100 chats a run). Prints only unless --write. Sends nothing.",
+  )
+  .option("--write", "copy and buy (default: print what would happen)")
+  .action(runOrFail((opts: { write?: boolean }) => commandLinkedInAttendees(opts)));
 
 const gmail = program
   .command("gmail")

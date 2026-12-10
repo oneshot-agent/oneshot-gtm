@@ -218,6 +218,20 @@ A name never establishes identity; only a verified profile, or a cadence's own s
 
 The import waits when the day's profile-lookup limit is spent and resumes at the reset. A permission, payment or budget failure stops it for you to review; **Resume** continues where it stopped.
 
+### Conversations without participants
+
+OneShot lists some conversations before it has read who is in them. Replies names those without a new lookup, from the first of:
+
+- the same conversation on a removed connection of the same LinkedIn member, when everyone who wrote in it is one of that copy's participants. The participants carry over, so the conversation drafts as one-to-one;
+- who the one person writing in it was identified as;
+- the prospect that owns it.
+
+Otherwise it reads "LinkedIn conversation". A name is never guessed.
+
+People a removed connection identified count for the live connection of the same member, so these conversations also match prospects by profile. Every profile read records the person's provider id, including the one a cadence step makes before its note or message. A reply already recorded from the removed connection's copy is not recorded again.
+
+OneShot fills participants only inside a history sync run, up to 100 conversations a run, newest first. So the workspace that connected an account buys one run when conversations with replies lack participants: at most every 6 hours, never while a run is in progress or OneShot is paused, and not for a day after a run that filled none. `oneshot-gtm linkedin attendees [--write]` does the copy and the run now and prints both.
+
 ### Remove or replace a connection
 
 **Remove connection** revokes OneShot's access. Imported messages and their prospect assignments stay.

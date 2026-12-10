@@ -3,7 +3,7 @@ import { refreshOutcomeLearning } from "./outcome-learning.ts";
 import { refreshReplyLearning } from "./reply-learning.ts";
 import { refreshIcpProposal } from "./icp-proposals.ts";
 import { resumeLinkedInBackfills } from "./linkedin-backfill.ts";
-import { refreshLinkedInInbox } from "./linkedin-sync.ts";
+import { fillLinkedInAttendees, refreshLinkedInInbox } from "./linkedin-sync.ts";
 import { labelLinkedInReplies } from "./linkedin-intent.ts";
 import { predraftReplies } from "./reply-predraft.ts";
 import { startLoopLagMonitor } from "./loop-lag.ts";
@@ -221,6 +221,7 @@ export function startScheduler(): SchedulerHandle {
     lag.step("linkedin-inbox");
     void Promise.resolve()
       .then(() => refreshLinkedInInbox())
+      .then(() => fillLinkedInAttendees())
       .catch((e) => logEvent("scheduler.linkedin.failed", { message: String(e) }, "warn"));
     // Labels what the inbox already holds; a message the refresh above is
     // still capturing is labelled next tick, and delivery carries the label.

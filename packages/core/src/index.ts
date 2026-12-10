@@ -72,6 +72,7 @@ export * from "./linkedin-sdk.ts";
 export * from "./linkedin-job.ts";
 export * from "./linkedin-fields.ts";
 export * from "./linkedin-workspace.ts";
+export * from "./linkedin-chat-attendees.ts";
 export * from "./linkedin-message.ts";
 export * from "./linkedin-error.ts";
 export * from "./linkedin-inbox.ts";
