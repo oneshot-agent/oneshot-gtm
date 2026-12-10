@@ -120,4 +120,5 @@ export * from "./draft-learning.ts";
 
 export * from "./payment-holds.ts";
 export * from "./payment-reconciliation.ts";
+export * from "./payment-reconcile.ts";
 export * from "./domain-setup.ts";

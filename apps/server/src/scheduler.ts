@@ -17,6 +17,7 @@ import {
   logEvent,
   type TelemetryOutcome,
   postDailySendSummaryIfDue,
+  reconcilePaymentHolds,
   refreshPendingDirectMail,
   withDeadline,
 } from "@oneshot-gtm/core";
@@ -119,6 +120,9 @@ const CALL_SWEEP_DEADLINE_MS = 2 * 60_000;
  * one at a time, detached from the tick because one draft can take a minute.
  */
 const REPLY_PREDRAFT_INTERVAL_MS = 5 * 60_000;
+/** Payment holds: a few read-only OneShot lookups per run, one hold at a time. */
+const PAYMENT_RECONCILE_INTERVAL_MS = 15 * 60_000;
+const PAYMENT_RECONCILE_BATCH = 5;
 /** Untriaged-reply retry: a bounded batch every 15 min, so a reply that keeps failing can't cost a paid call per tick. */
 const REPLY_INTENT_RETRY_INTERVAL_MS = 15 * 60_000;
 
@@ -144,6 +148,8 @@ export function startScheduler(): SchedulerHandle {
   // One LinkedIn labelling batch at a time: a slow classifier must not stack
   // batches that each claim and pay for the next messages.
   let linkedInIntentRunning = false;
+  let lastPaymentReconcileAt = 0;
+  let paymentReconcileRunning = false;
   // Preserve the last sweep result across throttled ticks. Resetting it to true
   // could watermark a day whose bounce sweep is still incomplete.
   let bouncePollClean = true;
@@ -178,6 +184,26 @@ export function startScheduler(): SchedulerHandle {
       expireLearningProposals();
     } catch {
       logEvent("scheduler.learning_expiry.failed", {}, "warn");
+    }
+    if (
+      !paymentReconcileRunning &&
+      Date.now() - lastPaymentReconcileAt >= PAYMENT_RECONCILE_INTERVAL_MS
+    ) {
+      lastPaymentReconcileAt = Date.now();
+      paymentReconcileRunning = true;
+      lag.step("payment-reconcile");
+      void Promise.resolve()
+        .then(() => reconcilePaymentHolds({ write: true, limit: PAYMENT_RECONCILE_BATCH }))
+        .catch((e) =>
+          logEvent(
+            "scheduler.payment_reconcile.failed",
+            { message_120: String(e instanceof Error ? e.message : e).slice(0, 120) },
+            "warn",
+          ),
+        )
+        .finally(() => {
+          paymentReconcileRunning = false;
+        });
     }
     lag.step("reply-learning");
     void refreshReplyLearning().catch(() =>

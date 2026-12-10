@@ -4,6 +4,7 @@ import {
   listPaymentHolds,
   resolvePaymentHold,
   recordPaymentReceipt,
+  reconcilePaymentHolds,
 } from "@oneshot-gtm/core";
 import {
   capGroupKey,
@@ -391,6 +392,29 @@ export async function commandPaymentsList(opts: { json?: boolean }): Promise<voi
   const holds = listPaymentHolds();
   if (opts.json) await emitJson({ command: "payments list", holds });
   else note(JSON.stringify(holds, null, 2));
+}
+export async function commandPaymentsReconcile(opts: {
+  write?: boolean;
+  limit?: string;
+  json?: boolean;
+}): Promise<void> {
+  if (opts.json) setJsonMode(true);
+  const limit = opts.limit == null ? 25 : Number(opts.limit);
+  if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer");
+  const outcomes = await reconcilePaymentHolds({ write: opts.write === true, limit });
+  if (opts.json) {
+    await emitJson({ command: "payments reconcile", write: opts.write === true, outcomes });
+    return;
+  }
+  for (const o of outcomes)
+    note(
+      `${o.key.slice(0, 10)} ${o.method}: ${o.decision.action}${o.applied ? " (done)" : ""} - ${o.decision.note}`,
+    );
+  ok(
+    opts.write
+      ? `${outcomes.filter((o) => o.applied).length} of ${outcomes.length} holds reconciled.`
+      : `Dry run: ${outcomes.length} holds checked, nothing changed. Pass --write to apply.`,
+  );
 }
 export async function commandPaymentsResolve(
   key: string,

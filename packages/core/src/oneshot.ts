@@ -245,6 +245,7 @@ export function cadenceGoalId(playName: string, email: string): string {
 }
 
 let agentSingleton: OneShot | null = null;
+let unwatchedAgent: OneShot | null = null;
 
 async function initAgent(): Promise<OneShot> {
   if (!oneshotEnvReady()) {
@@ -262,9 +263,29 @@ export async function getAgent(): Promise<OneShot> {
   // Watched: every call reports to the outage breaker (platform-health.ts).
   if (!agentSingleton) {
     const agent = await initAgent();
+    unwatchedAgent = agent;
     agentSingleton = watchAgent(protectPayments(agent, agent.address));
   }
   return agentSingleton;
+}
+
+/**
+ * The two read-only status routes payment reconciliation needs, outside the
+ * outage breaker so they neither open nor clear it. No wallet client escapes.
+ */
+export async function oneshotStatusReads(): Promise<{
+  wallet: string;
+  request(id: string): Promise<unknown>;
+  recover(endpoint: string, key: string): Promise<unknown>;
+}> {
+  await getAgent();
+  const agent = unwatchedAgent!;
+  return {
+    wallet: agent.address,
+    request: (id) => agent.route("GET", "/v1/requests/{id}", { params: { id } }),
+    recover: (endpoint, key) =>
+      agent.route("GET", "/v1/submissions/recover", { query: { endpoint, key } }),
+  };
 }
 
 /**

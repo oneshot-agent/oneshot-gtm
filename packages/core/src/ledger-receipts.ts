@@ -230,6 +230,16 @@ export class ReceiptStore {
               this.db
                 .prepare("UPDATE receipts SET payment_claim_token = ? WHERE id = ?")
                 .run(paymentClaimToken, existing.id);
+            // A reconciled receipt has the charge but not the provider's envelope.
+            if (input.signedReceipt)
+              this.db
+                .prepare(
+                  "UPDATE receipts SET signed_receipt = COALESCE(signed_receipt, ?) WHERE id = ?",
+                )
+                .run(
+                  JSON.stringify(slimReceiptPayload(input.callType, input.signedReceipt)),
+                  existing.id,
+                );
             this.dropReservation(input.reservationId);
             return existing.id;
           }
