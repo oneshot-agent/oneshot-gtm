@@ -32,8 +32,9 @@ A new connection asks for `read`, `reply`, `view_profile` and `invite`. An older
 Conversations are matched to prospects. A human reply stops every live cadence for that person, email included. Auto-responses are recorded and do not count.
 
 - **By profile.** A conversation whose other person has a public profile URL, or a provider id a profile read resolved, belongs to the prospect with that profile.
-- **By your own send.** Some connections sync people with only a provider id, or with no participants at all. A conversation a cadence recorded sending into on that connection still belongs to that prospect, when exactly one prospect claims it. Their provider id is then remembered as that profile, so their other conversations match too. A profile match or a manual assignment replaces this owner. Message text never attributes a conversation: connection notes are shared templates.
-- **Before every step.** A cadence step, LinkedIn or email, first looks in the synced inbox for a human LinkedIn reply from the person since the first LinkedIn step, in the conversations it sent into and in live connections' conversations with the same person. One not recorded yet is recorded, the cadence stops, and nothing is sent.
+- **By your own send.** Some connections sync people with only a provider id, or with no participants at all. A conversation a cadence recorded sending into on that connection still belongs to that prospect, when exactly one prospect claims it. Their provider id is then remembered as that profile, so their other conversations match too. A profile match or a manual assignment replaces this owner. Message text alone never attributes a conversation: connection notes are shared templates.
+- **By the accepted invite.** An accepted connection request's note becomes the first message of a new conversation, and people often answer it there. The invite counts as a send into that conversation. It is found on the connection that sent the invite, never another: the one-to-one conversation with the person a profile read resolved, else the one conversation that opens with this invite's exact note, sent between the invite and a day after its acceptance, with someone of the prospect's name. A conversation whose participants have not synced yet is skipped until they have. Two candidates, or a conversation another prospect owns, has sent into or has an invite leading to (in any workspace, accepted or not), link nothing. OneShot's invitation record carries no conversation id, which is why the inbox is searched. The invitation sweep records the conversation on the invite (`conversationId`, with `conversationVia` `peer` or `note`), and retries until the conversation has synced.
+- **Before every step.** A cadence step, LinkedIn or email, first looks in the synced inbox for a human LinkedIn reply from the person since the first LinkedIn step, in the conversations it sent into (an invite's conversation included, recorded or not yet) and in live connections' conversations with the same person. One not recorded yet is recorded, the cadence stops, and nothing is sent. A reply to the invite note therefore stops the first message.
 
 ## Connection requests as a first touch
 
@@ -100,7 +101,7 @@ oneshot-gtm linkedin import-touched --from-ledgers [--dry-run]
 
 The file is a CSV with a `profile_url`, `linkedin_url` or `url` column, or a JSON array of URLs. `--from-ledgers` copies the invites every other workspace on this machine has recorded. **Already contacted on LinkedIn** on the Setup card takes the same file.
 
-`oneshot-gtm linkedin reattribute [--write]` records replies in conversations no profile matched but a cadence sent into, including a removed connection's. It lists each prospect whose reply would be recorded and how many cadences that stops; `--write` records them, once. It sends nothing.
+`oneshot-gtm linkedin reattribute [--write]` first links each accepted invite with no conversation recorded to the conversation its note opened, as above. It then records replies in conversations no profile matched but a cadence sent into, including a removed connection's. It lists each invite it links and each prospect whose reply would be recorded and how many cadences that stops; `--write` records them, once. It sends nothing.
 
 `oneshot-gtm linkedin reconcile [--write]` checks sends that were marked failed while OneShot was still sending them, and invites LinkedIn never sent. It reads OneShot's records and prints what it would record; `--write` records it. It sends nothing.
 
@@ -111,7 +112,7 @@ After this version has synced or run `linkedin reattribute --write`, a binary-on
 If returning to an older reader is necessary:
 
 1. Stop every GTM server, sweep, cadence runner and CLI writer using the shared inbox, across all workspaces. Keep outbound sends stopped throughout recovery.
-2. Back up the shared `linkedin-inbox.sqlite` and every registered workspace's `ledger.sqlite` using SQLite's backup API, with writers stopped. Retain the current binary and backups together. Inventory provisional identities and owners before changing them.
+2. Back up the shared `linkedin-inbox.sqlite` and every workspace's `ledger.sqlite` (registered, the default home, and any home used through `ONESHOT_GTM_HOME`) using SQLite's backup API, with writers stopped. Retain the current binary and backups together. Inventory provisional identities and owners before changing them.
 3. In a transaction on the shared inbox, remove only provisional evidence:
 
    ```sql
@@ -123,6 +124,16 @@ If returning to an older reader is necessary:
    ```
 
    Confirm both provisional counts are zero. Verified profile identities and manual or carried owners must remain. Keep messages, assignments, delivery markers, event aliases and reply events; they are audit evidence, not provisional identity claims.
+
+   An older reader also treats an invite's linked conversation as a send into it. Remove only those links from every ledger the invitation sweep or `linkedin reattribute --write` may have written. That means the default home, each registered workspace, and any home selected with `ONESHOT_GTM_HOME`. Real sends never carry `conversationVia`:
+
+   ```sql
+   BEGIN IMMEDIATE;
+   UPDATE sequence_events
+      SET metadata_json = json_remove(metadata_json, '$.conversationId', '$.conversationVia', '$.conversationLinkedAt')
+    WHERE json_valid(metadata_json) AND json_extract(metadata_json, '$.conversationVia') IS NOT NULL;
+   COMMIT;
+   ```
 
 4. Review the saved owners against each workspace's reply events and stopped cadences. Removing an owner does not undo a reply or reopen a cadence. Keep real replies and opt-outs suppressed; correct any misattribution explicitly. Never bulk-reopen cadences or delete events to make a downgrade appear clean.
 5. Before any inbox delivery resumes, the rollback build must retain alias-aware event lookup (`messageEventIds` in `deliverWithHandles`), or reconcile every retained alias against the ledger with a separately verified migration. Otherwise an old reader can duplicate a reply after reconnecting. Test the rollback against copies of the backed-up databases, including a reconnected chat, an existing reply and a manual owner. Resume writers and sending only after those checks pass.

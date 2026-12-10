@@ -324,6 +324,9 @@ const NOT_EVIDENCE = new Set<string>([
   "demoDayMonth",
   // list-page: people the source page names (context for a human, not fit).
   "listContact",
+  // Where the row's name came from (a website team page): provenance, not fit.
+  "nameSource",
+  "nameSourceNote",
 ]);
 
 /**

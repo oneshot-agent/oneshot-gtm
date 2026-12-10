@@ -217,6 +217,18 @@ export interface RunOpts {
    * emailed population be off-ICP. Turn off to cap spend on a wide sweep.
    */
   qualifyFillGaps?: boolean;
+  /**
+   * When the people index names no one at a company's domain, the company's
+   * own team pages are read for a named leader: links whose path or text is
+   * one of these (default `DEFAULT_TEAM_PAGE_PATHS`). `[]` turns it off.
+   */
+  teamPagePaths?: string[];
+  /**
+   * When a team page names no one with a wanted or owner title, take the
+   * first practitioner it lists (a dentist, an attorney). The row records the
+   * role as inferred, and the person gate reads it in affinity mode. Off by default.
+   */
+  teamPageFirstListed?: boolean;
 }
 
 /** One company a list page names, as `list-page` extracts it. */

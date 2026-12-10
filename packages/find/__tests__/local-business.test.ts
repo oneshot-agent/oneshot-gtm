@@ -153,6 +153,8 @@ vi.mock("@oneshot-gtm/core", async () => {
   return {
     ...actual,
     logEvent: () => {},
+    // A homepage with no team page on it: the website fallback finds no one.
+    webRead: async () => ({ result: { markdown: "", cost: 0 }, receiptId: 0 }),
     getLedger: () => ({
       isQueueDuplicate: (_play: string, dedupeKey: string) => knownKeys.has(dedupeKey),
       getProductResearchCache: (key: string) => researchCache.get(key) ?? null,

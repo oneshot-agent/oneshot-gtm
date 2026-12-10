@@ -30,6 +30,12 @@ import { assertHoldsAllowSpend, skippedHeld, wasHeld } from "./_held.ts";
 import { enrichVerifiedContact } from "./_enrich.ts";
 import type { PersonCandidate, PersonVerdict } from "./_filter.ts";
 import { qualifyPostEnrich } from "./_qualify.ts";
+import {
+  findTeamPageContact,
+  gatePerson,
+  type NameSource,
+  type TeamPageOptions,
+} from "./_team-page.ts";
 
 /**
  * Outcome of the shared contact-resolution spine. On `ok`, the caller has a
@@ -45,6 +51,8 @@ export type ContactResolution =
       fullName: string | null;
       /** Job title the domain person-lookup surfaced, when that path ran. */
       title?: string | null;
+      /** Set when the name came from the company's own website, not the people index. */
+      nameSource?: NameSource;
       costUsd: number;
     }
   | {
@@ -95,6 +103,8 @@ async function resolvePrimaryContact(args: {
    */
   skipVerify?: boolean;
   unusableEmails?: Set<string>;
+  /** The website team-page fallback for a domain where the people index names no one. */
+  teamPage?: TeamPageOptions;
   onCost?: (costUsd: number) => void;
   assertActive?: () => void;
 }): Promise<ContactResolution> {
@@ -105,6 +115,7 @@ async function resolvePrimaryContact(args: {
   let email: string;
   let fullName = args.fullName;
   let title: string | null = null;
+  let nameSource: NameSource | null = null;
 
   if (args.knownEmail) {
     email = args.knownEmail;
@@ -149,17 +160,38 @@ async function resolvePrimaryContact(args: {
       }
       recordResolutionOutcome(false);
       const person = pickNamedPerson(people.result.results as PersonResult[]);
-      if (!person) {
-        logEvent(
-          "finder.skipped_findemail",
-          { name: args.playName, reason: "no-named-contact", domain: args.companyDomain },
-          "info",
-        );
-        return { ok: false, reason: "not-found", costUsd };
+      if (person) {
+        fullName = person.fullName;
+        title = person.title;
+        lookedUpEmail = person.bestWorkEmail;
+      } else {
+        // The index names no one: the company's own team page may.
+        const site = await findTeamPageContact({
+          playName: args.playName,
+          domain: args.companyDomain,
+          options: args.teamPage && {
+            ...args.teamPage,
+            // The people search above spent part of what the caller had left.
+            budgetUsd: args.teamPage.budgetUsd == null ? null : args.teamPage.budgetUsd - costUsd,
+          },
+          onCost: args.onCost,
+          assertActive: args.assertActive,
+        });
+        costUsd += site.costUsd;
+        // A held read skips the candidate, as a held lookup above does.
+        if (site.held) return { ok: false, reason: "held", costUsd };
+        if (!site.person) {
+          logEvent(
+            "finder.skipped_findemail",
+            { name: args.playName, reason: "no-named-contact", domain: args.companyDomain },
+            "info",
+          );
+          return { ok: false, reason: "not-found", costUsd };
+        }
+        fullName = site.person.fullName;
+        title = site.person.title;
+        nameSource = site.person.source;
       }
-      fullName = person.fullName;
-      title = person.title;
-      lookedUpEmail = person.bestWorkEmail;
     }
 
     if (lookedUpEmail) {
@@ -211,7 +243,14 @@ async function resolvePrimaryContact(args: {
   if (!verified.result.deliverable)
     return { ok: false, reason: "undeliverable", attemptedEmail: email, costUsd };
 
-  return { ok: true, email, fullName, ...(title ? { title } : {}), costUsd };
+  return {
+    ok: true,
+    email,
+    fullName,
+    ...(title ? { title } : {}),
+    ...(nameSource ? { nameSource } : {}),
+    costUsd,
+  };
 }
 
 /** GitHub-only final fallback; other finders retain their existing resolution path. */
@@ -550,6 +589,8 @@ export type QualifiedContact =
       /** X handle (no @) when the person is queued on X. */
       xHandle?: string | null;
       emailSource?: EmailSource;
+      /** Set when the name came from the company's own website (see `nameSourceFields`). */
+      nameSource?: NameSource;
       /** Name as resolved by findEmail: some finders prefer it over their extract. */
       fullName: string | null;
       phone: string | null;
@@ -578,6 +619,8 @@ export type QualifiedContact =
       /** Verified contact retained when a later role gate rejects the candidate. */
       email?: string;
       emailSource?: EmailSource;
+      /** Where the rejected person's name came from (an inferred pick is not a verdict on the business). */
+      nameSource?: NameSource;
       costUsd: number;
     };
 
@@ -647,6 +690,12 @@ export async function resolveVerifyEnrichQualify(args: {
   channels?: OutreachChannel[];
   /** Surface a paid call still outstanding at its deadline (local-business). */
   propagatePaymentHolds?: boolean;
+  /**
+   * The website team-page fallback when the people index names no one at
+   * `companyDomain` (the trigger's `jobTitles` and `teamPagePaths`). On by
+   * default with the default paths; `paths: []` turns it off.
+   */
+  teamPage?: TeamPageOptions;
   /** Book completed spend even if a later stage throws. */
   onCost?: (costUsd: number) => void;
   assertActive?: () => void;
@@ -818,6 +867,7 @@ async function qualifyViaEmail(
     allowMissingFullName: args.allowMissingFullName,
     skipVerify: args.skipVerify,
     githubIdentity: args.githubIdentity,
+    teamPage: args.teamPage,
     onCost: args.onCost,
     assertActive: args.assertActive,
   };
@@ -849,7 +899,10 @@ async function qualifyViaEmail(
     icp: args.icp,
     // A name the contact step found at the domain (the caller had none) is
     // the person being judged: the gate must see it.
-    person: { ...args.person, name: contact.fullName ?? args.person.name },
+    person: gatePerson(
+      { ...args.person, name: contact.fullName ?? args.person.name },
+      contact.nameSource ?? null,
+    ),
     enrichedTitle: args.titleHint ?? contact.title ?? enr.title,
     enrichedSummary: enr.summary,
     linkedinUrl: enr.linkedinUrl ?? args.linkedinUrlHint ?? null,
@@ -867,6 +920,7 @@ async function qualifyViaEmail(
       detail: gate.reason,
       email: contact.email,
       emailSource: contact.emailSource,
+      ...(contact.nameSource ? { nameSource: contact.nameSource } : {}),
       costUsd,
     };
   }
@@ -881,6 +935,7 @@ async function qualifyViaEmail(
     channel: "email",
     email: contact.email,
     emailSource: contact.emailSource,
+    ...(contact.nameSource ? { nameSource: contact.nameSource } : {}),
     fullName: contact.fullName,
     phone: enr.phone,
     linkedinUrl: enr.linkedinUrl,
