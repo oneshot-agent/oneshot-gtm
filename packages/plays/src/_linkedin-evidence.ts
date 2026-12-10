@@ -475,7 +475,7 @@ export function profileViewReader(input: {
     const viewed = record(done?.["profile"]);
     if (!viewed) return null;
     // Their provider id: a chat with them then matches before its participants sync.
-    rememberLinkedInViewIdentity(input.accountId, url, viewed);
+    rememberLinkedInViewIdentity(input.accountId, viewed);
     const headline = findString(done, ["headline"]);
     const company = findString(done, ["current_company", "company_name"]);
     const networkDistance = findString(done, ["network_distance"]);

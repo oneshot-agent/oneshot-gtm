@@ -547,7 +547,12 @@ describe("profile view reader", () => {
       error: null,
     });
     const viewed = {
-      profile: { ...PROFILE.profile, provider_id: "ACoAADana000000001", name: "Dana Lee" },
+      profile: {
+        ...PROFILE.profile,
+        provider_id: "ACoAADana000000001",
+        public_identifier: "dana-lee",
+        name: "Dana Lee",
+      },
     };
     await make(vi.fn().mockResolvedValueOnce(viewed))(URL);
     // A chat whose messages carry only this provider id now matches the prospect at this URL.

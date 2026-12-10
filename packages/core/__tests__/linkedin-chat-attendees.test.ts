@@ -480,21 +480,22 @@ it("buys nothing while OneShot is paused", async () => {
   expect(call).not.toHaveBeenCalled();
 });
 
-it("remembers who a profile view named, under the profile it was asked for", () => {
+it("remembers who a profile view named, under the profile it returned", () => {
   expect(
-    rememberLinkedInViewIdentity("live", "https://www.linkedin.com/in/pat-peer/", {
+    rememberLinkedInViewIdentity("live", {
       provider_id: PEER,
       public_identifier: "pat-peer-renamed",
       name: "Pat Peer",
     }),
   ).toBe(true);
   expect(store.identity(LIVE, PEER)).toMatchObject({
-    profile: "linkedin.com/in/pat-peer",
+    // The profile the view returned, not the URL it was asked for.
+    profile: "linkedin.com/in/pat-peer-renamed",
     name: "Pat Peer",
   });
   // Viewed by provider id: the public identifier names the profile.
   expect(
-    rememberLinkedInViewIdentity("live", `https://www.linkedin.com/in/${"ACoAAOther0000000001"}`, {
+    rememberLinkedInViewIdentity("live", {
       external_id: "ACoAAOther0000000001",
       public_identifier: "other-person",
     }),
@@ -502,13 +503,13 @@ it("remembers who a profile view named, under the profile it was asked for", () 
   expect(store.identity(LIVE, "ACoAAOther0000000001")?.profile).toBe(
     "linkedin.com/in/other-person",
   );
-  // No provider id, or an account this store does not hold: nothing.
-  expect(rememberLinkedInViewIdentity("live", "https://www.linkedin.com/in/x", { name: "X" })).toBe(
-    false,
-  );
+  // No provider id, no public profile, or an account this store does not hold: nothing.
+  expect(rememberLinkedInViewIdentity("live", { name: "X", public_identifier: "x" })).toBe(false);
+  expect(rememberLinkedInViewIdentity("live", { provider_id: "ACoAAY" })).toBe(false);
   expect(
-    rememberLinkedInViewIdentity("gone", "https://www.linkedin.com/in/x", {
+    rememberLinkedInViewIdentity("gone", {
       provider_id: "ACoAAX",
+      public_identifier: "x",
     }),
   ).toBe(false);
 });

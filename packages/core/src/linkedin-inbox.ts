@@ -1796,16 +1796,15 @@ export function getLinkedInInboxStore() {
   return (singleton ??= new LinkedInInboxStore());
 }
 
-/** Resolve only the workspace's selection; grants never change which account it uses. */
 /**
  * A finished profile view names the person's provider id: the id their chat
- * messages carry. Saved for the connection that viewed them, under the
- * profile key the view was asked for (the one their prospect is matched by),
- * so a chat with them matches before its participants sync. Best-effort.
+ * messages carry. Saved for the connection that viewed them, under the public
+ * profile the view returned (never the URL it was asked for, which a resumed
+ * view may no longer match), so a chat with them matches before its
+ * participants sync. Best-effort.
  */
 export function rememberLinkedInViewIdentity(
   accountId: string,
-  viewedUrl: string,
   profile: Record<string, unknown>,
 ): boolean {
   try {
@@ -1816,14 +1815,12 @@ export function rememberLinkedInViewIdentity(
     const providerId = text("provider_id") ?? text("external_id");
     if (!providerId) return false;
     const slug = text("public_identifier");
-    const key =
-      verifiedLinkedInProfileKey(viewedUrl, providerId) ??
-      (slug
-        ? verifiedLinkedInProfileKey(
-            `https://www.linkedin.com/in/${encodeURIComponent(slug)}`,
-            providerId,
-          )
-        : null);
+    const key = slug
+      ? verifiedLinkedInProfileKey(
+          `https://www.linkedin.com/in/${encodeURIComponent(slug)}`,
+          providerId,
+        )
+      : null;
     if (!key) return false;
     const store = getLinkedInInboxStore();
     const account = store.accounts().find((a) => a.account.id === accountId && !a.removedAt);
@@ -1841,6 +1838,7 @@ export function rememberLinkedInViewIdentity(
     return false;
   }
 }
+/** Resolve only the workspace's selection; grants never change which account it uses. */
 function selectedLinkedInAccount(): LinkedInAccountRecord | null {
   const accounts = getLinkedInInboxStore().accounts();
   const key = loadConfig().linkedin?.accountKey;
