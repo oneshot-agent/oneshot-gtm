@@ -2,10 +2,14 @@ import {
   attributeLinkedInChatsBySends,
   currentWorkspaceName,
   demoMode,
+  fillLinkedInChatAttendees,
   getLinkedInInboxStore,
   getReplyReviewStore,
+  inheritReplacedLinkedInIdentities,
   linkedInMatches,
+  logEvent,
   oneshotEnvReady,
+  type LinkedInAttendeeFillResult,
 } from "@oneshot-gtm/core";
 import type { LinkedInAccount } from "@oneshot-agent/sdk";
 import type {
@@ -95,6 +99,16 @@ async function capture(force: boolean) {
     }
   }
   const matches = linkedInMatches();
+  // People a removed connection of the same member identified match on the live one too.
+  try {
+    inheritReplacedLinkedInIdentities(store);
+  } catch (e) {
+    logEvent(
+      "linkedin.identities.inherit_failed",
+      { message_120: String(e).slice(0, 120) },
+      "warn",
+    );
+  }
   // Every account is captured once, using the workspace that connected it.
   for (const a of store.accounts()) {
     if (
@@ -189,5 +203,44 @@ async function capture(force: boolean) {
       clearInterval(heartbeat);
       review.release(`capture:${a.key}`, token);
     }
+  }
+}
+
+let filling = false;
+/**
+ * Participants for chats OneShot has not read them for yet
+ * (fillLinkedInChatAttendees): one bounded step per account this workspace
+ * connected, so its wallet pays and its outage breaker applies.
+ */
+export async function fillLinkedInAttendees(): Promise<LinkedInAttendeeFillResult[]> {
+  if (demoMode() || filling || !oneshotEnvReady()) return [];
+  filling = true;
+  try {
+    const store = getLinkedInInboxStore();
+    const workspace = currentWorkspaceName();
+    const results: LinkedInAttendeeFillResult[] = [];
+    for (const a of store.accounts().filter((a) => !a.removedAt && a.workspace === workspace))
+      // One account's failure leaves the others to fill.
+      try {
+        results.push(
+          await fillLinkedInChatAttendees({
+            store,
+            accountKey: a.key,
+            call: callLinkedIn,
+            write: true,
+          }),
+        );
+      } catch (e) {
+        logEvent("linkedin.attendees.failed", { message_120: String(e).slice(0, 120) }, "warn");
+      }
+    for (const r of results.filter((r) => r.outcome === "requested" || r.outcome === "backoff"))
+      logEvent(
+        `linkedin.attendees.${r.outcome}`,
+        { waiting: r.waiting, detail_120: (r.detail ?? "").slice(0, 120) },
+        r.outcome === "backoff" ? "warn" : "info",
+      );
+    return results;
+  } finally {
+    filling = false;
   }
 }

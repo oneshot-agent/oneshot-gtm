@@ -14,8 +14,14 @@ vi.mock("@oneshot-gtm/core", async () => ({
   linkedInMatches: () => [],
   currentWorkspaceName: () => "default",
 }));
-const { getLinkedInInboxStore, getReplyReviewStore, linkedInConversationIndex } =
-  await import("@oneshot-gtm/core");
+const {
+  adoptReplacedLinkedInDetails,
+  getLedger,
+  getLinkedInInboxStore,
+  getReplyReviewStore,
+  inheritReplacedLinkedInIdentities,
+  linkedInConversationIndex,
+} = await import("@oneshot-gtm/core");
 const { collectReplies } = await import("../src/api/replies-view.ts");
 
 const store = getLinkedInInboxStore();
@@ -384,4 +390,104 @@ it("keeps the live copy's own drafts, archive state and owner", async () => {
   expect(t).toMatchObject({ key: newKey, prospectId: 9, archivedAt: null, snoozedUntil: snoozed });
   expect(t!.drafts).toMatchObject({ id: own.id });
   expect(t!.drafts!.edits.direct).toBe("Own edit");
+});
+
+// Chats OneShot listed before reading their participants: no attendees, no name.
+
+it("gives the live copy the removed copy's participants, so it is named and drafts as one-to-one", async () => {
+  chat(OLD, "old-chat");
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", { peer: null, name: null });
+  const [t] = (await list()).threads;
+  expect(t).toMatchObject({ key: newKey, name: "Pat Peer", canGenerate: true });
+  expect(store.thread(newKey)!.conversation).toMatchObject({
+    attendees_synced: true,
+    attendees: [{ provider_id: "peer-1", name: "Pat Peer" }],
+  });
+  // OneShot listing the chat again without participants keeps them.
+  store.saveConversation(
+    NEW,
+    { ...store.thread(newKey)!.conversation, attendees: [], attendees_synced: false, name: null },
+    [],
+  );
+  expect((await list()).threads[0]).toMatchObject({ name: "Pat Peer", canGenerate: true });
+});
+
+it("carries no participants when someone else also wrote in the live copy", async () => {
+  chat(OLD, "old-chat");
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", { peer: null, name: null });
+  store.saveMessages(NEW, [
+    {
+      id: "stranger",
+      conversation_id: "new-chat",
+      direction: "inbound",
+      sender_provider_id: "peer-2",
+      text: "Adding a colleague here",
+      sent_at: "2026-12-01T11:00:00.000Z",
+      attachments: [],
+    },
+  ] as never);
+  const [t] = (await list()).threads;
+  expect(t).toMatchObject({ key: newKey, name: "LinkedIn conversation", canGenerate: false });
+  expect(store.thread(newKey)!.conversation.attendees_synced).toBe(false);
+});
+
+it("names a chat without participants by who its one sender was identified as", async () => {
+  store.saveIdentity(OLD, {
+    providerId: "peer-1",
+    profile: "linkedin.com/in/pat-peer",
+    name: "Pat Peer",
+    resolvedAt: "2026-11-01T00:00:00Z",
+  });
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", { peer: null, name: null });
+  expect((await list()).threads[0]).toMatchObject({ name: "LinkedIn conversation" });
+  // The removed connection of the same member identified them.
+  expect(inheritReplacedLinkedInIdentities(store)).toBe(1);
+  expect((await list()).threads[0]).toMatchObject({
+    name: "Pat Peer",
+    profileUrl: "https://linkedin.com/in/pat-peer",
+    matchStatus: "no_prospect",
+  });
+});
+
+it("names an owned chat without participants by its prospect, and never invents one", async () => {
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", { peer: null, name: null });
+  expect((await list()).threads[0]!.name).toBe("LinkedIn conversation");
+  const id = getLedger().upsertProspect({
+    name: "Robin Prospect",
+    email: "robin@example.com",
+    company: "Example Co",
+  });
+  store.setSentOwner(newKey, {
+    workspace: "default",
+    prospectId: id,
+    sentAt: "2026-12-01T09:00:00Z",
+  });
+  expect((await list()).threads[0]).toMatchObject({
+    name: "Robin Prospect",
+    company: "Example Co",
+    prospectId: id,
+  });
+});
+
+it("counts what a removed connection would give without writing, then gives it", () => {
+  chat(OLD, "old-chat");
+  store.saveIdentity(OLD, {
+    providerId: "peer-1",
+    profile: "linkedin.com/in/pat-peer",
+    name: "Pat Peer",
+    resolvedAt: "2026-11-01T00:00:00Z",
+  });
+  account(NEW, "member-a");
+  chat(NEW, "new-chat", { peer: null, name: null });
+  const dry = adoptReplacedLinkedInDetails(store, { write: false });
+  expect(dry).toEqual({ identities: 1, attendees: 1, waiting: { [NEW]: 0 } });
+  expect(store.identity(NEW, "peer-1")).toBeNull();
+  expect(store.thread(newKey)!.conversation.attendees_synced).toBe(false);
+  expect(adoptReplacedLinkedInDetails(store, { write: true })).toEqual(dry);
+  expect(store.identity(NEW, "peer-1")?.name).toBe("Pat Peer");
+  expect(store.thread(newKey)!.conversation.attendees_synced).toBe(true);
 });

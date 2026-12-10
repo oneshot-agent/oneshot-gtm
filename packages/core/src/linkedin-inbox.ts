@@ -437,6 +437,14 @@ export class LinkedInInboxStore {
         this.db.query("DELETE FROM conversations WHERE account_key=?").run(discoveredKey);
         this.db.query("DELETE FROM messages WHERE account_key=?").run(discoveredKey);
         this.db.query("DELETE FROM accounts WHERE key=?").run(discoveredKey);
+        // A participant run the merged record was buying is retried under its key, not bought again.
+        const fill = this.progress<{ pending?: unknown }>(`attendees:${discoveredKey}`);
+        if (
+          fill?.pending &&
+          !this.progress<{ pending?: unknown }>(`attendees:${accountKey}`)?.pending
+        )
+          this.saveProgress(`attendees:${accountKey}`, fill);
+        this.db.query("DELETE FROM progress WHERE key=?").run(`attendees:${discoveredKey}`);
         for (const resource of ["active", "archived", "messages"])
           this.saveProgress(`${accountKey}:${resource}`, { started: new Date().toISOString() });
         const job = this.progress<Record<string, unknown>>(`backfill:${accountKey}`);
@@ -506,21 +514,7 @@ export class LinkedInInboxStore {
     matches: LinkedInMatch[],
     sourceAccountId?: string,
   ) {
-    for (const attendee of conversation.attendees) {
-      const profile = verifiedLinkedInProfileKey(attendee.profile_url ?? "", attendee.provider_id);
-      if (
-        !attendee.is_self &&
-        attendee.provider_id &&
-        profile &&
-        !this.identity(accountKey, attendee.provider_id)
-      )
-        this.saveIdentity(accountKey, {
-          providerId: attendee.provider_id,
-          profile,
-          name: attendee.name,
-          resolvedAt: conversation.updated_at ?? new Date().toISOString(),
-        });
-    }
+    this.rememberAttendees(accountKey, conversation.attendees, conversation.updated_at);
     return this.db
       .transaction(() => {
         let previous = this.threadForConversation(accountKey, conversation.id);
@@ -539,6 +533,15 @@ export class LinkedInInboxStore {
           previous.conversation.id !== conversation.id
         )
           conversation = previous.conversation;
+        // A listing that has not fetched the participants yet never erases ones already known.
+        if (!conversation.attendees_synced && previous?.conversation.attendees_synced)
+          conversation = {
+            ...conversation,
+            attendees: previous.conversation.attendees,
+            attendees_synced: true,
+            type: conversation.type ?? previous.conversation.type,
+            name: conversation.name ?? previous.conversation.name,
+          };
         const key = previous?.key ?? `linkedin:${accountKey}:${conversation.id}`;
         if (previous && previous.conversation.id !== conversation.id) {
           this.db
@@ -569,6 +572,79 @@ export class LinkedInInboxStore {
           .run(key, accountKey, JSON.stringify(row));
       })
       .immediate();
+  }
+  /**
+   * Each participant with a public profile is who their provider id names on
+   * this account. A verified profile replaces a send's inference, a failed
+   * lookup or an identity with no profile.
+   */
+  private rememberAttendees(
+    accountKey: string,
+    attendees: LinkedInConversation["attendees"],
+    at: string | null | undefined,
+  ) {
+    for (const attendee of attendees) {
+      const profile = verifiedLinkedInProfileKey(attendee.profile_url ?? "", attendee.provider_id);
+      if (attendee.is_self || !attendee.provider_id || !profile) continue;
+      const known = this.identity(accountKey, attendee.provider_id);
+      if (known?.profile && !known.fromSend && !known.failure) continue;
+      this.saveIdentity(accountKey, {
+        providerId: attendee.provider_id,
+        profile,
+        name: attendee.name,
+        resolvedAt: at ?? new Date().toISOString(),
+      });
+    }
+  }
+  /**
+   * Gives a chat whose participants have not synced the participants another
+   * copy of the same chat holds. A chat whose participants have synced keeps
+   * its own. True when the chat took them.
+   */
+  fillAttendees(
+    key: string,
+    from: Pick<LinkedInConversation, "attendees" | "type" | "name">,
+  ): boolean {
+    const t = this.thread(key);
+    if (!t || t.conversation.attendees_synced || !from.attendees.length) return false;
+    this.rememberAttendees(t.accountKey, from.attendees, null);
+    const conversation: LinkedInConversation = {
+      ...t.conversation,
+      attendees: from.attendees,
+      attendees_synced: true,
+      type: t.conversation.type ?? from.type,
+      name: t.conversation.name ?? from.name,
+    };
+    return (
+      this.db
+        .query(
+          `UPDATE conversations SET data=json_set(data,'$.conversation',json(?)) WHERE key=?
+            AND NOT COALESCE(json_extract(data,'$.conversation.attendees_synced'),0)`,
+        )
+        .run(JSON.stringify(conversation), key).changes > 0
+    );
+  }
+  /**
+   * Copies the people another connection of the same LinkedIn member
+   * identified (a provider id is the same person on every connection) to
+   * `toKey`, where it has none or only a send's inference, a failed lookup or
+   * no profile. Send inferences and failed lookups are not copied. Returns
+   * how many it copied.
+   */
+  inheritIdentities(fromKey: string, toKey: string): number {
+    return this.db
+      .query(
+        `INSERT INTO identities(account_key,provider_id,data)
+           SELECT ?, provider_id, data FROM identities
+            WHERE account_key=? AND json_extract(data,'$.profile') IS NOT NULL
+              AND NOT COALESCE(json_extract(data,'$.fromSend'),0)
+              AND json_extract(data,'$.failure') IS NULL
+         ON CONFLICT(account_key,provider_id) DO UPDATE SET data=excluded.data
+           WHERE json_extract(identities.data,'$.profile') IS NULL
+              OR COALESCE(json_extract(identities.data,'$.fromSend'),0)
+              OR json_extract(identities.data,'$.failure') IS NOT NULL`,
+      )
+      .run(toKey, fromKey).changes;
   }
   identity(accountKey: string, providerId: string): LinkedInIdentity | null {
     const row = this.db
@@ -1468,6 +1544,82 @@ export class LinkedInInboxStore {
       handles.close();
     }
   }
+  /**
+   * This prospect's reply recorded from another connection of the same
+   * LinkedIn member's copy of the same message: same text, sent within
+   * `LINKEDIN_COPY_SKEW_MS`, and not already standing for another message of
+   * this connection. Recording it again would count one reply twice.
+   */
+  private copyRecordedElsewhere(
+    db: Database,
+    accountKey: string,
+    prospectId: number,
+    m: LinkedInMessage,
+  ): { prospect_id: number; external_event_id: string } | null {
+    const member = this.account(accountKey)?.account.member_urn;
+    // Stored as recordLinkedInReply keeps it: trimmed, null when empty (an attachment).
+    const body = (m.text ?? "").trim() || null;
+    const at = Date.parse(m.sent_at);
+    if (!member || !Number.isFinite(at)) return null;
+    const siblings = this.accounts()
+      .filter((a) => a.key !== accountKey && a.account.member_urn === member)
+      .map((a) => `${a.key}:`);
+    if (!siblings.length) return null;
+    // An event already standing for another message of this connection, delivered or only adopted.
+    const delivered = this.db.query<{ n: number }, [string, string, string]>(
+      "SELECT COUNT(*) AS n FROM delivery_targets WHERE account_key=? AND message_id<>? AND event_key=?",
+    );
+    const aliases = `message-events:${JSON.stringify([accountKey]).slice(0, -1)},`;
+    const adopted = this.db.query<{ n: number }, [number, string, string, string]>(
+      `SELECT COUNT(*) AS n FROM progress WHERE substr(key,1,?)=? AND key<>?
+         AND EXISTS (SELECT 1 FROM json_each(progress.data) WHERE value=?)`,
+    );
+    const ownKey = `message-events:${JSON.stringify([accountKey, m.id])}`;
+    const taken = (eventId: string) =>
+      !!delivered.get(accountKey, m.id, `ext:${eventId}`)?.n ||
+      !!adopted.get(aliases.length, aliases, ownKey, eventId)?.n;
+    return (
+      db
+        .query<
+          { prospect_id: number; external_event_id: string; occurred_at: string },
+          [number, string | null]
+        >(
+          `SELECT prospect_id, external_event_id, occurred_at FROM channel_events
+            WHERE source='oneshot-linkedin' AND channel='linkedin' AND event_type='reply'
+              AND prospect_id=? AND body IS ?`,
+        )
+        .all(prospectId, body)
+        .find(
+          (r) =>
+            siblings.some((k) => r.external_event_id.startsWith(k)) &&
+            Math.abs(Date.parse(r.occurred_at) - at) <= LINKEDIN_COPY_SKEW_MS &&
+            !taken(r.external_event_id),
+        ) ?? null
+    );
+  }
+  /**
+   * The same reply synced through another connection, recorded from there
+   * already: kept as this message's event, so a later reassignment finds it
+   * by id like any other and never records the reply a second time.
+   */
+  private adoptCopyEvent(
+    handles: LinkedInDeliveryHandles,
+    match: LinkedInMatch,
+    accountKey: string,
+    m: LinkedInMessage,
+  ) {
+    const copy = this.copyRecordedElsewhere(
+      handles.database(match.home),
+      accountKey,
+      match.prospectId,
+      m,
+    );
+    if (copy)
+      this.saveProgress(`message-events:${JSON.stringify([accountKey, m.id])}`, [
+        ...new Set([...this.messageEventIds(accountKey, m.id), copy.external_event_id]),
+      ]);
+    return copy;
+  }
   /** The exact prospects whose cadences normal delivery will stop for a human reply. */
   replyTargets(
     t: LinkedInThreadRecord,
@@ -1516,16 +1668,17 @@ export class LinkedInInboxStore {
         // the event (a reassigned thread), `optout:` records an opt-out for
         // this one instead, leaving that row's attribution alone.
         let targets: string[] = [];
-        const existing = this.messageEventIds(t.accountKey, m.id)
-          .map((id) =>
-            handles
-              .database(match.home)
-              .query<{ prospect_id: number; external_event_id: string }, [string]>(
-                "SELECT prospect_id, external_event_id FROM channel_events WHERE source='oneshot-linkedin' AND external_event_id=?",
-              )
-              .get(id),
-          )
-          .find((row) => row != null);
+        const existing =
+          this.messageEventIds(t.accountKey, m.id)
+            .map((id) =>
+              handles
+                .database(match.home)
+                .query<{ prospect_id: number; external_event_id: string }, [string]>(
+                  "SELECT prospect_id, external_event_id FROM channel_events WHERE source='oneshot-linkedin' AND external_event_id=?",
+                )
+                .get(id),
+            )
+            .find((row) => row != null) ?? this.adoptCopyEvent(handles, match, t.accountKey, m);
         const eventId = existing?.external_event_id ?? `${t.accountKey}:${m.id}`;
         // An imported reply an earlier owner here was delivered: it is that
         // prospect's, found by the row its delivery saved.
@@ -1597,6 +1750,9 @@ export class LinkedInInboxStore {
     }
   }
 }
+/** Two copies of one message, synced through two connections, land this close together. */
+export const LINKEDIN_COPY_SKEW_MS = 5_000;
+
 /** The same reply imported from another tool for this prospect: its rows, matched by time and text. */
 function legacyLinkedInReplyEvents(ledger: Ledger, prospectId: number, m: LinkedInMessage) {
   return ledger
@@ -1648,6 +1804,48 @@ export function getLinkedInInboxStore() {
   return (singleton ??= new LinkedInInboxStore());
 }
 
+/**
+ * A finished profile view names the person's provider id: the id their chat
+ * messages carry. Saved for the connection that viewed them, under the public
+ * profile the view returned (never the URL it was asked for, which a resumed
+ * view may no longer match), so a chat with them matches before its
+ * participants sync. Best-effort.
+ */
+export function rememberLinkedInViewIdentity(
+  accountId: string,
+  profile: Record<string, unknown>,
+): boolean {
+  try {
+    const text = (k: string) => {
+      const v = profile[k];
+      return typeof v === "string" && v.trim() ? v.trim() : null;
+    };
+    const providerId = text("provider_id") ?? text("external_id");
+    if (!providerId) return false;
+    const slug = text("public_identifier");
+    const key = slug
+      ? verifiedLinkedInProfileKey(
+          `https://www.linkedin.com/in/${encodeURIComponent(slug)}`,
+          providerId,
+        )
+      : null;
+    if (!key) return false;
+    const store = getLinkedInInboxStore();
+    const account = store.accounts().find((a) => a.account.id === accountId && !a.removedAt);
+    if (!account) return false;
+    const known = store.identity(account.key, providerId);
+    if (known?.profile === key && !known.fromSend && !known.failure) return false;
+    store.saveIdentity(account.key, {
+      providerId,
+      profile: key,
+      name: text("name"),
+      resolvedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 /** Resolve only the workspace's selection; grants never change which account it uses. */
 function selectedLinkedInAccount(): LinkedInAccountRecord | null {
   const accounts = getLinkedInInboxStore().accounts();

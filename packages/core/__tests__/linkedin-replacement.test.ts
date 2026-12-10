@@ -135,6 +135,22 @@ it("merges a replacement already captured by the other server", () => {
   expect(store.allMessages("wallet:old")).toHaveLength(1);
   expect(store.threads()[0]?.owner).toMatchObject({ manual: true, workspace: "beta" });
 });
+it("keeps the participant run a captured replacement was buying", () => {
+  store.saveAccount({
+    key: "wallet:new",
+    wallet: "wallet",
+    workspace: "alpha",
+    account: account("new"),
+    sync: null,
+    checkedAt: null,
+    error: null,
+  });
+  const pending = { idempotencyKey: "key-k", at: "2026-12-10T12:00:00.000Z", waiting: ["c1"] };
+  store.saveProgress("attendees:wallet:new", { pending, error: "worker stopped" });
+  store.replaceAccount("wallet:old", account("new"), []);
+  expect(store.progress("attendees:wallet:old")).toMatchObject({ pending });
+  expect(store.progress("attendees:wallet:new")).toBeNull();
+});
 it("moves the replacement's labels onto the messages they are kept under", () => {
   store.saveMessages("wallet:old", [
     { ...message("old-second", "old-chat"), provider_message_id: "second" },

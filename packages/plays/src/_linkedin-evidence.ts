@@ -7,6 +7,7 @@ import {
   type LinkedInOperation,
   withPaidCache,
   mergeStoredView,
+  rememberLinkedInViewIdentity,
   storedDistanceReadAt,
 } from "@oneshot-gtm/core";
 // The subpath, not the index: the lint's patterns are built from it at load.
@@ -471,7 +472,10 @@ export function profileViewReader(input: {
       await new Promise((resolve) => setTimeout(resolve, input.pauseMs ?? VIEW_POLL_PAUSE_MS));
     }
     // A finished view carries the profile; an answer without one is not evidence.
-    if (!record(done?.["profile"])) return null;
+    const viewed = record(done?.["profile"]);
+    if (!viewed) return null;
+    // Their provider id: a chat with them then matches before its participants sync.
+    rememberLinkedInViewIdentity(input.accountId, viewed);
     const headline = findString(done, ["headline"]);
     const company = findString(done, ["current_company", "company_name"]);
     const networkDistance = findString(done, ["network_distance"]);

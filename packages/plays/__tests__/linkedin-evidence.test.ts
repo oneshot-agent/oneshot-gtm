@@ -48,7 +48,7 @@ const {
   _resetLinkedInLiveReads,
 } = await import("../src/_linkedin-evidence.ts");
 
-const { _resetPaidCache, getSharedDb, paidCacheKey, readPaidCache } =
+const { _resetPaidCache, getLinkedInInboxStore, getSharedDb, paidCacheKey, readPaidCache } =
   await import("@oneshot-gtm/core");
 
 /** Forget stored reads: the ledger's rows and the paid cache's. */
@@ -532,6 +532,33 @@ describe("profile view reader", () => {
     expect(await make(vi.fn().mockResolvedValueOnce(PROFILE))(URL)).toEqual({
       headline: "CEO @ Tavora",
       experience: [{ company: "Tavora", period: "Present" }],
+    });
+  });
+
+  it("a finished view records who the person is on the connection that viewed them", async () => {
+    const store = getLinkedInInboxStore();
+    store.saveAccount({
+      key: "wallet:acct",
+      wallet: "wallet",
+      workspace: "alpha",
+      account: { id: "acct", status: "connected", allowed_actions: ["view_profile"] } as never,
+      sync: null,
+      checkedAt: null,
+      error: null,
+    });
+    const viewed = {
+      profile: {
+        ...PROFILE.profile,
+        provider_id: "ACoAADana000000001",
+        public_identifier: "dana-lee",
+        name: "Dana Lee",
+      },
+    };
+    await make(vi.fn().mockResolvedValueOnce(viewed))(URL);
+    // A chat whose messages carry only this provider id now matches the prospect at this URL.
+    expect(store.identity("wallet:acct", "ACoAADana000000001")).toMatchObject({
+      profile: "linkedin.com/in/dana-lee",
+      name: "Dana Lee",
     });
   });
 

@@ -14,8 +14,9 @@ import {
   productBriefText,
   replacedLinkedInChats,
   sameLinkedInMessageCopy,
+  carryReplacedLinkedInAttendees,
 } from "@oneshot-gtm/core";
-import type { LinkedInThreadRecord, LinkedInViewer } from "@oneshot-gtm/core";
+import type { LinkedInMessage, LinkedInThreadRecord, LinkedInViewer } from "@oneshot-gtm/core";
 import type {
   InboxResult,
   ReplyMessage,
@@ -31,7 +32,8 @@ import { emailThreads } from "@oneshot-gtm/shared-types";
 /**
  * A removed connection's chat that a live connection of the same member also
  * holds is listed once, as the live copy. Nothing is deleted: the live copy
- * takes the removed copy's owner and review state where it has none of its own.
+ * takes the removed copy's owner, participants and review state where it has
+ * none of its own.
  */
 export function carryOverReplacedChats(
   replaced: Map<string, LinkedInThreadRecord>,
@@ -42,6 +44,7 @@ export function carryOverReplacedChats(
     const old = store.thread(oldKey);
     const owner = old?.owner;
     if (owner && !current.owner) store.carryOwner(current.key, owner);
+    carryReplacedLinkedInAttendees(store, oldKey, current);
     const liveOwner = store.thread(current.key)?.owner;
     // Drafts and archive decisions made for one workspace's prospect stay there.
     if (!old || (owner && liveOwner && owner.workspace !== liveOwner.workspace)) continue;
@@ -119,6 +122,19 @@ export function linkedInThreads(
       const label = (newestHuman && labels.get(newestHuman.id)) ?? null;
       const peers = c.attendees.filter((p) => !p.is_self);
       const peer = peers[0];
+      const named = peer?.name || sender?.sender_name || c.name || null;
+      const onePerson = c.type !== 1 && peers.length <= 1;
+      // Participants not synced yet: who the one person writing here was identified as.
+      const writer = !named && onePerson ? soleSender(rawMessages) : null;
+      const identified = writer ? store.identity(a.key, writer) : null;
+      // A send's inference names the prospect the chat is owned for: the owner below says that.
+      const identifiedName =
+        (identified && !identified.failure && !identified.fromSend && identified.name) || null;
+      // The prospect the chat belongs to, for a name or company LinkedIn has not given.
+      const prospect =
+        t.owner && onePerson && (!(named || identifiedName) || !peer?.occupation)
+          ? getLedger().getProspectById(t.owner.prospectId)
+          : null;
       const currentConnection = !a.previousAccountIds?.length || t.sourceAccountId === a.account.id;
       const connectionAvailable =
         !a.removedAt &&
@@ -156,8 +172,8 @@ export function linkedInThreads(
         {
           key: t.key,
           channel: "linkedin" as const,
-          name: peer?.name ?? sender?.sender_name ?? c.name ?? "LinkedIn conversation",
-          company: peer?.occupation ?? null,
+          name: named || identifiedName || prospect?.name || "LinkedIn conversation",
+          company: peer?.occupation || prospect?.company || null,
           subject: c.subject ?? "LinkedIn conversation",
           address: peer?.profile_url ?? "",
           workspace: t.owner?.workspace ?? null,
@@ -191,6 +207,15 @@ export function linkedInThreads(
         },
       ];
     });
+}
+
+/** The provider id of the one person every inbound message came from, if there is one. */
+function soleSender(messages: LinkedInMessage[]): string | null {
+  const senders = new Set(
+    messages.filter((m) => m.direction === "inbound").map((m) => m.sender_provider_id),
+  );
+  const [only] = senders;
+  return senders.size === 1 && only ? only : null;
 }
 
 /**
