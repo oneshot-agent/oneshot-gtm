@@ -215,6 +215,12 @@ export interface RunOpts {
    * emailed population be off-ICP. Turn off to cap spend on a wide sweep.
    */
   qualifyFillGaps?: boolean;
+  /**
+   * When the people index names no one at a company's domain, the company's
+   * own team pages are read for a named leader: links whose path or text is
+   * one of these (default `DEFAULT_TEAM_PAGE_PATHS`). `[]` turns it off.
+   */
+  teamPagePaths?: string[];
 }
 
 /** One company a list page names, as `list-page` extracts it. */

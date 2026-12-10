@@ -17,6 +17,8 @@ const enqueued: EnqueuedRow[] = [];
 const cache = new Map<string, string>();
 let queued = new Set<string>();
 let webReads = 0;
+/** Company website pages by URL (the team-page fallback); others read as a list page. */
+let sitePages: Record<string, string> = {};
 let llmCalls = 0;
 let llmInputs: string[] = [];
 /** The mock model's reply is cut off when a chunk has more lines than this. */
@@ -32,10 +34,13 @@ vi.mock("@oneshot-gtm/core", async () => {
   return {
     ...actual,
     logEvent: () => {},
-    webRead: async () => {
+    webRead: async ({ url }: { url: string }) => {
       webReads++;
       return {
-        result: { markdown: "| [Other Co](https://other.example) | | Uses it |", cost: 0.002 },
+        result: {
+          markdown: sitePages[url] ?? "| [Other Co](https://other.example) | | Uses it |",
+          cost: 0.002,
+        },
       };
     },
     getLedger: () => ({
@@ -57,7 +62,15 @@ vi.mock("@oneshot-gtm/intel", async () => {
     loadPrompt: () => "system",
     complete: async (args: { messages: Array<{ content: string }> }) => {
       llmCalls++;
-      const input = JSON.parse(args.messages[1]!.content) as { markdown: string };
+      const input = JSON.parse(args.messages[1]!.content) as { markdown: string; part?: string };
+      if (input.part === undefined) {
+        // A team page: one person per "Name — Title" line.
+        const people = [...input.markdown.matchAll(/^(.+?) — (.+)$/gm)].map((m) => ({
+          name: m[1],
+          title: m[2],
+        }));
+        return { content: JSON.stringify({ people }), provider: "t", model: "t" };
+      }
       llmInputs.push(input.markdown);
       if (llmMaxLines !== null && input.markdown.split("\n").length > llmMaxLines) {
         throw new actual.LlmTruncatedError("truncated at max_tokens=4000 (raise maxTokens) — t t.");
@@ -163,6 +176,7 @@ beforeEach(() => {
   cache.clear();
   queued = new Set();
   webReads = 0;
+  sitePages = {};
   llmCalls = 0;
   llmInputs = [];
   llmMaxLines = null;
@@ -654,8 +668,8 @@ describe("jobTitles targeting", () => {
     const out = await runListPageFinder({ ...base, jobTitles: titles, limit: 1 });
     expect(contactCalls).toHaveLength(0);
     expect(out.droppedRole).toBe(1);
-    // The one-row check and the search.
-    expect(out.costUsd).toBeCloseTo(0.02, 5);
+    // The one-row check, the search and the homepage read (it links no team page).
+    expect(out.costUsd).toBeCloseTo(0.022, 5);
   });
 
   it("searches the domain for the titles and hands the best match to the contact spine", async () => {
@@ -784,12 +798,49 @@ describe("jobTitles targeting", () => {
     expect(fullSearches()[0]?.["limit"]).toBe(10);
   });
 
+  it("finds a wanted title on the company's team page when the index has no one", async () => {
+    sitePages = {
+      "https://acme.example/": "[Leadership](https://acme.example/company/leadership)",
+      "https://acme.example/company/leadership": [
+        "Pat Ops — Office Manager",
+        "Lee Lead — VP Platform Engineering",
+      ].join("\n"),
+    };
+    const out = await runListPageFinder({ ...base, jobTitles: titles, limit: 1 });
+    // Only a wanted title is taken from the page: the office manager is not tried.
+    expect(contactCalls).toHaveLength(1);
+    expect(contactCalls[0]).toMatchObject({
+      fullName: "Lee Lead",
+      titleHint: "VP Platform Engineering",
+      companyDomain: "acme.example",
+    });
+    expect(out.enqueued).toBe(1);
+    expect(enqueued[0]!.payload).toMatchObject({
+      nameSource: "website-team-page",
+      nameSourceUrl: "https://acme.example/company/leadership",
+    });
+  });
+
+  it("a website read cut short by the cap is not remembered as a title miss", async () => {
+    // The one-row probe spends the whole cap: the homepage is never read.
+    const out = await runListPageFinder({
+      ...base,
+      jobTitles: titles,
+      limit: 1,
+      maxCostUsd: 0.01,
+    });
+    expect(webReads).toBe(0);
+    expect(out.droppedEnrichment).toBe(1);
+    expect([...cache.keys()].some((k) => k.startsWith("list-page-miss:"))).toBe(false);
+  });
+
   it("checks a company with one row first and pays for no more when no one is there", async () => {
     const out = await runListPageFinder({ ...base, jobTitles: titles, limit: 1 });
     expect(peopleSearchCalls).toEqual([
       { companyDomains: ["acme.example"], jobTitles: titles, limit: 1 },
     ]);
-    expect(out.costUsd).toBeCloseTo(0.01, 5);
+    // The one-row check and the homepage read (it links no team page).
+    expect(out.costUsd).toBeCloseTo(0.012, 5);
     expect(out.droppedRole).toBe(1);
 
     // Remembered like any company with no match: the next run skips it free.

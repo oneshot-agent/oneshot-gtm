@@ -67,6 +67,8 @@ The local engine picks the person at each business's domain from a people search
 
 With `play: "design-partner-loi"` and `jobTitles`, a person with a wanted title comes first. The titles are searched at the domain, two per search, when no wanted title was found and the domain response does not establish that the index is exhausted. A match for the first configured title needs no further page.
 
+When the people index names no one at the domain, the business's own website is read next: see [Website team pages](#website-team-pages).
+
 A paid call whose outcome is unresolved drops that business, and the run carries on. Three new unresolved outcomes in one run halt it; unrelated successful calls and already-held refusals do not clear that count. An unresolved location search stops further spending. With `locationsPerRun`, the cursor advances past completed locations; if Phoenix is complete and Tucson fails, the next run starts with Tucson. A business or group that fails in a way worth retrying, such as a people search blocked by an unresolved hold or a classifier or platform error, goes on a retry list and never holds the cursor back. Later runs try it before their searches, up to 5 times, and drop it once it is queued or decided; the list keeps the newest 50. Contacts left unfinished by an unresolved call or an expired reservation keep the cursor at the earliest location the next run must read to see them again (including `minSites: 1`). Without `minSites`, an ordinary cost cap advances past the last answered location. Without `locationsPerRun`, no cursor or retry list is saved. Completed paid calls count toward `maxCostUsd` even if a later call leaves an unresolved outcome. `oneshot-gtm payments list` shows the holds to reconcile.
 
 Before rolling back to a build without retry-list support:
@@ -79,6 +81,19 @@ Before rolling back to a build without retry-list support:
 A local people-search or enrichment deadline stops further purchases immediately: the underlying call may still settle. The reported run cost covers completed receipts only; the paid cache records a late receipt or unresolved hold when that call finishes. Successful location observations are saved before advancing the cursor, including when a later location halts the run.
 
 A finder you keep rejecting pauses itself. When fewer than 10% of its reviewed rows were approved over 30 days, with at least 100 reviewed, scheduled runs skip it. `find watch --ignore-approval-rate` runs it anyway.
+
+## Website team pages
+
+Small practices and firms are often missing from the people index, but their own site names the owner and managers. When a domain search finds no named person, `local-business` (local engine), `list-page` and `local-registry` read the company's site before giving up:
+
+1. The homepage is read and up to two team pages are picked from its links. A link counts when the last part of its path, or its text, is one of `about`, `about-us`, `our-team`, `team`, `meet-the-team`, `meet-the-doctors`, `our-doctors`, `leadership` or `staff`. Earlier entries win.
+2. A model lists the people each page names with the title the page gives them. A name or title not written on the page is dropped. "Dr." and credentials such as "DDS" are removed from the name.
+3. The person whose title matches the earliest `jobTitles` entry is picked. Without a match, someone whose title says they run the business (owner, partner, director, manager and so on) is picked instead. In `list-page` with `jobTitles`, only a match is picked, as from the index.
+4. Their email is found by name at the domain and verified, then the person gate runs as usual. The row carries `nameSource: "website-team-page"` and `nameSourceUrl`, the page that named them.
+
+Each page read is one web read, cached for 12 hours across workspaces, and counts toward `maxCostUsd`. No read starts once the cap is spent. A read whose payment is unresolved skips that company under the usual hold rules. Every attempt logs `finder.team_page` with its outcome. A failed read or extraction, or a site with no team page, leaves the company skipped as before (`finder.skipped_findemail`, `no-named-contact`).
+
+Set `teamPagePaths` on the trigger to replace the list, for example `["about", "our-providers"]`. `[]` turns the fallback off.
 
 ## Audience influencers
 
@@ -217,9 +232,10 @@ Set `play: "design-partner-loi"` and `buyerType` (`enterprise`, `government` or 
 - Companies are worked `limit` per run, one from each list in turn.
 - Set `jobTitles`, most wanted first, to pick the owner by title. A title matches only when it carries every word of a wanted title: `VP of AI` matches `Vice President, Artificial Intelligence`; `CTO` does not match `Director`. A company with no match is left for 30 days, then tried again.
 - The people search at each company is priced per row asked, found or not. It asks for `peopleSearchLimit` rows (1 to 25, default 10). Across 1,520 company searches in November, the first matching person was always within the first 10 rows, and in 941 of 943 within the first 5.
-- Before that search, one row is asked for. Most companies on a list aren't in the people database (59% of 824 company searches came back empty on 2026-11-16), so a company with no one there costs one row and is left alone for 30 days like a title miss.
+- Before that search, one row is asked for. Most companies on a list aren't in the people database (59% of 824 company searches came back empty on 2026-11-16), so a company with no one there costs that one row. Its [team pages](#website-team-pages) are then read (up to three web reads); if they name no one with a wanted title, the company is left alone for 30 days like a title miss. A read cut short by the cap or a failure is not remembered.
 - With `jobTitles` set, a company whose match has no email that can be found or delivered to, or is someone already being worked, is also left for 30 days. A platform error is not remembered.
 - Without `jobTitles` the pick is any senior title, which at a large company can be PR or recruiting.
+- When the people search finds no one, the company's [team pages](#website-team-pages) are read for a wanted title.
 - People the page names are kept as context and never emailed.
 
 ### Companies you list yourself

@@ -20,6 +20,7 @@ import { safeCompanySearch, safePeopleSearch } from "./_sdk-safe.ts";
 import { type SignalVerifyConfig, verifySignal } from "./_signal-verify.ts";
 import type { FinderResult, ListPageCompany, RunOpts } from "./_types.ts";
 import { titleMatches } from "./_titles.ts";
+import { findTeamPageContact, nameSourceFields } from "./_team-page.ts";
 
 export { titleMatches, titleWords } from "./_titles.ts";
 
@@ -506,6 +507,8 @@ async function findOwner(args: {
   evidence: string;
   icp: string | null;
   isDup: (email: string) => boolean;
+  /** Dollars left under the run's cap, for the website fallback's reads. */
+  budgetUsd: number | null;
 }): Promise<{ contact: QualifiedContact | null; costUsd: number; noMatch: boolean }> {
   const { opts, domain, companyName, evidence, icp } = args;
   const jobTitles = (opts.jobTitles ?? []).map((t) => t.trim()).filter(Boolean);
@@ -522,12 +525,49 @@ async function findOwner(args: {
       ...base,
       fullName: null,
       allowMissingFullName: true,
+      teamPage: { paths: opts.teamPagePaths, budgetUsd: args.budgetUsd },
       person: { name: null, company: companyName, roleText: null, evidence },
     });
     return { contact, costUsd: contact.costUsd, noMatch: false };
   }
   const rows = peopleSearchLimit(opts.peopleSearchLimit);
   let costUsd = 0;
+  /**
+   * No one with a wanted title in the people index: the company's own team
+   * pages may name one. Only a wanted title is taken, as from the index.
+   */
+  const viaWebsite = async () => {
+    const site = await findTeamPageContact({
+      playName: PLAY_NAME,
+      domain,
+      options: {
+        jobTitles,
+        strictTitles: true,
+        paths: opts.teamPagePaths,
+        budgetUsd: args.budgetUsd == null ? null : args.budgetUsd - costUsd,
+      },
+    });
+    costUsd += site.costUsd;
+    // A held, failed or budget-cut read is no verdict: not remembered as a miss.
+    if (site.held || (!site.person && site.incomplete))
+      return { contact: null, costUsd, noMatch: false };
+    if (!site.person) return { contact: null, costUsd, noMatch: true };
+    if (args.budgetUsd != null && costUsd >= args.budgetUsd)
+      return { contact: null, costUsd, noMatch: false };
+    const { fullName, title, source } = site.person;
+    const contact = await resolveVerifyEnrichQualify({
+      ...base,
+      fullName,
+      titleHint: title,
+      person: { name: fullName, company: companyName, roleText: title, evidence },
+    });
+    costUsd += contact.costUsd;
+    return {
+      contact: contact.ok ? { ...contact, nameSource: source } : contact,
+      costUsd,
+      noMatch: false,
+    };
+  };
   if (rows > 1) {
     // Most companies on a list are not in the people database at all (59% of
     // 824 company searches on 2026-11-16 came back empty), and an empty search
@@ -538,7 +578,7 @@ async function findOwner(args: {
     );
     costUsd += probe.result.cost ?? 0;
     if (probe.result.status === "error") return { contact: null, costUsd, noMatch: false };
-    if ((probe.result.results ?? []).length === 0) return { contact: null, costUsd, noMatch: true };
+    if ((probe.result.results ?? []).length === 0) return viaWebsite();
   }
   const search = await safePeopleSearch(
     { companyDomains: [domain], jobTitles, limit: rows },
@@ -556,7 +596,7 @@ async function findOwner(args: {
   const reachable = (p: PersonResult) =>
     Boolean(p.best_work_email?.trim()) || !looksLikeUserHandle(personName(p));
   const ranked = [...titled.filter(reachable), ...titled.filter((p) => !reachable(p))];
-  if (ranked.length === 0) return { contact: null, costUsd, noMatch: true };
+  if (!ranked.some(reachable)) return viaWebsite();
   let last: QualifiedContact | null = null;
   for (const person of ranked.slice(0, MAX_OWNER_ATTEMPTS)) {
     const name = personName(person)!;
@@ -770,6 +810,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       evidence,
       icp,
       isDup: (email) => isDuplicate({ playName: dedupeScope, dedupeKey, prospectEmail: email }),
+      budgetUsd: opts.maxCostUsd == null ? null : opts.maxCostUsd - result.costUsd,
     });
     result.costUsd += found.costUsd;
     const contact = found.contact;
@@ -830,6 +871,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       ...(verified ? { signalVerified: verified.status } : {}),
       ...(verified?.url ? { signalEvidenceUrl: verified.url } : {}),
       ...(listContact ? { listContact: listContact.slice(0, CONTEXT_CHARS) } : {}),
+      ...nameSourceFields(contact.nameSource),
       companyDomain: domain,
       launchUrl: `https://${domain}`,
       ...(source.url ? { sourceUrl: source.url } : {}),
