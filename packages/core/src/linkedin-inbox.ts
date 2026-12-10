@@ -437,6 +437,14 @@ export class LinkedInInboxStore {
         this.db.query("DELETE FROM conversations WHERE account_key=?").run(discoveredKey);
         this.db.query("DELETE FROM messages WHERE account_key=?").run(discoveredKey);
         this.db.query("DELETE FROM accounts WHERE key=?").run(discoveredKey);
+        // A participant run the merged record was buying is retried under its key, not bought again.
+        const fill = this.progress<{ pending?: unknown }>(`attendees:${discoveredKey}`);
+        if (
+          fill?.pending &&
+          !this.progress<{ pending?: unknown }>(`attendees:${accountKey}`)?.pending
+        )
+          this.saveProgress(`attendees:${accountKey}`, fill);
+        this.db.query("DELETE FROM progress WHERE key=?").run(`attendees:${discoveredKey}`);
         for (const resource of ["active", "archived", "messages"])
           this.saveProgress(`${accountKey}:${resource}`, { started: new Date().toISOString() });
         const job = this.progress<Record<string, unknown>>(`backfill:${accountKey}`);
