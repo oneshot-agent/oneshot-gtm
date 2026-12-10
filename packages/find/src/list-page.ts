@@ -20,7 +20,7 @@ import { safeCompanySearch, safePeopleSearch } from "./_sdk-safe.ts";
 import { type SignalVerifyConfig, verifySignal } from "./_signal-verify.ts";
 import type { FinderResult, ListPageCompany, RunOpts } from "./_types.ts";
 import { titleMatches } from "./_titles.ts";
-import { findTeamPageContact, nameSourceFields } from "./_team-page.ts";
+import { findTeamPageContact, gatePerson, nameSourceFields } from "./_team-page.ts";
 
 export { titleMatches, titleWords } from "./_titles.ts";
 
@@ -525,7 +525,11 @@ async function findOwner(args: {
       ...base,
       fullName: null,
       allowMissingFullName: true,
-      teamPage: { paths: opts.teamPagePaths, budgetUsd: args.budgetUsd },
+      teamPage: {
+        paths: opts.teamPagePaths,
+        firstListed: opts.teamPageFirstListed,
+        budgetUsd: args.budgetUsd,
+      },
       person: { name: null, company: companyName, roleText: null, evidence },
     });
     return { contact, costUsd: contact.costUsd, noMatch: false };
@@ -544,6 +548,7 @@ async function findOwner(args: {
         jobTitles,
         strictTitles: true,
         paths: opts.teamPagePaths,
+        firstListed: opts.teamPageFirstListed,
         budgetUsd: args.budgetUsd == null ? null : args.budgetUsd - costUsd,
       },
     });
@@ -559,7 +564,10 @@ async function findOwner(args: {
       ...base,
       fullName,
       titleHint: title,
-      person: { name: fullName, company: companyName, roleText: title, evidence },
+      person: gatePerson(
+        { name: fullName, company: companyName, roleText: title, evidence },
+        source,
+      ),
     });
     costUsd += contact.costUsd;
     return {

@@ -4,6 +4,7 @@ import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { isCircuitOpen } from "./_breaker.ts";
 import { skippedHeld } from "./_held.ts";
 import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
+import type { PersonCandidate } from "./_filter.ts";
 
 /**
  * Website team-page fallback for a domain where the people index names no
@@ -33,9 +34,12 @@ const EXTRACT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Where a contact's name came from, when not from the people index. */
 export interface NameSource {
-  kind: "website-team-page";
+  /** `-first-listed`: no title on the page says they run it; picked as its first practitioner. */
+  kind: "website-team-page" | "website-team-page-first-listed";
   /** The page that names the person. */
   url: string;
+  /** For the reviewer and writer: what about the person's role is inferred. */
+  note?: string;
 }
 
 export interface TeamPagePerson {
@@ -60,6 +64,11 @@ export interface TeamPageOptions {
   jobTitles?: string[];
   /** Only a `jobTitles` match is picked, never another title that runs the business. */
   strictTitles?: boolean;
+  /**
+   * The trigger's `teamPageFirstListed`: when no one matches, take the first
+   * practitioner the page names (a dentist, an attorney), the role inferred.
+   */
+  firstListed?: boolean;
   /** The trigger's `teamPagePaths`; unset uses the defaults, `[]` turns the fallback off. */
   paths?: string[];
   /** Dollars left under the run's cap: no read starts once it is spent. */
@@ -204,6 +213,38 @@ export function rankTeamPeople<T extends { title: string }>(
     .map((x) => x.p);
 }
 
+/** A licensed practitioner or principal: the people who usually own a small practice. */
+const PRACTITIONER_TITLE =
+  /\b(?:doctor|dentist|\w+odontist|physician|surgeon|veterinarian|optometrist|ophthalmologist|chiropractor|podiatrist|pharmacist|psychologist|audiologist|attorney|lawyer|solicitor|accountant|cpa|architect|principal)\b/i;
+// Case-sensitive, so a surname such as "Do" is not read as a credential.
+const PRACTITIONER_CREDENTIAL =
+  /[,\s]\s*(?:D\.?D\.?S|D\.?M\.?D|M\.?D|D\.?O|DVM|VMD|O\.?D|D\.?C|DPM|PharmD|PsyD|AuD|J\.?D|Esq|CPA)\.?(?=[,\s]|$)/;
+
+/** A practitioner by the page's title for them, their credentials, or a "Dr." before the name. */
+export function isPractitioner(name: string, title: string): boolean {
+  if (isSupportingTitle(title) || /\b(?:assistant|hygienist|technician|coordinator)\b/i.test(title))
+    return false;
+  return (
+    PRACTITIONER_TITLE.test(title) ||
+    PRACTITIONER_CREDENTIAL.test(title) ||
+    /^dr\.?\s/i.test(name) ||
+    PRACTITIONER_CREDENTIAL.test(name)
+  );
+}
+
+/**
+ * The person as the person gate should judge them: a first-listed pick passes
+ * on the trigger's say-so (affinity), with the inference in the evidence.
+ */
+export function gatePerson(person: PersonCandidate, source: NameSource | null): PersonCandidate {
+  if (source?.kind !== "website-team-page-first-listed") return person;
+  return {
+    ...person,
+    affinity: true,
+    evidence: [person.evidence, source.note].filter(Boolean).join(" — "),
+  };
+}
+
 /** The people one team page names, cached by URL and content hash. */
 async function extractTeamPeople(
   url: string,
@@ -339,16 +380,28 @@ export async function findTeamPageContact(args: {
     return fullName ? [{ ...p, fullName }] : [];
   });
   const best = rankTeamPeople(named, jobTitles, args.options?.strictTitles === true)[0];
-  if (!best) {
+  const first = best
+    ? null
+    : args.options?.firstListed
+      ? named.find((p) => isPractitioner(p.name, p.title))
+      : undefined;
+  if (!best && !first) {
     report("no-person", { named: people.length });
     return none();
   }
-  report("found", { named: people.length });
+  const pick = (best ?? first)!;
+  report(best ? "found" : "first-listed", { named: people.length });
   return {
     person: {
-      fullName: best.fullName,
-      title: best.title,
-      source: { kind: "website-team-page", url: best.url },
+      fullName: pick.fullName,
+      title: pick.title,
+      source: best
+        ? { kind: "website-team-page", url: pick.url }
+        : {
+            kind: "website-team-page-first-listed",
+            url: pick.url,
+            note: `Listed first among the practitioners on their own team page (${pick.url}) as "${pick.title}". The page does not say they own or run the business: that is inferred.`,
+          },
     },
     costUsd,
     held: false,
@@ -360,6 +413,15 @@ export async function findTeamPageContact(args: {
 export function nameSourceFields(source: NameSource | null | undefined): {
   nameSource?: NameSource["kind"];
   nameSourceUrl?: string;
+  nameSourceNote?: string;
+  icpAffinity?: true;
 } {
-  return source ? { nameSource: source.kind, nameSourceUrl: source.url } : {};
+  if (!source) return {};
+  return {
+    nameSource: source.kind,
+    nameSourceUrl: source.url,
+    ...(source.note ? { nameSourceNote: source.note } : {}),
+    // Later re-judging (person research) keeps the gate's affinity reading.
+    ...(source.kind === "website-team-page-first-listed" ? { icpAffinity: true as const } : {}),
+  };
 }

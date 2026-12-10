@@ -326,6 +326,7 @@ const NOT_EVIDENCE = new Set<string>([
   "listContact",
   // Where the row's name came from (a website team page): provenance, not fit.
   "nameSource",
+  "nameSourceNote",
 ]);
 
 /**

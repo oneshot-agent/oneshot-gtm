@@ -60,6 +60,7 @@ const PERSON_KEYS = [
   "emailSource",
   "nameSource",
   "nameSourceUrl",
+  "nameSourceNote",
   "title",
   "role",
   "linkedinUrl",

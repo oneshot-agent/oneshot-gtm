@@ -499,6 +499,7 @@ export async function runLocalRegistryFinder(opts: LocalRegistryFinderOpts): Pro
       icp,
       teamPage: {
         paths: opts.teamPagePaths,
+        firstListed: opts.teamPageFirstListed,
         budgetUsd: opts.maxCostUsd == null ? null : opts.maxCostUsd - result.costUsd,
       },
       person: {

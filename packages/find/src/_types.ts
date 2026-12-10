@@ -221,6 +221,12 @@ export interface RunOpts {
    * one of these (default `DEFAULT_TEAM_PAGE_PATHS`). `[]` turns it off.
    */
   teamPagePaths?: string[];
+  /**
+   * When a team page names no one with a wanted or owner title, take the
+   * first practitioner it lists (a dentist, an attorney). The row records the
+   * role as inferred, and the person gate reads it in affinity mode. Off by default.
+   */
+  teamPageFirstListed?: boolean;
 }
 
 /** One company a list page names, as `list-page` extracts it. */

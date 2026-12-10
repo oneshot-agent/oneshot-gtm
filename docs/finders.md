@@ -95,6 +95,12 @@ Each page read is one web read, cached for 12 hours across workspaces, and count
 
 Set `teamPagePaths` on the trigger to replace the list, for example `["about", "our-providers"]`. `[]` turns the fallback off.
 
+Many practice pages list their dentists, doctors or attorneys without saying who owns the practice. Set `teamPageFirstListed: true` on the trigger (off by default) to take the first practitioner the page lists when no one has a wanted or owner title. A practitioner is someone whose title on the page is a licensed role (dentist and its specialties, doctor, physician, veterinarian, optometrist, chiropractor, attorney, accountant, architect and similar), or whose name carries "Dr." or a credential such as DDS, DMD, MD or JD. Hygienists, assistants, technicians and coordinators never count. Such a row carries:
+
+- `nameSource: "website-team-page-first-listed"`.
+- `nameSourceNote`, which says the role is inferred. The draft gets it as a `ROLE NOTE` line and is told not to say they own or run the business.
+- `icpAffinity: true`. The person gate judges the pick in [affinity mode](#the-gates), with the note as evidence, so a practitioner title alone is not a wrong-role rejection. Your ICP still decides.
+
 ## Audience influencers
 
 `audience-influencers` is off by default. It reads X handles from ICP-pass workspace prospects' source profiles and dossiers, then buys each buyer's following list through the OneShot SDK. Following lists are cached for 14 days; repeat reads from that cache are free. `buyers.engagedOnly: true` restricts buyers to people who replied (email or LinkedIn) or accepted a LinkedIn invitation; an opt-out reply never counts, including a LinkedIn one not yet labelled. `buyers.max` caps the number of distinct buyer handles read, in prospect order.
