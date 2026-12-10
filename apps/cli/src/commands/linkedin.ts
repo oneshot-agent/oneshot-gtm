@@ -136,7 +136,7 @@ export function commandLinkedInReattribute(opts: { write?: boolean }): void {
   const inviteChats = linkAcceptedLinkedInInviteChats({ write });
   if (inviteChats.length) {
     note(
-      `${write ? "Linked" : "Would link"} ${plural(inviteChats.length, "accepted invite", "accepted invites")} to the chat its note landed in:`,
+      `${write ? "Linked" : "Would link"} ${plural(inviteChats.length, "accepted invite", "accepted invites")} to the chat their note landed in:`,
     );
     for (const l of inviteChats)
       note(`  ${l.workspace} #${l.prospectId} ${l.name || "(no name)"} · by ${l.via}`);

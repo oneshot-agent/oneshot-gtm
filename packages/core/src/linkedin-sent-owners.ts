@@ -13,11 +13,13 @@ import {
 } from "./linkedin-inbox.ts";
 import {
   addLinkedInInviteChats,
-  findLinkedInInviteChat,
   linkedInChatPeer,
   linkedInEventMeta,
+  linkedInInviteChatLinks,
   linkedInInviteToLink,
   linkLinkedInInviteChats,
+  uncontestedLinkedInInviteChats,
+  unlinkedLinkedInInvites,
   type LinkedInInviteChatLink,
 } from "./linkedin-invite-chats.ts";
 import { replacedLinkedInChats, sameLinkedInMessageCopy } from "./linkedin-replaced-chats.ts";
@@ -302,15 +304,20 @@ function alreadyRecorded(
   });
 }
 
-/** This prospect's sent invites with no chat recorded, linked to the chat their note landed in. */
-function liveInviteChats(
-  ledger: Ledger,
-  prospectId: number,
-  workspace: string,
-  store: LinkedInInboxStore,
-  sentSteps: ReturnType<Ledger["listSequenceEventsForProspect"]>,
-): LinkedInInviteChatLink[] {
-  const invites = sentSteps.filter((e) => {
+/**
+ * This prospect's sent invites with no chat recorded, linked to the chat
+ * their note landed in, unless another prospect contests that chat.
+ */
+function liveInviteChats(input: {
+  ledger: Ledger;
+  prospectId: number;
+  workspace: string;
+  workspaces: { name: string; home: string }[];
+  store: LinkedInInboxStore;
+  sentSteps: ReturnType<Ledger["listSequenceEventsForProspect"]>;
+  sent: Map<string, LinkedInSentChat[]>;
+}): LinkedInInviteChatLink[] {
+  const invites = input.sentSteps.filter((e) => {
     const meta = linkedInEventMeta(e.metadata_json);
     return (
       e.status === "sent" &&
@@ -319,18 +326,23 @@ function liveInviteChats(
     );
   });
   if (!invites.length) return [];
-  const p = ledger.getProspectById(prospectId);
-  return invites.flatMap((e) => {
-    const invite = linkedInInviteToLink(workspace, {
+  const p = input.ledger.getProspectById(input.prospectId);
+  const candidates = invites.flatMap((e) => {
+    const invite = linkedInInviteToLink(input.workspace, {
       ...e,
       name: p?.name ?? null,
       linkedin_url: p?.linkedin_url ?? null,
       source_profile_url: p?.source_profile_url ?? null,
     });
-    const chat = invite && findLinkedInInviteChat(store, invite);
-    return invite && chat?.found
-      ? [{ ...invite, name: invite.name ?? "", conversationId: chat.conversationId, via: chat.via }]
-      : [];
+    return invite ? [invite] : [];
+  });
+  const links = linkedInInviteChatLinks(input.store, candidates);
+  if (!links.length) return [];
+  return uncontestedLinkedInInviteChats({
+    store: input.store,
+    links,
+    sent: input.sent,
+    competitors: unlinkedLinkedInInvites(input.workspaces),
   });
 }
 
@@ -370,8 +382,17 @@ export function unrecordedLinkedInReplies(
     currentWorkspaceName();
   // An invite whose chat is not recorded yet still leads to it: the note may
   // have been answered before the sweep records the chat.
-  const inviteChats = liveInviteChats(ledger, prospectId, workspace, inbox, sentSteps);
-  const sent = addLinkedInInviteChats(linkedInSentChats(workspaces), inviteChats);
+  const recordedSends = linkedInSentChats(workspaces);
+  const inviteChats = liveInviteChats({
+    ledger,
+    prospectId,
+    workspace,
+    workspaces,
+    store: inbox,
+    sentSteps,
+    sent: recordedSends,
+  });
+  const sent = addLinkedInInviteChats(recordedSends, inviteChats);
   const { decided: owners, ambiguous, authoritativeCopies } = sentChatDecisions(inbox, sent);
   const isOurs = (owner: Pick<LinkedInSentChat, "workspace" | "prospectId">) =>
     owner.workspace === workspace && owner.prospectId === prospectId;
@@ -482,11 +503,12 @@ export function linkAcceptedLinkedInInviteChats(
     workspaces?: { name: string; home: string }[];
   } = {},
 ): LinkedInInviteChatLink[] {
-  const workspaces = opts.workspaces ?? replyWorkspaces();
+  const all = replyWorkspaces();
   return linkLinkedInInviteChats({
     store: opts.store ?? getLinkedInInboxStore(),
-    workspaces,
-    sent: linkedInSentChats(replyWorkspaces()),
+    workspaces: opts.workspaces ?? all,
+    allWorkspaces: all,
+    sent: linkedInSentChats(all),
     write: opts.write === true,
   });
 }

@@ -78,7 +78,7 @@ it("lists accepted invites linked to their chat first, and hands them to the rep
   commandLinkedInReattribute({});
   expect(linkInviteChats).toHaveBeenCalledWith({ write: false });
   expect(reattribute).toHaveBeenCalledWith({ write: false, inviteChats: [link] });
-  expect(out).toContain("Would link 1 accepted invite to the chat its note landed in:");
+  expect(out).toContain("Would link 1 accepted invite to the chat their note landed in:");
   expect(out).toContain("alpha #7 Dana Lee · by note");
   expect(out).toContain("pass --write");
 });

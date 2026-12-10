@@ -58,7 +58,7 @@ export interface LinkedInInviteToLink {
 }
 
 export type LinkedInInviteChat =
-  | { found: true; conversationId: string; via: "peer" | "note" }
+  | { found: true; conversationId: string; threadKey: string; via: "peer" | "note" }
   | { found: false; reason: "none" | "ambiguous" };
 
 const nameTokens = (s: string) =>
@@ -83,6 +83,9 @@ const inviteAccounts = (store: LinkedInInboxStore, accountId: string) =>
   store
     .accounts()
     .filter((a) => a.account.id === accountId || a.previousAccountIds?.includes(accountId));
+
+/** A chat synced from a message alone may be a group whose other members are not known yet. */
+const membersKnown = (t: LinkedInThreadRecord) => t.conversation.attendees_synced === true;
 
 const ownedByOther = (t: LinkedInThreadRecord, invite: LinkedInInviteToLink) =>
   !!t.owner &&
@@ -117,7 +120,7 @@ function peerChats(
       ]);
       for (const id of ids) {
         const t = store.threadForConversation(a.key, id);
-        if (t && linkedInChatPeer(store, t) === peer) out.push(t);
+        if (t && membersKnown(t) && linkedInChatPeer(store, t) === peer) out.push(t);
       }
     }
   }
@@ -148,7 +151,7 @@ function noteChats(
       const at = Date.parse(m.sent_at);
       if (!(at >= from && at <= to) || m.deleted) continue;
       const t = store.threadForConversation(a.key, m.conversation_id);
-      if (!t || t.conversation.type === 1) continue;
+      if (!t || !membersKnown(t) || t.conversation.type === 1) continue;
       const peers = t.conversation.attendees.filter((p) => !p.is_self);
       if (peers.length > 1) continue;
       const first = store
@@ -165,12 +168,11 @@ function noteChats(
 function unique(
   threads: LinkedInThreadRecord[],
   invite: LinkedInInviteToLink,
-): { conversationId: string } | "none" | "ambiguous" {
-  const usable = threads.filter((t) => !ownedByOther(t, invite));
-  const ids = new Set(usable.map((t) => t.conversation.id));
-  if (ids.size > 1) return "ambiguous";
-  const [only] = ids;
-  return only ? { conversationId: only } : "none";
+): LinkedInThreadRecord | "none" | "ambiguous" {
+  const byKey = new Map(threads.map((t) => [t.key, t]));
+  if (byKey.size > 1) return "ambiguous";
+  const [only] = byKey.values();
+  return only && !ownedByOther(only, invite) ? only : "none";
 }
 
 /**
@@ -190,10 +192,22 @@ export function findLinkedInInviteChat(
   if (!accounts.length) return { found: false, reason: "none" };
   const byPeer = unique(peerChats(store, accounts, invite), invite);
   if (byPeer === "ambiguous") return { found: false, reason: "ambiguous" };
-  if (byPeer !== "none") return { found: true, conversationId: byPeer.conversationId, via: "peer" };
+  if (byPeer !== "none")
+    return {
+      found: true,
+      conversationId: byPeer.conversation.id,
+      threadKey: byPeer.key,
+      via: "peer",
+    };
   const byNote = unique(noteChats(store, accounts, invite, now), invite);
   if (byNote === "ambiguous") return { found: false, reason: "ambiguous" };
-  if (byNote !== "none") return { found: true, conversationId: byNote.conversationId, via: "note" };
+  if (byNote !== "none")
+    return {
+      found: true,
+      conversationId: byNote.conversation.id,
+      threadKey: byNote.key,
+      via: "note",
+    };
   return { found: false, reason: "none" };
 }
 
@@ -251,6 +265,33 @@ const INVITE_ROWS_SQL = `SELECT se.id, se.prospect_id, se.created_at, se.metadat
    AND (se.step_index = 0 OR json_extract(se.metadata_json,'$.kind') = ?)
    AND json_extract(se.metadata_json,'$.conversationId') IS NULL`;
 
+type InviteCandidate = LinkedInInviteToLink & { eventId: number };
+
+/** Sent invites with no chat recorded in these workspaces; with `acceptedOnly`, accepted ones. */
+export function unlinkedLinkedInInvites(
+  workspaces: { name: string; home: string }[],
+  opts: { acceptedOnly?: boolean } = {},
+): InviteCandidate[] {
+  const out: InviteCandidate[] = [];
+  for (const w of workspaces) {
+    const db = openLedgerDatabase(join(w.home, "ledger.sqlite"), { readonly: true });
+    try {
+      const accepted = opts.acceptedOnly
+        ? " AND json_extract(se.metadata_json,'$.acceptedAt') IS NOT NULL"
+        : "";
+      for (const row of db
+        .query<LinkedInInviteRow, [string]>(INVITE_ROWS_SQL + accepted)
+        .all(LINKEDIN_INVITE_KIND)) {
+        const invite = linkedInInviteToLink(w.name, row);
+        if (invite) out.push(invite);
+      }
+    } finally {
+      db.close();
+    }
+  }
+  return out;
+}
+
 /** An invite event given its chat. */
 export interface LinkedInInviteChatLink {
   workspace: string;
@@ -259,10 +300,101 @@ export interface LinkedInInviteChatLink {
   eventId: number;
   accountId: string;
   conversationId: string;
+  threadKey: string;
   via: "peer" | "note";
+  note: string | null;
   /** The invite's time: the chat's sentAt for attribution. */
   invitedAt: string;
   profile: string | null;
+}
+
+/** Each invite's chat, where one is found. */
+export function linkedInInviteChatLinks(
+  store: LinkedInInboxStore,
+  invites: InviteCandidate[],
+  now?: number,
+): LinkedInInviteChatLink[] {
+  return invites.flatMap((invite) => {
+    const chat = findLinkedInInviteChat(store, invite, now);
+    return chat.found
+      ? [
+          {
+            workspace: invite.workspace,
+            prospectId: invite.prospectId,
+            name: invite.name ?? "",
+            eventId: invite.eventId,
+            accountId: invite.accountId,
+            conversationId: chat.conversationId,
+            threadKey: chat.threadKey,
+            via: chat.via,
+            note: invite.note,
+            invitedAt: invite.invitedAt,
+            profile: invite.profile,
+          },
+        ]
+      : [];
+  });
+}
+
+/** Every conversation id that resolves to this chat on its connection: its own and its saved aliases. */
+function chatIds(store: LinkedInInboxStore, accountKey: string, threadKey: string) {
+  const t = store.thread(threadKey);
+  return [
+    ...(t ? [t.conversation.id] : []),
+    ...store.db
+      .query<{ conversation_id: string }, [string, string]>(
+        "SELECT conversation_id FROM conversation_aliases WHERE account_key=? AND thread_key=?",
+      )
+      .all(accountKey, threadKey)
+      .map((r) => r.conversation_id),
+  ];
+}
+
+/**
+ * The links no other prospect contests: no recorded send claims the chat
+ * (through any of its ids, on its connection), and no other prospect's
+ * unlinked invite, accepted or not, leads to the same chat.
+ */
+export function uncontestedLinkedInInviteChats(opts: {
+  store: LinkedInInboxStore;
+  links: LinkedInInviteChatLink[];
+  sent: Map<string, LinkedInSentChat[]>;
+  /** Every unlinked invite that could compete, in every workspace that receives replies. */
+  competitors: InviteCandidate[];
+  now?: number;
+}): LinkedInInviteChatLink[] {
+  const { store } = opts;
+  const competing = new Map<string, LinkedInInviteChatLink[]>();
+  const competitorChats = (l: LinkedInInviteChatLink) => {
+    const key = `${l.note ?? ""}\u0000${l.profile ?? ""}`;
+    let found = competing.get(key);
+    if (!found) {
+      const note = l.note?.trim();
+      found = linkedInInviteChatLinks(
+        store,
+        opts.competitors.filter(
+          (c) => (!!note && c.note?.trim() === note) || (!!l.profile && c.profile === l.profile),
+        ),
+        opts.now,
+      );
+      competing.set(key, found);
+    }
+    return found;
+  };
+  const accounts = store.accounts();
+  return opts.links.filter((l) => {
+    const same = (o: { workspace: string; prospectId: number }) =>
+      o.workspace === l.workspace && o.prospectId === l.prospectId;
+    const t = store.thread(l.threadKey);
+    const a = accounts.find((x) => x.key === t?.accountKey);
+    if (!t || !a) return false;
+    const ids = new Set([a.account.id, ...(a.previousAccountIds ?? [])]);
+    const claims = chatIds(store, a.key, t.key).flatMap((id) =>
+      (opts.sent.get(id) ?? []).filter((c) => ids.has(c.accountId)),
+    );
+    const rivals = [...opts.links, ...competitorChats(l)].filter((o) => o.threadKey === t.key);
+    return [...claims, ...rivals].every(same);
+  });
 }
 
 /** The links as the sends attribution reads, merged into `sent`. */
@@ -285,55 +417,34 @@ export function addLinkedInInviteChats(
 }
 
 /**
- * Accepted invites in these workspaces with no chat recorded, linked to the
- * chat their note landed in (findLinkedInInviteChat). A chat two prospects'
- * invites lead to, or one another prospect's send already claims on that
- * connection, is linked to nobody. With `write`, records `conversationId`
- * on each invite event; otherwise only returns the links.
+ * Accepted invites in `workspaces` with no chat recorded, linked to the chat
+ * their note landed in (findLinkedInInviteChat), when no other prospect
+ * contests it (uncontestedLinkedInInviteChats, against `allWorkspaces`).
+ * With `write`, records `conversationId` on each invite event; otherwise only
+ * returns the links.
  */
 export function linkLinkedInInviteChats(opts: {
   store: LinkedInInboxStore;
   workspaces: { name: string; home: string }[];
+  allWorkspaces: { name: string; home: string }[];
   sent: Map<string, LinkedInSentChat[]>;
   write?: boolean;
   now?: number;
 }): LinkedInInviteChatLink[] {
-  const found: LinkedInInviteChatLink[] = [];
-  for (const w of opts.workspaces) {
-    const db = openLedgerDatabase(join(w.home, "ledger.sqlite"), { readonly: true });
-    try {
-      const rows = db
-        .query<LinkedInInviteRow, [string]>(
-          `${INVITE_ROWS_SQL} AND json_extract(se.metadata_json,'$.acceptedAt') IS NOT NULL`,
-        )
-        .all(LINKEDIN_INVITE_KIND);
-      for (const row of rows) {
-        const invite = linkedInInviteToLink(w.name, row);
-        if (!invite) continue;
-        const chat = findLinkedInInviteChat(opts.store, invite, opts.now);
-        if (chat.found)
-          found.push({
-            workspace: w.name,
-            prospectId: invite.prospectId,
-            name: row.name ?? "",
-            eventId: invite.eventId,
-            accountId: invite.accountId,
-            conversationId: chat.conversationId,
-            via: chat.via,
-            invitedAt: invite.invitedAt,
-            profile: invite.profile,
-          });
-      }
-    } finally {
-      db.close();
-    }
-  }
-  const links = found.filter((l) =>
-    [
-      ...found.filter((o) => o.conversationId === l.conversationId),
-      ...(opts.sent.get(l.conversationId) ?? []),
-    ].every((o) => o.workspace === l.workspace && o.prospectId === l.prospectId),
+  const found = linkedInInviteChatLinks(
+    opts.store,
+    unlinkedLinkedInInvites(opts.workspaces, { acceptedOnly: true }),
+    opts.now,
   );
+  const links = found.length
+    ? uncontestedLinkedInInviteChats({
+        store: opts.store,
+        links: found,
+        sent: opts.sent,
+        competitors: unlinkedLinkedInInvites(opts.allWorkspaces),
+        ...(opts.now !== undefined ? { now: opts.now } : {}),
+      })
+    : [];
   if (opts.write)
     for (const w of opts.workspaces) {
       const mine = links.filter((l) => l.workspace === w.name);

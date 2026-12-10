@@ -102,7 +102,14 @@ function account(key: string) {
 function noteChat(
   accountKey: string,
   id: string,
-  o: { name?: string; note?: string; noteAt?: string; peer?: string; reply?: string } = {},
+  o: {
+    name?: string;
+    note?: string;
+    noteAt?: string;
+    peer?: string;
+    reply?: string;
+    synced?: boolean;
+  } = {},
 ) {
   const peer = o.peer ?? PEER;
   store.saveConversation(
@@ -119,7 +126,7 @@ function noteChat(
           profile_url: `https://www.linkedin.com/in/${peer}`,
         },
       ],
-      attendees_synced: true,
+      attendees_synced: o.synced ?? true,
       type: 0,
     } as never,
     linkedInMatches(),
@@ -289,4 +296,61 @@ it("names match across accents, case and extra words, never on one shared first 
   expect(sameLinkedInPersonName("Dana Lee", "Dr. Dana Lee, PhD")).toBe(true);
   expect(sameLinkedInPersonName("Dana", "Dana Lee")).toBe(false);
   expect(sameLinkedInPersonName("Dana Lee", null)).toBe(false);
+});
+
+it("a chat whose members have not synced yet is not linked: it may be a group", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  invited(alpha, dana);
+  noteChat(LIVE, "chat-1", { synced: false });
+
+  expect(linkAcceptedLinkedInInviteChats({ store })).toEqual([]);
+});
+
+it("two fitting chats stay ambiguous when another prospect owns one of them", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  invited(alpha, dana);
+  noteChat(LIVE, "chat-1");
+  noteChat(LIVE, "chat-2", { peer: "ACoAASecondPeerId00002" });
+  store.assign(`linkedin:${LIVE}:chat-2`, { workspace: "alpha", prospectId: sam, manual: true });
+
+  expect(linkAcceptedLinkedInInviteChats({ store })).toEqual([]);
+});
+
+it("another prospect's send recorded under one of the chat's older ids contests it", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const sam = prospect(alpha, "Sam Park", "sam-park");
+  invited(alpha, dana);
+  noteChat(LIVE, "chat-1");
+  store.db
+    .query("INSERT INTO conversation_aliases VALUES(?,?,?)")
+    .run(LIVE, "chat-before", `linkedin:${LIVE}:chat-1`);
+  alpha.ledger.recordSequenceEvent({
+    prospectId: sam,
+    playName: PLAY,
+    stepIndex: 1,
+    channel: "linkedin",
+    status: "sent",
+    metadata: { conversationId: "chat-before", accountId: "acct-live", accountWorkspace: "alpha" },
+  });
+
+  expect(linkAcceptedLinkedInInviteChats({ store })).toEqual([]);
+});
+
+it("another workspace's unlinked invite to the same chat contests it, accepted or not, in the sweep and before a send", () => {
+  const alpha = workspace("alpha");
+  const beta = workspace("beta");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const twin = prospect(beta, "Dana Lee", "dana-lee-2");
+  invited(alpha, dana);
+  invited(beta, twin, { acceptedAt: null });
+  noteChat(LIVE, "chat-1");
+
+  const alphaOnly = [{ name: alpha.name, home: alpha.home }];
+  expect(linkAcceptedLinkedInInviteChats({ store, workspaces: alphaOnly })).toEqual([]);
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+  expect(unrecordedLinkedInReplies(beta.ledger, twin, store)).toEqual([]);
 });
