@@ -1,9 +1,14 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
+  currentWorkspaceName,
   getLedger,
+  linkAcceptedLinkedInInviteChats,
   linkedInInviteExpiryDays,
   linkedInInviteTimeoutDays,
   linkedInOutreachAccount,
   logEvent,
+  sharedDir,
 } from "@oneshot-gtm/core";
 import type { LinkedInCaller } from "./_cadence.ts";
 import { sweepLinkedInPendingSends, type LinkedInPendingSweepResult } from "./_linkedin-pending.ts";
@@ -34,6 +39,8 @@ export interface LinkedInInviteSweepResult {
   optedOut: number;
   /** Messages and invites whose outcome was pending, resolved first. */
   pendingSends: LinkedInPendingSweepResult;
+  /** Accepted invites whose chat was found and recorded on the invite. */
+  chatsLinked: number;
 }
 
 const watermarkKey = (a: { workspace: string; accountId: string }): string =>
@@ -66,6 +73,7 @@ export async function sweepLinkedInInvitations(input: {
     stopped: 0,
     optedOut: 0,
     pendingSends: await sweepLinkedInPendingSends({ linkedIn: input.linkedIn }),
+    chatsLinked: 0,
   };
   const nowMs = (input.now ?? new Date()).getTime();
   const timeoutMs = linkedInInviteTimeoutDays() * DAY_MS;
@@ -101,7 +109,10 @@ export async function sweepLinkedInInvitations(input: {
     byAccount.set(key, group);
     out.pending++;
   }
-  if (out.pending === 0) return out;
+  if (out.pending === 0) {
+    out.chatsLinked = linkInviteChats();
+    return out;
+  }
 
   for (const { account, items } of byAccount.values()) {
     // Free read: only what changed since the last good look at this account.
@@ -186,7 +197,8 @@ export async function sweepLinkedInInvitations(input: {
     // one by one, moves the watermark; otherwise the same window is retried.
     if (listed && !unread) ledger.setPollWatermark(watermarkKey(account), startedAt);
   }
-  if (out.accepted + out.stopped > 0)
+  out.chatsLinked = linkInviteChats();
+  if (out.accepted + out.stopped + out.chatsLinked > 0)
     logEvent("linkedin.invitation_sweep", {
       pending: out.pending,
       calls: out.calls,
@@ -194,8 +206,32 @@ export async function sweepLinkedInInvitations(input: {
       withdrawn: out.withdrawn,
       stopped: out.stopped,
       opted_out: out.optedOut,
+      chats_linked: out.chatsLinked,
     });
   return out;
+}
+
+/**
+ * Records the chat each accepted invite's note landed in, in this workspace.
+ * Retried every sweep, so a chat that syncs after the acceptance is still
+ * found. Local reads only; a failure leaves the invites for the next sweep.
+ */
+function linkInviteChats(): number {
+  if (!existsSync(join(sharedDir(), "linkedin-inbox.sqlite"))) return 0;
+  try {
+    const home = dirname(getLedger().ledgerFile());
+    return linkAcceptedLinkedInInviteChats({
+      write: true,
+      workspaces: [{ name: currentWorkspaceName(), home }],
+    }).length;
+  } catch (err) {
+    logEvent(
+      "linkedin.invitation_sweep.link_chats_failed",
+      { message_120: ((err as Error).message ?? "").slice(0, 120) },
+      "warn",
+    );
+    return 0;
+  }
 }
 
 /**

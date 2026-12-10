@@ -51,6 +51,7 @@ vi.mock("@oneshot-gtm/intel", async () => ({
 const { Ledger, getLinkedInInboxStore } = await import("@oneshot-gtm/core");
 const { enrollInCadence, previewCadenceStep, runCadenceStepForProspect } =
   await import("../src/_cadence.ts");
+const { sweepLinkedInInvitations } = await import("../src/_linkedin-sweep.ts");
 await import("../src/repo-interest.ts"); // registers a one-step email sequence
 
 const ACCOUNT = "wallet:acct-1";
@@ -271,4 +272,91 @@ it("a reply already recorded does not hold a cadence resumed since", async () =>
 
   expect(out.action).toBe("step-sent");
   expect(linkedInReplies()).toHaveLength(1);
+});
+
+const NOTE = "hey Dana - building in agent infra. Would be good to connect.";
+
+/** The accepted connection request, recorded before its chat was known. */
+function acceptedInvite() {
+  ledger.recordLinkedInInviteEvent({
+    prospectId,
+    playName: "luma-events",
+    stepIndex: 0,
+    status: "sent",
+    metadata: {
+      label: "connection request",
+      note: NOTE,
+      invitationId: "inv-1",
+      accountId: "acct-1",
+      accountWorkspace: "alpha",
+      acceptedAt: new Date(Date.now() - 3_000_000).toISOString(),
+      invitationStatus: "accepted",
+    },
+  });
+  sql(`UPDATE sequence_events SET created_at = datetime('now', '-1 days')`);
+}
+
+/** The note opened chat-1; their answer follows it. */
+function noteAnswered() {
+  chatWith([{ id: "reply-1", text: "Glad to connect. What are you building?" }]);
+  store.saveMessages(ACCOUNT, [
+    {
+      id: "note-1",
+      conversation_id: "chat-1",
+      direction: "outbound",
+      sender_provider_id: "ACoAASelfProviderId0001",
+      text: NOTE,
+      sent_at: new Date(Date.now() - 3_000_000).toISOString(),
+      attachments: [],
+    },
+  ] as never);
+}
+
+it("a reply to an accepted invite's note blocks the first LinkedIn message, before its chat is recorded", async () => {
+  enroll("luma-events", "linkedin");
+  acceptedInvite();
+  noteAnswered();
+  const linkedIn = vi.fn(async () => ({ status: "sent" }));
+
+  const out = await runCadenceStepForProspect({
+    prospectId,
+    playName: "luma-events",
+    dryRun: false,
+    persistedPayload: { kind: "linkedin_message", text: "Hi Dana, thanks for connecting." },
+    linkedIn,
+  });
+
+  expect(out.note).toMatch(/^stopped: replied on LinkedIn/);
+  expect(linkedIn).not.toHaveBeenCalled();
+  expect(ledger.getCadence(prospectId, "luma-events")!.status).toBe("replied");
+  expect(linkedInReplies().map((e) => e.external_event_id)).toEqual([`${ACCOUNT}:reply-1`]);
+});
+
+it("the invitation sweep records the chat the accepted note opened; its reply then blocks the first message", async () => {
+  enroll("luma-events", "linkedin");
+  acceptedInvite();
+  noteAnswered();
+
+  const out = await sweepLinkedInInvitations({ linkedIn: vi.fn(async () => ({})) });
+
+  expect(out.chatsLinked).toBe(1);
+  const invite = ledger
+    .listLinkedInInviteEvents(prospectId, "luma-events")
+    .map((e) => JSON.parse(e.metadata_json ?? "{}"));
+  expect(invite).toMatchObject([{ conversationId: "chat-1", conversationVia: "note" }]);
+  expect((await sweepLinkedInInvitations({ linkedIn: vi.fn(async () => ({})) })).chatsLinked).toBe(
+    0,
+  );
+
+  const linkedIn = vi.fn(async () => ({ status: "sent" }));
+  const step = await runCadenceStepForProspect({
+    prospectId,
+    playName: "luma-events",
+    dryRun: false,
+    persistedPayload: { kind: "linkedin_message", text: "Hi Dana, thanks for connecting." },
+    linkedIn,
+  });
+  expect(step.note).toMatch(/^stopped: replied on LinkedIn/);
+  expect(linkedIn).not.toHaveBeenCalled();
+  expect(ledger.getCadence(prospectId, "luma-events")!.status).toBe("replied");
 });

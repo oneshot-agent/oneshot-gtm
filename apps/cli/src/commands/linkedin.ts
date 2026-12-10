@@ -4,6 +4,7 @@ import {
   getSharedDb,
   importLedgerInvites,
   importTouchedProfiles,
+  linkAcceptedLinkedInInviteChats,
   parseTouchedFile,
   reattributeLinkedInReplies,
   type LinkedInReattribution,
@@ -124,13 +125,23 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /**
  * `linkedin reattribute`: record LinkedIn replies in chats no profile matched
- * but a cadence sent into, which stops that prospect's cadences. Lists each
- * prospect whose reply would be recorded; `--write` records them through the
- * normal delivery path. Reads OneShot's stored inbox; sends nothing.
+ * but a cadence sent into, which stops that prospect's cadences. First links
+ * each accepted invite to the chat its note landed in. Lists each link and
+ * each prospect whose reply would be recorded; `--write` records them through
+ * the normal delivery path. Reads OneShot's stored inbox; sends nothing.
  */
 export function commandLinkedInReattribute(opts: { write?: boolean }): void {
   header(`linkedin reattribute ${opts.write ? "" : c.dim("(dry-run)")}`);
-  const rows = reattributeLinkedInReplies({ write: opts.write === true });
+  const write = opts.write === true;
+  const inviteChats = linkAcceptedLinkedInInviteChats({ write });
+  if (inviteChats.length) {
+    note(
+      `${write ? "Linked" : "Would link"} ${plural(inviteChats.length, "accepted invite", "accepted invites")} to the chat their note landed in:`,
+    );
+    for (const l of inviteChats)
+      note(`  ${l.workspace} #${l.prospectId} ${l.name || "(no name)"} · by ${l.via}`);
+  }
+  const rows = reattributeLinkedInReplies({ write, inviteChats });
   // A reply already recorded stopped the cadence then: more of its messages change nothing.
   const listed = rows.filter((r) => !r.alreadyReplied || r.cadences > 0);
   const more = rows.filter((r) => !listed.includes(r));
@@ -145,5 +156,6 @@ export function commandLinkedInReattribute(opts: { write?: boolean }): void {
         `Further messages of replies already recorded: ${more.map((r) => `${who(r)} (${r.replies})`).join(", ")}`,
       ),
     );
-  if (!opts.write && rows.length) note(c.dim("Dry run: pass --write to record these."));
+  if (!opts.write && (rows.length || inviteChats.length))
+    note(c.dim("Dry run: pass --write to record these."));
 }
