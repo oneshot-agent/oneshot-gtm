@@ -1,5 +1,5 @@
 import { safeFindEmail, safeVerifyEmail } from "./_sdk-safe.ts";
-import { skippedHeld, wasHeld } from "./_held.ts";
+import { assertHoldsAllowSpend, skippedHeld, wasHeld } from "./_held.ts";
 import { fetchProfileReadmeEmail, type EmailSource } from "./_github-readme.ts";
 import {
   deepResearchPerson,
@@ -530,6 +530,7 @@ export async function resolveContact(args: {
   if (!companyForGate && discoveredLinkedinUrl) {
     const linkedinUrl = discoveredLinkedinUrl;
     try {
+      assertHoldsAllowSpend();
       const enriched = await enrichProfile({ linkedinUrl }, { playName });
       didEnrichByLinkedin = true;
       accumCost(enriched.result.cost ?? 0);
@@ -611,6 +612,7 @@ export async function resolveContact(args: {
     const hasEmail = false;
     if (!hasEmail && !(hasName && hasCompany)) return null;
     try {
+      assertHoldsAllowSpend();
       const dr = await deepResearchPerson(
         {
           // The owner's profile, not the repo: that is the URL the person-research

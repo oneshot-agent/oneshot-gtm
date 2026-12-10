@@ -121,7 +121,7 @@ Set `personGate: "affinity"` on a trigger whose topic is what you sell. Showing 
 
 ## Held paid lookups
 
-A paid lookup whose outcome is unknown leaves a [payment hold](./sending.md#unresolved-payments). If it was one candidate's lookup (people search at their domain, email lookup or verification, profile enrichment, the fill-the-gap title lookup, a LinkedIn search, or the no-domain fallbacks), every finder skips that candidate and carries on. The skip is logged as `finder.skipped_held`, and the run's `skippedHeld` counts it. No fallback runs for that person: a held verification of a known email does not go on to look up another address. A lookup refused because its input is already held is skipped the same way. Nothing was sent, so it does not count toward the limit below.
+A paid lookup whose outcome is unknown leaves a [payment hold](./sending.md#unresolved-payments). If it was one candidate's lookup (people search at their domain, email lookup or verification, profile enrichment, the fill-the-gap title lookup, a LinkedIn search, or the no-domain fallbacks), every finder skips that candidate and carries on. The skip is logged as `finder.skipped_held`, and the run's `skippedHeld` counts it. No fallback runs for that person: a held verification of a known email does not go on to look up another address. luma keeps a held attendee for retry, since its event drops out of discovery. A lookup refused because its input is already held is skipped the same way. Nothing was sent, so it does not count toward the limit below.
 
 A new hold ends the run instead (`finder.held_stop`, `stopPaid`) when:
 

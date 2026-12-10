@@ -17,7 +17,14 @@ import {
   type QualifiedContact,
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
-import { heldDecision, heldStopMessage, holdBudget, wasHeld, withHoldBudget } from "./_held.ts";
+import {
+  heldDecision,
+  heldStopMessage,
+  holdBudget,
+  stampHeld,
+  wasHeld,
+  withHoldBudget,
+} from "./_held.ts";
 import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
@@ -334,7 +341,8 @@ function readPhone(person: PersonResult): string | null {
  */
 export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Promise<FinderResult> {
   // Called directly too (CLI, tests): the run owns its hold budget then.
-  if (opts.engine === "local") return withHoldBudget(() => runLocalEngine(opts));
+  if (opts.engine === "local")
+    return withHoldBudget(async () => stampHeld(await runLocalEngine(opts)));
   const limit = opts.limit ?? 25;
   const icp = resolveIcp(opts.icpOverride);
   const ledger = getLedger();

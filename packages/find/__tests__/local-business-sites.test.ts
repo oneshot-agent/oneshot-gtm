@@ -880,6 +880,7 @@ describe("local engine — a paid call left unresolved", () => {
     expect(enqueued.map((r) => r.payload["email"])).toEqual(["found@b.example", "found@c.example"]);
     expect(out.enqueued).toBe(2);
     expect(out.droppedEnrichment).toBe(1);
+    expect(out.skippedHeld).toBe(1);
     expect(out.halted).toBeUndefined();
     expect(cursor()).toEqual({ next: 2 });
     // Skipped, not settled: tried again once the hold is reconciled.

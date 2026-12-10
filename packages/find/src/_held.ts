@@ -28,15 +28,22 @@ interface HoldBudget {
   stopped: string | null;
   /** The new hold that stopped it, thrown again at every later paid call. */
   stopError: unknown;
+  /**
+   * Each new hold's decision, so one passing several handlers counts once.
+   * Per run: concurrent runs joined on one paid lookup share its error.
+   */
+  decided: WeakMap<object, "skip" | "stop">;
 }
 
 const budgets = new AsyncLocalStorage<HoldBudget>();
-const decided = new WeakMap<object, "skip" | "stop">();
 
 /** Run one finder with a hold budget, reusing the caller's when there is one. */
 export function withHoldBudget<T>(run: () => Promise<T>): Promise<T> {
   if (budgets.getStore()) return run();
-  return budgets.run({ fresh: 0, skipped: 0, stopped: null, stopError: null }, run);
+  return budgets.run(
+    { fresh: 0, skipped: 0, stopped: null, stopError: null, decided: new WeakMap() },
+    run,
+  );
 }
 
 /** This run's held-lookup tally, or null outside a finder run. */
@@ -84,37 +91,34 @@ export function heldDecision(
     logEvent("finder.skipped_held", { name: ctx.playName, method: call, key }, "warn");
     return "skip";
   }
-  // A new hold is counted once, however many handlers it passes through.
-  const known = err && typeof err === "object" ? decided.get(err) : undefined;
+  // Outside a finder run a new hold always stops.
+  if (!budget) return "stop";
+  // A new hold is counted once per run, however many handlers it passes through.
+  const known = err && typeof err === "object" ? budget.decided.get(err) : undefined;
   if (known) return known;
-  let decision: "skip" | "stop";
-  if (!budget) {
+  let decision: "skip" | "stop" = "skip";
+  budget.fresh++;
+  const reason = stopReason(err, scope, budget);
+  if (reason) {
+    if (!budget.stopped) {
+      budget.stopped = reason;
+      budget.stopError = err;
+    }
+    logEvent(
+      "finder.held_stop",
+      { name: ctx.playName, method: call, key, reason, holds: budget.fresh },
+      "warn",
+    );
     decision = "stop";
   } else {
-    budget.fresh++;
-    const reason = stopReason(err, scope, budget);
-    if (reason) {
-      if (!budget.stopped) {
-        budget.stopped = reason;
-        budget.stopError = err;
-      }
-      logEvent(
-        "finder.held_stop",
-        { name: ctx.playName, method: call, key, reason, holds: budget.fresh },
-        "warn",
-      );
-      decision = "stop";
-    } else {
-      budget.skipped++;
-      logEvent(
-        "finder.skipped_held",
-        { name: ctx.playName, method: call, key, fresh: true, holds: budget.fresh },
-        "warn",
-      );
-      decision = "skip";
-    }
+    budget.skipped++;
+    logEvent(
+      "finder.skipped_held",
+      { name: ctx.playName, method: call, key, fresh: true, holds: budget.fresh },
+      "warn",
+    );
   }
-  if (err && typeof err === "object") decided.set(err, decision);
+  if (err && typeof err === "object") budget.decided.set(err, decision);
   return decision;
 }
 

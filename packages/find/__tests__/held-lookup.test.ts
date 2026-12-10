@@ -334,6 +334,33 @@ describe("a finder run's hold budget", () => {
     expect(out.halted).toMatch(/payment settlement is unresolved/);
   });
 
+  it("decides a hold shared by two concurrent runs in each run's own budget", async () => {
+    // Runs joined on one paid lookup get the same error object.
+    const shared = fresh();
+    const decide = () =>
+      withHoldBudget(async () => {
+        const first = heldDecision({ playName: "t" }, "find_email", shared);
+        // Passing a second handler in the same run does not count it again.
+        expect(heldDecision({ playName: "t" }, "candidate", shared)).toBe(first);
+        return first;
+      });
+    expect(await Promise.all([decide(), decide()])).toEqual(["skip", "skip"]);
+    expect(skipped()).toHaveLength(2);
+
+    const ambiguous = new Error("settlement did not confirm");
+    ambiguous.name = "SettlementAmbiguousError";
+    const stopsBoth = () =>
+      withHoldBudget(async () => {
+        expect(heldDecision({ playName: "t" }, "find_email", ambiguous)).toBe("stop");
+        await expect(
+          safeFindEmail({ companyDomain: "one.example", fullName: "A" }, { playName: "t" }),
+        ).rejects.toBe(ambiguous);
+      });
+    await Promise.all([stopsBoth(), stopsBoth()]);
+    expect(stops()).toHaveLength(2);
+    expect(sdk.findCalls).toBe(0);
+  });
+
   it("a held verification of a known email ends that person's fallbacks", async () => {
     held.verify.add("ada@held.example");
     const out = await withHoldBudget(() =>
