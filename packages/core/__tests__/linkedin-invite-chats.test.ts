@@ -354,3 +354,40 @@ it("another workspace's unlinked invite to the same chat contests it, accepted o
   expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
   expect(unrecordedLinkedInReplies(beta.ledger, twin, store)).toEqual([]);
 });
+
+it("another prospect's invite reaching the chat by its resolved peer contests a note link, whatever its note", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const other = prospect(alpha, "Dana Lee", "dana-lee-real");
+  invited(alpha, dana);
+  invited(alpha, other, { note: "Different words entirely.", acceptedAt: null });
+  store.saveIdentity(LIVE, {
+    providerId: PEER,
+    profile: "linkedin.com/in/dana-lee-real",
+    name: "Dana Lee",
+    resolvedAt: at(0),
+  });
+  noteChat(LIVE, "chat-1");
+
+  expect(linkAcceptedLinkedInInviteChats({ store })).toEqual([]);
+});
+
+it("a withdrawn invite does not contest another prospect's link", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const other = prospect(alpha, "Dana Lee", "dana-lee-2");
+  invited(alpha, dana);
+  invited(alpha, other, { acceptedAt: null });
+  alpha.ledger.recordLinkedInInviteEvent({
+    prospectId: other,
+    playName: PLAY,
+    stepIndex: 0,
+    status: "withdrawn",
+    metadata: { withdrawStatus: "withdrawn", withdrawnBy: "timeout" },
+  });
+  noteChat(LIVE, "chat-1");
+
+  expect(linkAcceptedLinkedInInviteChats({ store })).toMatchObject([
+    { prospectId: dana, conversationId: "chat-1" },
+  ]);
+});

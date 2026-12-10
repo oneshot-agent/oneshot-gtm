@@ -125,6 +125,16 @@ If returning to an older reader is necessary:
 
    Confirm both provisional counts are zero. Verified profile identities and manual or carried owners must remain. Keep messages, assignments, delivery markers, event aliases and reply events; they are audit evidence, not provisional identity claims.
 
+   An older reader also treats an invite's linked conversation as a send into it. In each registered workspace's `ledger.sqlite`, remove only those links. Real sends never carry `conversationVia`:
+
+   ```sql
+   BEGIN IMMEDIATE;
+   UPDATE sequence_events
+      SET metadata_json = json_remove(metadata_json, '$.conversationId', '$.conversationVia', '$.conversationLinkedAt')
+    WHERE json_valid(metadata_json) AND json_extract(metadata_json, '$.conversationVia') IS NOT NULL;
+   COMMIT;
+   ```
+
 4. Review the saved owners against each workspace's reply events and stopped cadences. Removing an owner does not undo a reply or reopen a cadence. Keep real replies and opt-outs suppressed; correct any misattribution explicitly. Never bulk-reopen cadences or delete events to make a downgrade appear clean.
 5. Before any inbox delivery resumes, the rollback build must retain alias-aware event lookup (`messageEventIds` in `deliverWithHandles`), or reconcile every retained alias against the ledger with a separately verified migration. Otherwise an old reader can duplicate a reply after reconnecting. Test the rollback against copies of the backed-up databases, including a reconnected chat, an existing reply and a manual owner. Resume writers and sending only after those checks pass.
 

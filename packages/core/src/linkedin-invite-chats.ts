@@ -263,7 +263,10 @@ const INVITE_ROWS_SQL = `SELECT se.id, se.prospect_id, se.created_at, se.metadat
   FROM sequence_events se JOIN prospects p ON p.id = se.prospect_id
  WHERE se.channel = 'linkedin' AND se.status = 'sent' AND json_valid(se.metadata_json)
    AND (se.step_index = 0 OR json_extract(se.metadata_json,'$.kind') = ?)
-   AND json_extract(se.metadata_json,'$.conversationId') IS NULL`;
+   AND json_extract(se.metadata_json,'$.conversationId') IS NULL
+   AND NOT EXISTS (SELECT 1 FROM sequence_events w
+        WHERE w.prospect_id = se.prospect_id AND w.play_name = se.play_name AND w.id > se.id
+          AND w.channel = 'linkedin' AND w.status = 'withdrawn')`;
 
 type InviteCandidate = LinkedInInviteToLink & { eventId: number };
 
@@ -350,6 +353,14 @@ function chatIds(store: LinkedInInboxStore, accountKey: string, threadKey: strin
   ];
 }
 
+/** The verified profile of the chat's one other person: an invite to it reaches this chat by peer. */
+function peerProfile(store: LinkedInInboxStore, threadKey: string): string | null {
+  const t = store.thread(threadKey);
+  const peer = t && linkedInChatPeer(store, t);
+  const identity = peer ? store.identity(t.accountKey, peer) : null;
+  return identity && !identity.fromSend && !identity.failure ? identity.profile : null;
+}
+
 /**
  * The links no other prospect contests: no recorded send claims the chat
  * (through any of its ids, on its connection), and no other prospect's
@@ -366,14 +377,15 @@ export function uncontestedLinkedInInviteChats(opts: {
   const { store } = opts;
   const competing = new Map<string, LinkedInInviteChatLink[]>();
   const competitorChats = (l: LinkedInInviteChatLink) => {
-    const key = `${l.note ?? ""}\u0000${l.profile ?? ""}`;
+    const key = `${l.note ?? ""}\u0000${l.profile ?? ""}\u0000${l.threadKey}`;
     let found = competing.get(key);
     if (!found) {
       const note = l.note?.trim();
+      const profiles = new Set([l.profile, peerProfile(store, l.threadKey)].filter(Boolean));
       found = linkedInInviteChatLinks(
         store,
         opts.competitors.filter(
-          (c) => (!!note && c.note?.trim() === note) || (!!l.profile && c.profile === l.profile),
+          (c) => (!!note && c.note?.trim() === note) || (!!c.profile && profiles.has(c.profile)),
         ),
         opts.now,
       );
