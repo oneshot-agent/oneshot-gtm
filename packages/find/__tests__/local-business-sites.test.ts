@@ -1022,6 +1022,18 @@ describe("local engine — the website team page when the index names no one", (
     expect(gateInputs.at(-1)!["evidence"]).toContain("inferred");
   });
 
+  it("a rejected inferred pick does not reject the business; a rejected owner does", async () => {
+    personVerdict = "reject";
+    sitePages[TEAM] = "Dr. Robin Hale — Dentist";
+    const out = await run({ teamPageFirstListed: true });
+    expect(out.droppedRole).toBe(1);
+    expect(enqueued).toHaveLength(0);
+
+    sitePages[TEAM] = "Pat Lin — Owner";
+    await run({ teamPageFirstListed: true });
+    expect(enqueued.map((r) => r.initialStatus)).toEqual(["rejected"]);
+  });
+
   it("an owner on the page still wins over the first practitioner", async () => {
     sitePages[TEAM] = "Dr. Robin Hale — Dentist\nPat Lin — Owner";
     await run({ teamPageFirstListed: true });

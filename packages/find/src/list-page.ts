@@ -20,7 +20,7 @@ import { safeCompanySearch, safePeopleSearch } from "./_sdk-safe.ts";
 import { type SignalVerifyConfig, verifySignal } from "./_signal-verify.ts";
 import type { FinderResult, ListPageCompany, RunOpts } from "./_types.ts";
 import { titleMatches } from "./_titles.ts";
-import { findTeamPageContact, gatePerson, nameSourceFields } from "./_team-page.ts";
+import { findTeamPageContact, gatePerson, isInferredPick, nameSourceFields } from "./_team-page.ts";
 
 export { titleMatches, titleWords } from "./_titles.ts";
 
@@ -571,7 +571,7 @@ async function findOwner(args: {
     });
     costUsd += contact.costUsd;
     return {
-      contact: contact.ok ? { ...contact, nameSource: source } : contact,
+      contact: { ...contact, nameSource: source },
       costUsd,
       noMatch: false,
     };
@@ -661,9 +661,12 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
   const titlesHash = createHash("sha256")
     .update(JSON.stringify(jobTitles.map((t) => t.toLowerCase()).toSorted()))
     .digest("hex");
-  /** Where a company that came to nothing for these titles is remembered for a while. */
+  /**
+   * Where a company that came to nothing for these titles is remembered for a
+   * while. Turning `teamPageFirstListed` on widens who counts, so its misses are kept apart.
+   */
   const missKey = (dedupeKey: string): string =>
-    `list-page-miss:${dedupeKey}:${titlesHash.slice(0, 12)}`;
+    `list-page-miss:${dedupeKey}:${titlesHash.slice(0, 12)}${opts.teamPageFirstListed ? ":first-listed" : ""}`;
 
   // Read every list first, keeping the companies still to work: not queued
   // already, not named by an earlier list, and not a recent title miss. All
@@ -841,6 +844,13 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         ledger.setProductResearchCache(
           missKey(dedupeKey),
           JSON.stringify({ domain, at: new Date().toISOString() }),
+        );
+      } else if (reason === "role" && isInferredPick(contact?.nameSource)) {
+        // An inferred pick's rejection is about that person: left alone like a miss.
+        result.droppedRole = (result.droppedRole ?? 0) + 1;
+        ledger.setProductResearchCache(
+          missKey(dedupeKey),
+          JSON.stringify({ domain, reason, at: new Date().toISOString() }),
         );
       } else if (reason === "role") {
         // A verdict on the company's best match, not a hiccup: record it once

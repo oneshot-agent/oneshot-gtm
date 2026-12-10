@@ -237,6 +237,7 @@ describe("first-listed practitioner (teamPageFirstListed)", () => {
     expect(isPractitioner("Jane Roe", "General Dentist")).toBe(true);
     expect(isPractitioner("Jane Roe", "Periodontist")).toBe(true);
     expect(isPractitioner("Jane Roe, DMD", "Associate")).toBe(true);
+    expect(isPractitioner("Jane Roe", "DDS")).toBe(true);
     expect(isPractitioner("Dr. Jane Roe", "Our team")).toBe(true);
     expect(isPractitioner("Bo Kim", "Attorney")).toBe(true);
     expect(isPractitioner("Ann Do", "Front Desk")).toBe(false);
@@ -268,6 +269,34 @@ describe("first-listed practitioner (teamPageFirstListed)", () => {
     // A pick from a title that says who runs it is judged as before.
     const plain = { kind: "website-team-page" as const, url: TEAM };
     expect(gatePerson({ name: "x" }, plain)).toEqual({ name: "x" });
+  });
+
+  it("on: an owner the page names wins even outside strict titles", async () => {
+    pages[TEAM] = "Dr. Jane Roe — Dentist\nPat Poe — Owner";
+    const out = await find({
+      jobTitles: ["Practice Manager"],
+      strictTitles: true,
+      firstListed: true,
+    });
+    expect(out.person).toMatchObject({
+      fullName: "Pat Poe",
+      source: { kind: "website-team-page" },
+    });
+  });
+
+  it("on: no inferred pick when a team page was left unread", async () => {
+    pages[HOME] = "[Our Team](/our-team)\n[Staff](/staff)";
+    pages["https://smile.example/staff"] = "Pat Poe — Owner";
+    // Homepage and the first team page spend the budget: the staff page is never read.
+    const out = await find({ firstListed: true, budgetUsd: 0.004 });
+    expect(out).toMatchObject({ person: null, incomplete: true });
+  });
+
+  it("on: the note quotes a short title and no URL", async () => {
+    pages[TEAM] = `Dr. Jane Roe — Dentist ${"x".repeat(100)}`;
+    const out = await find({ firstListed: true });
+    expect(out.person?.source.note).not.toContain("https://");
+    expect(out.person?.source.note).toContain(`"Dentist ${"x".repeat(52)}"`);
   });
 
   it("on: a page with no practitioner is still no person", async () => {

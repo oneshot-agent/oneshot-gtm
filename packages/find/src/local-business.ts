@@ -23,6 +23,7 @@ import { wasHeld } from "./_held.ts";
 import {
   findTeamPageContact,
   gatePerson,
+  isInferredPick,
   type NameSource,
   nameSourceFields,
 } from "./_team-page.ts";
@@ -1344,14 +1345,16 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
         result.droppedRole = (result.droppedRole ?? 0) + 1;
-        persistRoleRejection({
-          playName: PLAY_NAME,
-          dedupeKey,
-          payload: { name, company: name, title: null, businessType },
-          source: SOURCE,
-          reason: contact.detail ?? "off-ICP role",
-          dryRun: opts.dryRun,
-        });
+        // An inferred pick's rejection is about that person, not the business.
+        if (!isInferredPick(nameSource))
+          persistRoleRejection({
+            playName: PLAY_NAME,
+            dedupeKey,
+            payload: { name, company: name, title: null, businessType },
+            source: SOURCE,
+            reason: contact.detail ?? "off-ICP role",
+            dryRun: opts.dryRun,
+          });
       } else result.droppedEnrichment++;
       return contact.reason === "platform-error" ? "retry" : undefined;
     }

@@ -1,6 +1,6 @@
 import { getLedger, logEvent, type LocalResult } from "@oneshot-gtm/core";
 import { resolveVerifyEnrichQualify, icpFields } from "./_contact.ts";
-import { nameSourceFields } from "./_team-page.ts";
+import { isInferredPick, nameSourceFields } from "./_team-page.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection } from "./_qualify.ts";
 import { icpFilter, resolveIcp } from "./_filter.ts";
@@ -514,14 +514,16 @@ export async function runLocalRegistryFinder(opts: LocalRegistryFinderOpts): Pro
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
         result.droppedRole = (result.droppedRole ?? 0) + 1;
-        persistRoleRejection({
-          playName,
-          dedupeKey,
-          payload: rejectionPayload(record),
-          source: SOURCE,
-          reason: contact.detail ?? "off-ICP role",
-          dryRun: opts.dryRun,
-        });
+        // An inferred pick's rejection is about that person, not the business.
+        if (!isInferredPick(contact.nameSource))
+          persistRoleRejection({
+            playName,
+            dedupeKey,
+            payload: rejectionPayload(record),
+            source: SOURCE,
+            reason: contact.detail ?? "off-ICP role",
+            dryRun: opts.dryRun,
+          });
       } else result.droppedEnrichment++;
       return;
     }

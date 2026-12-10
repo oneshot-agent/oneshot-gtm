@@ -218,7 +218,7 @@ const PRACTITIONER_TITLE =
   /\b(?:doctor|dentist|\w+odontist|physician|surgeon|veterinarian|optometrist|ophthalmologist|chiropractor|podiatrist|pharmacist|psychologist|audiologist|attorney|lawyer|solicitor|accountant|cpa|architect|principal)\b/i;
 // Case-sensitive, so a surname such as "Do" is not read as a credential.
 const PRACTITIONER_CREDENTIAL =
-  /[,\s]\s*(?:D\.?D\.?S|D\.?M\.?D|M\.?D|D\.?O|DVM|VMD|O\.?D|D\.?C|DPM|PharmD|PsyD|AuD|J\.?D|Esq|CPA)\.?(?=[,\s]|$)/;
+  /(?:^|[,\s])\s*(?:D\.?D\.?S|D\.?M\.?D|M\.?D|D\.?O|DVM|VMD|O\.?D|D\.?C|DPM|PharmD|PsyD|AuD|J\.?D|Esq|CPA)\.?(?=[,\s]|$)/;
 
 /** A practitioner by the page's title for them, their credentials, or a "Dr." before the name. */
 export function isPractitioner(name: string, title: string): boolean {
@@ -232,12 +232,17 @@ export function isPractitioner(name: string, title: string): boolean {
   );
 }
 
+/** A first-listed pick: its role is inferred, so a role rejection is about the pick, not the business. */
+export function isInferredPick(source: NameSource | null | undefined): boolean {
+  return source?.kind === "website-team-page-first-listed";
+}
+
 /**
  * The person as the person gate should judge them: a first-listed pick passes
  * on the trigger's say-so (affinity), with the inference in the evidence.
  */
 export function gatePerson(person: PersonCandidate, source: NameSource | null): PersonCandidate {
-  if (source?.kind !== "website-team-page-first-listed") return person;
+  if (!source || !isInferredPick(source)) return person;
   return {
     ...person,
     affinity: true,
@@ -380,27 +385,32 @@ export async function findTeamPageContact(args: {
     return fullName ? [{ ...p, fullName }] : [];
   });
   const best = rankTeamPeople(named, jobTitles, args.options?.strictTitles === true)[0];
-  const first = best
-    ? null
-    : args.options?.firstListed
-      ? named.find((p) => isPractitioner(p.name, p.title))
-      : undefined;
-  if (!best && !first) {
+  const firstListed = args.options?.firstListed === true;
+  // An owner the page names outranks an inferred pick, strict titles or not.
+  const owner = !best && firstListed ? rankTeamPeople(named, jobTitles)[0] : undefined;
+  // A page left unread may name the owner: no inferred pick from part of the site.
+  const first =
+    best || owner || !firstListed || incomplete
+      ? undefined
+      : named.find((p) => isPractitioner(p.name, p.title));
+  const ranked = best ?? owner;
+  if (!ranked && !first) {
     report("no-person", { named: people.length });
     return none();
   }
-  const pick = (best ?? first)!;
-  report(best ? "found" : "first-listed", { named: people.length });
+  const pick = (ranked ?? first)!;
+  report(ranked ? "found" : "first-listed", { named: people.length });
   return {
     person: {
       fullName: pick.fullName,
       title: pick.title,
-      source: best
+      source: ranked
         ? { kind: "website-team-page", url: pick.url }
         : {
             kind: "website-team-page-first-listed",
             url: pick.url,
-            note: `Listed first among the practitioners on their own team page (${pick.url}) as "${pick.title}". The page does not say they own or run the business: that is inferred.`,
+            // The title is page text: kept short and quoted, as data.
+            note: `Listed first among the practitioners on their own team page as "${pick.title.slice(0, 60)}". The page does not say they own or run the business: that is inferred.`,
           },
     },
     costUsd,

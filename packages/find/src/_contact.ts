@@ -603,6 +603,8 @@ export type QualifiedContact =
       /** Verified contact retained when a later role gate rejects the candidate. */
       email?: string;
       emailSource?: EmailSource;
+      /** Where the rejected person's name came from (an inferred pick is not a verdict on the business). */
+      nameSource?: NameSource;
       costUsd: number;
     };
 
@@ -896,6 +898,7 @@ async function qualifyViaEmail(
       detail: gate.reason,
       email: contact.email,
       emailSource: contact.emailSource,
+      ...(contact.nameSource ? { nameSource: contact.nameSource } : {}),
       costUsd,
     };
   }
