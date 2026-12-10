@@ -353,6 +353,15 @@ function chatIds(store: LinkedInInboxStore, accountKey: string, threadKey: strin
   ];
 }
 
+/** The chat's first outbound message: an invite with that note reaches this chat by note. */
+function openingText(store: LinkedInInboxStore, threadKey: string): string | null {
+  const t = store.thread(threadKey);
+  const first = t
+    ? store.messages(t.accountKey, t.conversation.id).find((m) => m.direction === "outbound")
+    : null;
+  return first?.text?.trim() || null;
+}
+
 /** The verified profile of the chat's one other person: an invite to it reaches this chat by peer. */
 function peerProfile(store: LinkedInInboxStore, threadKey: string): string | null {
   const t = store.thread(threadKey);
@@ -380,12 +389,12 @@ export function uncontestedLinkedInInviteChats(opts: {
     const key = `${l.note ?? ""}\u0000${l.profile ?? ""}\u0000${l.threadKey}`;
     let found = competing.get(key);
     if (!found) {
-      const note = l.note?.trim();
+      const notes = new Set([l.note?.trim(), openingText(store, l.threadKey)].filter(Boolean));
       const profiles = new Set([l.profile, peerProfile(store, l.threadKey)].filter(Boolean));
       found = linkedInInviteChatLinks(
         store,
         opts.competitors.filter(
-          (c) => (!!note && c.note?.trim() === note) || (!!c.profile && profiles.has(c.profile)),
+          (c) => (!!c.note && notes.has(c.note.trim())) || (!!c.profile && profiles.has(c.profile)),
         ),
         opts.now,
       );

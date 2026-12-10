@@ -407,3 +407,20 @@ it("before a send, a withdrawn invite of the prospect leads to no chat", () => {
 
   expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
 });
+
+it("another prospect's invite whose note opened the chat contests a peer link made with a different note", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  const other = prospect(alpha, "Dana Lee", "dana-lee-2");
+  invited(alpha, dana, { note: "An older note to the same person." });
+  invited(alpha, other, { acceptedAt: null });
+  store.saveIdentity(LIVE, {
+    providerId: PEER,
+    profile: "linkedin.com/in/dana-lee",
+    name: "Dana Lee",
+    resolvedAt: at(0),
+  });
+  noteChat(LIVE, "chat-1");
+
+  expect(linkAcceptedLinkedInInviteChats({ store })).toEqual([]);
+});
