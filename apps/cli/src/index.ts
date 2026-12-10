@@ -506,7 +506,7 @@ linkedin
 linkedin
   .command("reattribute")
   .description(
-    "Record LinkedIn replies in chats no profile matched but a cadence sent into, stopping that prospect's cadences. Prints only unless --write. Sends nothing.",
+    "Link accepted invites to the chat their note landed in, then record LinkedIn replies in chats no profile matched but a cadence sent into, stopping that prospect's cadences. Prints only unless --write. Sends nothing.",
   )
   .option("--write", "record the replies (default: print what would be recorded)")
   .action(runOrFail((opts: { write?: boolean }) => commandLinkedInReattribute(opts)));
