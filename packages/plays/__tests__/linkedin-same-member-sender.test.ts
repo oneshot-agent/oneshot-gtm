@@ -12,8 +12,8 @@ it("a message follows an invite sent by another connection of the same member", 
   const originalWorkspace = process.env["ONESHOT_GTM_WORKSPACE"];
   try {
     vi.resetModules();
-    process.env["ONESHOT_GTM_HOME"] = join(originalHome, "sdk");
-    process.env["ONESHOT_GTM_WORKSPACE"] = "sdk";
+    process.env["ONESHOT_GTM_HOME"] = join(originalHome, "workspace-b");
+    process.env["ONESHOT_GTM_WORKSPACE"] = "workspace-b";
     mkdirSync(process.env["ONESHOT_GTM_HOME"]!, { recursive: true });
     const core = await import("@oneshot-gtm/core");
     const senders = await import("../src/_linkedin-invites.ts");
@@ -34,9 +34,9 @@ it("a message follows an invite sent by another connection of the same member", 
         error: null,
         ...(removed ? { removedAt: "2026-12-07T00:00:00.000Z" } : {}),
       });
-    save("old:acct-old", "gtm", "acct-old", "member-a", true);
-    save("new:acct-new", "sdk", "acct-new", "member-a");
-    save("other:acct-other", "gtm", "acct-other", "member-b");
+    save("old:acct-old", "workspace-a", "acct-old", "member-a", true);
+    save("new:acct-new", "workspace-b", "acct-new", "member-a");
+    save("other:acct-other", "workspace-a", "acct-other", "member-b");
     core.saveConfig({ ...core.loadConfig(), linkedin: { accountKey: "new:acct-new" } });
 
     const ledger = core.getLedger();
@@ -57,25 +57,30 @@ it("a message follows an invite sent by another connection of the same member", 
       return prospectId;
     };
 
-    const selected = { workspace: "sdk", accountId: "acct-new" };
+    const selected = { workspace: "workspace-b", accountId: "acct-new" };
     expect(
-      senders.linkedInFollowUpSenderFor(invitedBy("gtm", "acct-old", 1), "repo-interest"),
+      senders.linkedInFollowUpSenderFor(invitedBy("workspace-a", "acct-old", 1), "repo-interest"),
     ).toEqual(expect.objectContaining(selected));
     expect(
-      senders.linkedInFollowUpSenderFor(invitedBy("sdk", "acct-new", 2), "repo-interest"),
+      senders.linkedInFollowUpSenderFor(invitedBy("workspace-b", "acct-new", 2), "repo-interest"),
     ).toEqual(expect.objectContaining(selected));
     expect(
-      senders.linkedInFollowUpSenderFor(invitedBy("gtm", "acct-other", 3), "repo-interest"),
+      senders.linkedInFollowUpSenderFor(invitedBy("workspace-a", "acct-other", 3), "repo-interest"),
     ).toBeNull();
     expect(
-      senders.linkedInFollowUpSenderFor(invitedBy("gtm", "acct-unknown", 4), "repo-interest"),
+      senders.linkedInFollowUpSenderFor(
+        invitedBy("workspace-a", "acct-unknown", 4),
+        "repo-interest",
+      ),
     ).toBeNull();
     // Recovery of a past dispatch stays with the connection that sent it.
-    expect(senders.linkedInSenderFor(invitedBy("gtm", "acct-old", 5), "repo-interest")).toBeNull();
+    expect(
+      senders.linkedInSenderFor(invitedBy("workspace-a", "acct-old", 5), "repo-interest"),
+    ).toBeNull();
     expect(
       core.sameLinkedInMember(
-        { workspace: "gtm", accountId: "acct-old" },
-        { workspace: "sdk", accountId: "acct-new" },
+        { workspace: "workspace-a", accountId: "acct-old" },
+        { workspace: "workspace-b", accountId: "acct-new" },
       ),
     ).toBe(true);
   } finally {
@@ -93,15 +98,15 @@ it("a retry of a dispatched message stays with the connection it went to", async
   try {
     vi.resetModules();
     process.env["ONESHOT_GTM_HOME"] = join(originalHome, "sdk-retry");
-    process.env["ONESHOT_GTM_WORKSPACE"] = "sdk";
+    process.env["ONESHOT_GTM_WORKSPACE"] = "workspace-b";
     mkdirSync(process.env["ONESHOT_GTM_HOME"]!, { recursive: true });
     const core = await import("@oneshot-gtm/core");
     const cadence = await import("../src/_cadence.ts");
     await import("../src/repo-interest.ts");
     const store = core.getLinkedInInboxStore();
     for (const [key, workspace, id] of [
-      ["old:acct-old", "gtm", "acct-old"],
-      ["new:acct-new", "sdk", "acct-new"],
+      ["old:acct-old", "workspace-a", "acct-old"],
+      ["new:acct-new", "workspace-b", "acct-new"],
     ] as const) {
       store.saveAccount({
         key,
@@ -149,7 +154,7 @@ it("a retry of a dispatched message stays with the connection it went to", async
         metadata: {
           invitationId: `inv-${n}`,
           accountId: "acct-old",
-          accountWorkspace: "gtm",
+          accountWorkspace: "workspace-a",
           acceptedAt: "2026-12-01T00:00:00.000Z",
         },
       });
@@ -180,13 +185,13 @@ it("a retry of a dispatched message stays with the connection it went to", async
     const fresh = due(1);
     expect((await send(fresh)).action).toBe("step-sent");
     const first = calls.find((c) => c.op.kind === "message")!;
-    expect(first).toMatchObject({ owner: "sdk", op: { accountId: "acct-new" } });
+    expect(first).toMatchObject({ owner: "workspace-b", op: { accountId: "acct-new" } });
     expect(
       ledger.linkedInSendAttempts.dispatchSender(
         (first.op as { idempotencyKey: string }).idempotencyKey,
       ),
     ).toEqual({
-      workspace: "sdk",
+      workspace: "workspace-b",
       accountId: "acct-new",
     });
 
@@ -214,13 +219,13 @@ it("a retry of a dispatched message stays with the connection it went to", async
     // released, and the next try resolves the sender again.
     const refused = due(3);
     calls.length = 0;
-    await sendVia(refused, refusingFor("sdk")).catch(() => undefined);
-    expect(calls.find((c) => c.op.kind === "message")).toMatchObject({ owner: "sdk" });
+    await sendVia(refused, refusingFor("workspace-b")).catch(() => undefined);
+    expect(calls.find((c) => c.op.kind === "message")).toMatchObject({ owner: "workspace-b" });
     expect(ledger.linkedInSendAttempts.dispatchSender(keyFor(refused))).toBeNull();
     calls.length = 0;
     expect((await sendVia(refused, linkedIn)).action).toBe("step-sent");
     expect(calls.find((c) => c.op.kind === "message")).toMatchObject({
-      owner: "sdk",
+      owner: "workspace-b",
       op: { accountId: "acct-new" },
     });
 
@@ -229,7 +234,7 @@ it("a retry of a dispatched message stays with the connection it went to", async
       const attempts = ledger.linkedInSendAttempts;
       const token = attempts.noteDispatch(
         key,
-        { workspace: "gtm", accountId: "acct-old" },
+        { workspace: "workspace-a", accountId: "acct-old" },
         { kind: "message", profile: "https://www.linkedin.com/in/dana" },
       )!;
       expect(attempts.admitDispatch(key, token)).toBe(true);
@@ -240,15 +245,15 @@ it("a retry of a dispatched message stays with the connection it went to", async
     const lost = due(4);
     sentFromOld(keyFor(lost));
     calls.length = 0;
-    await sendVia(lost, refusingFor("gtm")).catch(() => undefined);
-    await sendVia(lost, refusingFor("gtm")).catch(() => undefined);
+    await sendVia(lost, refusingFor("workspace-a")).catch(() => undefined);
+    await sendVia(lost, refusingFor("workspace-a")).catch(() => undefined);
     expect(ledger.linkedInSendAttempts.dispatchSender(keyFor(lost))).toEqual({
-      workspace: "gtm",
+      workspace: "workspace-a",
       accountId: "acct-old",
     });
     expect(
       calls.filter((c) => c.op.kind === "message" || c.op.kind === "reply").map((c) => c.owner),
-    ).toEqual(["gtm", "gtm"]);
+    ).toEqual(["workspace-a", "workspace-a"]);
 
     // A conversation on another connection never takes over an unresolved key.
     const talked = due(5);
@@ -263,13 +268,13 @@ it("a retry of a dispatched message stays with the connection it went to", async
         body: "Earlier.",
         conversationId: "chat-new",
         accountId: "acct-new",
-        accountWorkspace: "sdk",
+        accountWorkspace: "workspace-b",
       },
     });
     calls.length = 0;
     expect((await sendVia(talked, linkedIn)).action).toBe("step-sent");
     expect(calls.find((c) => c.op.kind === "message" || c.op.kind === "reply")).toMatchObject({
-      owner: "gtm",
+      owner: "workspace-a",
       op: { kind: "message", accountId: "acct-old", idempotencyKey: keyFor(talked) },
     });
 
@@ -283,7 +288,7 @@ it("a retry of a dispatched message stays with the connection it went to", async
     calls.length = 0;
     expect((await send(retried)).action).toBe("step-sent");
     expect(calls.find((c) => c.op.kind === "message")).toMatchObject({
-      owner: "gtm",
+      owner: "workspace-a",
       op: { accountId: "acct-old", idempotencyKey: key },
     });
   } finally {
@@ -294,14 +299,14 @@ it("a retry of a dispatched message stays with the connection it went to", async
 });
 
 /**
- * Two connections of one member (`gtm`/acct-prior, `sdk`/acct-next; the
+ * Two connections of one member (`workspace-a`/acct-prior, `workspace-b`/acct-next; the
  * account store is shared with the tests above, so these are their own), and
  * prospects due a LinkedIn message.
  */
 async function twoConnections(home: string, agent?: object) {
   vi.resetModules();
   process.env["ONESHOT_GTM_HOME"] = home;
-  process.env["ONESHOT_GTM_WORKSPACE"] = "sdk";
+  process.env["ONESHOT_GTM_WORKSPACE"] = "workspace-b";
   mkdirSync(home, { recursive: true });
   // With an agent, `core.linkedInSdk` is the real provider boundary over it.
   if (agent)
@@ -315,8 +320,8 @@ async function twoConnections(home: string, agent?: object) {
   await import("../src/repo-interest.ts");
   const store = core.getLinkedInInboxStore();
   for (const [key, workspace, id] of [
-    ["prior:acct-prior", "gtm", "acct-prior"],
-    ["next:acct-next", "sdk", "acct-next"],
+    ["prior:acct-prior", "workspace-a", "acct-prior"],
+    ["next:acct-next", "workspace-b", "acct-next"],
   ] as const) {
     store.saveAccount({
       key,
@@ -362,7 +367,7 @@ async function twoConnections(home: string, agent?: object) {
       metadata: {
         invitationId: `inv-${n}`,
         accountId: "acct-prior",
-        accountWorkspace: "gtm",
+        accountWorkspace: "workspace-a",
         acceptedAt: "2026-12-01T00:00:00.000Z",
       },
     });
@@ -386,7 +391,7 @@ async function twoConnections(home: string, agent?: object) {
     });
   /** The key of the message due: the step after the two already sent. */
   const keyFor = (prospectId: number) =>
-    cadence.cadenceLinkedInMessageKey("sdk", prospectId, playName, 3);
+    cadence.cadenceLinkedInMessageKey("workspace-b", prospectId, playName, 3);
   type Caller = (owner: string, op: LinkedInOperation) => Promise<unknown>;
   const calls: Array<{ owner: string; op: LinkedInOperation }> = [];
   const via = (answer: Caller): Caller => {
@@ -419,8 +424,8 @@ async function inHome(name: string, run: (home: string) => Promise<void>) {
   }
 }
 
-const PRIOR = { workspace: "gtm", accountId: "acct-prior" };
-const NEXT = { workspace: "sdk", accountId: "acct-next" };
+const PRIOR = { workspace: "workspace-a", accountId: "acct-prior" };
+const NEXT = { workspace: "workspace-b", accountId: "acct-next" };
 const rawDb = (ledger: unknown) => (ledger as { db: Database }).db;
 
 /** A promise settled from outside: a try held at one point of its send. */
@@ -471,7 +476,7 @@ function oneShot() {
 // nothing. Once a request under the reservation may have left, the key never
 // moves, whatever the retries are told.
 it("a reservation whose request never left moves to another connection, and its held try then sends nothing", () =>
-  inHome("sdk-reserved", async (home) => {
+  inHome("b-reserved", async (home) => {
     const oneshot = oneShot();
     const t = await twoConnections(home, oneshot.agent);
     const attempts = t.ledger.linkedInSendAttempts;
@@ -485,7 +490,7 @@ it("a reservation whose request never left moves to another connection, and its 
     });
     oneshot.state.revoked.add("acct-prior");
     await expect(t.send(died, real)).rejects.toThrow(/Reconnect/);
-    expect(t.sends().map((c) => c.owner)).toEqual(["gtm"]);
+    expect(t.sends().map((c) => c.owner)).toEqual(["workspace-a"]);
     expect(attempts.dispatch(t.keyFor(died))).toBeNull();
     expect((await t.send(died, real)).action).toBe("step-sent");
     expect(oneshot.requests).toEqual([
@@ -522,7 +527,7 @@ it("a reservation whose request never left moves to another connection, and its 
   }));
 
 it("a reservation whose request may have left keeps its connection, whatever a retry is told", () =>
-  inHome("sdk-admitted", async (home) => {
+  inHome("b-admitted", async (home) => {
     const oneshot = oneShot();
     const t = await twoConnections(home, oneshot.agent);
     const attempts = t.ledger.linkedInSendAttempts;
@@ -541,7 +546,7 @@ it("a reservation whose request may have left keeps its connection, whatever a r
     await expect(t.send(inFlight, real)).rejects.toThrow(/Reconnect/);
     await expect(t.send(inFlight, real)).rejects.toThrow(/Reconnect/);
     expect(attempts.dispatchSender(t.keyFor(inFlight))).toEqual(PRIOR);
-    expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "gtm", "gtm"]);
+    expect(t.sends().map((c) => c.owner)).toEqual(["workspace-a", "workspace-a", "workspace-a"]);
     resume.open();
     expect((await original).action).toBe("step-sent");
     expect(oneshot.requests).toEqual([
@@ -572,7 +577,7 @@ it("a reservation whose request may have left keeps its connection, whatever a r
 // the registry, or its wallet credentials are gone. Such a try fails before
 // its submitter runs, with an error that carries no code.
 it("a reservation whose request never left moves on when its workspace or wallet is gone, and one that may have left does not", () =>
-  inHome("sdk-unusable", async (home) => {
+  inHome("b-unusable", async (home) => {
     const t = await twoConnections(home);
     const attempts = t.ledger.linkedInSendAttempts;
     const profile = "https://www.linkedin.com/in/pinned";
@@ -580,7 +585,7 @@ it("a reservation whose request never left moves on when its workspace or wallet
     const env = [...walletKeys, "AGENT_PRIVATE_KEY", "ONESHOT_GTM_WORKSPACES"];
     const before = env.map((name) => [name, process.env[name]] as const);
     for (const name of env) delete process.env[name];
-    // A registry of this test's own, in which `gtm` was never registered.
+    // A registry of this test's own, in which `workspace-a` was never registered.
     process.env["ONESHOT_GTM_WORKSPACES"] = join(home, "workspaces");
     /** The real send path for the workspace that cannot send; the other one answers. */
     const without =
@@ -588,13 +593,15 @@ it("a reservation whose request never left moves on when its workspace or wallet
       (owner: string, op: LinkedInOperation): Promise<unknown> =>
         owner === gone ? t.core.callLinkedInAs(owner, op) : answered(owner, op);
     try {
-      // The process died after reserving `gtm`, whose registration is gone.
+      // The process died after reserving `workspace-a`, whose registration is gone.
       const unregistered = t.due(1);
       attempts.noteDispatch(t.keyFor(unregistered), PRIOR, { kind: "message", profile });
-      await expect(t.send(unregistered, without("gtm"))).rejects.toThrow(/no workspace named/);
+      await expect(t.send(unregistered, without("workspace-a"))).rejects.toThrow(
+        /no workspace named/,
+      );
       expect(attempts.dispatch(t.keyFor(unregistered))).toBeNull();
-      expect((await t.send(unregistered, without("gtm"))).action).toBe("step-sent");
-      expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "sdk"]);
+      expect((await t.send(unregistered, without("workspace-a"))).action).toBe("step-sent");
+      expect(t.sends().map((c) => c.owner)).toEqual(["workspace-a", "workspace-b"]);
       expect(attempts.dispatchSender(t.keyFor(unregistered))).toEqual(NEXT);
 
       // The same, reserved for this workspace, whose wallet credentials are gone.
@@ -602,10 +609,12 @@ it("a reservation whose request never left moves on when its workspace or wallet
       t.select("prior:acct-prior");
       const noWallet = t.due(2);
       attempts.noteDispatch(t.keyFor(noWallet), NEXT, { kind: "message", profile });
-      await expect(t.send(noWallet, without("sdk"))).rejects.toThrow(/wallet credentials missing/);
+      await expect(t.send(noWallet, without("workspace-b"))).rejects.toThrow(
+        /wallet credentials missing/,
+      );
       expect(attempts.dispatch(t.keyFor(noWallet))).toBeNull();
-      expect((await t.send(noWallet, without("sdk"))).action).toBe("step-sent");
-      expect(t.sends().map((c) => c.owner)).toEqual(["sdk", "gtm"]);
+      expect((await t.send(noWallet, without("workspace-b"))).action).toBe("step-sent");
+      expect(t.sends().map((c) => c.owner)).toEqual(["workspace-b", "workspace-a"]);
       expect(attempts.dispatchSender(t.keyFor(noWallet))).toEqual(PRIOR);
 
       // A request under the reservation may have left: the key stays, in both cases.
@@ -625,7 +634,12 @@ it("a reservation whose request never left moves on when its workspace or wallet
         await expect(t.send(admitted, without(pinned.workspace))).rejects.toThrow();
         expect(attempts.dispatch(t.keyFor(admitted))).toMatchObject({ sender: pinned, token });
       }
-      expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "gtm", "sdk", "sdk"]);
+      expect(t.sends().map((c) => c.owner)).toEqual([
+        "workspace-a",
+        "workspace-a",
+        "workspace-b",
+        "workspace-b",
+      ]);
 
       // A try held before its request fails after the key moved on: its own
       // reservation is gone, and the other connection's is not released.
@@ -641,8 +655,8 @@ it("a reservation whose request never left moves on when its workspace or wallet
       });
       await reached.opened;
       t.select("next:acct-next");
-      await expect(t.send(stalled, without("gtm"))).rejects.toThrow(/no workspace named/);
-      expect((await t.send(stalled, without("gtm"))).action).toBe("step-sent");
+      await expect(t.send(stalled, without("workspace-a"))).rejects.toThrow(/no workspace named/);
+      expect((await t.send(stalled, without("workspace-a"))).action).toBe("step-sent");
       const moved = attempts.dispatch(t.keyFor(stalled));
       expect(moved?.sender).toEqual(NEXT);
       resume.open();
@@ -653,7 +667,7 @@ it("a reservation whose request never left moves on when its workspace or wallet
         current_step: 3,
         last_send_error: null,
       });
-      expect(t.sends().map((c) => c.owner)).toEqual(["gtm", "gtm", "sdk"]);
+      expect(t.sends().map((c) => c.owner)).toEqual(["workspace-a", "workspace-a", "workspace-b"]);
     } finally {
       for (const [name, value] of before) {
         if (value === undefined) delete process.env[name];
@@ -675,25 +689,25 @@ const answered = async (_owner: string, op: LinkedInOperation): Promise<unknown>
 // The answer to a send was lost and the selection changed: the retry repeats
 // what was sent, into the same conversation or to the same profile, never the other.
 it("a retry of a reply stays a reply into its conversation, and a first message stays a first message to its profile", () =>
-  inHome("sdk-operation", async (home) => {
+  inHome("b-operation", async (home) => {
     const t = await twoConnections(home);
     const attempts = t.ledger.linkedInSendAttempts;
     // A reply into the old connection's conversation, its answer lost; then
     // the other connection is selected, and has a conversation of its own.
     t.select("prior:acct-prior");
     const replied = t.due(1);
-    t.talkedOn(replied, "gtm", "acct-prior", "chat-old");
+    t.talkedOn(replied, "workspace-a", "acct-prior", "chat-old");
     await expect(t.send(replied, lost)).rejects.toThrow(/socket/);
     expect(t.sends()).toMatchObject([
-      { owner: "gtm", op: { kind: "reply", conversationId: "chat-old" } },
+      { owner: "workspace-a", op: { kind: "reply", conversationId: "chat-old" } },
     ]);
     t.select("next:acct-next");
-    t.talkedOn(replied, "sdk", "acct-next", "chat-new");
+    t.talkedOn(replied, "workspace-b", "acct-next", "chat-new");
     t.calls.length = 0;
     expect((await t.send(replied, answered)).action).toBe("step-sent");
     expect(t.sends()).toMatchObject([
       {
-        owner: "gtm",
+        owner: "workspace-a",
         op: {
           kind: "reply",
           accountId: "acct-prior",
@@ -715,7 +729,7 @@ it("a retry of a reply stays a reply into its conversation, and a first message 
     await expect(t.send(messaged, lost)).rejects.toThrow(/socket/);
     const first = t.sends()[0]!.op as Extract<LinkedInOperation, { kind: "message" }>;
     expect(first.profile).toContain("/in/pinned-2");
-    t.talkedOn(messaged, "sdk", "acct-next", "chat-late");
+    t.talkedOn(messaged, "workspace-b", "acct-next", "chat-late");
     rawDb(t.ledger)
       .prepare("UPDATE prospects SET linkedin_url = ? WHERE id = ?")
       .run("https://www.linkedin.com/in/someone-else", messaged);
@@ -723,7 +737,7 @@ it("a retry of a reply stays a reply into its conversation, and a first message 
     expect((await t.send(messaged, answered)).action).toBe("step-sent");
     expect(t.sends()).toMatchObject([
       {
-        owner: "sdk",
+        owner: "workspace-b",
         op: {
           kind: "message",
           accountId: "acct-next",
@@ -743,7 +757,7 @@ it("a retry of a reply stays a reply into its conversation, and a first message 
 // the step still has a send to repeat, to the profile on record. With nothing
 // on record, a step with no profile is skipped as before.
 it("a lost first message is repeated to its recorded profile after the prospect's profile is removed", () =>
-  inHome("sdk-profile-removed", async (home) => {
+  inHome("b-profile-removed", async (home) => {
     const t = await twoConnections(home);
     const clearProfile = (prospectId: number) =>
       rawDb(t.ledger)
@@ -757,7 +771,7 @@ it("a lost first message is repeated to its recorded profile after the prospect'
     expect((await t.send(messaged, answered)).action).toBe("step-sent");
     expect(t.sends()).toMatchObject([
       {
-        owner: "sdk",
+        owner: "workspace-b",
         op: { kind: "message", profile: first.profile, idempotencyKey: t.keyFor(messaged) },
       },
     ]);
@@ -775,7 +789,7 @@ it("a lost first message is repeated to its recorded profile after the prospect'
 // missing its kind or target) may have gone out and cannot be repeated:
 // nothing is sent in its place, from any connection.
 it("a dispatch whose operation or target was not recorded is skipped, never sent as a guess", () =>
-  inHome("sdk-unrecorded", async (home) => {
+  inHome("b-unrecorded", async (home) => {
     const t = await twoConnections(home);
     const attempts = t.ledger.linkedInSendAttempts;
     const stripped: Array<[string, string]> = [
@@ -797,7 +811,7 @@ it("a dispatch whose operation or target was not recorded is skipped, never sent
       rawDb(t.ledger)
         .prepare(`UPDATE linkedin_send_attempts SET ${columns} WHERE sender_reserved_key = ?`)
         .run(key);
-      t.talkedOn(prospectId, "gtm", "acct-prior", "chat-old");
+      t.talkedOn(prospectId, "workspace-a", "acct-prior", "chat-old");
       t.calls.length = 0;
       const held = await t.send(prospectId, answered);
       expect(held, what).toMatchObject({ action: "skipped" });
@@ -818,5 +832,5 @@ it("a dispatch whose operation or target was not recorded is skipped, never sent
       .run(t.keyFor(unsent));
     t.calls.length = 0;
     expect((await t.send(unsent, answered)).action).toBe("step-sent");
-    expect(t.sends()).toMatchObject([{ owner: "sdk", op: { accountId: "acct-next" } }]);
+    expect(t.sends()).toMatchObject([{ owner: "workspace-b", op: { accountId: "acct-next" } }]);
   }));
