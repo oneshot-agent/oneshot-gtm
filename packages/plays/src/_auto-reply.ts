@@ -58,6 +58,8 @@ const PERSON_KEYS = [
   "founderEmail",
   "emailOverride",
   "emailSource",
+  "nameSource",
+  "nameSourceUrl",
   "title",
   "role",
   "linkedinUrl",

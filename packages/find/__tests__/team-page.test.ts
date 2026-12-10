@@ -1,0 +1,188 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The website team-page fallback on its own: which links count as team
+// pages, what the extraction may keep, who is picked, and what a failed or
+// capped read leaves behind. The finders' use of it is tested with them.
+
+let pages: Record<string, string> = {};
+let reads: string[] = [];
+let readThrows: Error | null = null;
+let llmCalls = 0;
+let llmThrows = false;
+const cache = new Map<string, string>();
+
+vi.mock("@oneshot-gtm/core", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
+  logEvent: () => {},
+  webRead: async ({ url }: { url: string }) => {
+    reads.push(url);
+    if (readThrows) throw readThrows;
+    return { result: { url, markdown: pages[url] ?? "", cost: 0.002 }, receiptId: 1 };
+  },
+  getLedger: () => ({
+    getProductResearchCache: (key: string) => cache.get(key) ?? null,
+    setProductResearchCache: (key: string, value: string) => void cache.set(key, value),
+  }),
+}));
+
+vi.mock("@oneshot-gtm/intel", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
+  complete: async (args: { messages: Array<{ content: string }> }) => {
+    llmCalls++;
+    if (llmThrows) throw new Error("model down");
+    const { markdown } = JSON.parse(args.messages[1]!.content) as { markdown: string };
+    const people = [...markdown.matchAll(/^(.+?) — (.+)$/gm)].map((m) => ({
+      name: m[1],
+      title: m[2],
+    }));
+    return { content: JSON.stringify({ people }), provider: "t", model: "t" };
+  },
+}));
+
+const {
+  DEFAULT_TEAM_PAGE_PATHS,
+  findTeamPageContact,
+  lookupName,
+  nameSourceFields,
+  parseTeamPageExtract,
+  rankTeamPeople,
+  teamPageLinks,
+  teamPagePaths,
+} = await import("../src/_team-page.ts");
+const { PaymentHeldError } = await import("@oneshot-gtm/core");
+
+const HOME = "https://smile.example/";
+
+beforeEach(() => {
+  pages = {};
+  reads = [];
+  readThrows = null;
+  llmCalls = 0;
+  llmThrows = false;
+  cache.clear();
+});
+
+describe("teamPageLinks", () => {
+  it("keeps the site's own team pages, by path or link text, in the order of the paths", () => {
+    const md = [
+      "[Home](https://smile.example/)",
+      "[Blog](https://smile.example/blog)",
+      "[Meet the Doctors](https://www.smile.example/dr)",
+      "[About](/about-us/)",
+      "[Team](https://other.example/team)",
+      "[Our Team](https://smile.example/our-team.html#top)",
+      "[Our Team again](https://smile.example/our-team.html?x=1)",
+    ].join("\n");
+    expect(teamPageLinks(md, "smile.example", DEFAULT_TEAM_PAGE_PATHS, 5)).toEqual([
+      "https://smile.example/about-us/",
+      "https://smile.example/our-team.html",
+      "https://www.smile.example/dr",
+    ]);
+    expect(teamPageLinks(md, "smile.example", DEFAULT_TEAM_PAGE_PATHS)).toHaveLength(2);
+  });
+
+  it("reads a configured path list as slugs, and anything but a list as the defaults", () => {
+    expect(teamPagePaths(["Our Providers", " staff ", 3, "staff"])).toEqual([
+      "our-providers",
+      "staff",
+    ]);
+    expect(teamPagePaths([])).toEqual([]);
+    expect(teamPagePaths(undefined)).toBe(DEFAULT_TEAM_PAGE_PATHS);
+  });
+});
+
+describe("parseTeamPageExtract", () => {
+  it("keeps only a name and title both written on the page", () => {
+    const page = "**Dr. Jane Roe**, DDS\nOwner & Lead Dentist\n\nMark Poe\nHygienist";
+    const raw = JSON.stringify({
+      people: [
+        { name: "Dr. Jane Roe", title: "Owner & Lead Dentist" },
+        { name: "Mark Poe", title: "Practice Manager" },
+        { name: "Ann Invented", title: "Owner" },
+        { name: "", title: "Owner" },
+      ],
+    });
+    expect(parseTeamPageExtract(raw, page)).toEqual([
+      { name: "Dr. Jane Roe", title: "Owner & Lead Dentist" },
+    ]);
+    expect(parseTeamPageExtract("not json", page)).toEqual([]);
+  });
+});
+
+describe("lookupName and rankTeamPeople", () => {
+  it("drops the honorific and credentials, and needs a first and last name", () => {
+    expect(lookupName("Dr. Jane Roe, DDS, MS")).toBe("Jane Roe");
+    expect(lookupName("Jane Q. Roe DMD")).toBe("Jane Q. Roe");
+    expect(lookupName("Dr. Jane")).toBeNull();
+  });
+
+  it("ranks by the wanted titles, then titles that run the business; strict keeps only wanted", () => {
+    const people = [
+      { name: "a", title: "Hygienist" },
+      { name: "b", title: "Office Manager" },
+      { name: "c", title: "Owner" },
+      { name: "d", title: "Executive Assistant to the Owner" },
+      { name: "e", title: "Director of Operations" },
+    ];
+    const wanted = ["Director of Operations", "Owner"];
+    expect(rankTeamPeople(people, wanted).map((p) => p.name)).toEqual(["e", "c", "b"]);
+    expect(rankTeamPeople(people, wanted, true).map((p) => p.name)).toEqual(["e", "c"]);
+    expect(rankTeamPeople(people, []).map((p) => p.name)).toEqual(["b", "c", "e"]);
+  });
+});
+
+describe("findTeamPageContact", () => {
+  const find = (options = {}) =>
+    findTeamPageContact({ playName: "t", domain: "smile.example", options });
+
+  beforeEach(() => {
+    pages = {
+      [HOME]: "[Our Team](/our-team)",
+      "https://smile.example/our-team": "Dr. Jane Roe, DDS — Owner",
+    };
+  });
+
+  it("returns the person, their title and the page", async () => {
+    const out = await find();
+    expect(out).toEqual({
+      person: {
+        fullName: "Jane Roe",
+        title: "Owner",
+        source: { kind: "website-team-page", url: "https://smile.example/our-team" },
+      },
+      costUsd: 0.004,
+      held: false,
+    });
+    expect(nameSourceFields(out.person?.source)).toEqual({
+      nameSource: "website-team-page",
+      nameSourceUrl: "https://smile.example/our-team",
+    });
+    expect(nameSourceFields(null)).toEqual({});
+  });
+
+  it("extracts an unchanged page once", async () => {
+    await find();
+    await find();
+    expect(llmCalls).toBe(1);
+  });
+
+  it("starts no read once the budget is spent", async () => {
+    expect(await find({ budgetUsd: 0 })).toMatchObject({ person: null, costUsd: 0 });
+    expect(reads).toEqual([]);
+    expect(await find({ budgetUsd: 0.002 })).toMatchObject({ person: null, costUsd: 0.002 });
+    expect(reads).toEqual([HOME]);
+  });
+
+  it("a failed read or extraction is no person, never a throw", async () => {
+    readThrows = new Error("HTTP 500");
+    expect(await find()).toMatchObject({ person: null, held: false });
+    readThrows = null;
+    llmThrows = true;
+    expect(await find()).toMatchObject({ person: null, held: false });
+  });
+
+  it("an already-held read comes back held", async () => {
+    readThrows = new PaymentHeldError("k", undefined, { localRefusal: true });
+    expect(await find()).toMatchObject({ person: null, held: true });
+  });
+});

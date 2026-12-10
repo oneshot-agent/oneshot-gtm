@@ -1,5 +1,6 @@
 import { getLedger, logEvent, type LocalResult } from "@oneshot-gtm/core";
 import { resolveVerifyEnrichQualify, icpFields } from "./_contact.ts";
+import { nameSourceFields } from "./_team-page.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection } from "./_qualify.ts";
 import { icpFilter, resolveIcp } from "./_filter.ts";
@@ -496,6 +497,10 @@ export async function runLocalRegistryFinder(opts: LocalRegistryFinderOpts): Pro
       isDuplicate: (email) => isDuplicate({ playName, dedupeKey, prospectEmail: email }),
       errKindPrefix: "local-registry",
       icp,
+      teamPage: {
+        paths: opts.teamPagePaths,
+        budgetUsd: opts.maxCostUsd == null ? null : opts.maxCostUsd - result.costUsd,
+      },
       person: {
         name: null,
         company: tradeName ?? record.name,
@@ -554,6 +559,7 @@ export async function runLocalRegistryFinder(opts: LocalRegistryFinderOpts): Pro
       ...(phone ? { phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
       ...icpFields(contact),
+      ...nameSourceFields(contact.nameSource),
     };
     const id = enqueueScoredTarget(ledger, {
       playName,

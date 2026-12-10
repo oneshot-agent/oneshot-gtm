@@ -20,6 +20,7 @@ import {
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
 import { wasHeld } from "./_held.ts";
+import { findTeamPageContact, type NameSource, nameSourceFields } from "./_team-page.ts";
 import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
@@ -1276,8 +1277,35 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       result.halted = `max-cost cap (${opts.maxCostUsd})`;
       return "cut";
     }
-    if (!found.person) {
-      if (found.named === 0) {
+    let person = found.person;
+    let nameSource: NameSource | null = null;
+    if (!person) {
+      if (found.named > 0) {
+        // Search pages are samples, not proof that no operator exists.
+        result.droppedRole = (result.droppedRole ?? 0) + 1;
+        return;
+      }
+      // The index names no one at this domain: its own team pages may.
+      const site = await findTeamPageContact({
+        playName: PLAY_NAME,
+        domain,
+        options: {
+          jobTitles: route ? jobTitles : [],
+          paths: opts.teamPagePaths,
+          budgetUsd: opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
+        },
+        onCost: addCost,
+        assertActive,
+      });
+      if (site.held) {
+        result.droppedEnrichment++;
+        return "retry";
+      }
+      if (!site.person) {
+        if (capReached()) {
+          result.halted = `max-cost cap (${opts.maxCostUsd})`;
+          return "cut";
+        }
         result.droppedEnrichment++;
         logEvent(
           "finder.skipped_findemail",
@@ -1286,9 +1314,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         );
         return;
       }
-      // Search pages are samples, not proof that no operator exists.
-      result.droppedRole = (result.droppedRole ?? 0) + 1;
-      return;
+      const { fullName, title, source } = site.person;
+      person = { fullName, title, bestWorkEmail: null, linkedinUrl: null };
+      nameSource = source;
     }
     assertActive();
     const contact: QualifiedContact = await resolveVerifyEnrichQualify({
@@ -1296,14 +1324,14 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       ...spine,
       onCost: addCost,
       propagatePaymentHolds: true,
-      fullName: found.person.fullName,
-      knownEmail: found.person.bestWorkEmail,
-      linkedinUrlHint: found.person.linkedinUrl,
-      titleHint: found.person.title,
+      fullName: person.fullName,
+      knownEmail: person.bestWorkEmail,
+      linkedinUrlHint: person.linkedinUrl,
+      titleHint: person.title,
       person: {
-        name: found.person.fullName,
+        name: person.fullName,
         company: name,
-        roleText: found.person.title,
+        roleText: person.title,
         evidence,
       },
     });
@@ -1338,6 +1366,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       ...(phone ? { phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
       ...groupFields,
+      ...nameSourceFields(nameSource),
     };
     const id = enqueueScoredTarget(ledger, {
       playName: route ? route.playName : PLAY_NAME,
@@ -1355,6 +1384,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
               icp: icpFields(contact),
             }),
             ...groupFields,
+            ...nameSourceFields(nameSource),
           }
         : target,
       dedupeKey,
