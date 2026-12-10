@@ -357,7 +357,9 @@ function chatIds(store: LinkedInInboxStore, accountKey: string, threadKey: strin
 function openingText(store: LinkedInInboxStore, threadKey: string): string | null {
   const t = store.thread(threadKey);
   const first = t
-    ? store.messages(t.accountKey, t.conversation.id).find((m) => m.direction === "outbound")
+    ? store
+        .messages(t.accountKey, t.conversation.id)
+        .find((m) => m.direction === "outbound" && !m.deleted)
     : null;
   return first?.text?.trim() || null;
 }
@@ -441,8 +443,8 @@ export function addLinkedInInviteChats(
  * Accepted invites in `workspaces` with no chat recorded, linked to the chat
  * their note landed in (findLinkedInInviteChat), when no other prospect
  * contests it (uncontestedLinkedInInviteChats, against `allWorkspaces`).
- * With `write`, records `conversationId` on each invite event; otherwise only
- * returns the links.
+ * With `write`, records `conversationId` on each invite event that still has
+ * none and returns only the links it recorded; otherwise only returns them.
  */
 export function linkLinkedInInviteChats(opts: {
   store: LinkedInInboxStore;
@@ -466,14 +468,21 @@ export function linkLinkedInInviteChats(opts: {
         ...(opts.now !== undefined ? { now: opts.now } : {}),
       })
     : [];
-  if (opts.write)
-    for (const w of opts.workspaces) {
-      const mine = links.filter((l) => l.workspace === w.name);
-      if (!mine.length) continue;
-      const db = openLedgerDatabase(join(w.home, "ledger.sqlite"));
-      try {
-        const linkedAt = new Date().toISOString();
-        for (const l of mine)
+  if (!opts.write) return links;
+  const written: LinkedInInviteChatLink[] = [];
+  for (const w of opts.workspaces) {
+    const mine = links.filter((l) => l.workspace === w.name);
+    if (!mine.length) continue;
+    const db = openLedgerDatabase(join(w.home, "ledger.sqlite"));
+    try {
+      const linkedAt = new Date().toISOString();
+      const stillUnlinked = db.query<{ n: number }, [number]>(
+        "SELECT COUNT(*) AS n FROM sequence_events WHERE id=? AND json_extract(metadata_json,'$.conversationId') IS NULL",
+      );
+      // Another sweep or CLI run may have linked the invite since it was read.
+      db.transaction(() => {
+        for (const l of mine) {
+          if (!stillUnlinked.get(l.eventId)?.n) continue;
           updateLinkedInInviteEvent(db, {
             id: l.eventId,
             metadata: {
@@ -482,9 +491,12 @@ export function linkLinkedInInviteChats(opts: {
               conversationLinkedAt: linkedAt,
             },
           });
-      } finally {
-        db.close();
-      }
+          written.push(l);
+        }
+      }).immediate();
+    } finally {
+      db.close();
     }
-  return links;
+  }
+  return written;
 }
