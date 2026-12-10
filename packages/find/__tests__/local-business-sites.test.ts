@@ -96,6 +96,8 @@ const SEARCH_COST = 0.02;
 let sitePages: Record<string, string> = {};
 const webReadCalls: string[] = [];
 let webReadCost = 0;
+/** Who the person gate was asked about. */
+const gateInputs: Array<Record<string, unknown>> = [];
 /** What a website read throws, as the payment guard does on an unresolved call. */
 let webReadThrows: (url: string) => Error | null = () => null;
 
@@ -186,7 +188,10 @@ vi.mock("../src/_filter.ts", () => ({
   resolveIcp: () => "icp",
   icpFilter: async () => ({ match: icpMatch, reason: "fits" }),
   hasRoleText: (p: { roleText?: string | null }) => (p.roleText ?? "").trim().length > 0,
-  qualifyPerson: async () => ({ verdict: personVerdict, reason: "stub" }),
+  qualifyPerson: async (input: { person: Record<string, unknown> }) => {
+    gateInputs.push(input.person);
+    return { verdict: personVerdict, reason: "stub" };
+  },
 }));
 
 vi.mock("../src/_enrich.ts", () => ({
@@ -336,6 +341,7 @@ beforeEach(() => {
   sitePages = {};
   webReadCalls.length = 0;
   webReadCost = 0;
+  gateInputs.length = 0;
   webReadThrows = () => null;
   _resetBreaker();
 });
@@ -989,6 +995,52 @@ describe("local engine — the website team page when the index names no one", (
       expect(findEmailCalls.map((c) => c.companyDomain)).not.toContain("desertair.example");
       findEmailCalls.length = 0;
     }
+  });
+
+  it("teamPageFirstListed takes the first practitioner when no title says who runs it", async () => {
+    sitePages[TEAM] = [
+      "Sam Ruiz — Hygienist",
+      "Dr. Robin Hale, DDS — General Dentist",
+      "Dr. Lee Park — Orthodontist",
+    ].join("\n");
+    const off = await run();
+    expect(off.enqueued).toBe(0);
+    expect(findEmailCalls).toHaveLength(0);
+
+    const out = await run({ teamPageFirstListed: true });
+    expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Robin Hale"]);
+    expect(out.enqueued).toBe(1);
+    expect(enqueued[0]!.payload).toMatchObject({
+      name: "Robin Hale",
+      nameSource: "website-team-page-first-listed",
+      nameSourceUrl: TEAM,
+      icpAffinity: true,
+    });
+    expect(enqueued[0]!.payload["nameSourceNote"]).toContain("inferred");
+    // The gate reads the pick in affinity mode, with the inference as evidence.
+    expect(gateInputs.at(-1)).toMatchObject({ name: "Robin Hale", affinity: true });
+    expect(gateInputs.at(-1)!["evidence"]).toContain("inferred");
+  });
+
+  it("a rejected inferred pick does not reject the business; a rejected owner does", async () => {
+    personVerdict = "reject";
+    sitePages[TEAM] = "Dr. Robin Hale — Dentist";
+    const out = await run({ teamPageFirstListed: true });
+    expect(out.droppedRole).toBe(1);
+    expect(enqueued).toHaveLength(0);
+
+    sitePages[TEAM] = "Pat Lin — Owner";
+    await run({ teamPageFirstListed: true });
+    expect(enqueued.map((r) => r.initialStatus)).toEqual(["rejected"]);
+  });
+
+  it("an owner on the page still wins over the first practitioner", async () => {
+    sitePages[TEAM] = "Dr. Robin Hale — Dentist\nPat Lin — Owner";
+    await run({ teamPageFirstListed: true });
+    expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Pat Lin"]);
+    expect(enqueued[0]!.payload["nameSource"]).toBe("website-team-page");
+    expect(enqueued[0]!.payload["icpAffinity"]).toBeUndefined();
+    expect(gateInputs.at(-1)!["affinity"]).toBeUndefined();
   });
 
   it("reads no page past the cost cap and leaves the group unfinished", async () => {

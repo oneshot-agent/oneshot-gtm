@@ -20,7 +20,13 @@ import {
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
 import { wasHeld } from "./_held.ts";
-import { findTeamPageContact, type NameSource, nameSourceFields } from "./_team-page.ts";
+import {
+  findTeamPageContact,
+  gatePerson,
+  isInferredPick,
+  type NameSource,
+  nameSourceFields,
+} from "./_team-page.ts";
 import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
@@ -1292,6 +1298,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         options: {
           jobTitles: route ? jobTitles : [],
           paths: opts.teamPagePaths,
+          firstListed: opts.teamPageFirstListed,
           budgetUsd: opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
         },
         onCost: addCost,
@@ -1328,26 +1335,26 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       knownEmail: person.bestWorkEmail,
       linkedinUrlHint: person.linkedinUrl,
       titleHint: person.title,
-      person: {
-        name: person.fullName,
-        company: name,
-        roleText: person.title,
-        evidence,
-      },
+      person: gatePerson(
+        { name: person.fullName, company: name, roleText: person.title, evidence },
+        nameSource,
+      ),
     });
     if (!active()) return;
     if (!contact.ok) {
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
         result.droppedRole = (result.droppedRole ?? 0) + 1;
-        persistRoleRejection({
-          playName: PLAY_NAME,
-          dedupeKey,
-          payload: { name, company: name, title: null, businessType },
-          source: SOURCE,
-          reason: contact.detail ?? "off-ICP role",
-          dryRun: opts.dryRun,
-        });
+        // An inferred pick's rejection is about that person, not the business.
+        if (!isInferredPick(nameSource))
+          persistRoleRejection({
+            playName: PLAY_NAME,
+            dedupeKey,
+            payload: { name, company: name, title: null, businessType },
+            source: SOURCE,
+            reason: contact.detail ?? "off-ICP role",
+            dryRun: opts.dryRun,
+          });
       } else result.droppedEnrichment++;
       return contact.reason === "platform-error" ? "retry" : undefined;
     }

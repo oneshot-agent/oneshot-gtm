@@ -60,6 +60,8 @@ const PERSON_KEYS = [
   "emailSource",
   "nameSource",
   "nameSourceUrl",
+  "nameSourceNote",
+  "icpAffinity",
   "title",
   "role",
   "linkedinUrl",

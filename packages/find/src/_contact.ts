@@ -30,7 +30,12 @@ import { skippedHeld, wasHeld } from "./_held.ts";
 import { enrichVerifiedContact } from "./_enrich.ts";
 import type { PersonCandidate, PersonVerdict } from "./_filter.ts";
 import { qualifyPostEnrich } from "./_qualify.ts";
-import { findTeamPageContact, type NameSource, type TeamPageOptions } from "./_team-page.ts";
+import {
+  findTeamPageContact,
+  gatePerson,
+  type NameSource,
+  type TeamPageOptions,
+} from "./_team-page.ts";
 
 /**
  * Outcome of the shared contact-resolution spine. On `ok`, the caller has a
@@ -598,6 +603,8 @@ export type QualifiedContact =
       /** Verified contact retained when a later role gate rejects the candidate. */
       email?: string;
       emailSource?: EmailSource;
+      /** Where the rejected person's name came from (an inferred pick is not a verdict on the business). */
+      nameSource?: NameSource;
       costUsd: number;
     };
 
@@ -870,7 +877,10 @@ async function qualifyViaEmail(
     icp: args.icp,
     // A name the contact step found at the domain (the caller had none) is
     // the person being judged: the gate must see it.
-    person: { ...args.person, name: contact.fullName ?? args.person.name },
+    person: gatePerson(
+      { ...args.person, name: contact.fullName ?? args.person.name },
+      contact.nameSource ?? null,
+    ),
     enrichedTitle: args.titleHint ?? contact.title ?? enr.title,
     enrichedSummary: enr.summary,
     linkedinUrl: enr.linkedinUrl ?? args.linkedinUrlHint ?? null,
@@ -888,6 +898,7 @@ async function qualifyViaEmail(
       detail: gate.reason,
       email: contact.email,
       emailSource: contact.emailSource,
+      ...(contact.nameSource ? { nameSource: contact.nameSource } : {}),
       costUsd,
     };
   }

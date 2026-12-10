@@ -405,6 +405,8 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // and the prompt picks ONE beat per email (never stacks).
         const proof = def.ownFounderFacts ? null : socialProofBlock();
         let inputBlock = def.buildInputBlock(draftTarget, prep, cfg, index);
+        const roleNote = roleNoteLine(target);
+        if (roleNote) inputBlock = `${inputBlock}\n${roleNote}`;
         if (offerLines) inputBlock = `${inputBlock}\n\n${offerLines}`;
         if (proof) inputBlock = `${inputBlock}\n\n${proof}`;
         // Same conditional shape for the damaging-admission beat: present only
@@ -1020,4 +1022,14 @@ export function lintStaleEmail(target: unknown): string[] {
 
 function nonBlank(value: unknown): boolean {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * A finder that inferred the prospect's role (the first practitioner on their
+ * team page) says so on the row: the draft must not state the role as fact.
+ */
+export function roleNoteLine(target: unknown): string | null {
+  const note = (target as { nameSourceNote?: unknown } | null)?.nameSourceNote;
+  if (typeof note !== "string" || !note.trim()) return null;
+  return `ROLE NOTE: ${note.trim()} Do not say they own or run it.`;
 }
