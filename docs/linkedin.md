@@ -112,7 +112,7 @@ After this version has synced or run `linkedin reattribute --write`, a binary-on
 If returning to an older reader is necessary:
 
 1. Stop every GTM server, sweep, cadence runner and CLI writer using the shared inbox, across all workspaces. Keep outbound sends stopped throughout recovery.
-2. Back up the shared `linkedin-inbox.sqlite` and every registered workspace's `ledger.sqlite` using SQLite's backup API, with writers stopped. Retain the current binary and backups together. Inventory provisional identities and owners before changing them.
+2. Back up the shared `linkedin-inbox.sqlite` and every workspace's `ledger.sqlite` (registered, the default home, and any home used through `ONESHOT_GTM_HOME`) using SQLite's backup API, with writers stopped. Retain the current binary and backups together. Inventory provisional identities and owners before changing them.
 3. In a transaction on the shared inbox, remove only provisional evidence:
 
    ```sql
@@ -125,7 +125,7 @@ If returning to an older reader is necessary:
 
    Confirm both provisional counts are zero. Verified profile identities and manual or carried owners must remain. Keep messages, assignments, delivery markers, event aliases and reply events; they are audit evidence, not provisional identity claims.
 
-   An older reader also treats an invite's linked conversation as a send into it. In each registered workspace's `ledger.sqlite`, remove only those links. Real sends never carry `conversationVia`:
+   An older reader also treats an invite's linked conversation as a send into it. Remove only those links from every ledger the invitation sweep or `linkedin reattribute --write` may have written. That means the default home, each registered workspace, and any home selected with `ONESHOT_GTM_HOME`. Real sends never carry `conversationVia`:
 
    ```sql
    BEGIN IMMEDIATE;

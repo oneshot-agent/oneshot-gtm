@@ -391,3 +391,19 @@ it("a withdrawn invite does not contest another prospect's link", () => {
     { prospectId: dana, conversationId: "chat-1" },
   ]);
 });
+
+it("before a send, a withdrawn invite of the prospect leads to no chat", () => {
+  const alpha = workspace("alpha");
+  const dana = prospect(alpha, "Dana Lee", "dana-lee");
+  invited(alpha, dana, { acceptedAt: null });
+  alpha.ledger.recordLinkedInInviteEvent({
+    prospectId: dana,
+    playName: PLAY,
+    stepIndex: 0,
+    status: "withdrawn",
+    metadata: { withdrawStatus: "withdrawn", withdrawnBy: "timeout" },
+  });
+  noteChat(LIVE, "chat-1");
+
+  expect(unrecordedLinkedInReplies(alpha.ledger, dana, store)).toEqual([]);
+});

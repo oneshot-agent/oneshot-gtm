@@ -317,12 +317,17 @@ function liveInviteChats(input: {
   sentSteps: ReturnType<Ledger["listSequenceEventsForProspect"]>;
   sent: Map<string, LinkedInSentChat[]>;
 }): LinkedInInviteChatLink[] {
+  const withdrawn = (e: (typeof input.sentSteps)[number]) =>
+    input.ledger
+      .listLinkedInInviteEvents(input.prospectId, e.play_name)
+      .some((w) => w.id > e.id && w.status === "withdrawn");
   const invites = input.sentSteps.filter((e) => {
     const meta = linkedInEventMeta(e.metadata_json);
     return (
       e.status === "sent" &&
       (e.step_index === 0 || meta["kind"] === LINKEDIN_INVITE_KIND) &&
-      !meta["conversationId"]
+      !meta["conversationId"] &&
+      !withdrawn(e)
     );
   });
   if (!invites.length) return [];
