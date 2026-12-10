@@ -19,6 +19,7 @@ const { getLinkedInInboxStore, rememberLinkedInViewIdentity } =
 const { getReplyReviewStore } = await import("../src/reply-review-store.ts");
 const {
   ATTENDEE_NO_PROGRESS_MS,
+  ATTENDEE_RETRY_MS,
   ATTENDEE_RUN_INTERVAL_MS,
   fillLinkedInChatAttendees,
   linkedInChatsAwaitingAttendees,
@@ -400,7 +401,7 @@ it("waits while a sync run is in progress, and buys nothing", async () => {
   expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status"]);
 });
 
-it("keeps the key through a failure, retries under it later, and never buys twice", async () => {
+it("keeps the key through a failure and retries under it; a consumed key is dropped", async () => {
   store.saveConversation(LIVE, conversation("c1"), []);
   reply(LIVE, "c1");
   const down = caller({ status: idle, sync: new Error("tool unavailable") });
@@ -437,11 +438,30 @@ it("keeps the key through a failure, retries under it later, and never buys twic
     write: true,
     now: NOW + 3600_000,
   });
-  expect(retried.outcome).toBe("requested");
   // The retry goes straight to the run under the saved key.
   expect(used.mock.calls.map((c) => c[1].kind)).toEqual(["sync"]);
   expect((used.mock.calls[0]![1] as never as { idempotencyKey: string }).idempotencyKey).toBe(key);
+  // A consumed key is not a bought run: the key is dropped and the next try checks runs first.
+  expect(retried.outcome).toBe("backoff");
+  expect(
+    store.progress<{ pending?: unknown; lastRunAt?: string }>(`attendees:${LIVE}`),
+  ).toMatchObject({
+    error: expect.stringMatching(/already used/),
+  });
   expect(store.progress<{ pending?: unknown }>(`attendees:${LIVE}`)?.pending).toBeUndefined();
+  const fresh = caller({ status: idle, sync: { request_id: "req-2" } });
+  const after = await fillLinkedInChatAttendees({
+    store,
+    accountKey: LIVE,
+    call: fresh,
+    write: true,
+    now: NOW + 3600_000 + ATTENDEE_RETRY_MS + 1,
+  });
+  expect(after.outcome).toBe("requested");
+  expect(fresh.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+  expect((fresh.mock.calls[1]![1] as never as { idempotencyKey: string }).idempotencyKey).not.toBe(
+    key,
+  );
 });
 
 it("buys nothing while OneShot is paused", async () => {

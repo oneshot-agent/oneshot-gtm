@@ -200,13 +200,15 @@ export async function fillLinkedInChatAttendees(opts: {
       return result("requested", undefined, requestId);
     } catch (e) {
       const error = e as Error & { code?: string };
-      // The run under this key was bought before; another is not.
+      // A consumed key proves no run: the next try checks the account's runs, then picks a new key.
       if (state.pending && /idempotency-key was already used/i.test(error.message)) {
         save(store, accountKey, {
-          lastRunAt: new Date(now).toISOString(),
-          waitingAtLastRun: state.pending.waiting ?? waitingIds,
+          ...state,
+          pending: undefined,
+          error: error.message,
+          nextAttemptAt: new Date(now + ATTENDEE_RETRY_MS).toISOString(),
         });
-        return result("requested", "the run was already bought");
+        return result("backoff", error.message);
       }
       const retryAt =
         e instanceof PlatformUnavailableError && e.retryAt ? e.retryAt : now + ATTENDEE_RETRY_MS;
