@@ -548,9 +548,12 @@ async function findOwner(args: {
       },
     });
     costUsd += site.costUsd;
-    // A held read is no verdict: not remembered as a miss.
-    if (site.held) return { contact: null, costUsd, noMatch: false };
+    // A held, failed or budget-cut read is no verdict: not remembered as a miss.
+    if (site.held || (!site.person && site.incomplete))
+      return { contact: null, costUsd, noMatch: false };
     if (!site.person) return { contact: null, costUsd, noMatch: true };
+    if (args.budgetUsd != null && costUsd >= args.budgetUsd)
+      return { contact: null, costUsd, noMatch: false };
     const { fullName, title, source } = site.person;
     const contact = await resolveVerifyEnrichQualify({
       ...base,
@@ -593,7 +596,7 @@ async function findOwner(args: {
   const reachable = (p: PersonResult) =>
     Boolean(p.best_work_email?.trim()) || !looksLikeUserHandle(personName(p));
   const ranked = [...titled.filter(reachable), ...titled.filter((p) => !reachable(p))];
-  if (ranked.length === 0) return viaWebsite();
+  if (!ranked.some(reachable)) return viaWebsite();
   let last: QualifiedContact | null = null;
   for (const person of ranked.slice(0, MAX_OWNER_ATTEMPTS)) {
     const name = personName(person)!;

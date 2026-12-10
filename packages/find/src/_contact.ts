@@ -159,7 +159,11 @@ async function resolvePrimaryContact(args: {
         const site = await findTeamPageContact({
           playName: args.playName,
           domain: args.companyDomain,
-          options: args.teamPage,
+          options: args.teamPage && {
+            ...args.teamPage,
+            // The people search above spent part of what the caller had left.
+            budgetUsd: args.teamPage.budgetUsd == null ? null : args.teamPage.budgetUsd - costUsd,
+          },
           onCost: args.onCost,
           assertActive: args.assertActive,
         });

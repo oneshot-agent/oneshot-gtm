@@ -821,6 +821,19 @@ describe("jobTitles targeting", () => {
     });
   });
 
+  it("a website read cut short by the cap is not remembered as a title miss", async () => {
+    // The one-row probe spends the whole cap: the homepage is never read.
+    const out = await runListPageFinder({
+      ...base,
+      jobTitles: titles,
+      limit: 1,
+      maxCostUsd: 0.01,
+    });
+    expect(webReads).toBe(0);
+    expect(out.droppedEnrichment).toBe(1);
+    expect([...cache.keys()].some((k) => k.startsWith("list-page-miss:"))).toBe(false);
+  });
+
   it("checks a company with one row first and pays for no more when no one is there", async () => {
     const out = await runListPageFinder({ ...base, jobTitles: titles, limit: 1 });
     expect(peopleSearchCalls).toEqual([

@@ -9,6 +9,8 @@ let reads: string[] = [];
 let readThrows: Error | null = null;
 let llmCalls = 0;
 let llmThrows = false;
+/** Replaces the model's reply when set. */
+let llmReply: string | null = null;
 const cache = new Map<string, string>();
 
 vi.mock("@oneshot-gtm/core", async () => ({
@@ -30,6 +32,7 @@ vi.mock("@oneshot-gtm/intel", async () => ({
   complete: async (args: { messages: Array<{ content: string }> }) => {
     llmCalls++;
     if (llmThrows) throw new Error("model down");
+    if (llmReply !== null) return { content: llmReply, provider: "t", model: "t" };
     const { markdown } = JSON.parse(args.messages[1]!.content) as { markdown: string };
     const people = [...markdown.matchAll(/^(.+?) — (.+)$/gm)].map((m) => ({
       name: m[1],
@@ -59,6 +62,7 @@ beforeEach(() => {
   readThrows = null;
   llmCalls = 0;
   llmThrows = false;
+  llmReply = null;
   cache.clear();
 });
 
@@ -71,12 +75,19 @@ describe("teamPageLinks", () => {
       "[About](/about-us/)",
       "[Team](https://other.example/team)",
       "[Our Team](https://smile.example/our-team.html#top)",
-      "[Our Team again](https://smile.example/our-team.html?x=1)",
+      "[Our Team again](https://smile.example/our-team.html#bottom)",
+      "[About](/)",
+      "[Staff](/index.php?page=staff)",
     ].join("\n");
     expect(teamPageLinks(md, "smile.example", DEFAULT_TEAM_PAGE_PATHS, 5)).toEqual([
       "https://smile.example/about-us/",
       "https://smile.example/our-team.html",
       "https://www.smile.example/dr",
+      "https://smile.example/index.php?page=staff",
+    ]);
+    // A page picked by its query alone, on the root path.
+    expect(teamPageLinks("[Team](/?page=team)", "smile.example", ["team"])).toEqual([
+      "https://smile.example/?page=team",
     ]);
     expect(teamPageLinks(md, "smile.example", DEFAULT_TEAM_PAGE_PATHS)).toHaveLength(2);
   });
@@ -152,6 +163,7 @@ describe("findTeamPageContact", () => {
       },
       costUsd: 0.004,
       held: false,
+      incomplete: false,
     });
     expect(nameSourceFields(out.person?.source)).toEqual({
       nameSource: "website-team-page",
@@ -160,25 +172,41 @@ describe("findTeamPageContact", () => {
     expect(nameSourceFields(null)).toEqual({});
   });
 
-  it("extracts an unchanged page once", async () => {
+  it("extracts an unchanged page once, but never caches unreadable output", async () => {
     await find();
     await find();
     expect(llmCalls).toBe(1);
+    cache.clear();
+    llmReply = "not json";
+    await find();
+    await find();
+    expect(llmCalls).toBe(3);
   });
 
   it("starts no read once the budget is spent", async () => {
-    expect(await find({ budgetUsd: 0 })).toMatchObject({ person: null, costUsd: 0 });
+    expect(await find({ budgetUsd: 0 })).toMatchObject({
+      person: null,
+      costUsd: 0,
+      incomplete: true,
+    });
     expect(reads).toEqual([]);
-    expect(await find({ budgetUsd: 0.002 })).toMatchObject({ person: null, costUsd: 0.002 });
+    expect(await find({ budgetUsd: 0.002 })).toMatchObject({
+      person: null,
+      costUsd: 0.002,
+      incomplete: true,
+    });
     expect(reads).toEqual([HOME]);
+    pages[HOME] = "[Blog](/blog)";
+    // No team page on a site read in full is a verdict.
+    expect(await find()).toMatchObject({ person: null, incomplete: false });
   });
 
   it("a failed read or extraction is no person, never a throw", async () => {
     readThrows = new Error("HTTP 500");
-    expect(await find()).toMatchObject({ person: null, held: false });
+    expect(await find()).toMatchObject({ person: null, held: false, incomplete: true });
     readThrows = null;
     llmThrows = true;
-    expect(await find()).toMatchObject({ person: null, held: false });
+    expect(await find()).toMatchObject({ person: null, held: false, incomplete: true });
   });
 
   it("an already-held read comes back held", async () => {

@@ -44,6 +44,17 @@ export interface TeamPagePerson {
   source: NameSource;
 }
 
+/**
+ * `held`: a read's payment is unresolved. `incomplete`: a read was cut by the
+ * budget or failed, or an extraction failed, so no person is not a verdict.
+ */
+export interface TeamPageLookup {
+  person: TeamPagePerson | null;
+  costUsd: number;
+  held: boolean;
+  incomplete: boolean;
+}
+
 export interface TeamPageOptions {
   /** Wanted titles, most wanted first: the person picked matches the earliest. */
   jobTitles?: string[];
@@ -107,12 +118,12 @@ export function teamPageLinks(
     if (!/^https?:$/.test(url.protocol) || bareHost(url.hostname) !== bareHost(home.hostname))
       continue;
     url.hash = "";
-    url.search = "";
+    // A query can be what selects the page (`/?page=team`): kept. The homepage is not a team page.
+    if (url.pathname === "/" && !url.search) continue;
     const segments = url.pathname.split("/").filter(Boolean);
     const last = slug((segments.at(-1) ?? "").replace(/\.(html?|php|aspx?)$/i, ""));
-    if (!last) continue;
     const text = slug(match[1]!.replace(/!\[[^\]]*\]/g, ""));
-    const rank = paths.findIndex((p) => p === last || p === text);
+    const rank = paths.findIndex((p) => (last !== "" && p === last) || p === text);
     const key = url.toString().replace(/\/$/, "");
     if (rank === -1 || seen.has(key)) continue;
     seen.add(key);
@@ -213,7 +224,11 @@ async function extractTeamPeople(
     maxTokens: 2000,
   });
   const people = parseTeamPageExtract(llm.content, page);
-  ledger.setProductResearchCache(cacheKey, JSON.stringify({ people }));
+  // Only a well-formed answer is cached: unreadable output is extracted again next time.
+  const parsed = tryParseJsonObject<{ people?: unknown }>(llm.content, {});
+  if (Array.isArray(parsed.people)) {
+    ledger.setProductResearchCache(cacheKey, JSON.stringify({ people }));
+  }
   return people;
 }
 
@@ -230,7 +245,7 @@ export async function findTeamPageContact(args: {
   options?: TeamPageOptions;
   onCost?: (costUsd: number) => void;
   assertActive?: () => void;
-}): Promise<{ person: TeamPagePerson | null; costUsd: number; held: boolean }> {
+}): Promise<TeamPageLookup> {
   const { playName, domain } = args;
   const paths = teamPagePaths(args.options?.paths);
   const jobTitles = (args.options?.jobTitles ?? []).map((t) => t.trim()).filter(Boolean);
@@ -238,21 +253,27 @@ export async function findTeamPageContact(args: {
   const ctx: CallContext = { playName, memo: "website team page" };
   let costUsd = 0;
   let pagesRead = 0;
+  let incomplete = false;
+  const none = (held = false): TeamPageLookup => ({ person: null, costUsd, held, incomplete });
   const report = (outcome: string, extra: Record<string, unknown> = {}) =>
     logEvent(
       "finder.team_page",
       { name: playName, domain, outcome, pages: pagesRead, costUsd, ...extra },
       "info",
     );
-  if (paths.length === 0) return { person: null, costUsd, held: false };
+  if (paths.length === 0) return none();
   if (isCircuitOpen()) {
+    incomplete = true;
     report("breaker-open");
-    return { person: null, costUsd, held: false };
+    return none();
   }
 
   /** One page's markdown; "held" for an unresolved payment, null on a failed or skipped read. */
   const read = async (url: string): Promise<string | "held" | null> => {
-    if (budgetUsd != null && costUsd >= budgetUsd) return null;
+    if (budgetUsd != null && costUsd >= budgetUsd) {
+      incomplete = true;
+      return null;
+    }
     args.assertActive?.();
     try {
       const page = await webRead({ url }, ctx);
@@ -263,6 +284,7 @@ export async function findTeamPageContact(args: {
       return page.result.markdown ?? "";
     } catch (err) {
       if (skippedHeld(ctx, "team_page_read", err)) return "held";
+      incomplete = true;
       logEvent(
         "error.swallowed",
         {
@@ -278,16 +300,16 @@ export async function findTeamPageContact(args: {
   const home = await read(`https://${domain}/`);
   if (home === "held") {
     report("held");
-    return { person: null, costUsd, held: true };
+    return none(true);
   }
   if (home === null) {
     report("no-homepage");
-    return { person: null, costUsd, held: false };
+    return none();
   }
   const links = teamPageLinks(home, domain, paths);
   if (links.length === 0) {
     report("no-team-page");
-    return { person: null, costUsd, held: false };
+    return none();
   }
 
   const people: Array<{ name: string; title: string; url: string }> = [];
@@ -295,12 +317,13 @@ export async function findTeamPageContact(args: {
     const page = await read(url);
     if (page === "held") {
       report("held");
-      return { person: null, costUsd, held: true };
+      return none(true);
     }
     if (!page) continue;
     try {
       for (const p of await extractTeamPeople(url, page)) people.push({ ...p, url });
     } catch (err) {
+      incomplete = true;
       logEvent(
         "error.swallowed",
         {
@@ -318,7 +341,7 @@ export async function findTeamPageContact(args: {
   const best = rankTeamPeople(named, jobTitles, args.options?.strictTitles === true)[0];
   if (!best) {
     report("no-person", { named: people.length });
-    return { person: null, costUsd, held: false };
+    return none();
   }
   report("found", { named: people.length });
   return {
@@ -329,6 +352,7 @@ export async function findTeamPageContact(args: {
     },
     costUsd,
     held: false,
+    incomplete: false,
   };
 }
 
