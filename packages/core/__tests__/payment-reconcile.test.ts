@@ -236,6 +236,47 @@ describe("reconcilePaymentHolds", () => {
     expect(listPaymentHolds()).toHaveLength(1);
   });
 
+  it("a key miss after an ambiguous settlement came back is released", async () => {
+    const agent = protectPayments(
+      {
+        personEmail: async (opts: {
+          name: string;
+          onRequestCreated: (e: { idempotencyKey: string }) => void;
+        }) => {
+          opts.onRequestCreated({ idempotencyKey: "0xambiguous" });
+          throw Object.assign(new Error("settlement_ambiguous"), {
+            name: "SettlementAmbiguousError",
+          });
+        },
+      },
+      WALLET,
+    );
+    await agent.personEmail({ name: "A B", onRequestCreated: () => {} }).catch(() => {});
+    expect(listPaymentHolds()[0]).toMatchObject({ execution_uncertain: 0, call_returned: 1 });
+    const read = lookups({ recover: { "0xambiguous": null } });
+    const [out] = await reconcilePaymentHolds({ write: true, lookups: read, now: later() });
+    expect(out).toMatchObject({ applied: true, decision: { code: "never_admitted" } });
+  });
+
+  it("a late normal completion fills the reconciled receipt's envelope, once", async () => {
+    await lostAfterAccept("personEmail", { requestId: "req_late" });
+    const read = lookups({
+      request: { req_late: { ...job("completed", "settled", 0.005), request_id: "req_late" } },
+    });
+    await reconcilePaymentHolds({ write: true, lookups: read, now: later() });
+    const id = receiptFor("req_late")!.id;
+    expect(
+      getLedger().recordReceipt({
+        playName: "local-business",
+        callType: "email.find",
+        costUsd: 0.005,
+        oneshotRequestId: "req_late",
+        signedReceipt: { request_id: "req_late", receipt_id: "rcpt_late" },
+      }),
+    ).toBe(id);
+    expect(getLedger().getReceipt(id)?.signed_receipt).toContain("rcpt_late");
+  });
+
   it("does not act on a hold that changed while OneShot was being read", async () => {
     await lostAfterAccept("personEmailStatus", { key: "0xmoving" });
     const read = lookups({});

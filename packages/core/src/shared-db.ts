@@ -132,6 +132,8 @@ export interface PaymentHold {
   call_type: string | null;
   /** When the reconciler last asked OneShot about this hold; it asks the least recent first. */
   checked_at: string | null;
+  /** 1 once the guarded call came back (any outcome); 0 while it is in flight or its process died. */
+  call_returned: number;
   created_at: string;
 }
 
@@ -293,7 +295,7 @@ export class SharedDb {
     },
   ): void {
     this.db.run(
-      "UPDATE payment_holds SET settlement_id=?, request_id=COALESCE(?, request_id), idempotency_key=COALESCE(?, idempotency_key), execution_uncertain=? WHERE key=? AND claim_token=?",
+      "UPDATE payment_holds SET settlement_id=?, request_id=COALESCE(?, request_id), idempotency_key=COALESCE(?, idempotency_key), execution_uncertain=?, call_returned=1 WHERE key=? AND claim_token=?",
       [
         details.settlementId ?? null,
         details.requestId ?? null,
@@ -503,6 +505,7 @@ export class SharedDb {
         ["play_name", "TEXT"],
         ["call_type", "TEXT"],
         ["checked_at", "TEXT"],
+        ["call_returned", "INTEGER NOT NULL DEFAULT 0"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);

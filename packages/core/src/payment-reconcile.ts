@@ -104,7 +104,7 @@ export async function decideHold(hold: PaymentHold, lookups: HoldLookups): Promi
     const found = await lookups.recover(endpoint, hold.idempotency_key);
     // A caller that never returned may only be suspended between saving its
     // key and sending: a miss proves nothing until it has given up.
-    if (!found && hold.execution_uncertain !== 1)
+    if (!found && hold.call_returned !== 1)
       return {
         action: "leave",
         code: "caller_never_returned",
@@ -274,7 +274,8 @@ function apply(hold: PaymentHold, decision: HoldDecision): boolean {
     !now ||
     now.request_id !== hold.request_id ||
     now.idempotency_key !== hold.idempotency_key ||
-    now.execution_uncertain !== hold.execution_uncertain
+    now.execution_uncertain !== hold.execution_uncertain ||
+    now.call_returned !== hold.call_returned
   )
     return false;
   if (decision.requestId && !hold.request_id)
