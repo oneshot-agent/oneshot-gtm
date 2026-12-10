@@ -1,6 +1,6 @@
 import { logEvent } from "./events.ts";
 import { getLedger } from "./ledger.ts";
-import { getStatusReadAgent } from "./oneshot.ts";
+import { oneshotStatusReads } from "./oneshot.ts";
 import { listPaymentHolds, resolvePaymentHold } from "./payment-holds.ts";
 import { recordPaymentReceipt } from "./payment-reconciliation.ts";
 import { getSharedDb, type PaymentHold } from "./shared-db.ts";
@@ -161,15 +161,11 @@ export const readStatusReply = async (read: () => Promise<unknown>) => {
 };
 
 async function agentLookups(): Promise<HoldLookups> {
-  const agent = await getStatusReadAgent();
+  const reads = await oneshotStatusReads();
   return {
-    wallet: agent.address,
-    request: (id) =>
-      readStatusReply(() => agent.route("GET", "/v1/requests/{id}", { params: { id } })),
-    recover: (endpoint, key) =>
-      readStatusReply(() =>
-        agent.route("GET", "/v1/submissions/recover", { query: { endpoint, key } }),
-      ),
+    wallet: reads.wallet,
+    request: (id) => readStatusReply(() => reads.request(id)),
+    recover: (endpoint, key) => readStatusReply(() => reads.recover(endpoint, key)),
   };
 }
 

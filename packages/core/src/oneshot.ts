@@ -269,10 +269,23 @@ export async function getAgent(): Promise<OneShot> {
   return agentSingleton;
 }
 
-/** The same agent without the outage breaker, for status reads that must not open or clear it. */
-export async function getStatusReadAgent(): Promise<OneShot> {
+/**
+ * The two read-only status routes payment reconciliation needs, outside the
+ * outage breaker so they neither open nor clear it. No wallet client escapes.
+ */
+export async function oneshotStatusReads(): Promise<{
+  wallet: string;
+  request(id: string): Promise<unknown>;
+  recover(endpoint: string, key: string): Promise<unknown>;
+}> {
   await getAgent();
-  return unwatchedAgent!;
+  const agent = unwatchedAgent!;
+  return {
+    wallet: agent.address,
+    request: (id) => agent.route("GET", "/v1/requests/{id}", { params: { id } }),
+    recover: (endpoint, key) =>
+      agent.route("GET", "/v1/submissions/recover", { query: { endpoint, key } }),
+  };
 }
 
 /**
