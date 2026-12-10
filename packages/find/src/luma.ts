@@ -14,6 +14,7 @@ import { isDuplicate, urlDomain } from "./_dedupe.ts";
 import { isDudDomain } from "./_findemail-prescreen.ts";
 import { providerTopRole } from "./_linkedin-positions.ts";
 import { resolveVerifyEnrichQualify, icpFields } from "./_contact.ts";
+import { assertHoldsAllowSpend, skippedHeld } from "./_held.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { roundRobin } from "./_rank.ts";
 import { icpFilter, resolveIcp } from "./_filter.ts";
@@ -925,6 +926,7 @@ async function resolveAndEnqueueLumaAttendee(
 
     if (resolvedLinkedinUrl) {
       try {
+        assertHoldsAllowSpend();
         const enr = await enrichProfile(
           { linkedinUrl: resolvedLinkedinUrl, name: work.attendee.name },
           {
@@ -951,6 +953,9 @@ async function resolveAndEnqueueLumaAttendee(
         // the later by-email enrich of the same person is free.
         surfacedEmail = profile?.best_work_email ?? profile?.email ?? null;
       } catch (err) {
+        // A held profile lookup skips this attendee for now (see `_held.ts`):
+        // kept for retry like an outage, since the event ages out of discovery.
+        if (skippedHeld({ playName: PLAY_NAME }, "enrich_profile", err)) return "platform-error";
         logEvent(
           "error.swallowed",
           {
@@ -1009,7 +1014,7 @@ async function resolveAndEnqueueLumaAttendee(
         gate?.onRoleReject?.(contact.detail ?? "off-ICP role");
         return "role-rejected";
       }
-      if (contact.reason === "platform-error") return "platform-error";
+      if (contact.reason === "platform-error" || contact.reason === "held") return "platform-error";
       if (contact.reason === "duplicate") return "duplicate";
       return "dropped";
     }
@@ -1087,6 +1092,8 @@ async function resolveAndEnqueueLumaAttendee(
     }
     return "duplicate";
   } catch (err) {
+    // A hold that ends the run must reach the runner, not read as one bad attendee.
+    if (skippedHeld({ playName: PLAY_NAME }, "attendee", err)) return "platform-error";
     // SDK calls swallow their own failures; this catches anything else (e.g. a
     // ledger hiccup). Treat as a genuine drop, not a retryable platform error,
     // so it can't loop forever on a real bug.

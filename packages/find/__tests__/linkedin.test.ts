@@ -476,20 +476,22 @@ describe("looksLikeOrgName", () => {
   });
 });
 
-it("propagates fresh and already-held outcomes without caching a LinkedIn miss", async () => {
+it("reports a held search without caching a LinkedIn miss; a new hold outside a run throws", async () => {
   reset();
   const { PaymentHeldError } = await import("@oneshot-gtm/core");
   heldError = new PaymentHeldError("hold", "settlement");
+  let held = 0;
   const args = {
     fullName: "Dana Reyes",
     errKindPrefix: "test",
     accumCost: () => {},
-    propagatePaymentHolds: true,
+    onHeld: () => held++,
   };
   await expect(findLinkedInUrl(args)).rejects.toBe(heldError);
   expect(persisted.size).toBe(0);
   heldError = new PaymentHeldError("hold", "settlement", { localRefusal: true });
-  await expect(findLinkedInUrl(args)).rejects.toBe(heldError);
+  expect(await findLinkedInUrl(args)).toBeNull();
+  expect(held).toBe(1);
   expect(persisted.size).toBe(0);
   heldError = null;
   nextResults = [

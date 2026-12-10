@@ -202,16 +202,19 @@ describe("stage C — the paid lookup", () => {
   });
 });
 
-it("propagates a fresh fill-gap hold to the local runner", async () => {
+it("throws a fresh fill-gap hold outside a finder run; inside one, defers it as held", async () => {
   const { PaymentHeldError } = await import("@oneshot-gtm/core");
+  const { withHoldBudget } = await import("../src/_held.ts");
   paymentError = new PaymentHeldError("qualify-held", undefined, { executionUncertain: true });
   verdictQueue = ["unclear"];
-  await expect(
-    qualifyPostEnrich({
-      ...BASE,
-      person: { roleText: "Founder" },
-      linkedinUrl: "https://linkedin.com/in/person",
-      propagatePaymentHolds: true,
-    }),
-  ).rejects.toBe(paymentError);
+  const input = {
+    ...BASE,
+    person: { roleText: "Founder" },
+    linkedinUrl: "https://linkedin.com/in/person",
+  };
+  await expect(qualifyPostEnrich(input)).rejects.toBe(paymentError);
+  paymentError = new PaymentHeldError("qualify-held-2", undefined, { executionUncertain: true });
+  verdictQueue = ["unclear"];
+  const gate = await withHoldBudget(() => qualifyPostEnrich(input));
+  expect(gate).toMatchObject({ action: "defer", held: true, costUsd: 0 });
 });

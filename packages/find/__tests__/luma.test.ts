@@ -80,6 +80,7 @@ const fetchedCitySlugs: string[] = [];
 const fetchedDetailSlugs: string[] = [];
 const personGateCalls: Array<Record<string, unknown>> = [];
 let findEmailThrows: Error | null = null;
+let enrichThrows: Error | null = null;
 const { pendingRows, retryHandlers } = vi.hoisted(() => ({
   pendingRows: [] as Array<{ raw: unknown }>,
   retryHandlers: new Map<string, (raw: unknown) => Promise<string>>(),
@@ -175,6 +176,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     },
     enrichProfile: async (input: { linkedinUrl?: string; email?: string }) => {
       sdkCalls.enrichProfile++;
+      if (enrichThrows && input.linkedinUrl) throw enrichThrows;
       if (input.linkedinUrl) {
         const profile = enrichByLinkedinUrl[input.linkedinUrl] ?? {};
         return {
@@ -245,6 +247,7 @@ beforeEach(() => {
   personGateCalls.length = 0;
   pendingRows.length = 0;
   findEmailThrows = null;
+  enrichThrows = null;
   icpMatch = true;
   personVerdict = "pass";
   webSearchResults = [];
@@ -805,6 +808,39 @@ describe("runLumaFinder — event-level drops", () => {
 });
 
 describe("runLumaFinder — contact resolution", () => {
+  it("keeps an attendee whose profile lookup is held for retry, and queues the rest", async () => {
+    const { PaymentHeldError } = await import("@oneshot-gtm/core");
+    enrichThrows = new PaymentHeldError("held", undefined, { localRefusal: true });
+    event("https://luma.com/abc", {
+      publicAttendees: [
+        {
+          name: "Alice",
+          linkedinUrl: "https://linkedin.com/in/alice",
+          websiteUrl: "https://alice.dev",
+          profileUrl: null,
+          twitterUrl: null,
+          bio: null,
+          role: null,
+        },
+        {
+          name: "Bob",
+          linkedinUrl: null,
+          websiteUrl: "https://bob.dev",
+          profileUrl: null,
+          twitterUrl: null,
+          bio: null,
+          role: null,
+        },
+      ],
+    });
+    const out = await runLumaFinder(baseConfig);
+    expect(out.enqueued).toBe(1);
+    // Alice is not dropped: no fallback is bought for her, and she waits for the hold.
+    expect(sdkCalls.findEmail).toBe(1);
+    expect(pendingRows).toHaveLength(1);
+    expect(pendingRows[0]!.raw).toMatchObject({ work: { attendee: { name: "Alice" } } });
+  });
+
   it("skips findEmail when LinkedIn enrichProfile surfaces best_work_email directly (cost savings)", async () => {
     enrichByLinkedinUrl["https://linkedin.com/in/alice"] = {
       company: "Acme",

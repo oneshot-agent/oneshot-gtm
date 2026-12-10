@@ -1,6 +1,7 @@
 import { cohortDemoDayMonth, getLedger, logEvent, webRead } from "@oneshot-gtm/core";
 import { resolveVerifyEnrichQualify, icpFields } from "./_contact.ts";
 import { safeCompanySearch } from "./_sdk-safe.ts";
+import { wasHeld } from "./_held.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection } from "./_qualify.ts";
 import { complete, loadPrompt } from "@oneshot-gtm/intel";
@@ -463,8 +464,15 @@ export async function runAcceleratorBatchFinder(
       const found = await safeCompanySearch(
         { name: record.name, limit: 1 },
         { playName: PLAY_NAME },
+        undefined,
+        { scope: "candidate" },
       );
       result.costUsd += found.result.cost ?? 0;
+      // Held: skip this company, with no paid fallback for it.
+      if (wasHeld(found)) {
+        result.droppedEnrichment++;
+        return;
+      }
       const domain = sanitizeCompanyDomain(found.result.results?.[0]?.domain ?? null);
       if (domain) record = { ...record, website: `https://${domain}` };
     }
