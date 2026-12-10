@@ -1536,6 +1536,49 @@ export class LinkedInInboxStore {
       handles.close();
     }
   }
+  /**
+   * This prospect's reply recorded from another connection of the same
+   * LinkedIn member's copy of the same message: same text, sent within
+   * `LINKEDIN_COPY_SKEW_MS`, and not already standing for another message of
+   * this connection. Recording it again would count one reply twice.
+   */
+  private copyRecordedElsewhere(
+    db: Database,
+    accountKey: string,
+    prospectId: number,
+    m: LinkedInMessage,
+  ): { prospect_id: number; external_event_id: string } | null {
+    const member = this.account(accountKey)?.account.member_urn;
+    // Stored as recordLinkedInReply keeps it: trimmed, null when empty (an attachment).
+    const body = (m.text ?? "").trim() || null;
+    const at = Date.parse(m.sent_at);
+    if (!member || !Number.isFinite(at)) return null;
+    const siblings = this.accounts()
+      .filter((a) => a.key !== accountKey && a.account.member_urn === member)
+      .map((a) => `${a.key}:`);
+    if (!siblings.length) return null;
+    const taken = this.db.query<{ n: number }, [string, string, string]>(
+      "SELECT COUNT(*) AS n FROM delivery_targets WHERE account_key=? AND message_id<>? AND event_key=?",
+    );
+    return (
+      db
+        .query<
+          { prospect_id: number; external_event_id: string; occurred_at: string },
+          [number, string | null]
+        >(
+          `SELECT prospect_id, external_event_id, occurred_at FROM channel_events
+            WHERE source='oneshot-linkedin' AND channel='linkedin' AND event_type='reply'
+              AND prospect_id=? AND body IS ?`,
+        )
+        .all(prospectId, body)
+        .find(
+          (r) =>
+            siblings.some((k) => r.external_event_id.startsWith(k)) &&
+            Math.abs(Date.parse(r.occurred_at) - at) <= LINKEDIN_COPY_SKEW_MS &&
+            !taken.get(accountKey, m.id, `ext:${r.external_event_id}`)?.n,
+        ) ?? null
+    );
+  }
   /** The exact prospects whose cadences normal delivery will stop for a human reply. */
   replyTargets(
     t: LinkedInThreadRecord,
@@ -1596,7 +1639,12 @@ export class LinkedInInboxStore {
             )
             .find((row) => row != null) ??
           // The same reply synced through another connection, recorded from there already.
-          copyRecordedElsewhere(handles.database(match.home), t.accountKey, match.prospectId, m);
+          this.copyRecordedElsewhere(
+            handles.database(match.home),
+            t.accountKey,
+            match.prospectId,
+            m,
+          );
         const eventId = existing?.external_event_id ?? `${t.accountKey}:${m.id}`;
         // An imported reply an earlier owner here was delivered: it is that
         // prospect's, found by the row its delivery saved.
@@ -1671,36 +1719,6 @@ export class LinkedInInboxStore {
 /** Two copies of one message, synced through two connections, land this close together. */
 export const LINKEDIN_COPY_SKEW_MS = 5_000;
 
-/**
- * This prospect's reply recorded from another connection's copy of the same
- * message: same text, sent within `LINKEDIN_COPY_SKEW_MS`. Recording it again
- * would count one reply twice.
- */
-function copyRecordedElsewhere(
-  db: Database,
-  accountKey: string,
-  prospectId: number,
-  m: LinkedInMessage,
-): { prospect_id: number; external_event_id: string } | null {
-  // Stored as recordLinkedInReply keeps it: trimmed, null when empty (an attachment).
-  const body = (m.text ?? "").trim() || null;
-  const at = Date.parse(m.sent_at);
-  if (!Number.isFinite(at)) return null;
-  const own = `${accountKey}:`;
-  return (
-    db
-      .query<
-        { prospect_id: number; external_event_id: string; occurred_at: string },
-        [number, string | null, number, string]
-      >(
-        `SELECT prospect_id, external_event_id, occurred_at FROM channel_events
-          WHERE source='oneshot-linkedin' AND channel='linkedin' AND event_type='reply'
-            AND prospect_id=? AND body IS ? AND substr(external_event_id,1,?)<>?`,
-      )
-      .all(prospectId, body, own.length, own)
-      .find((r) => Math.abs(Date.parse(r.occurred_at) - at) <= LINKEDIN_COPY_SKEW_MS) ?? null
-  );
-}
 /** The same reply imported from another tool for this prospect: its rows, matched by time and text. */
 function legacyLinkedInReplyEvents(ledger: Ledger, prospectId: number, m: LinkedInMessage) {
   return ledger

@@ -222,3 +222,37 @@ it("asks OneShot to fill participants only for accounts this workspace connected
     [currentWorkspaceName(), "sync", "mine"],
   ]);
 });
+
+it("one account's failed fill leaves the next account to fill", async () => {
+  const { currentWorkspaceName, ReplyReviewStore } = await import("@oneshot-gtm/core");
+  const { fillLinkedInAttendees } = await import("../src/linkedin-sync.ts");
+  for (const key of ["wallet:first", "wallet:second"]) {
+    store.saveAccount({
+      key,
+      wallet: "wallet",
+      workspace: currentWorkspaceName(),
+      account: { id: key.slice(7), status: "connected", allowed_actions: ["read"] } as never,
+      sync: null,
+      checkedAt: null,
+      error: null,
+    });
+    store.saveConversation(
+      key,
+      { ...conversation, attendees: [], attendees_synced: false, name: null, type: null },
+      [],
+    );
+    store.saveMessages(key, [message(`${key}-in`)] as never);
+  }
+  const claim = vi.spyOn(ReplyReviewStore.prototype, "claim");
+  claim.mockImplementationOnce(() => {
+    throw new Error("database is locked");
+  });
+  sdk.mockImplementation(async (_workspace, op) =>
+    op.kind === "status" ? { sync_state: "complete", active_run: null } : { request_id: "run-1" },
+  );
+  const results = await fillLinkedInAttendees();
+  claim.mockRestore();
+  expect(results).toEqual([
+    expect.objectContaining({ accountKey: "wallet:second", outcome: "requested" }),
+  ]);
+});

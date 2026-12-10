@@ -276,7 +276,7 @@ it("buys one sync run under a saved key, then waits for it to land", async () =>
   expect(sync.idempotencyKey).toMatch(/[0-9a-f-]{36}/);
   expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
     lastRunAt: new Date(NOW).toISOString(),
-    waitingAtLastRun: 1,
+    waitingAtLastRun: ["c1"],
   });
 
   call.mockClear();
@@ -325,6 +325,24 @@ it("buys again once the last run filled chats", async () => {
   const call = caller({ status: idle, sync: { request_id: "req-1" } });
   await fillLinkedInChatAttendees({ store, accountKey: LIVE, call, write: true, now: NOW });
   store.saveConversation(LIVE, conversation("c1", { synced: true }), []);
+  const r = await fillLinkedInChatAttendees({
+    store,
+    accountKey: LIVE,
+    call,
+    write: true,
+    now: NOW + ATTENDEE_RUN_INTERVAL_MS + 1,
+  });
+  expect(r).toMatchObject({ outcome: "requested", waiting: 1 });
+});
+
+it("counts a run that filled a chat as progress even when another chat started waiting", async () => {
+  store.saveConversation(LIVE, conversation("c1"), []);
+  reply(LIVE, "c1");
+  const call = caller({ status: idle, sync: { request_id: "req-1" } });
+  await fillLinkedInChatAttendees({ store, accountKey: LIVE, call, write: true, now: NOW });
+  store.saveConversation(LIVE, conversation("c1", { synced: true }), []);
+  store.saveConversation(LIVE, conversation("c2"), []);
+  reply(LIVE, "c2");
   const r = await fillLinkedInChatAttendees({
     store,
     accountKey: LIVE,
@@ -501,5 +519,22 @@ it("records a reply once when a live copy of the chat matches after a removed on
   say(LIVE, "live-chat", "live-2", "Tuesday works", "2026-12-02T10:00:00.000Z");
   store.deliverAll(store.threads(LIVE), matches);
   expect(replies()).toEqual([`${LIVE}:live-2`, `${OLD}:old-1`].toSorted());
+
+  // A second identical message on the live copy does not stand for the same old one.
+  say(LIVE, "live-chat", "live-3", "Happy to talk next week", "2026-12-01T10:00:02.000Z");
+  store.deliverAll(store.threads(LIVE), matches);
+  expect(replies()).toContain(`${LIVE}:live-3`);
+
+  // Another LinkedIn member's identical message is that member's own reply.
+  const OTHER = "wallet-c:other";
+  store.saveAccount({
+    ...store.account(LIVE)!,
+    key: OTHER,
+    account: { ...store.account(LIVE)!.account, id: "other", member_urn: "member-b" },
+  });
+  store.saveConversation(OTHER, conversation("other-chat", { synced: true }), matches);
+  say(OTHER, "other-chat", "other-1", "Tuesday works", "2026-12-02T10:00:01.000Z");
+  store.deliverAll(store.threads(OTHER), matches);
+  expect(replies()).toContain(`${OTHER}:other-1`);
   ledger.close();
 });

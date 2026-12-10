@@ -220,14 +220,19 @@ export async function fillLinkedInAttendees(): Promise<LinkedInAttendeeFillResul
     const workspace = currentWorkspaceName();
     const results: LinkedInAttendeeFillResult[] = [];
     for (const a of store.accounts().filter((a) => !a.removedAt && a.workspace === workspace))
-      results.push(
-        await fillLinkedInChatAttendees({
-          store,
-          accountKey: a.key,
-          call: callLinkedIn,
-          write: true,
-        }),
-      );
+      // One account's failure leaves the others to fill.
+      try {
+        results.push(
+          await fillLinkedInChatAttendees({
+            store,
+            accountKey: a.key,
+            call: callLinkedIn,
+            write: true,
+          }),
+        );
+      } catch (e) {
+        logEvent("linkedin.attendees.failed", { message_120: String(e).slice(0, 120) }, "warn");
+      }
     for (const r of results.filter((r) => r.outcome === "requested" || r.outcome === "backoff"))
       logEvent(
         `linkedin.attendees.${r.outcome}`,

@@ -24,10 +24,10 @@ export const ATTENDEE_RETRY_MS = 30 * 60_000;
 export interface LinkedInAttendeeFill {
   /** The run being bought: its key survives a crash, so a run is never bought twice. */
   pending?: { idempotencyKey: string; at: string };
-  /** When the last run was accepted, and how many chats were waiting then. */
+  /** When the last run was accepted, and the chats waiting then. */
   lastRunAt?: string;
   lastRequestId?: string;
-  waitingAtLastRun?: number;
+  waitingAtLastRun?: string[];
   nextAttemptAt?: string;
   error?: string;
 }
@@ -103,7 +103,10 @@ export async function fillLinkedInChatAttendees(opts: {
   const { store, accountKey, call, write } = opts;
   const now = opts.now ?? Date.now();
   const a = store.account(accountKey);
-  const waiting = linkedInChatsAwaitingAttendees(store, accountKey).length;
+  const waitingIds = linkedInChatsAwaitingAttendees(store, accountKey).map(
+    (t) => t.conversation.id,
+  );
+  const waiting = waitingIds.length;
   const result = (
     outcome: LinkedInAttendeeFillOutcome,
     detail?: string,
@@ -126,11 +129,11 @@ export async function fillLinkedInChatAttendees(opts: {
   const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : Number.NaN;
   if (!state.pending && now - lastRun < ATTENDEE_RUN_INTERVAL_MS)
     return result("waiting", `last run ${state.lastRunAt}`);
-  // The last run left as many chats waiting as before: wait a day, then try once more.
+  // Every chat waiting at the last run still waits: wait a day, then try once more.
   if (
     !state.pending &&
-    state.waitingAtLastRun !== undefined &&
-    waiting >= state.waitingAtLastRun &&
+    Array.isArray(state.waitingAtLastRun) &&
+    state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
     !state.error
   ) {
     if (write)
@@ -174,7 +177,7 @@ export async function fillLinkedInChatAttendees(opts: {
     const requestId = typeof accepted.request_id === "string" ? accepted.request_id : undefined;
     save(store, accountKey, {
       lastRunAt: new Date(now).toISOString(),
-      waitingAtLastRun: waiting,
+      waitingAtLastRun: waitingIds,
       ...(requestId ? { lastRequestId: requestId } : {}),
     });
     return result("requested", undefined, requestId);
@@ -184,7 +187,7 @@ export async function fillLinkedInChatAttendees(opts: {
     if (state.pending && /idempotency-key was already used/i.test(error.message)) {
       save(store, accountKey, {
         lastRunAt: new Date(now).toISOString(),
-        waitingAtLastRun: waiting,
+        waitingAtLastRun: waitingIds,
       });
       return result("requested", "the run was already bought");
     }
