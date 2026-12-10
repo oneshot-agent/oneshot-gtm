@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { LinkedInSyncStatus } from "./linkedin-fields.ts";
-import type { LinkedInInboxStore, LinkedInThreadRecord } from "./linkedin-inbox.ts";
+import type {
+  LinkedInAccountRecord,
+  LinkedInInboxStore,
+  LinkedInThreadRecord,
+} from "./linkedin-inbox.ts";
 import type { LinkedInOperation } from "./linkedin-sdk.ts";
 import {
   isPlatformPaused,
@@ -23,7 +27,7 @@ export const ATTENDEE_RETRY_MS = 30 * 60_000;
 /** What the participant fill for one account remembers between ticks. */
 export interface LinkedInAttendeeFill {
   /** The run being bought: its key survives a crash, so a run is never bought twice. */
-  pending?: { idempotencyKey: string; at: string };
+  pending?: { idempotencyKey: string; at: string; waiting?: string[] };
   /** When the last run was accepted, and the chats waiting then. */
   lastRunAt?: string;
   lastRequestId?: string;
@@ -123,86 +127,98 @@ export async function fillLinkedInChatAttendees(opts: {
   if (!a.account.allowed_actions.includes("read"))
     return result("unavailable", "the account has no read access");
   if (!waiting) return result("none");
-  const state = store.progress<LinkedInAttendeeFill>(progressKey(accountKey)) ?? {};
-  if (state.nextAttemptAt && Date.parse(state.nextAttemptAt) > now)
-    return result("backoff", state.error ?? `next try ${state.nextAttemptAt}`);
-  const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : Number.NaN;
-  if (!state.pending && now - lastRun < ATTENDEE_RUN_INTERVAL_MS)
-    return result("waiting", `last run ${state.lastRunAt}`);
-  // Every chat waiting at the last run still waits: wait a day, then try once more.
-  if (
-    !state.pending &&
-    Array.isArray(state.waitingAtLastRun) &&
-    state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
-    !state.error
-  ) {
-    if (write)
-      save(store, accountKey, {
-        ...state,
-        error: "the last run filled no chat",
-        nextAttemptAt: new Date(now + ATTENDEE_NO_PROGRESS_MS).toISOString(),
-      });
-    return result("backoff", "the last run filled no chat");
-  }
-  if (isPlatformPaused(now)) return result("backoff", platformPauseReason(now) ?? "paused");
-  // A run the backfill is buying fills stubs too.
-  const backfill = store.progress<{ pending?: { kind?: string } }>(`backfill:${accountKey}`);
-  if (backfill?.pending?.kind === "sync") return result("waiting", "the backfill is buying a run");
+  // Every decision reads the state under the lease: another process may have bought or failed a run.
   const review = getReplyReviewStore();
-  const token = review.claim(progressKey(accountKey), 120_000);
-  if (!token) return result("busy");
+  const token = write ? review.claim(progressKey(accountKey), 120_000) : null;
+  if (write && !token) return result("busy");
   try {
-    // Another process may have bought a run since the state was read.
-    const held = store.progress<LinkedInAttendeeFill>(progressKey(accountKey)) ?? {};
-    if (held.lastRunAt !== state.lastRunAt) return result("waiting", `last run ${held.lastRunAt}`);
-    if (!state.pending) {
-      const status = await call<LinkedInSyncStatus>(a.workspace, {
-        kind: "status",
+    return await step(a, store.progress<LinkedInAttendeeFill>(progressKey(accountKey)) ?? {});
+  } finally {
+    if (token) review.release(progressKey(accountKey), token);
+  }
+
+  async function step(
+    a: LinkedInAccountRecord,
+    state: LinkedInAttendeeFill,
+  ): Promise<LinkedInAttendeeFillResult> {
+    if (state.nextAttemptAt && Date.parse(state.nextAttemptAt) > now)
+      return result("backoff", state.error ?? `next try ${state.nextAttemptAt}`);
+    const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : Number.NaN;
+    if (!state.pending && now - lastRun < ATTENDEE_RUN_INTERVAL_MS)
+      return result("waiting", `last run ${state.lastRunAt}`);
+    // Every chat waiting at the last run still waits: wait a day, then try once more.
+    if (
+      !state.pending &&
+      Array.isArray(state.waitingAtLastRun) &&
+      state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
+      !state.error
+    ) {
+      if (write)
+        save(store, accountKey, {
+          ...state,
+          error: "the last run filled no chat",
+          nextAttemptAt: new Date(now + ATTENDEE_NO_PROGRESS_MS).toISOString(),
+        });
+      return result("backoff", "the last run filled no chat");
+    }
+    if (isPlatformPaused(now)) return result("backoff", platformPauseReason(now) ?? "paused");
+    // A run the backfill is buying fills stubs too.
+    const backfill = store.progress<{ pending?: { kind?: string } }>(`backfill:${accountKey}`);
+    if (backfill?.pending?.kind === "sync")
+      return result("waiting", "the backfill is buying a run");
+    try {
+      if (!state.pending) {
+        const status = await call<LinkedInSyncStatus>(a.workspace, {
+          kind: "status",
+          accountId: a.account.id,
+        });
+        if (status.active_run || status.sync_state === "syncing")
+          return result("waiting", "a sync run is in progress");
+        if (status.sync_state === "reconnect_required")
+          return result("unavailable", "the account needs reconnecting");
+        if (!write) return result("would_request");
+        state.pending = {
+          idempotencyKey: randomUUID(),
+          at: new Date(now).toISOString(),
+          waiting: waitingIds,
+        };
+        delete state.error;
+        save(store, accountKey, state);
+      } else if (!write) return result("would_request", "retrying the run already started");
+      const accepted = await call<Record<string, unknown>>(a.workspace, {
+        kind: "sync",
         accountId: a.account.id,
+        idempotencyKey: state.pending.idempotencyKey,
       });
-      if (status.active_run || status.sync_state === "syncing")
-        return result("waiting", "a sync run is in progress");
-      if (status.sync_state === "reconnect_required")
-        return result("unavailable", "the account needs reconnecting");
-      if (!write) return result("would_request");
-      state.pending = { idempotencyKey: randomUUID(), at: new Date(now).toISOString() };
-      delete state.error;
-      save(store, accountKey, state);
-    } else if (!write) return result("would_request", "retrying the run already started");
-    const accepted = await call<Record<string, unknown>>(a.workspace, {
-      kind: "sync",
-      accountId: a.account.id,
-      idempotencyKey: state.pending.idempotencyKey,
-    });
-    const requestId = typeof accepted.request_id === "string" ? accepted.request_id : undefined;
-    save(store, accountKey, {
-      lastRunAt: new Date(now).toISOString(),
-      waitingAtLastRun: waitingIds,
-      ...(requestId ? { lastRequestId: requestId } : {}),
-    });
-    return result("requested", undefined, requestId);
-  } catch (e) {
-    const error = e as Error & { code?: string };
-    // The run under this key was bought before; another is not.
-    if (state.pending && /idempotency-key was already used/i.test(error.message)) {
+      const requestId = typeof accepted.request_id === "string" ? accepted.request_id : undefined;
       save(store, accountKey, {
         lastRunAt: new Date(now).toISOString(),
-        waitingAtLastRun: waitingIds,
+        // The chats waiting when the run was bought, not when its answer came.
+        waitingAtLastRun: state.pending.waiting ?? waitingIds,
+        ...(requestId ? { lastRequestId: requestId } : {}),
       });
-      return result("requested", "the run was already bought");
+      return result("requested", undefined, requestId);
+    } catch (e) {
+      const error = e as Error & { code?: string };
+      // The run under this key was bought before; another is not.
+      if (state.pending && /idempotency-key was already used/i.test(error.message)) {
+        save(store, accountKey, {
+          lastRunAt: new Date(now).toISOString(),
+          waitingAtLastRun: state.pending.waiting ?? waitingIds,
+        });
+        return result("requested", "the run was already bought");
+      }
+      const retryAt =
+        e instanceof PlatformUnavailableError && e.retryAt ? e.retryAt : now + ATTENDEE_RETRY_MS;
+      // The pending key is kept: a run whose acceptance is unknown is retried under it.
+      if (write)
+        save(store, accountKey, {
+          ...state,
+          error: error.message,
+          nextAttemptAt: new Date(Math.max(retryAt, now + 60_000)).toISOString(),
+        });
+      return result("backoff", error.message);
     }
-    const retryAt =
-      e instanceof PlatformUnavailableError && e.retryAt ? e.retryAt : now + ATTENDEE_RETRY_MS;
-    // The pending key is kept: a run whose acceptance is unknown is retried under it.
-    if (write)
-      save(store, accountKey, {
-        ...state,
-        error: error.message,
-        nextAttemptAt: new Date(Math.max(retryAt, now + 60_000)).toISOString(),
-      });
-    return result("backoff", error.message);
-  } finally {
-    review.release(progressKey(accountKey), token);
   }
 }
 

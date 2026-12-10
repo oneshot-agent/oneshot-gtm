@@ -353,6 +353,38 @@ it("counts a run that filled a chat as progress even when another chat started w
   expect(r).toMatchObject({ outcome: "requested", waiting: 1 });
 });
 
+it("retries a key another process left pending, and judges its run by the chats waiting then", async () => {
+  for (const id of ["c1", "c2"]) store.saveConversation(LIVE, conversation(id), []);
+  reply(LIVE, "c1");
+  store.saveProgress(`attendees:${LIVE}`, {
+    pending: { idempotencyKey: "key-k", at: new Date(NOW).toISOString(), waiting: ["c1"] },
+  });
+  // The run filled c1 before its answer was lost; c2 started waiting since.
+  store.saveConversation(LIVE, conversation("c1", { synced: true }), []);
+  reply(LIVE, "c2");
+  const call = caller({ status: idle, sync: { request_id: "req-k" } });
+  const r = await fillLinkedInChatAttendees({
+    store,
+    accountKey: LIVE,
+    call,
+    write: true,
+    now: NOW,
+  });
+  expect(r.outcome).toBe("requested");
+  expect(call.mock.calls.map((c) => c[1])).toEqual([
+    { kind: "sync", accountId: "live", idempotencyKey: "key-k" },
+  ]);
+  expect(store.progress(`attendees:${LIVE}`)).toMatchObject({ waitingAtLastRun: ["c1"] });
+  const next = await fillLinkedInChatAttendees({
+    store,
+    accountKey: LIVE,
+    call,
+    write: true,
+    now: NOW + ATTENDEE_RUN_INTERVAL_MS + 1,
+  });
+  expect(next.outcome).toBe("requested");
+});
+
 it("waits while a sync run is in progress, and buys nothing", async () => {
   store.saveConversation(LIVE, conversation("c1"), []);
   reply(LIVE, "c1");
@@ -524,6 +556,19 @@ it("records a reply once when a live copy of the chat matches after a removed on
   say(LIVE, "live-chat", "live-3", "Happy to talk next week", "2026-12-01T10:00:02.000Z");
   store.deliverAll(store.threads(LIVE), matches);
   expect(replies()).toContain(`${LIVE}:live-3`);
+
+  // Reassigned to another prospect, the live copy's reply stays the first prospect's.
+  expect(store.messageEventIds(LIVE, "live-1")).toContain(`${OLD}:old-1`);
+  const other = ledger.upsertProspect({ name: "Sam Other", email: "sam@example.com" });
+  store.assign(store.threadForConversation(LIVE, "live-chat")!.key, {
+    workspace: "alpha",
+    prospectId: other,
+  });
+  store.deliverAll(store.threads(LIVE), [...matches, { ...matches[0]!, prospectId: other }]);
+  expect(
+    ledger.listChannelEventsForProspect(other).filter((e) => e.event_type === "reply"),
+  ).toEqual([]);
+  expect(replies()).toContain(`${OLD}:old-1`);
 
   // Another LinkedIn member's identical message is that member's own reply.
   const OTHER = "wallet-c:other";

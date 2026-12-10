@@ -1579,6 +1579,29 @@ export class LinkedInInboxStore {
         ) ?? null
     );
   }
+  /**
+   * The same reply synced through another connection, recorded from there
+   * already: kept as this message's event, so a later reassignment finds it
+   * by id like any other and never records the reply a second time.
+   */
+  private adoptCopyEvent(
+    handles: LinkedInDeliveryHandles,
+    match: LinkedInMatch,
+    accountKey: string,
+    m: LinkedInMessage,
+  ) {
+    const copy = this.copyRecordedElsewhere(
+      handles.database(match.home),
+      accountKey,
+      match.prospectId,
+      m,
+    );
+    if (copy)
+      this.saveProgress(`message-events:${JSON.stringify([accountKey, m.id])}`, [
+        ...new Set([...this.messageEventIds(accountKey, m.id), copy.external_event_id]),
+      ]);
+    return copy;
+  }
   /** The exact prospects whose cadences normal delivery will stop for a human reply. */
   replyTargets(
     t: LinkedInThreadRecord,
@@ -1637,14 +1660,7 @@ export class LinkedInInboxStore {
                 )
                 .get(id),
             )
-            .find((row) => row != null) ??
-          // The same reply synced through another connection, recorded from there already.
-          this.copyRecordedElsewhere(
-            handles.database(match.home),
-            t.accountKey,
-            match.prospectId,
-            m,
-          );
+            .find((row) => row != null) ?? this.adoptCopyEvent(handles, match, t.accountKey, m);
         const eventId = existing?.external_event_id ?? `${t.accountKey}:${m.id}`;
         // An imported reply an earlier owner here was delivered: it is that
         // prospect's, found by the row its delivery saved.
