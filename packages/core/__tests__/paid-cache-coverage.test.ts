@@ -63,6 +63,7 @@ const NOT_PAID_RESULTS: Record<string, string> = {
   "packages/find/src/_product-research.ts":
     "the product dossier: several lookups combined by an LLM",
   "packages/find/src/_signal-verify.ts": "an LLM's verdict on a signal",
+  "packages/find/src/_team-page.ts": "an LLM's list of the people a team page names",
   "packages/find/src/list-page.ts":
     "an LLM's extraction of a listing page, and the no-title-match marker per company",
   "packages/find/src/local-business.ts": "how far each search has been read (a progress marker)",

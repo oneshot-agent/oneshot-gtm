@@ -11,7 +11,19 @@ import {
   type LinkedInInboxStore,
   type LinkedInThreadRecord,
 } from "./linkedin-inbox.ts";
+import {
+  addLinkedInInviteChats,
+  linkedInChatPeer,
+  linkedInEventMeta,
+  linkedInInviteChatLinks,
+  linkedInInviteToLink,
+  linkLinkedInInviteChats,
+  uncontestedLinkedInInviteChats,
+  unlinkedLinkedInInvites,
+  type LinkedInInviteChatLink,
+} from "./linkedin-invite-chats.ts";
 import { replacedLinkedInChats, sameLinkedInMessageCopy } from "./linkedin-replaced-chats.ts";
+import { LINKEDIN_INVITE_KIND } from "./ledger-cadence.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { openLedgerDatabase, type Ledger } from "./ledger.ts";
 import { sqliteToIso } from "./time.ts";
@@ -116,26 +128,6 @@ function claimsByThread(
     }
   }
   return out;
-}
-
-/**
- * The provider id of the one other person in a chat: its single synced
- * participant, else the one sender of every inbound message. Null for a
- * group, or when nobody is known.
- */
-export function linkedInChatPeer(store: LinkedInInboxStore, t: LinkedInThreadRecord) {
-  const c = t.conversation;
-  const peers = c.attendees.filter((a) => !a.is_self);
-  if (peers.length > 1 || c.type === 1) return null;
-  if (peers.length === 1) return peers[0]!.provider_id ?? null;
-  const senders = new Set(
-    store
-      .messages(t.accountKey, c.id)
-      .filter((m) => m.direction === "inbound")
-      .map((m) => m.sender_provider_id),
-  );
-  const [only] = senders;
-  return senders.size === 1 && only ? only : null;
 }
 
 export interface LinkedInSentAttribution {
@@ -312,6 +304,53 @@ function alreadyRecorded(
   });
 }
 
+/**
+ * This prospect's sent invites with no chat recorded, linked to the chat
+ * their note landed in, unless another prospect contests that chat.
+ */
+function liveInviteChats(input: {
+  ledger: Ledger;
+  prospectId: number;
+  workspace: string;
+  workspaces: { name: string; home: string }[];
+  store: LinkedInInboxStore;
+  sentSteps: ReturnType<Ledger["listSequenceEventsForProspect"]>;
+  sent: Map<string, LinkedInSentChat[]>;
+}): LinkedInInviteChatLink[] {
+  const withdrawn = (e: (typeof input.sentSteps)[number]) =>
+    input.ledger
+      .listLinkedInInviteEvents(input.prospectId, e.play_name)
+      .some((w) => w.id > e.id && w.status === "withdrawn");
+  const invites = input.sentSteps.filter((e) => {
+    const meta = linkedInEventMeta(e.metadata_json);
+    return (
+      e.status === "sent" &&
+      (e.step_index === 0 || meta["kind"] === LINKEDIN_INVITE_KIND) &&
+      !meta["conversationId"] &&
+      !withdrawn(e)
+    );
+  });
+  if (!invites.length) return [];
+  const p = input.ledger.getProspectById(input.prospectId);
+  const candidates = invites.flatMap((e) => {
+    const invite = linkedInInviteToLink(input.workspace, {
+      ...e,
+      name: p?.name ?? null,
+      linkedin_url: p?.linkedin_url ?? null,
+      source_profile_url: p?.source_profile_url ?? null,
+    });
+    return invite ? [invite] : [];
+  });
+  const links = linkedInInviteChatLinks(input.store, candidates);
+  if (!links.length) return [];
+  return uncontestedLinkedInInviteChats({
+    store: input.store,
+    links,
+    sent: input.sent,
+    competitors: unlinkedLinkedInInvites(input.workspaces),
+  });
+}
+
 export interface LinkedInUnrecordedReply {
   accountKey: string;
   message: LinkedInMessage;
@@ -346,7 +385,19 @@ export function unrecordedLinkedInReplies(
   const workspace =
     workspaces.find((w) => resolve(w.home, "ledger.sqlite") === ledger.ledgerFile())?.name ??
     currentWorkspaceName();
-  const sent = linkedInSentChats(workspaces);
+  // An invite whose chat is not recorded yet still leads to it: the note may
+  // have been answered before the sweep records the chat.
+  const recordedSends = linkedInSentChats(workspaces);
+  const inviteChats = liveInviteChats({
+    ledger,
+    prospectId,
+    workspace,
+    workspaces,
+    store: inbox,
+    sentSteps,
+    sent: recordedSends,
+  });
+  const sent = addLinkedInInviteChats(recordedSends, inviteChats);
   const { decided: owners, ambiguous, authoritativeCopies } = sentChatDecisions(inbox, sent);
   const isOurs = (owner: Pick<LinkedInSentChat, "workspace" | "prospectId">) =>
     owner.workspace === workspace && owner.prospectId === prospectId;
@@ -357,16 +408,13 @@ export function unrecordedLinkedInReplies(
     return !!owner && isOurs(owner);
   };
   const chats = new Map<string, LinkedInThreadRecord>();
-  for (const e of sentSteps) {
-    let meta: Record<string, unknown> = {};
-    try {
-      meta = JSON.parse(e.metadata_json ?? "{}") ?? {};
-    } catch {
-      continue;
-    }
+  const recordedChats = sentSteps.flatMap((e) => {
+    const meta = linkedInEventMeta(e.metadata_json);
     const conversationId = typeof meta["conversationId"] === "string" ? meta["conversationId"] : "";
     const accountId = typeof meta["accountId"] === "string" ? meta["accountId"] : "";
-    if (!conversationId || !accountId) continue;
+    return conversationId && accountId ? [{ conversationId, accountId }] : [];
+  });
+  for (const { conversationId, accountId } of [...recordedChats, ...inviteChats]) {
     for (const a of accounts) {
       if (a.account.id !== accountId && !a.previousAccountIds?.includes(accountId)) continue;
       const t = inbox.threadForConversation(a.key, conversationId);
@@ -449,18 +497,44 @@ export interface LinkedInReattribution {
 }
 
 /**
+ * Accepted invites with no chat recorded, in these workspaces (every one that
+ * receives replies by default), linked to the chat their note landed in.
+ * Records each link only with `write`.
+ */
+export function linkAcceptedLinkedInInviteChats(
+  opts: {
+    write?: boolean;
+    store?: LinkedInInboxStore;
+    workspaces?: { name: string; home: string }[];
+  } = {},
+): LinkedInInviteChatLink[] {
+  const all = replyWorkspaces();
+  return linkLinkedInInviteChats({
+    store: opts.store ?? getLinkedInInboxStore(),
+    workspaces: opts.workspaces ?? all,
+    allWorkspaces: all,
+    sent: linkedInSentChats(all),
+    write: opts.write === true,
+  });
+}
+
+/**
  * `linkedin reattribute`: attribute chats by the cadences' own sends and
  * record their replies through the normal delivery path. Lists each prospect
  * whose replies would be recorded or whose cadences stopped; with `write`
  * applies it. Idempotent: delivery records a reply once per connection
  * message, and a removed connection's copy is delivered only when no live
- * copy stands in for it.
+ * copy stands in for it. `inviteChats` counts as sends, recorded or not.
  */
 export function reattributeLinkedInReplies(
-  opts: { write?: boolean; store?: LinkedInInboxStore } = {},
+  opts: {
+    write?: boolean;
+    store?: LinkedInInboxStore;
+    inviteChats?: LinkedInInviteChatLink[];
+  } = {},
 ): LinkedInReattribution[] {
   const store = opts.store ?? getLinkedInInboxStore();
-  const sent = linkedInSentChats();
+  const sent = addLinkedInInviteChats(linkedInSentChats(), opts.inviteChats ?? []);
   const attributions = attributeLinkedInChatsBySends(store, { sent });
   const homes = new Map(replyWorkspaces().map((w) => [w.name, w.home]));
   const matches = linkedInMatches();

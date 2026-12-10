@@ -15,12 +15,21 @@ let findInputs: Array<Record<string, unknown>> = [];
 let nextPeople: Array<Record<string, unknown>> = [];
 let peopleStatus: "ok" | "error" = "ok";
 let peopleCalls: Array<Record<string, unknown>> = [];
+/** Website pages by URL for the team-page fallback; unlisted URLs read as empty. */
+let sitePages: Record<string, string> = {};
+let webReads: string[] = [];
+let webReadThrows: Error | null = null;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
   return {
     ...actual,
     logEvent: () => {},
+    webRead: async ({ url }: { url: string }) => {
+      webReads.push(url);
+      if (webReadThrows) throw webReadThrows;
+      return { result: { url, markdown: sitePages[url] ?? "", cost: 0.002 }, receiptId: 6 };
+    },
     peopleSearch: async (input: Record<string, unknown>) => {
       peopleCalls.push(input);
       return {
@@ -70,11 +79,24 @@ vi.mock("@oneshot-gtm/core", async () => {
     },
   };
 });
+// Team-page extraction: one person per "Name — Title" line of the page.
+vi.mock("@oneshot-gtm/intel", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
+  complete: async (args: { messages: Array<{ content: string }> }) => {
+    const { markdown } = JSON.parse(args.messages[1]!.content) as { markdown: string };
+    const people = [...markdown.matchAll(/^(.+?) — (.+)$/gm)].map((m) => ({
+      name: m[1],
+      title: m[2],
+    }));
+    return { content: JSON.stringify({ people }), provider: "t", model: "t" };
+  },
+}));
 vi.mock("../src/_findemail-prescreen.ts", () => ({
   shouldSkipFindEmail: () => (prescreenOk ? { ok: true } : { ok: false, reason: "role-account" }),
 }));
 
 const { resolveAndVerifyContact } = await import("../src/_contact.ts");
+const { PaymentHeldError } = await import("@oneshot-gtm/core");
 const { _resetBreaker } = await import("../src/_breaker.ts");
 
 beforeEach(() => {
@@ -90,6 +112,9 @@ beforeEach(() => {
   nextPeople = [];
   peopleStatus = "ok";
   peopleCalls = [];
+  sitePages = {};
+  webReads = [];
+  webReadThrows = null;
   _resetBreaker();
 });
 
@@ -137,6 +162,37 @@ describe("resolveAndVerifyContact — no person on the record (SDK 0.32 needs on
 
   it("drops with not-found — not platform-error — when nobody named is at the domain, without calling findEmail", async () => {
     nextPeople = [{ title: "Front desk" }];
+    const res = await resolveAndVerifyContact(domainOnly);
+    expect(res).toMatchObject({ ok: false, reason: "not-found" });
+    expect(findCalls).toBe(0);
+  });
+
+  it("names the person from the company's team page when the index names no one", async () => {
+    const home = "https://riverafamilydental.example/";
+    const about = "https://riverafamilydental.example/about-us";
+    nextPeople = [{ title: "Front desk" }];
+    sitePages = {
+      [home]: `[About Us](/about-us)`,
+      [about]: "Dr. Dana Rivera — Owner\nJo Kim — Hygienist",
+    };
+    const res = await resolveAndVerifyContact(domainOnly);
+    expect(webReads).toEqual([home, about]);
+    expect(findInputs[0]).toMatchObject({
+      companyDomain: "riverafamilydental.example",
+      fullName: "Dana Rivera",
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      title: "Owner",
+      nameSource: { kind: "website-team-page", url: about },
+    });
+    // People search, two page reads, findEmail and verify.
+    expect(res.costUsd).toBeCloseTo(0.01 + 0.004 + 0.01 + 0.005, 6);
+  });
+
+  it("a held website read skips the candidate before any email lookup", async () => {
+    nextPeople = [];
+    webReadThrows = new PaymentHeldError("held", undefined, { localRefusal: true });
     const res = await resolveAndVerifyContact(domainOnly);
     expect(res).toMatchObject({ ok: false, reason: "not-found" });
     expect(findCalls).toBe(0);

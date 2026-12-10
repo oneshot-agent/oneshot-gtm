@@ -92,6 +92,12 @@ let findEmailFails = false;
 /** What findEmail throws for a domain, as the payment guard does on an unresolved call. */
 let findEmailThrows: (domain: string) => Error | null = () => null;
 const SEARCH_COST = 0.02;
+/** Website pages by URL, for the team-page fallback; a URL not listed reads as empty. */
+let sitePages: Record<string, string> = {};
+const webReadCalls: string[] = [];
+let webReadCost = 0;
+/** What a website read throws, as the payment guard does on an unresolved call. */
+let webReadThrows: (url: string) => Error | null = () => null;
 
 vi.mock("../src/_sdk-safe.ts", () => ({
   safeLocalSearch: async (input: { location: string[] }) => {
@@ -201,6 +207,12 @@ vi.mock("@oneshot-gtm/core", async () => {
   return {
     ...actual,
     logEvent: () => {},
+    webRead: async ({ url }: { url: string }) => {
+      webReadCalls.push(url);
+      const thrown = webReadThrows(url);
+      if (thrown) throw thrown;
+      return { result: { url, markdown: sitePages[url] ?? "", cost: webReadCost }, receiptId: 7 };
+    },
     getLedger: () => ({
       latestQueueId: () => enqueued.length,
       listPendingQueueAfterId: () => enqueued.map((row, i) => ({ ...row, id: i + 1 })),
@@ -226,6 +238,19 @@ vi.mock("@oneshot-gtm/core", async () => {
     }),
   };
 });
+
+// Team-page extraction: one person per "Name — Title" line of the page.
+vi.mock("@oneshot-gtm/intel", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
+  complete: async (args: { messages: Array<{ content: string }> }) => {
+    const { markdown } = JSON.parse(args.messages[1]!.content) as { markdown: string };
+    const people = [...markdown.matchAll(/^(.+?) — (.+)$/gm)].map((m) => ({
+      name: m[1],
+      title: m[2],
+    }));
+    return { content: JSON.stringify({ people }), provider: "t", model: "t" };
+  },
+}));
 
 const { PaymentHeldError } = await import("@oneshot-gtm/core");
 const { markHeld } = await import("../src/_held.ts");
@@ -308,6 +333,10 @@ beforeEach(() => {
   heldEmails.clear();
   findEmailFails = false;
   findEmailThrows = () => null;
+  sitePages = {};
+  webReadCalls.length = 0;
+  webReadCost = 0;
+  webReadThrows = () => null;
   _resetBreaker();
 });
 afterEach(() => {
@@ -841,6 +870,136 @@ describe("local engine — design-partner-loi with jobTitles", () => {
     await run({ play: undefined, buyerType: undefined });
     for (const call of peopleSearchCalls) expect(call).not.toHaveProperty("jobTitles");
     expect(enqueued[0]!.playName).toBe("free-pilot");
+  });
+});
+
+describe("local engine — the website team page when the index names no one", () => {
+  const HOME = "https://desertair.example/";
+  const TEAM = "https://desertair.example/meet-the-team/";
+  const run = (over: Record<string, unknown> = {}) =>
+    runLocalBusinessFinder({
+      dryRun: false,
+      engine: "local",
+      industries: INDUSTRIES,
+      locations: ["Phoenix, AZ"],
+      yourEdge: "x",
+      play: "design-partner-loi",
+      buyerType: "enterprise",
+      jobTitles: ["Director of Operations", "COO", "Owner"],
+      minSites: 2,
+      ...over,
+    });
+
+  beforeEach(() => {
+    placesFor = () => [
+      biz({ domain: "desertair.example", address: "1 Main" }),
+      biz({ domain: "desertair.example", address: "2 Main" }),
+    ];
+    // The people index has no one named at the domain.
+    peopleFor = () => [];
+    sitePages = {
+      [HOME]: `[Home](${HOME})\n[Blog](${HOME}blog)\n[Meet the Team](${TEAM})`,
+      [TEAM]: "Dr. Robin Hale, DDS — Owner\nSam Ruiz — Hygienist",
+    };
+  });
+
+  it("reads the homepage and its team page, looks the owner's email up by name and queues the row", async () => {
+    const out = await run();
+    expect(webReadCalls).toEqual([HOME, TEAM]);
+    expect(findEmailCalls).toEqual([
+      { companyDomain: "desertair.example", fullName: "Robin Hale" },
+    ]);
+    expect(verifyEmailCalls).toEqual(["found@desertair.example"]);
+    expect(out.enqueued).toBe(1);
+    expect(enqueued[0]!.payload).toMatchObject({
+      name: "Robin Hale",
+      email: "found@desertair.example",
+      nameSource: "website-team-page",
+      nameSourceUrl: TEAM,
+    });
+  });
+
+  it("skips the group as before when the homepage links no team page", async () => {
+    sitePages = { [HOME]: `[Blog](${HOME}blog)` };
+    const out = await run();
+    expect(webReadCalls).toEqual([HOME]);
+    expect(findEmailCalls).toHaveLength(0);
+    expect(out.enqueued).toBe(0);
+    expect(out.droppedEnrichment).toBe(1);
+  });
+
+  it("takes the earliest wanted title, then someone who runs the business", async () => {
+    sitePages[TEAM] = [
+      "Pat Lin — General Manager",
+      "Ana Cole — COO",
+      "Robin Hale — Director of Operations",
+    ].join("\n");
+    await run();
+    expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Robin Hale"]);
+
+    sitePages[TEAM] = "Pat Lin — General Manager\nSam Ruiz — Hygienist";
+    findEmailCalls.length = 0;
+    knownKeys.clear();
+    enqueued.length = 0;
+    await run();
+    expect(findEmailCalls.map((c) => c.fullName)).toEqual(["Pat Lin"]);
+  });
+
+  it("names on the page with no title that runs the business are not written to", async () => {
+    sitePages[TEAM] = "Sam Ruiz — Hygienist\nAna Cole — Dental Assistant";
+    const out = await run();
+    expect(findEmailCalls).toHaveLength(0);
+    expect(out.enqueued).toBe(0);
+  });
+
+  it("follows teamPagePaths, and an empty list turns the fallback off", async () => {
+    const providers = `${HOME}providers`;
+    sitePages[HOME] += `\n[Providers](${providers})`;
+    sitePages[providers] = "Robin Hale — Owner";
+    await run({ teamPagePaths: ["providers"] });
+    expect(webReadCalls).toEqual([HOME, providers]);
+
+    webReadCalls.length = 0;
+    enqueued.length = 0;
+    const off = await run({ teamPagePaths: [] });
+    expect(webReadCalls).toHaveLength(0);
+    expect(off.enqueued).toBe(0);
+  });
+
+  it("a held website read skips only that group, and the run goes on", async () => {
+    placesFor = () => [
+      biz({ name: "Desert Air", domain: "desertair.example", address: "1 Main" }),
+      biz({ name: "Desert Air", domain: "desertair.example", address: "2 Main" }),
+      biz({ name: "Cool Breeze", domain: "coolbreeze.example", address: "3 Main" }),
+      biz({ name: "Cool Breeze", domain: "coolbreeze.example", address: "4 Main" }),
+    ];
+    sitePages["https://coolbreeze.example/"] = "[Team](https://coolbreeze.example/team)";
+    sitePages["https://coolbreeze.example/team"] = "Lee Park — Owner";
+    for (const held of [
+      new PaymentHeldError("held", undefined, { localRefusal: true }),
+      new PaymentHeldError("fresh", undefined, { executionUncertain: true }),
+    ]) {
+      webReadCalls.length = 0;
+      enqueued.length = 0;
+      webReadThrows = (url) => (url === HOME ? held : null);
+      const out = await run();
+      expect(out.halted).toBeUndefined();
+      expect(out.enqueued).toBe(1);
+      expect(enqueued[0]!.payload["name"]).toBe("Lee Park");
+      expect(findEmailCalls.map((c) => c.companyDomain)).not.toContain("desertair.example");
+      findEmailCalls.length = 0;
+    }
+  });
+
+  it("reads no page past the cost cap and leaves the group unfinished", async () => {
+    webReadCost = 0.01;
+    // Places 0.02 and the homepage 0.01 spend the whole 0.03: no team page read.
+    const out = await run({ maxCostUsd: 0.03 });
+    expect(webReadCalls).toEqual([HOME]);
+    expect(findEmailCalls).toHaveLength(0);
+    expect(out.enqueued).toBe(0);
+    expect(out.halted).toBe("max-cost cap (0.03)");
+    expect(out.costUsd).toBeCloseTo(0.03, 5);
   });
 });
 
