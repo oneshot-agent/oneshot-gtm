@@ -245,6 +245,7 @@ export function cadenceGoalId(playName: string, email: string): string {
 }
 
 let agentSingleton: OneShot | null = null;
+let unwatchedAgent: OneShot | null = null;
 
 async function initAgent(): Promise<OneShot> {
   if (!oneshotEnvReady()) {
@@ -262,9 +263,16 @@ export async function getAgent(): Promise<OneShot> {
   // Watched: every call reports to the outage breaker (platform-health.ts).
   if (!agentSingleton) {
     const agent = await initAgent();
+    unwatchedAgent = agent;
     agentSingleton = watchAgent(protectPayments(agent, agent.address));
   }
   return agentSingleton;
+}
+
+/** The same agent without the outage breaker, for status reads that must not open or clear it. */
+export async function getStatusReadAgent(): Promise<OneShot> {
+  await getAgent();
+  return unwatchedAgent!;
 }
 
 /**

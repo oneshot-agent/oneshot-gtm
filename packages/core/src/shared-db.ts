@@ -130,6 +130,8 @@ export interface PaymentHold {
   /** Play and receipt call type from the call's audit context, for a reconciled receipt. */
   play_name: string | null;
   call_type: string | null;
+  /** When the reconciler last asked OneShot about this hold; it asks the least recent first. */
+  checked_at: string | null;
   created_at: string;
 }
 
@@ -258,6 +260,13 @@ export class SharedDb {
           origin?.callType ?? null,
         ],
       ).changes === 1
+    );
+  }
+
+  markPaymentChecked(key: string, claimToken: string): void {
+    this.db.run(
+      "UPDATE payment_holds SET checked_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE key=? AND claim_token=?",
+      [key, claimToken],
     );
   }
 
@@ -493,6 +502,7 @@ export class SharedDb {
         ["ledger_identity", "TEXT"],
         ["play_name", "TEXT"],
         ["call_type", "TEXT"],
+        ["checked_at", "TEXT"],
       ]) {
         if (!paymentCols.some((c) => c.name === name))
           this.db.exec(`ALTER TABLE payment_holds ADD COLUMN ${name} ${definition}`);

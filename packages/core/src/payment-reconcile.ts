@@ -1,6 +1,6 @@
 import { logEvent } from "./events.ts";
 import { getLedger } from "./ledger.ts";
-import { getAgent } from "./oneshot.ts";
+import { getStatusReadAgent } from "./oneshot.ts";
 import { listPaymentHolds, resolvePaymentHold } from "./payment-holds.ts";
 import { recordPaymentReceipt } from "./payment-reconciliation.ts";
 import { getSharedDb, type PaymentHold } from "./shared-db.ts";
@@ -41,23 +41,35 @@ const durable = new Set([
   "lookup/person-email-status",
 ]);
 const settledAway = new Set(["failed", "refunded", "voided", "credited"]);
+// Releasing a completed one would let the same send, call or purchase run again.
+const sideEffects = new Set(["email", "voice", "sms", "browser", "build", "buyDomain", "tool"]);
 
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 /** What a `GET /v1/requests/:id` answer means for the hold. */
-export function decideFromRequest(job: Record<string, unknown>): HoldDecision {
+export function decideFromRequest(job: Record<string, unknown>, method = ""): HoldDecision {
   const requestId = str(job["request_id"]);
   const status = str(job["status"]) ?? "unknown";
   const settlement = str(job["settlement_status"]) ?? "unknown";
   const result = job["result"];
+  const r = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+  // A browser task's final charge is `billed_cost`, as browserTaskCost reads it.
   const cost =
-    result && typeof result === "object" ? (result as Record<string, unknown>)["cost"] : undefined;
+    method === "browser" ? (r["billed_cost"] ?? r["cost"] ?? r["total_cost_usd"]) : r["cost"];
   const at = `OneShot request ${requestId ?? "(no id)"}: ${status}, settlement ${settlement}`;
   if (status === "completed") {
     if (settlement !== "settled")
       return { action: "wait", code: "completed_unsettled", note: at, requestId };
     if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0)
       return { action: "leave", code: "completed_cost_unknown", note: `${at}, no cost`, requestId };
+    if (sideEffects.has(method))
+      return {
+        action: "leave",
+        code: "completed_side_effect",
+        note: `${at}, cost ${cost}: it ran, so record it and resolve it by hand rather than allow a repeat`,
+        requestId,
+        costUsd: cost,
+      };
     if (cost === 0)
       return { action: "release", code: "completed_free", note: `${at}, cost 0`, requestId };
     return {
@@ -103,7 +115,7 @@ export async function decideHold(hold: PaymentHold, lookups: HoldLookups): Promi
             note: `OneShot no longer knows key ${hold.idempotency_key}`,
           };
     requestId = str(found["request_id"]);
-    if (!requestId) return decideFromRequest(found);
+    if (!requestId) return decideFromRequest(found, hold.method);
   }
   if (!requestId)
     return {
@@ -119,7 +131,10 @@ export async function decideHold(hold: PaymentHold, lookups: HoldLookups): Promi
       note: `OneShot has no request ${requestId}`,
       requestId,
     };
-  return decideFromRequest({ ...job, request_id: str(job["request_id"]) ?? requestId });
+  return decideFromRequest(
+    { ...job, request_id: str(job["request_id"]) ?? requestId },
+    hold.method,
+  );
 }
 
 export interface ReconcileOutcome {
@@ -131,10 +146,14 @@ export interface ReconcileOutcome {
   error?: string;
 }
 
-const orNull = async (read: () => Promise<unknown>) => {
+/** A status read's answer; `null` only for OneShot's 404. */
+export const readStatusReply = async (read: () => Promise<unknown>) => {
   try {
     const body = await read();
-    return body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    // Only a 404 says "nothing there"; a malformed answer proves nothing.
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      throw new Error("Malformed OneShot status reply");
+    return body as Record<string, unknown>;
   } catch (err) {
     if ((err as { statusCode?: unknown }).statusCode === 404) return null;
     throw err;
@@ -142,19 +161,19 @@ const orNull = async (read: () => Promise<unknown>) => {
 };
 
 async function agentLookups(): Promise<HoldLookups> {
-  const agent = await getAgent();
+  const agent = await getStatusReadAgent();
   return {
     wallet: agent.address,
-    request: (id) => orNull(() => agent.route("GET", "/v1/requests/{id}", { params: { id } })),
+    request: (id) =>
+      readStatusReply(() => agent.route("GET", "/v1/requests/{id}", { params: { id } })),
     recover: (endpoint, key) =>
-      orNull(() => agent.route("GET", "/v1/submissions/recover", { query: { endpoint, key } })),
+      readStatusReply(() =>
+        agent.route("GET", "/v1/submissions/recover", { query: { endpoint, key } }),
+      ),
   };
 }
 
 const MIN_AGE_MS = 60 * 60_000;
-// Holds still waiting go to the back of the line, so they cannot keep newer
-// ones out of the batch. Per process: a restart just starts the rotation again.
-const lastChecked = new Map<string, number>();
 
 /** Whether OneShot can be asked about this hold at all. */
 function lookupable(hold: PaymentHold): boolean {
@@ -162,7 +181,7 @@ function lookupable(hold: PaymentHold): boolean {
 }
 
 /**
- * Checks the oldest open holds of this wallet and ledger, one at a time, with
+ * Checks open holds of this wallet and ledger, least recently checked first, one at a time, with
  * read-only OneShot lookups. With `write`, a completed charge is posted to the
  * originating ledger and released; a failed or never-admitted call is
  * released. Holds younger than an hour are skipped: their call may still be
@@ -196,14 +215,13 @@ export async function reconcilePaymentHolds(
       applied: false,
     }));
   if (out.length) logEvent("payment.reconcile_unreadable", { holds: out.length });
-  const open = new Set(listPaymentHolds().map((h) => h.key));
-  for (const key of lastChecked.keys()) if (!open.has(key)) lastChecked.delete(key);
+  // Least recently checked first (never checked before all), so holds that keep
+  // waiting cannot crowd out the rest, across processes and CLI runs.
   const batch = due
     .filter(lookupable)
-    .toSorted((a, b) => (lastChecked.get(a.key) ?? 0) - (lastChecked.get(b.key) ?? 0))
+    .toSorted((a, b) => (a.checked_at ?? "").localeCompare(b.checked_at ?? ""))
     .slice(0, opts.limit ?? 5);
   for (const hold of batch) {
-    lastChecked.set(hold.key, now);
     const row: ReconcileOutcome = {
       key: hold.key,
       claimToken: hold.claim_token,
@@ -212,6 +230,7 @@ export async function reconcilePaymentHolds(
       applied: false,
     };
     try {
+      if (opts.write) getSharedDb().markPaymentChecked(hold.key, hold.claim_token);
       row.decision = await decideHold(hold, lookups);
       if (row.decision.action === "record" && hold.ledger_identity == null)
         row.decision = {

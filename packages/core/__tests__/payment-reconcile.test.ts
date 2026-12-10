@@ -5,6 +5,7 @@ import { getLedger } from "../src/ledger.ts";
 import { listPaymentHolds, protectPayments } from "../src/payment-holds.ts";
 import {
   decideFromRequest,
+  readStatusReply,
   reconcilePaymentHolds,
   type HoldLookups,
 } from "../src/payment-reconcile.ts";
@@ -81,6 +82,40 @@ describe("decideFromRequest", () => {
     [job("mystery", "settled"), "leave", "status_unknown"],
   ])("%j -> %s", (body, action, code) => {
     expect(decideFromRequest(body)).toMatchObject({ action, code });
+  });
+});
+
+describe("charges and side effects", () => {
+  it("a browser task is charged its billed cost", () => {
+    const body = { ...job("completed", "settled"), result: { cost: 0.1, billed_cost: 0.12 } };
+    expect(decideFromRequest(body, "personProfile")).toMatchObject({ costUsd: 0.1 });
+    expect(decideFromRequest(body, "browser")).toMatchObject({ costUsd: 0.12 });
+  });
+
+  it.each(["email", "sms", "voice", "browser", "buyDomain", "tool"])(
+    "a completed %s is left held so it cannot run again",
+    (method) => {
+      expect(decideFromRequest(job("completed", "settled", 0.01), method)).toMatchObject({
+        action: "leave",
+        code: "completed_side_effect",
+        costUsd: 0.01,
+      });
+      expect(decideFromRequest(job("failed", "failed"), method)).toMatchObject({
+        action: "release",
+      });
+    },
+  );
+});
+
+describe("readStatusReply", () => {
+  it("only a 404 means nothing is there; a malformed answer is an error", async () => {
+    const notFound = Object.assign(new Error("not found"), { statusCode: 404 });
+    await expect(readStatusReply(async () => Promise.reject(notFound))).resolves.toBeNull();
+    for (const body of [null, "submission_not_found", [], 0])
+      await expect(readStatusReply(async () => body)).rejects.toThrow("Malformed");
+    await expect(readStatusReply(async () => ({ status: "completed" }))).resolves.toEqual({
+      status: "completed",
+    });
   });
 });
 
