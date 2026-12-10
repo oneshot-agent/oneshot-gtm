@@ -37,6 +37,9 @@ const DRAFT: Record<string, string> = {
   "excess-exclamations": "has too many exclamation marks",
   "servile-closer": "ends on a servile closer",
   "negative-parallelism": "uses a not-X-but-Y construction",
+  "curious-pitch": "pitches in answer to a pleasantry",
+  "curious-question": "does not ask exactly one question",
+  "curious-long": "runs long for an answer to a pleasantry",
 };
 
 export function describeReplyFlag(flag: string): string {
@@ -93,6 +96,10 @@ const MOVE: Record<string, string> = {
   peer: "Talks about what they built",
   park: "Accepts the not-now",
   check: "Answers, and says what it would confirm",
+  "curious-role": "Asks about their role",
+  "curious-post": "Asks about a recent post",
+  "curious-company": "Asks about their company",
+  "curious-open": "Asks what they are focused on",
 };
 
 export function describeReplyMove(move: string | undefined): string | null {

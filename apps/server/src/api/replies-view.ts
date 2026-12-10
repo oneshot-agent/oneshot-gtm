@@ -1,4 +1,5 @@
 import {
+  acknowledgementReply,
   classifyReply,
   demoMode,
   demoFixture,
@@ -254,6 +255,8 @@ export function threadContextVersion(
     avoidTerms: replyAvoidTermsOf(cfg),
     // 2: options see the offer and intent and can take the scope move.
     prompt: 2,
+    // Set only for a pleasantry, so only those drafts go stale and are drafted again.
+    curious: t.channel === "linkedin" && acknowledgementReply(t.messages, t.intent) ? 1 : undefined,
   });
 }
 

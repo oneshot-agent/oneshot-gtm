@@ -138,6 +138,8 @@ export const PAID_LOOKUPS = {
   },
   "research.newsfeed": {
     ttlMs: 14 * DAY,
+    // Bought once on approval; reply drafting reads the posts long after a re-buy would be due.
+    keepMs: 365 * DAY,
     failureTtlMs: PAID_FAILURE_TTL_MS,
     identity: (i) => ({ url: personUrl(i["socialMediaUrl"]) }),
   },

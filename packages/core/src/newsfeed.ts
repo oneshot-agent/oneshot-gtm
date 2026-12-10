@@ -129,9 +129,25 @@ export function newsfeedPostsFrom(result: unknown): NewsfeedPost[] {
  * (14 days). Null when nothing was captured, the capture expired, or it failed.
  */
 export function getCachedNewsfeed(url: string): CapturedNewsfeed | null {
+  return readNewsfeed(url);
+}
+
+/**
+ * The latest capture still stored for a profile, however old: `fetchedAt`
+ * says when. Whether to buy again is `getCachedNewsfeed`'s question.
+ */
+export function getStoredNewsfeed(url: string): CapturedNewsfeed | null {
+  return readNewsfeed(url, Number.POSITIVE_INFINITY);
+}
+
+function readNewsfeed(url: string, maxAgeMs?: number): CapturedNewsfeed | null {
   const canonical = newsfeedSeedUrl([url]);
   if (!canonical) return null;
-  const cached = readPaidCache("research.newsfeed", { socialMediaUrl: canonical });
+  const cached = readPaidCache(
+    "research.newsfeed",
+    { socialMediaUrl: canonical },
+    maxAgeMs === undefined ? {} : { maxAgeMs },
+  );
   if (cached?.status !== "ok") return null;
   return {
     url: canonical,

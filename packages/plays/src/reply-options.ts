@@ -19,6 +19,7 @@ export {
   lintLinkedInDrafts as lintReplyOptions,
   parseAsk as parseReplyAsk,
 } from "./reply-options-rules.ts";
+export { storedPostsFromSeeds } from "./_recent-posts.ts";
 
 export async function generateReplyOptions(input: DraftInput) {
   const reservation = tryReserveDailySpend(2);
@@ -28,7 +29,7 @@ export async function generateReplyOptions(input: DraftInput) {
       {
         role: "system",
         content:
-          buildDraftSystemPrompt(input.channel) +
+          buildDraftSystemPrompt(input.channel, { curious: !!input.acknowledgement }) +
           (input.channel === "email" ? signatureDirective() : ""),
       },
       { role: "user", content: buildDraftUserPrompt(input) },

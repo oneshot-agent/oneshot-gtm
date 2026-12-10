@@ -3,6 +3,7 @@ import { connectLinkedIn } from "../linkedin-connect.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  acknowledgementReply,
   currentWorkspaceName,
   draftLearningContext,
   demoMode,
@@ -24,6 +25,7 @@ import {
   type OutboundSend,
   type LinkedInViewer,
   productBriefText,
+  productNameOf,
 } from "@oneshot-gtm/core";
 import {
   generateReplyOptions,
@@ -56,6 +58,7 @@ import { collectReplies, threadContextVersion } from "./replies-view.ts";
 import { sendReplyRoute, archiveInboxConversationRoute } from "./inbox.ts";
 import { mailboxStateRoute } from "./mailboxes.ts";
 import { captureReplyAsk, draftAnswerMatches } from "./code-answers.ts";
+import { ensureReplyFeed, storedReplyPosts } from "./reply-feed.ts";
 
 /** A LinkedIn thread or account that another member connected: answered 403. */
 class ForbiddenError extends Error {}
@@ -176,6 +179,11 @@ export async function replyStateRoute(req: Request) {
   }
 }
 
+function curiousInput(text: string, t: ReplyThread) {
+  const posts = storedReplyPosts(t);
+  return { text, recentPosts: posts?.lines ?? [], postsCapturedAt: posts?.capturedAt ?? null };
+}
+
 export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsContext {
   const cfg = loadConfig();
   const ledger = getLedger();
@@ -228,6 +236,8 @@ export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsCon
     history: { outreach, messages: t.messages.filter((m) => !m.deleted) },
     playName: firstTouch?.play,
   });
+  const acknowledgement =
+    t.channel === "linkedin" ? acknowledgementReply(t.messages, t.intent) : null;
   const context: ReplyOptionsContext = {
     channel: t.channel,
     founder: cfg.founderName ?? "",
@@ -262,6 +272,8 @@ export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsCon
     intent: t.intent ?? null,
     avoidTerms: replyAvoidTermsOf(cfg),
     angleJson: p?.angle_json,
+    acknowledgement: acknowledgement && curiousInput(acknowledgement.text, t),
+    productName: productNameOf(cfg),
   };
   context.learningKey = ledger.learning.captureContext({
     context: guidance.context,
@@ -378,6 +390,7 @@ export async function draftReplyOptions(
   reread: () => ReplyThread,
   opts: { captureAsk?: boolean } = {},
 ): Promise<{ drafts: ReplyDraftSet; saved: boolean }> {
+  await ensureReplyFeed(t);
   const context = replyOptionsContext(t, steer);
   const learningVersion = getLedger().learning.guidanceVersion();
   const generated = await generateReplyOptions(context);

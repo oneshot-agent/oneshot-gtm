@@ -168,3 +168,33 @@ it("versions an unassigned conversation's drafts per workspace, an assigned one'
   const [assigned] = linkedInThreads();
   expect(threadContextVersion(assigned!, "alpha")).toBe(threadContextVersion(assigned!, "beta"));
 });
+
+const message = (id: string, direction: string, text: string, at: string) => ({
+  id,
+  conversation_id: "chat",
+  direction,
+  sender_provider_id: direction === "inbound" ? "internal" : "self",
+  sender_name: direction === "inbound" ? "Ada Lindqvist" : "Founder",
+  text,
+  sent_at: at,
+  attachments: [],
+});
+
+it("treats a reaction as a reply that needs one", () => {
+  const chat = {
+    id: "chat",
+    attendees: [
+      { is_self: false, provider_id: "internal", profile_url: "https://linkedin.com/in/ada" },
+    ],
+    attendees_synced: true,
+    type: 0,
+  };
+  store.saveConversation("account", chat as never, []);
+  store.saveMessages("account", [
+    message("note", "outbound", "hey Ada - would be good to connect.", "2020-01-02"),
+    message("reaction", "inbound", "Ada reacted 👍", "2020-01-03"),
+  ] as never);
+  const [reacted] = linkedInThreads();
+  expect(reacted).toMatchObject({ needsReply: true, canGenerate: true });
+  expect(reacted!.messages.find((m) => m.id === "reaction")).toMatchObject({ human: true });
+});

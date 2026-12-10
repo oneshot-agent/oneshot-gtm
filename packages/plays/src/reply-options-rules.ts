@@ -17,6 +17,14 @@ import { loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { angleBlockFromJson } from "@oneshot-gtm/core";
 import type { ReplyAsk } from "@oneshot-gtm/shared-types";
 import type { ProspectOffer } from "./_prospect-offer.ts";
+import {
+  curiousFlags,
+  curiousHooksAvailable,
+  curiousRepairLines,
+  curiousSystemSection,
+  curiousUserBlock,
+  isCuriousHook,
+} from "./reply-curious.ts";
 
 export type Variant = "direct" | "technical" | "warm";
 export const VARIANTS: readonly Variant[] = ["direct", "technical", "warm"];
@@ -79,6 +87,15 @@ export interface DraftInput {
   avoidTerms?: string[];
   /** `prospects.angle_json`, verbatim; rendered through the shared ANGLE block. */
   angleJson?: string | null;
+  /** Their latest message is a pleasantry (`acknowledgementReply`): the options turn curious. */
+  acknowledgement?: {
+    text: string;
+    recentPosts: string[];
+    /** When those posts were captured: a stored capture can be months old. */
+    postsCapturedAt?: string | null;
+  } | null;
+  /** `productNameOf(cfg)`: a curious option that names it is a pitch. */
+  productName?: string | null;
 }
 
 export type Drafts = Record<Variant, string>;
@@ -127,9 +144,14 @@ function sentenceStarts(text: string): string[] {
  * prompt anchors all three options to this, not to the prospect's latest
  * message, so a polished inbound does not flip the founder into brochure prose.
  */
-export function founderRegister(thread: readonly ThreadTurn[]): Register {
+export function founderRegister(
+  thread: readonly ThreadTurn[],
+  opts: { withOpener?: boolean } = {},
+): Register {
   const outbound = thread.filter((m) => m.direction === "outbound");
-  const substantive = outbound.slice(1).filter((m) => m.body.trim().split(/\s+/).length >= 6);
+  const substantive = outbound
+    .slice(opts.withOpener ? 0 : 1)
+    .filter((m) => m.body.trim().split(/\s+/).length >= 6);
   if (substantive.length === 0) return "unknown";
   let lower = 0;
   let total = 0;
@@ -148,7 +170,7 @@ export function founderRegister(thread: readonly ThreadTurn[]): Register {
 function registerDirective(register: Register): string {
   switch (register) {
     case "lowercase-casual":
-      return "lowercase-casual. All three options keep it: lowercase sentence starts, lowercase i, contractions, plain punctuation. Do not switch to polished prose because their latest message was polished.";
+      return "lowercase-casual. All three options keep it: lowercase sentence starts, lowercase i, contractions, plain punctuation; names of people, companies and products keep their capitals. Do not switch to polished prose because their latest message was polished.";
     case "standard":
       return "standard capitalisation, still conversational. All three options keep it.";
     default:
@@ -156,7 +178,10 @@ function registerDirective(register: Register): string {
   }
 }
 // Prompts
-export function buildDraftSystemPrompt(channel: "email" | "linkedin" = "linkedin"): string {
+export function buildDraftSystemPrompt(
+  channel: "email" | "linkedin" = "linkedin",
+  opts: { curious?: boolean } = {},
+): string {
   const moves = MOVE_NAMES.map((m) => `  ${m}: ${MOVES[m]}`).join("\n");
   return `${loadPrompt("_humanizer")}
 
@@ -222,9 +247,21 @@ VOICE:
 - Humanizer wording bans apply. Never say "compare notes", "swap takes", "worth a 15-min", "curious to", or "I'd love to chat".
 - PRIOR OUTREACH includes emails sent to this person across the workspace. Continue that relationship, do not repeat claims, and do not ask for facts they already supplied by email. Never reuse a run of wording from PRIOR OUTREACH or from YOUR earlier turns.
 - Mirror their length and energy. Prefer 20-60 words; never exceed 100. Mention only the product detail needed to answer them.
-
+${opts.curious ? `\n${curiousSystemSection()}\n` : ""}
 Before answering, silently verify: read written first; three different moves; concede present when they challenged you; scope present when they asked about the offer; brief framing followed; no internal tool or module names; no product claim outside PRODUCT BRIEF; no price or free claim; no mechanism described that PRODUCT BRIEF does not state; no prospect vocabulary used as a product description; at most one link, only a verbatim one, and only when they asked or it is the calendar at ACTION stage; register matches YOUR REGISTER; natural pressure for this stage; one ask at most; controlled texture matches its flag; no humanizer violation.
 Output only {"read":string,"ask":{"level":"capability"|"mechanism"|null,"question":string|null,"briefAnswers":boolean},"direct":string,"technical":string,"warm":string,"moves":{"direct":string,"technical":string,"warm":string}}.`;
+}
+
+/**
+ * With only the connection note sent, the founder's register comes from the
+ * note: it is their own configured wording, and a curious question has no
+ * other turn of theirs to match.
+ */
+function threadRegister(i: DraftInput): Register {
+  const register = founderRegister(i.thread);
+  return register === "unknown" && i.acknowledgement
+    ? founderRegister(i.thread, { withOpener: true })
+    : register;
 }
 
 export function buildDraftUserPrompt(i: DraftInput): string {
@@ -257,7 +294,7 @@ export function buildDraftUserPrompt(i: DraftInput): string {
     i.avoidTerms?.length
       ? `NEVER USE THESE TERMS IN A REPLY (describe what the thing does instead): ${i.avoidTerms.join("; ")}`
       : "",
-    `YOUR REGISTER IN THIS THREAD: ${registerDirective(founderRegister(i.thread))}`,
+    `YOUR REGISTER IN THIS THREAD: ${registerDirective(threadRegister(i))}`,
     `CASUAL TEXTURE: ${i.casualTexture ? "enabled" : "disabled"}`,
     `FOUNDER VOICE: ${i.founderVoice || "Use the founder register below."}`,
     i.learningContext ?? "",
@@ -265,7 +302,9 @@ export function buildDraftUserPrompt(i: DraftInput): string {
       ? `LEARNED WRITING PREFERENCES (founder-approved; apply only when relevant):\n${i.learnedPreferences.join("\n")}`
       : "",
     `FOUNDER INSTRUCTION: ${i.steer || "(none)"}`,
-    intentDirectiveBlock(i.intent) ?? "",
+    // The label on a pleasantry reads it as interest, which asks for logistics.
+    (i.acknowledgement ? "" : intentDirectiveBlock(i.intent)) ?? "",
+    curiousUserBlock(i),
     `FULL ${(i.channel || "linkedin").toUpperCase()} THREAD (latest inbound message is the one to answer):\n${transcript}`,
   ]
     .filter(Boolean)
@@ -501,6 +540,8 @@ export function lintLinkedInDrafts(drafts: Drafts, moves: Moves, input: DraftInp
   // editor the founder has emptied, and two blank bodies are "near duplicates"
   // of each other by construction.
   const written = VARIANTS.filter((v) => drafts[v].trim().length > 0);
+  const curious = !!input.acknowledgement && written.some((v) => isCuriousHook(moves[v]));
+  const hooksAvailable = curious ? curiousHooksAvailable(input) : 0;
 
   for (const v of written) {
     const body = drafts[v];
@@ -523,6 +564,7 @@ export function lintLinkedInDrafts(drafts: Drafts, moves: Moves, input: DraftInp
     if (bodyCommitsTerms(body)) out.push("commits-terms");
     if (claimsPriceOrFree(body, input.primaryBrief)) out.push("price-or-free");
     if (usesAvoidTerm(body, input.avoidTerms ?? [])) out.push("avoid-term");
+    if (curious && isCuriousHook(moves[v])) out.push(...curiousFlags(body, input, urls.length > 0));
     perVariant[v] = out;
   }
 
@@ -532,12 +574,22 @@ export function lintLinkedInDrafts(drafts: Drafts, moves: Moves, input: DraftInp
   // three options yet.
   if (written.length === VARIANTS.length) {
     const declared = VARIANTS.map((v) => moves[v] ?? "");
-    const valid = declared.every((m) => (MOVE_NAMES as string[]).includes(m));
-    if (!valid || new Set(declared).size !== VARIANTS.length) set.push("same-move");
+    if (curious) {
+      // Short of three facts to ask about, several options ask the open question.
+      const judged = hooksAvailable >= 3 ? declared : declared.filter((m) => m !== "curious-open");
+      if (!declared.every(isCuriousHook) || new Set(judged).size !== judged.length)
+        set.push("same-move");
+    } else {
+      const valid = declared.every((m) => (MOVE_NAMES as string[]).includes(m));
+      if (!valid || new Set(declared).size !== VARIANTS.length) set.push("same-move");
+    }
   }
+  const openPair = (a: Variant, b: Variant) =>
+    curious && hooksAvailable < 3 && moves[a] === "curious-open" && moves[b] === "curious-open";
   const words = new Map(written.map((v) => [v, contentWords(drafts[v])]));
   for (let a = 0; a < written.length; a++) {
     for (let b = a + 1; b < written.length; b++) {
+      if (openPair(written[a]!, written[b]!)) continue;
       if (jaccard(words.get(written[a]!)!, words.get(written[b]!)!) > NEAR_DUPLICATE_JACCARD) {
         set.push(`near-duplicate:${written[a]}+${written[b]}`);
       }
@@ -619,11 +671,13 @@ export function repairInstruction(
     if (flags.perVariant[v].length) lines.push(`${v}: ${flags.perVariant[v].join(", ")}`);
   }
   if (flags.set.length) lines.push(`across the set: ${flags.set.join(", ")}`);
-  const reassigned = flags.set.includes("same-move") ? reassignMoves(moves) : {};
+  const curious = VARIANTS.some((v) => isCuriousHook(moves[v]));
+  const reassigned = flags.set.includes("same-move") && !curious ? reassignMoves(moves) : {};
   const rewrites = VARIANTS.filter(
     (v) =>
       flags.perVariant[v].length > 0 ||
       reassigned[v] ||
+      (curious && flags.set.includes("same-move")) ||
       flags.set.some((f) => f.startsWith("near-duplicate:") && f.includes(v)),
   );
   const keep = VARIANTS.filter((v) => !rewrites.includes(v));
@@ -637,9 +691,15 @@ export function repairInstruction(
     assignments.length ? `${assignments.join("; ")}.` : "",
     rewrites.length && keep.length
       ? `Rewrite only ${rewrites.join(" and ")}; return ${keep.join(" and ")} word for word as they were, with their moves unchanged.`
-      : "Rewrite all three. Each option declares a different move from the menu and takes that position, not a different wording of the same one.",
-    "Describe the product only in PRODUCT BRIEF terms; never restate their own vocabulary as a claim about it; concede what they got right.",
-    "At most one link per option, only when they asked for one or it is FOUNDER CALENDAR URL at ACTION stage, and only one that appears verbatim in PRODUCT BRIEF or is exactly FOUNDER CALENDAR URL.",
+      : curious
+        ? "Rewrite all three. Every option declares a curious hook, and no two declare the same one unless the input lacks the facts for three."
+        : "Rewrite all three. Each option declares a different move from the menu and takes that position, not a different wording of the same one.",
+    ...(curious
+      ? curiousRepairLines(flagged)
+      : [
+          "Describe the product only in PRODUCT BRIEF terms; never restate their own vocabulary as a claim about it; concede what they got right.",
+          "At most one link per option, only when they asked for one or it is FOUNDER CALENDAR URL at ACTION stage, and only one that appears verbatim in PRODUCT BRIEF or is exactly FOUNDER CALENDAR URL.",
+        ]),
     flagged("bare-link")
       ? "A link written without https:// is still a link: drop it unless it appears verbatim in PRODUCT BRIEF."
       : "",

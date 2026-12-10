@@ -114,6 +114,29 @@ beforeEach(() => {
 });
 
 describe("background reply drafts", () => {
+  it("drafts a pleasantry again once its drafts are stale, unless the founder edited them", () => {
+    const pleasantry: Partial<ReplyThread> = {
+      messages: [
+        {
+          id: "n",
+          direction: "outbound",
+          body: "hey Ada - good to connect.",
+          at: ago(2),
+          human: true,
+        },
+        { id: "r", direction: "inbound", body: "Definitely", at: ago(1), human: true },
+      ],
+    };
+    const before = generatedSet({ contextVersion: "before-curious-mode" });
+    review.saveDrafts(seed("email:default:untouched", pleasantry).key, before, null);
+    review.saveDrafts(
+      seed("email:default:edited", pleasantry).key,
+      { ...before, edits: { ...before.edits, warm: "my own words" } },
+      null,
+    );
+    expect(predraftCandidates().map((t) => t.key)).toEqual(["email:default:untouched"]);
+  });
+
   it("picks only conversations that newly need a reply, newest first", () => {
     seed("email:default:older", { lastActivityAt: ago(3) });
     seed("email:default:newest", { lastActivityAt: ago(0.5) });

@@ -553,6 +553,37 @@ describe("pruning", () => {
     // Nothing left to prune.
     expect(prunePaidCache(shared)).toBe(0);
   });
+
+  it("keeps a newsfeed capture readable past its re-buy expiry, and other types unchanged", () => {
+    const shared = getSharedDb();
+    const D = 24 * 3600 * 1000;
+    const feed = (url: string, ageMs: number) =>
+      shared.setPaidCache({
+        key: paidCacheKey("research.newsfeed", { socialMediaUrl: url }),
+        callType: "research.newsfeed",
+        status: "ok",
+        resultJson: JSON.stringify({ status: "completed", result: [] }),
+        costUsd: 0.07,
+        fetchedAt: at(ageMs),
+      });
+    feed("https://www.linkedin.com/in/kept-a", 40 * D);
+    feed("https://www.linkedin.com/in/gone-b", 400 * D);
+    shared.setPaidCache({
+      key: paidCacheKey("research.following", { socialMediaUrl: "https://x.com/c", type: "x" }),
+      callType: "research.following",
+      status: "ok",
+      resultJson: JSON.stringify({ status: "completed" }),
+      costUsd: 0.04,
+      fetchedAt: at(15 * D),
+    });
+    expect(prunePaidCache(shared)).toBe(2);
+    const input = { socialMediaUrl: "https://www.linkedin.com/in/kept-a" };
+    // Past 14 days it no longer answers a purchase, but an any-age read still finds it.
+    expect(readPaidCache("research.newsfeed", input)).toBeNull();
+    expect(
+      readPaidCache("research.newsfeed", input, { maxAgeMs: Number.POSITIVE_INFINITY })?.status,
+    ).toBe("ok");
+  });
 });
 
 const boom = () => {
