@@ -377,7 +377,7 @@ it("admits a reserved send as the last step before its request, and submits noth
   const ledger = new Ledger(join(mkdtempSync(join(tmpdir(), "reserved-")), "ledger.db"));
   try {
     const attempts = ledger.linkedInSendAttempts;
-    const sender = { workspace: "gtm", accountId: "account" };
+    const sender = { workspace: "workspace-a", accountId: "account" };
     const reserve = (key: string, kind: "message" | "reply") => {
       const token = attempts.noteDispatch(
         key,

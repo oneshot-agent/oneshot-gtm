@@ -99,8 +99,8 @@ describe("LinkedInSendAttemptStore", () => {
 const TO = { kind: "message", profile: "https://www.linkedin.com/in/dana" } as const;
 
 describe("dispatch sender", () => {
-  const OLD = { workspace: "gtm", accountId: "acct-old" };
-  const NEW = { workspace: "sdk", accountId: "acct-new" };
+  const OLD = { workspace: "workspace-a", accountId: "acct-old" };
+  const NEW = { workspace: "workspace-b", accountId: "acct-new" };
 
   it("is the connection a send under the current key went to, kept across the same key", () => {
     const attempts = ledger.linkedInSendAttempts;
@@ -125,9 +125,16 @@ describe("dispatch sender", () => {
 describe("a send refused before it was submitted", () => {
   it("releases its connection, and only for the key it was recorded under", () => {
     const attempts = ledger.linkedInSendAttempts;
-    const token = attempts.noteDispatch(BASE, { workspace: "gtm", accountId: "acct-old" }, TO);
+    const token = attempts.noteDispatch(
+      BASE,
+      { workspace: "workspace-a", accountId: "acct-old" },
+      TO,
+    );
     expect(attempts.releaseDispatch(`${BASE}:r1`, token)).toBe(false);
-    expect(attempts.dispatchSender(BASE)).toEqual({ workspace: "gtm", accountId: "acct-old" });
+    expect(attempts.dispatchSender(BASE)).toEqual({
+      workspace: "workspace-a",
+      accountId: "acct-old",
+    });
     expect(attempts.releaseDispatch(BASE, token)).toBe(true);
     expect(attempts.dispatchSender(BASE)).toBeNull();
     expect(attempts.key(BASE)).toBe(BASE);
@@ -135,7 +142,7 @@ describe("a send refused before it was submitted", () => {
 });
 
 describe("what a dispatch sent", () => {
-  const OLD = { workspace: "gtm", accountId: "acct-old" };
+  const OLD = { workspace: "workspace-a", accountId: "acct-old" };
   const rawDb = () => (ledger as unknown as { db: Database }).db;
 
   it("is recorded with its connection: a first message and its profile, or a reply and its conversation", () => {
@@ -175,8 +182,8 @@ describe("what a dispatch sent", () => {
 // admitted: admission and release are one write each on the same row, so a
 // send that may reach OneShot and a release of its key cannot both happen.
 describe("a reservation's admission", () => {
-  const OLD = { workspace: "gtm", accountId: "acct-old" };
-  const NEW = { workspace: "sdk", accountId: "acct-new" };
+  const OLD = { workspace: "workspace-a", accountId: "acct-old" };
+  const NEW = { workspace: "workspace-b", accountId: "acct-new" };
   const rawDb = () => (ledger as unknown as { db: Database }).db;
 
   it("once recorded, keeps the key with its connection for good", () => {
@@ -246,8 +253,8 @@ describe("a reservation's admission", () => {
 });
 
 describe("a build from before reservations, sharing the ledger", () => {
-  const OLD = { workspace: "gtm", accountId: "acct-old" };
-  const NEW = { workspace: "sdk", accountId: "acct-new" };
+  const OLD = { workspace: "workspace-a", accountId: "acct-old" };
+  const NEW = { workspace: "workspace-b", accountId: "acct-new" };
   type Sender = typeof OLD;
   const REFUSED = "LinkedIn message requires the current oneshot-gtm build";
   // That build's statements, as it runs them.
