@@ -299,6 +299,11 @@ describe("first-listed practitioner (teamPageFirstListed)", () => {
     expect(out.person?.source.note).toContain(`"Dentist ${"x".repeat(52)}"`);
   });
 
+  it("on: an unreadable extraction blocks an inferred pick", async () => {
+    llmReply = "not json";
+    expect(await find({ firstListed: true })).toMatchObject({ person: null, incomplete: true });
+  });
+
   it("on: a page with no practitioner is still no person", async () => {
     pages[TEAM] = "Jo Kim — Dental Hygienist\nAnn Lee — Front Desk";
     expect((await find({ firstListed: true })).person).toBeNull();

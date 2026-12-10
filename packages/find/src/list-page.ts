@@ -737,7 +737,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       }
       claimed.add(dedupeKey);
       if (
-        jobTitles.length > 0 &&
+        (jobTitles.length > 0 || opts.teamPageFirstListed) &&
         ledger.getProductResearchCache(missKey(dedupeKey), TITLE_MISS_TTL_MS)
       ) {
         result.droppedDuplicate++;

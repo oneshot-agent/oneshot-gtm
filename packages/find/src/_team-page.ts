@@ -269,12 +269,11 @@ async function extractTeamPeople(
     temperature: 0,
     maxTokens: 2000,
   });
-  const people = parseTeamPageExtract(llm.content, page);
-  // Only a well-formed answer is cached: unreadable output is extracted again next time.
+  // Unreadable output is a failed extraction (not "no one named"): never cached.
   const parsed = tryParseJsonObject<{ people?: unknown }>(llm.content, {});
-  if (Array.isArray(parsed.people)) {
-    ledger.setProductResearchCache(cacheKey, JSON.stringify({ people }));
-  }
+  if (!Array.isArray(parsed.people)) throw new Error("team-page extraction: malformed reply");
+  const people = parseTeamPageExtract(llm.content, page);
+  ledger.setProductResearchCache(cacheKey, JSON.stringify({ people }));
   return people;
 }
 

@@ -655,6 +655,24 @@ describe("jobTitles targeting", () => {
     expect(titleMatches("CTO", "of the")).toBe(false);
   });
 
+  it("an inferred team-page pick rejected on role is a 30-day miss, not a rejected company", async () => {
+    contactResult = {
+      ok: false,
+      reason: "role",
+      detail: "clinician",
+      nameSource: { kind: "website-team-page-first-listed", url: "https://acme.example/team" },
+      costUsd: 0.01,
+    };
+    const out = await runListPageFinder({ ...base, teamPageFirstListed: true, limit: 1 });
+    expect(out.droppedRole).toBe(1);
+    expect(roleRejections).toHaveLength(0);
+    const calls = contactCalls.length;
+    const next = await runListPageFinder({ ...base, teamPageFirstListed: true, limit: 1 });
+    // Remembered even without jobTitles: the next run moves on to the next company.
+    expect(next.droppedDuplicate).toBeGreaterThanOrEqual(1);
+    expect(contactCalls.slice(calls).map((c) => c["companyDomain"])).not.toContain("acme.example");
+  });
+
   it("tries only people whose title matches a wanted one", async () => {
     // The search's own title filter is loose: at a large company it returns
     // senior people of every function.
