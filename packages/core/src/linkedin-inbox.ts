@@ -1557,9 +1557,19 @@ export class LinkedInInboxStore {
       .filter((a) => a.key !== accountKey && a.account.member_urn === member)
       .map((a) => `${a.key}:`);
     if (!siblings.length) return null;
-    const taken = this.db.query<{ n: number }, [string, string, string]>(
+    // An event already standing for another message of this connection, delivered or only adopted.
+    const delivered = this.db.query<{ n: number }, [string, string, string]>(
       "SELECT COUNT(*) AS n FROM delivery_targets WHERE account_key=? AND message_id<>? AND event_key=?",
     );
+    const aliases = `message-events:${JSON.stringify([accountKey]).slice(0, -1)},`;
+    const adopted = this.db.query<{ n: number }, [number, string, string, string]>(
+      `SELECT COUNT(*) AS n FROM progress WHERE substr(key,1,?)=? AND key<>?
+         AND EXISTS (SELECT 1 FROM json_each(progress.data) WHERE value=?)`,
+    );
+    const ownKey = `message-events:${JSON.stringify([accountKey, m.id])}`;
+    const taken = (eventId: string) =>
+      !!delivered.get(accountKey, m.id, `ext:${eventId}`)?.n ||
+      !!adopted.get(aliases.length, aliases, ownKey, eventId)?.n;
     return (
       db
         .query<
@@ -1575,7 +1585,7 @@ export class LinkedInInboxStore {
           (r) =>
             siblings.some((k) => r.external_event_id.startsWith(k)) &&
             Math.abs(Date.parse(r.occurred_at) - at) <= LINKEDIN_COPY_SKEW_MS &&
-            !taken.get(accountKey, m.id, `ext:${r.external_event_id}`)?.n,
+            !taken(r.external_event_id),
         ) ?? null
     );
   }

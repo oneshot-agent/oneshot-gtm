@@ -570,6 +570,26 @@ it("records a reply once when a live copy of the chat matches after a removed on
   ).toEqual([]);
   expect(replies()).toContain(`${OLD}:old-1`);
 
+  // An event a message adopted only for suppression (another prospect owns the chat) is
+  // not adopted again by a second identical message.
+  say(OLD, "old-chat", "old-2", "See you then", "2026-12-03T10:00:00.000Z");
+  store.deliverAll(store.threads(OLD), matches);
+  store.saveConversation(LIVE, conversation("live-chat-2"), matches);
+  store.assign(store.threadForConversation(LIVE, "live-chat-2")!.key, {
+    workspace: "alpha",
+    prospectId: other,
+  });
+  say(LIVE, "live-chat-2", "live-a", "See you then", "2026-12-03T10:00:01.000Z");
+  say(LIVE, "live-chat-2", "live-b", "See you then", "2026-12-03T10:00:02.000Z");
+  store.deliverAll(
+    [store.threadForConversation(LIVE, "live-chat-2")!],
+    [...matches, { ...matches[0]!, prospectId: other }],
+  );
+  const adopters = ["live-a", "live-b"].filter((id) =>
+    store.messageEventIds(LIVE, id).includes(`${OLD}:old-2`),
+  );
+  expect(adopters).toHaveLength(1);
+
   // Another LinkedIn member's identical message is that member's own reply.
   const OTHER = "wallet-c:other";
   store.saveAccount({
