@@ -102,6 +102,14 @@ export async function decideHold(hold: PaymentHold, lookups: HoldLookups): Promi
         note: `${hold.method} has no recovery lookup`,
       };
     const found = await lookups.recover(endpoint, hold.idempotency_key);
+    // A caller that never returned may only be suspended between saving its
+    // key and sending: a miss proves nothing until it has given up.
+    if (!found && hold.execution_uncertain !== 1)
+      return {
+        action: "leave",
+        code: "caller_never_returned",
+        note: `OneShot has no ${endpoint} submission under key ${hold.idempotency_key} yet, but the call never returned: release it by hand once that process is gone`,
+      };
     if (!found)
       return durable.has(endpoint)
         ? {
@@ -258,6 +266,17 @@ export async function reconcilePaymentHolds(
 }
 
 function apply(hold: PaymentHold, decision: HoldDecision): boolean {
+  // The decision holds only for the row it was made on.
+  const now = listPaymentHolds().find(
+    (h) => h.key === hold.key && h.claim_token === hold.claim_token,
+  );
+  if (
+    !now ||
+    now.request_id !== hold.request_id ||
+    now.idempotency_key !== hold.idempotency_key ||
+    now.execution_uncertain !== hold.execution_uncertain
+  )
+    return false;
   if (decision.requestId && !hold.request_id)
     getSharedDb().notePaymentRequest(hold.key, hold.claim_token, { requestId: decision.requestId });
   const note = `Reconciled automatically: ${decision.note}`;

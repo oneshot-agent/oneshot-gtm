@@ -216,6 +216,39 @@ describe("reconcilePaymentHolds", () => {
     expect(listPaymentHolds()).toEqual([]);
   });
 
+  it("a key miss for a call that never returned is left: the caller may only be suspended", async () => {
+    const agent = protectPayments(
+      {
+        personEmailStatus: (opts: {
+          email: string;
+          onRequestCreated: (e: { idempotencyKey: string }) => void;
+        }) => {
+          opts.onRequestCreated({ idempotencyKey: "0xsleeping" });
+          return new Promise(() => {});
+        },
+      },
+      WALLET,
+    );
+    void agent.personEmailStatus({ email: "a@b.example", onRequestCreated: () => {} });
+    const read = lookups({ recover: { "0xsleeping": null } });
+    const [out] = await reconcilePaymentHolds({ write: true, lookups: read, now: later() });
+    expect(out).toMatchObject({ applied: false, decision: { code: "caller_never_returned" } });
+    expect(listPaymentHolds()).toHaveLength(1);
+  });
+
+  it("does not act on a hold that changed while OneShot was being read", async () => {
+    await lostAfterAccept("personEmailStatus", { key: "0xmoving" });
+    const read = lookups({});
+    read.recover.mockImplementationOnce(async () => {
+      const h = listPaymentHolds()[0]!;
+      getSharedDb().notePaymentRequest(h.key, h.claim_token, { requestId: "req_arrived" });
+      return null;
+    });
+    const [out] = await reconcilePaymentHolds({ write: true, lookups: read, now: later() });
+    expect(out).toMatchObject({ applied: false, decision: { code: "never_admitted" } });
+    expect(listPaymentHolds()).toHaveLength(1);
+  });
+
   it("recovers by key, then reads the request it names", async () => {
     await lostAfterAccept("personProfile", { key: "0xfound" });
     const read = lookups({
