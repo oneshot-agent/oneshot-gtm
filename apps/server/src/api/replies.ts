@@ -3,6 +3,7 @@ import { connectLinkedIn } from "../linkedin-connect.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  acknowledgementReply,
   currentWorkspaceName,
   draftLearningContext,
   demoMode,
@@ -12,6 +13,7 @@ import {
   getReplyReviewStore,
   humanReplyIds,
   isKnownConnectionMarker,
+  isLinkedInReaction,
   linkedInDuplicateRequestId,
   linkedInMatches,
   loadConfig,
@@ -24,6 +26,8 @@ import {
   type OutboundSend,
   type LinkedInViewer,
   productBriefText,
+  productNameOf,
+  readPersonHalf,
 } from "@oneshot-gtm/core";
 import {
   generateReplyOptions,
@@ -31,6 +35,7 @@ import {
   isProspectOffer,
   lintReplyOptions,
   parseReplyAsk,
+  recentPostsFromSeeds,
   type ReplyOptionsContext,
 } from "@oneshot-gtm/plays";
 import {
@@ -176,6 +181,18 @@ export async function replyStateRoute(req: Request) {
   }
 }
 
+/** Their own recent posts from a feed already captured; never a new paid read. */
+function cachedPosts(
+  t: ReplyThread,
+  dossier: string | null | undefined,
+  linkedinUrl?: string | null,
+) {
+  const half = readPersonHalf(dossier);
+  const person = half && typeof half === "object" ? (half as Record<string, unknown>) : {};
+  const feed = person["newsfeed"] as { url?: unknown } | undefined;
+  return recentPostsFromSeeds([feed?.url, person["linkedinUrl"], linkedinUrl, t.profileUrl]);
+}
+
 export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsContext {
   const cfg = loadConfig();
   const ledger = getLedger();
@@ -228,6 +245,8 @@ export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsCon
     history: { outreach, messages: t.messages.filter((m) => !m.deleted) },
     playName: firstTouch?.play,
   });
+  const acknowledgement =
+    t.channel === "linkedin" ? acknowledgementReply(t.messages, t.intent) : null;
   const context: ReplyOptionsContext = {
     channel: t.channel,
     founder: cfg.founderName ?? "",
@@ -253,7 +272,11 @@ export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsCon
     dossier: p?.dossier_json ?? "",
     priorOutreach: outreach,
     thread: t.messages
-      .filter((m) => !m.deleted)
+      .filter(
+        (m) =>
+          !m.deleted &&
+          !(t.channel === "linkedin" && m.direction === "inbound" && isLinkedInReaction(m.body)),
+      )
       .map((m) => ({ direction: m.direction, body: m.body || "[attachment]", at: m.at })),
     casualTexture: false,
     icp: p?.icp_verdict ? { verdict: p.icp_verdict, reason: p.icp_verdict_reason ?? "" } : null,
@@ -262,6 +285,11 @@ export function replyOptionsContext(t: ReplyThread, steer = ""): ReplyOptionsCon
     intent: t.intent ?? null,
     avoidTerms: replyAvoidTermsOf(cfg),
     angleJson: p?.angle_json,
+    acknowledgement: acknowledgement && {
+      ...acknowledgement,
+      recentPosts: cachedPosts(t, p?.dossier_json, p?.linkedin_url),
+    },
+    productName: productNameOf(cfg),
   };
   context.learningKey = ledger.learning.captureContext({
     context: guidance.context,

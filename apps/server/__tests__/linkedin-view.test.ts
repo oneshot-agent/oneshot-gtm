@@ -168,3 +168,41 @@ it("versions an unassigned conversation's drafts per workspace, an assigned one'
   const [assigned] = linkedInThreads();
   expect(threadContextVersion(assigned!, "alpha")).toBe(threadContextVersion(assigned!, "beta"));
 });
+
+const message = (id: string, direction: string, text: string, at: string) => ({
+  id,
+  conversation_id: "chat",
+  direction,
+  sender_provider_id: direction === "inbound" ? "internal" : "self",
+  sender_name: direction === "inbound" ? "Ada Lindqvist" : "Founder",
+  text,
+  sent_at: at,
+  attachments: [],
+});
+
+it("never treats a reaction as a reply that needs one", () => {
+  const chat = {
+    id: "chat",
+    attendees: [
+      { is_self: false, provider_id: "internal", profile_url: "https://linkedin.com/in/ada" },
+    ],
+    attendees_synced: true,
+    type: 0,
+  };
+  store.saveConversation("account", chat as never, []);
+  store.saveMessages("account", [
+    message("note", "outbound", "hey Ada - would be good to connect.", "2020-01-02"),
+    message("reaction", "inbound", "Ada reacted 👍", "2020-01-03"),
+  ] as never);
+  const [reacted] = linkedInThreads();
+  // The earlier "Tell me more" was answered by the note; the reaction asks for nothing.
+  expect(reacted).toMatchObject({ needsReply: false });
+  expect(reacted!.messages.find((m) => m.id === "reaction")).toMatchObject({ human: false });
+
+  // A reaction after their question leaves the question to answer.
+  store.saveMessages("account", [
+    message("question", "inbound", "What does it cost?", "2020-01-04"),
+    message("reaction-2", "inbound", "Ada reacted ❤️", "2020-01-05"),
+  ] as never);
+  expect(linkedInThreads()[0]).toMatchObject({ needsReply: true, canGenerate: true });
+});

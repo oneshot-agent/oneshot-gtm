@@ -67,3 +67,12 @@ describe("describeReplyMove", () => {
     expect(describeReplyMove(undefined)).toBeNull();
   });
 });
+
+describe("curious options", () => {
+  it("names the curious flags and hooks in words", () => {
+    expect(replyDraftNote(["curious-pitch"])).toBe(
+      "Check before sending: it pitches in answer to a pleasantry.",
+    );
+    expect(describeReplyMove("curious-post")).toBe("Asks about a recent post");
+  });
+});

@@ -26,13 +26,26 @@ export function recentPosts(
 ): string[] {
   const research = target["personResearch"];
   const dossier = isPersonResearchDossier(research) ? research : null;
-  const seed = newsfeedSeedUrl([
-    dossier?.newsfeed?.url,
-    target["linkedinUrl"],
-    dossier?.linkedinUrl,
-    target["sourceProfileUrl"],
-    target["twitterUrl"],
-  ]);
+  return recentPostsFromSeeds(
+    [
+      dossier?.newsfeed?.url,
+      target["linkedinUrl"],
+      dossier?.linkedinUrl,
+      target["sourceProfileUrl"],
+      target["twitterUrl"],
+    ],
+    now,
+    opts,
+  );
+}
+
+/** The same lines for the first profile URL among `candidates` that has a feed seed. */
+export function recentPostsFromSeeds(
+  candidates: ReadonlyArray<unknown>,
+  now: Date = new Date(),
+  opts: { requireDated?: boolean } = {},
+): string[] {
+  const seed = newsfeedSeedUrl(candidates);
   if (!seed) return [];
   const feed = getCachedNewsfeed(seed);
   if (!feed) return [];
