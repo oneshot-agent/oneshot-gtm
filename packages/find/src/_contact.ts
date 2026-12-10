@@ -26,7 +26,7 @@ import { sanitizeCompanyDomain } from "./_accelerator-search-adapter.ts";
 import { isCircuitOpen, recordResolutionOutcome } from "./_breaker.ts";
 import { isDudDomain, shouldSkipFindEmail } from "./_findemail-prescreen.ts";
 import { safeFindEmail, safePeopleSearch, safeVerifyEmail } from "./_sdk-safe.ts";
-import { skippedHeld, wasHeld } from "./_held.ts";
+import { assertHoldsAllowSpend, skippedHeld, wasHeld } from "./_held.ts";
 import { enrichVerifiedContact } from "./_enrich.ts";
 import type { PersonCandidate, PersonVerdict } from "./_filter.ts";
 import { qualifyPostEnrich } from "./_qualify.ts";
@@ -57,7 +57,10 @@ export type ContactResolution =
         | "undeliverable"
         // The backend threw/timed out: NOT a verdict about the candidate.
         // Callers should defer/persist-for-retry rather than treat as bad.
-        | "platform-error";
+        | "platform-error"
+        // A paid lookup for this candidate is held (its outcome is unknown):
+        // skipped, with no fallback, until the hold is reconciled.
+        | "held";
       attemptedEmail?: string;
       costUsd: number;
     };
@@ -132,12 +135,14 @@ async function resolvePrimaryContact(args: {
       const people = await safePeopleSearch(
         { companyDomains: [args.companyDomain], limit: 10 },
         ctx,
+        undefined,
+        { scope: "candidate" },
       );
       costUsd += people.result.cost ?? 0;
       args.onCost?.(people.result.cost ?? 0);
-      // A held lookup is skipped. It never reached OneShot, so the breaker
-      // hears nothing either way.
-      if (wasHeld(people)) return { ok: false, reason: "not-found", costUsd };
+      // A held lookup skips the candidate. The breaker hears nothing: a hold
+      // says nothing new about OneShot's health.
+      if (wasHeld(people)) return { ok: false, reason: "held", costUsd };
       if (people.result.status === "error") {
         recordResolutionOutcome(true);
         return { ok: false, reason: "platform-error", costUsd };
@@ -170,7 +175,7 @@ async function resolvePrimaryContact(args: {
       // failure), NOT a genuine "no email for this person". Don't treat as a
       // verdict; feed the breaker and defer. status:"invalid" = the SDK
       // refused our input before sending anything. A verdict, never an outage.
-      if (wasHeld(found)) return { ok: false, reason: "not-found", costUsd };
+      if (wasHeld(found)) return { ok: false, reason: "held", costUsd };
       if (found.result.status === "error") {
         recordResolutionOutcome(true);
         return { ok: false, reason: "platform-error", costUsd };
@@ -197,8 +202,7 @@ async function resolvePrimaryContact(args: {
   const verified = await safeVerifyEmail({ email }, ctx);
   costUsd += verified.result.cost ?? 0;
   args.onCost?.(verified.result.cost ?? 0);
-  if (wasHeld(verified))
-    return { ok: false, reason: "undeliverable", attemptedEmail: email, costUsd };
+  if (wasHeld(verified)) return { ok: false, reason: "held", costUsd };
   if (verified.result.status === "error") {
     recordResolutionOutcome(true);
     return { ok: false, reason: "platform-error", costUsd };
@@ -220,8 +224,7 @@ export async function resolveAndVerifyContact(
     const { attemptedEmail: _attemptedEmail, ...failure } = result;
     return failure;
   }
-  if (result.ok || result.reason === "duplicate" || result.reason === "platform-error")
-    return result;
+  if (result.ok || settled(result)) return result;
   const attempted = new Set<string>();
   if (result.attemptedEmail) attempted.add(result.attemptedEmail.toLowerCase());
   let costUsd = result.costUsd;
@@ -233,8 +236,7 @@ export async function resolveAndVerifyContact(
       isDuplicate: (email) => args.isDuplicate?.(email) ?? false,
     });
     costUsd += result.costUsd;
-    if (result.ok || result.reason === "duplicate" || result.reason === "platform-error")
-      return { ...result, costUsd };
+    if (result.ok || settled(result)) return { ...result, costUsd };
     if (result.attemptedEmail) attempted.add(result.attemptedEmail.toLowerCase());
   }
   const readme = await fetchProfileReadmeEmail(args.githubIdentity);
@@ -295,7 +297,13 @@ export async function resolveViaProfileFallback(
       {
         name: args.playName,
         via,
-        outcome: r.ok ? "resolved" : r.reason === "platform-error" ? "error" : "miss",
+        outcome: r.ok
+          ? "resolved"
+          : r.reason === "platform-error"
+            ? "error"
+            : r.reason === "held"
+              ? "held"
+              : "miss",
         ...(r.ok ? {} : { reason: r.reason }),
       },
       "info",
@@ -303,6 +311,7 @@ export async function resolveViaProfileFallback(
   const linkedinUrl = linkedinUrlHint?.trim() || null;
   if (linkedinUrl && canonicalLinkedInProfileKey(linkedinUrl)) {
     if (isCircuitOpen()) return { ok: false, reason: "platform-error", costUsd };
+    assertHoldsAllowSpend();
     let profile: PersonResult | null = null;
     try {
       // The URL as the finder holds it: a finder that already enriched it
@@ -316,8 +325,11 @@ export async function resolveViaProfileFallback(
       recordResolutionOutcome(false);
       profile = enriched.result.profile ?? null;
     } catch (err) {
-      // A held lookup is a miss that never reached OneShot: no breaker either way.
-      const held = skippedHeld(ctx, "no_domain_enrich", err);
+      // A held lookup ends this person's fallbacks; the breaker hears nothing.
+      if (skippedHeld(ctx, "no_domain_enrich", err)) {
+        report("linkedin", { ok: false, reason: "held", costUsd });
+        return { ok: false, reason: "held", costUsd };
+      }
       // Only a transient failure is an outage. A verdict ("could not find
       // data"), fresh or remembered by the paid cache, is a miss.
       if (isTransientToolError(err) && !isCachedPaidFailure(err)) {
@@ -328,7 +340,7 @@ export async function resolveViaProfileFallback(
       }
       // A fresh verdict is the backend answering, so it ends a failure run. A
       // remembered one never probed the backend and leaves the breaker alone.
-      if (!held && !isCachedPaidFailure(err)) recordResolutionOutcome(false);
+      if (!isCachedPaidFailure(err)) recordResolutionOutcome(false);
     }
     const domain = employerDomain(profile);
     if (domain) {
@@ -351,6 +363,7 @@ export async function resolveViaProfileFallback(
       : null;
   if (social) {
     if (isCircuitOpen()) return { ok: false, reason: "platform-error", costUsd };
+    assertHoldsAllowSpend();
     let email: string | null = null;
     try {
       // The profile URL is the person-research cache key, so the dossier the
@@ -369,7 +382,10 @@ export async function resolveViaProfileFallback(
       recordResolutionOutcome(false);
       email = workEmailFrom(dr.result.result?.enrichment);
     } catch (err) {
-      const held = skippedHeld(ctx, "no_domain_research", err);
+      if (skippedHeld(ctx, "no_domain_research", err)) {
+        report(social.via, { ok: false, reason: "held", costUsd });
+        return { ok: false, reason: "held", costUsd };
+      }
       // The dossier is the slowest call in the toolbox (2-5 min): running out
       // of time is no answer, not an outage. Neither is a verdict ("could not
       // find data"), fresh or remembered: only a transient failure is.
@@ -380,7 +396,7 @@ export async function resolveViaProfileFallback(
         report(social.via, { ok: false, reason: "platform-error", costUsd });
         return { ok: false, reason: "platform-error", costUsd };
       }
-      if (!held && !timedOut && !isCachedPaidFailure(err)) recordResolutionOutcome(false);
+      if (!timedOut && !isCachedPaidFailure(err)) recordResolutionOutcome(false);
     }
     if (email) {
       const resolved = await retry({ knownEmail: email });
@@ -394,9 +410,9 @@ export async function resolveViaProfileFallback(
   return { ...last, costUsd };
 }
 
-/** A resolution that ends the fallback: an address, a known person, or an outage. */
+/** A resolution that ends the fallback: an address, a known person, an outage or a hold. */
 function settled(r: ContactResolution): boolean {
-  return r.ok || r.reason === "duplicate" || r.reason === "platform-error";
+  return r.ok || r.reason === "duplicate" || r.reason === "platform-error" || r.reason === "held";
 }
 
 /**
@@ -629,7 +645,7 @@ export async function resolveVerifyEnrichQualify(args: {
    * the trigger's `channels`, else the workspace's, else email only.
    */
   channels?: OutreachChannel[];
-  /** Let the local runner bound new holds across optional paid stages too. */
+  /** Surface a paid call still outstanding at its deadline (local-business). */
   propagatePaymentHolds?: boolean;
   /** Book completed spend even if a later stage throws. */
   onCost?: (costUsd: number) => void;
@@ -683,12 +699,15 @@ async function qualifyViaLinkedIn(
   let costUsd = 0;
   let linkedinUrl = args.linkedinUrlHint?.trim() || null;
   let unavailable = false;
+  let held = false;
   if (!linkedinUrl && args.fullName) {
     args.assertActive?.();
     linkedinUrl = await findLinkedInUrl({
-      propagatePaymentHolds: args.propagatePaymentHolds,
       onUnavailable: () => {
         unavailable = true;
+      },
+      onHeld: () => {
+        held = true;
       },
       fullName: args.fullName,
       disambiguators: args.person.company ? [args.person.company] : [],
@@ -702,6 +721,7 @@ async function qualifyViaLinkedIn(
   // A lookup that could not run is an outage, not a miss: the walk must not
   // fall through to another channel or drop the person as unreachable.
   if (unavailable) return { ok: false, reason: "platform-error", costUsd };
+  if (held) return { ok: false, reason: "held", costUsd };
   if (!linkedinUrl || !canonicalLinkedInProfileKey(linkedinUrl)) {
     return { ok: false, reason: "not-found", costUsd };
   }
@@ -725,7 +745,8 @@ async function qualifyViaLinkedIn(
   });
   costUsd += gate.costUsd;
   if (gate.action === "reject") return { ok: false, reason: "role", detail: gate.reason, costUsd };
-  if (gate.action === "defer") return { ok: false, reason: "platform-error", costUsd };
+  if (gate.action === "defer")
+    return { ok: false, reason: gate.held ? "held" : "platform-error", costUsd };
   return {
     ok: true,
     channel: "linkedin",
@@ -767,7 +788,7 @@ async function qualifyViaX(
     return { ok: false, reason: "role", detail: gate.reason, costUsd: gate.costUsd };
   }
   if (gate.action === "defer")
-    return { ok: false, reason: "platform-error", costUsd: gate.costUsd };
+    return { ok: false, reason: gate.held ? "held" : "platform-error", costUsd: gate.costUsd };
   return {
     ok: true,
     channel: "x",
@@ -819,6 +840,7 @@ async function qualifyViaEmail(
   });
   costUsd += enr.costUsd;
   args.onCost?.(enr.costUsd);
+  if (enr.held) return { ok: false, reason: "held", costUsd };
 
   args.assertActive?.();
   const gate = await qualifyPostEnrich({
@@ -851,7 +873,7 @@ async function qualifyViaEmail(
   // A classifier/platform outage is not a verdict: surface it as the same
   // platform-error the callers already know how to defer and retry.
   if (gate.action === "defer") {
-    return { ok: false, reason: "platform-error", costUsd };
+    return { ok: false, reason: gate.held ? "held" : "platform-error", costUsd };
   }
 
   return {

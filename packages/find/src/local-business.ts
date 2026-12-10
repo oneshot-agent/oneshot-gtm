@@ -2,9 +2,7 @@ import { PendingPaidOperationError } from "./_pending-paid.ts";
 import { createHash } from "node:crypto";
 import {
   getLedger,
-  isPaymentExecutionUncertain,
   isSettlementAmbiguous,
-  isLocalPaymentRefusal,
   logEvent,
   type CompanyResult,
   type LocalResult,
@@ -19,7 +17,7 @@ import {
   type QualifiedContact,
   resolveVerifyEnrichQualify,
 } from "./_contact.ts";
-import { wasHeld } from "./_held.ts";
+import { heldDecision, heldStopMessage, holdBudget, wasHeld, withHoldBudget } from "./_held.ts";
 import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
@@ -335,7 +333,8 @@ function readPhone(person: PersonResult): string | null {
  * them stopped the finder on its first page.
  */
 export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Promise<FinderResult> {
-  if (opts.engine === "local") return runLocalEngine(opts);
+  // Called directly too (CLI, tests): the run owns its hold budget then.
+  if (opts.engine === "local") return withHoldBudget(() => runLocalEngine(opts));
   const limit = opts.limit ?? 25;
   const icp = resolveIcp(opts.icpOverride);
   const ledger = getLedger();
@@ -573,8 +572,10 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
             dryRun: opts.dryRun,
           });
         } else result.droppedEnrichment++;
-        // No address found is an answer; a platform failure is not.
-        return contact.reason === "platform-error" ? "retry" : "settled";
+        // No address found is an answer; a platform failure or a hold is not.
+        return contact.reason === "platform-error" || contact.reason === "held"
+          ? "retry"
+          : "settled";
       }
       // "" on a LinkedIn-channel contact: the row's channel decides how it is sent.
       email = contact.email ?? "";
@@ -1321,7 +1322,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
           dryRun: opts.dryRun,
         });
       } else result.droppedEnrichment++;
-      return contact.reason === "platform-error" ? "retry" : undefined;
+      // A hold may be reconciled by the next run: retried, as an outage is.
+      return contact.reason === "platform-error" || contact.reason === "held" ? "retry" : undefined;
     }
 
     const phone = contact.phone ?? c.phone ?? null;
@@ -1367,14 +1369,13 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     else result.droppedDuplicate++;
   };
 
-  // Bound all new holds in this run: unrelated successful calls cannot prove
-  // that the stage which left an unresolved purchase has recovered.
-  let uncertainThisRun = 0;
   /**
-   * `work`, where a new uncertain paid outcome drops only this candidate, so
-   * the cursor still moves past the locations read. Three new holds in a run is an
-   * outage: the run halts with a few holds to reconcile, not one per
-   * candidate. `goOn` is false when the run should stop.
+   * `work`, where a held paid lookup drops only this candidate (onto the
+   * retry list), so the cursor still moves past the locations read. The run's
+   * hold budget (`_held.ts`) decides when a new hold ends the run instead: the
+   * third in a run, an ambiguous settlement, or one during an outage. Unrelated
+   * successful calls cannot prove that the stage which left an unresolved
+   * purchase has recovered. `goOn` is false when the run should stop.
    *
    * `outcome`: "retry" goes on the retry list; "unfinished" (stopped part-way
    * by the cap, an expired reservation or an unresolved call) is replayed
@@ -1407,29 +1408,14 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
         result.halted = `${err.operation} still outstanding: stop purchases until it settles; reported cost excludes the pending receipt`;
         return { goOn: false, outcome: "unfinished" };
       }
-      if (!isSettlementAmbiguous(err)) throw err;
-      if (isLocalPaymentRefusal(err)) {
-        result.droppedEnrichment++;
-        return { goOn: true, outcome: "done" };
-      }
-      uncertainThisRun++;
+      const decision = heldDecision({ playName: PLAY_NAME }, "candidate", err);
+      if (!decision) throw err;
       result.droppedEnrichment++;
-      logEvent(
-        "finder.skipped_uncertain",
-        {
-          name: PLAY_NAME,
-          domain: c.domain,
-          reason: isPaymentExecutionUncertain(err)
-            ? "paid_call_outcome_unresolved"
-            : "settlement_ambiguous",
-          key: (err as { holdKey?: string }).holdKey,
-        },
-        "warn",
-      );
-      if (uncertainThisRun < MAX_FAILURES_IN_A_ROW) return { goOn: true, outcome: "done" };
+      if (decision === "skip") return { goOn: true, outcome: "retry" };
+      const budget = holdBudget();
       retryUnfinished = true;
       result.stopPaid = true;
-      result.halted = `${uncertainThisRun} paid calls left unresolved in this run: reconcile them with 'oneshot-gtm payments list'`;
+      result.halted = heldStopMessage(budget?.stopped ?? "hold_limit", budget?.fresh ?? 1);
       return { goOn: false, outcome: "unfinished" };
     }
   };
@@ -1802,7 +1788,7 @@ async function personAtDomain(
     { companyDomains: [domain], limit: DOMAIN_PROBE_LIMIT },
     { playName: PLAY_NAME },
     undefined,
-    { stopOnDeadline: true },
+    { stopOnDeadline: true, scope: "candidate" },
   );
   let costUsd = probe.result.cost ?? 0;
   onCost(costUsd);
@@ -1830,7 +1816,7 @@ async function personAtDomain(
       },
       { playName: PLAY_NAME },
       undefined,
-      { stopOnDeadline: true },
+      { stopOnDeadline: true, scope: "candidate" },
     );
     costUsd += rest.result.cost ?? 0;
     onCost(rest.result.cost ?? 0);
@@ -1898,7 +1884,7 @@ async function titledPersonAtDomain(
       { companyDomains: [domain], jobTitles: titles, limit: DOMAIN_TITLE_SEARCH_LIMIT },
       { playName: PLAY_NAME },
       undefined,
-      { stopOnDeadline: true },
+      { stopOnDeadline: true, scope: "candidate" },
     );
     costUsd += search.result.cost ?? 0;
     onCost(search.result.cost ?? 0);

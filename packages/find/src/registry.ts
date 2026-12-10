@@ -23,6 +23,7 @@ import {
 } from "@oneshot-gtm/core";
 import { type CohortEntry, runAcceleratorBatchFinder } from "./accelerator-batch.ts";
 import { parseChannels, withFinderChannels } from "./_channels-context.ts";
+import { stampHeld, withHoldBudget } from "./_held.ts";
 import { deriveCohortLabel } from "./_yc-oss-adapter.ts";
 import { runBreakupReviveFinder } from "./breakup-revive.ts";
 import { runCivicAgendaFinder } from "./civic-agenda.ts";
@@ -94,8 +95,12 @@ export async function runFinderWithProductResearch(
   const channels =
     parseChannels(config["channels"]) ??
     (spec.name === "audience-influencers" && Array.isArray(config["channels"]) ? [] : null);
+  // One hold budget per run: a held lookup skips its candidate, and the
+  // third new hold (or any hold that cannot be skipped) ends the run.
   const result = await withPaymentSpendReservation(paymentReservationId, () =>
-    withFinderChannels(channels, () => spec.run(config, reservation)),
+    withHoldBudget(async () =>
+      stampHeld(await withFinderChannels(channels, () => spec.run(config, reservation))),
+    ),
   );
   // A payment halt also stops product/person research, address lookup and offer work.
   // Influencers use their own audience/post pipeline.

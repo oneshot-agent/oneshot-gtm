@@ -882,6 +882,8 @@ describe("local engine — a paid call left unresolved", () => {
     expect(out.droppedEnrichment).toBe(1);
     expect(out.halted).toBeUndefined();
     expect(cursor()).toEqual({ next: 2 });
+    // Skipped, not settled: tried again once the hold is reconciled.
+    expect(retryList()).toEqual([["a.example", 0]]);
   });
 
   it("replays unfinished businesses immediately after reconciling three new holds", async () => {

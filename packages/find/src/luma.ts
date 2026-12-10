@@ -14,6 +14,7 @@ import { isDuplicate, urlDomain } from "./_dedupe.ts";
 import { isDudDomain } from "./_findemail-prescreen.ts";
 import { providerTopRole } from "./_linkedin-positions.ts";
 import { resolveVerifyEnrichQualify, icpFields } from "./_contact.ts";
+import { skippedHeld } from "./_held.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
 import { roundRobin } from "./_rank.ts";
 import { icpFilter, resolveIcp } from "./_filter.ts";
@@ -951,6 +952,8 @@ async function resolveAndEnqueueLumaAttendee(
         // the later by-email enrich of the same person is free.
         surfacedEmail = profile?.best_work_email ?? profile?.email ?? null;
       } catch (err) {
+        // A held profile lookup skips this attendee (see `_held.ts`).
+        if (skippedHeld({ playName: PLAY_NAME }, "enrich_profile", err)) return "dropped";
         logEvent(
           "error.swallowed",
           {
@@ -1087,6 +1090,8 @@ async function resolveAndEnqueueLumaAttendee(
     }
     return "duplicate";
   } catch (err) {
+    // A hold that ends the run must reach the runner, not read as one bad attendee.
+    if (skippedHeld({ playName: PLAY_NAME }, "attendee", err)) return "dropped";
     // SDK calls swallow their own failures; this catches anything else (e.g. a
     // ledger hiccup). Treat as a genuine drop, not a retryable platform error,
     // so it can't loop forever on a real bug.

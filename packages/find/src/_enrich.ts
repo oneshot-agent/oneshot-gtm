@@ -2,11 +2,11 @@ import { rethrowPendingPaid } from "./_pending-paid.ts";
 import {
   ENRICH_DEADLINE_MS,
   enrichProfile,
-  isSettlementAmbiguous,
   isCachedPaidFailure,
   logEvent,
   withDeadline,
 } from "@oneshot-gtm/core";
+import { assertHoldsAllowSpend, skippedHeld } from "./_held.ts";
 import { extractFirstPhone, isLinkedInProfileUrl } from "./_linkedin.ts";
 
 export interface EnrichedContact {
@@ -21,6 +21,8 @@ export interface EnrichedContact {
   summary: string | null;
   costUsd: number;
   receiptId: number | null;
+  /** The lookup is held: the caller skips this candidate. */
+  held?: boolean;
 }
 
 interface RoleFields {
@@ -79,8 +81,9 @@ const EMPTY_ENRICHMENT: EnrichedContact = {
  * email closes the gap uniformly across every play.
  *
  * Throws are swallowed: one transient SDK blip should never kill an
- * otherwise valid enqueue. Same try/catch pattern as the existing
- * Path B' enrichProfile call in `_repo-pipeline.ts`.
+ * otherwise valid enqueue. Same try/catch pattern as the existing Path B'
+ * enrichProfile call in `_repo-pipeline.ts`. A held lookup comes back `held`
+ * (see `_held.ts`).
  */
 export async function enrichVerifiedContact(
   email: string,
@@ -90,6 +93,7 @@ export async function enrichVerifiedContact(
   // any finder in any workspace, including a by-LinkedIn enrich that surfaced
   // this address: no second purchase for the same person.
   let live: ReturnType<typeof enrichProfile> | undefined;
+  assertHoldsAllowSpend();
   try {
     live = enrichProfile(
       { email },
@@ -117,7 +121,9 @@ export async function enrichVerifiedContact(
     };
   } catch (err) {
     if (opts.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile", live);
-    if (opts.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
+    // A held lookup skips the candidate; a hold that ends the run throws.
+    if (skippedHeld({ playName: opts.playName }, "post_verify_enrich", err))
+      return { ...EMPTY_ENRICHMENT, held: true };
     // A failure the cache remembers is not a new one.
     if (!isCachedPaidFailure(err)) {
       logEvent(

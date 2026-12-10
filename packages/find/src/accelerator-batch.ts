@@ -463,6 +463,8 @@ export async function runAcceleratorBatchFinder(
       const found = await safeCompanySearch(
         { name: record.name, limit: 1 },
         { playName: PLAY_NAME },
+        undefined,
+        { scope: "candidate" },
       );
       result.costUsd += found.result.cost ?? 0;
       const domain = sanitizeCompanyDomain(found.result.results?.[0]?.domain ?? null);
