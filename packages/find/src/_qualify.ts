@@ -2,13 +2,13 @@ import { rethrowPendingPaid } from "./_pending-paid.ts";
 import {
   ENRICH_DEADLINE_MS,
   enrichProfile,
-  isSettlementAmbiguous,
   getLedger,
   isTransientToolError,
   logEvent,
   withDeadline,
 } from "@oneshot-gtm/core";
 import { isCircuitOpen, recordResolutionOutcome } from "./_breaker.ts";
+import { assertHoldsAllowSpend, skippedHeld } from "./_held.ts";
 import { type PersonCandidate, type PersonVerdict, hasRoleText, qualifyPerson } from "./_filter.ts";
 
 /**
@@ -39,6 +39,8 @@ export interface QualifyOutcome {
   roleText: string | null;
   costUsd: number;
   receiptId: number | null;
+  /** On a `defer`: the fill-the-gap lookup is held, so the caller skips this candidate. */
+  held?: boolean;
 }
 
 function outcome(
@@ -141,6 +143,7 @@ export async function qualifyPostEnrich(input: {
   let costUsd = 0;
   let receiptId: number | null = null;
   input.assertActive?.();
+  assertHoldsAllowSpend();
   let live: ReturnType<typeof enrichProfile> | undefined;
   try {
     live = enrichProfile(
@@ -158,7 +161,9 @@ export async function qualifyPostEnrich(input: {
     recordResolutionOutcome(false);
   } catch (err) {
     if (input.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile", live);
-    if (input.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
+    // A held lookup defers this candidate, off the breaker; a hold that ends the run throws.
+    if (skippedHeld({ playName: input.playName }, "qualify_fill_gap", err))
+      return { ...outcome("transient", "fill-the-gap lookup held", freeRole), held: true };
     recordResolutionOutcome(isTransientToolError(err));
     logEvent(
       "error.swallowed",

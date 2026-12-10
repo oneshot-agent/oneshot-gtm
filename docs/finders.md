@@ -69,7 +69,7 @@ With `play: "design-partner-loi"` and `jobTitles`, a person with a wanted title 
 
 When the people index names no one at the domain, the business's own website is read next: see [Website team pages](#website-team-pages).
 
-A paid call whose outcome is unresolved drops that business, and the run carries on. Three new unresolved outcomes in one run halt it; unrelated successful calls and already-held refusals do not clear that count. An unresolved location search stops further spending. With `locationsPerRun`, the cursor advances past completed locations; if Phoenix is complete and Tucson fails, the next run starts with Tucson. A business or group that fails in a way worth retrying, such as a people search blocked by an unresolved hold or a classifier or platform error, goes on a retry list and never holds the cursor back. Later runs try it before their searches, up to 5 times, and drop it once it is queued or decided; the list keeps the newest 50. Contacts left unfinished by an unresolved call or an expired reservation keep the cursor at the earliest location the next run must read to see them again (including `minSites: 1`). Without `minSites`, an ordinary cost cap advances past the last answered location. Without `locationsPerRun`, no cursor or retry list is saved. Completed paid calls count toward `maxCostUsd` even if a later call leaves an unresolved outcome. `oneshot-gtm payments list` shows the holds to reconcile.
+A paid call whose outcome is unresolved skips that business onto the retry list, and the run carries on, as in [every finder](#held-paid-lookups). The third new unresolved outcome in one run halts it; unrelated successful calls and already-held refusals do not clear that count. An unresolved location search stops further spending. With `locationsPerRun`, the cursor advances past completed locations; if Phoenix is complete and Tucson fails, the next run starts with Tucson. A business or group that fails in a way worth retrying, such as a people search blocked by an unresolved hold or a classifier or platform error, goes on a retry list and never holds the cursor back. Later runs try it before their searches, up to 5 times, and drop it once it is queued or decided; the list keeps the newest 50. Contacts left unfinished by an unresolved call or an expired reservation keep the cursor at the earliest location the next run must read to see them again (including `minSites: 1`). Without `minSites`, an ordinary cost cap advances past the last answered location. Without `locationsPerRun`, no cursor or retry list is saved. Completed paid calls count toward `maxCostUsd` even if a later call leaves an unresolved outcome. `oneshot-gtm payments list` shows the holds to reconcile.
 
 Before rolling back to a build without retry-list support:
 
@@ -139,6 +139,19 @@ What qualifies comes from your ICP, not from the prompt. An ICP about owners who
 A rejection is a queue row marked `auto: role` with its reason. You can override it. A prospect judged off-ICP after contact stops receiving follow-ups.
 
 Set `personGate: "affinity"` on a trigger whose topic is what you sell. Showing up then counts as fit, whatever the title.
+
+## Held paid lookups
+
+A paid lookup whose outcome is unknown leaves a [payment hold](./sending.md#unresolved-payments). If it was one candidate's lookup (people search at their domain, email lookup or verification, profile enrichment, the fill-the-gap title lookup, a LinkedIn search, or the no-domain fallbacks), every finder skips that candidate and carries on. The skip is logged as `finder.skipped_held`, and the run's `skippedHeld` counts it. No fallback runs for that person: a held verification of a known email does not go on to look up another address. The luma finder keeps a held attendee for retry, since its event drops out of discovery. A lookup refused because its input is already held is skipped the same way. Nothing was sent, so it does not count toward the limit below.
+
+A new hold ends the run instead (`finder.held_stop`, `stopPaid`) when:
+
+- it is the third new hold in the run
+- the payment settlement itself is ambiguous
+- the outage breaker is open
+- it came from the run's own search (a location, list, industry or notice search), not one candidate's lookup
+
+Once a hold ends a run, any candidate lookup still to come is refused before it is bought, and the run's product research, person research and offers are skipped. `oneshot-gtm payments list` shows the holds to reconcile.
 
 ## Channels
 

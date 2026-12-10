@@ -1,13 +1,13 @@
 import {
   getLedger,
   isTransientToolError,
-  isSettlementAmbiguous,
   LINKEDIN_CACHE_TTL_MS,
   LINKEDIN_MISS_TTL_MS,
   logEvent,
   webSearch,
 } from "@oneshot-gtm/core";
 import { isCircuitOpen, recordResolutionOutcome } from "./_breaker.ts";
+import { assertHoldsAllowSpend, skippedHeld } from "./_held.ts";
 
 /**
  * Shared LinkedIn / phone capture helpers used across all finders:
@@ -144,7 +144,11 @@ export async function findLinkedInUrl(args: {
    * provider error). The null that follows is "unknown", not "no profile".
    */
   onUnavailable?: () => void;
-  propagatePaymentHolds?: boolean;
+  /**
+   * Called when the search is held (see `_held.ts`). The null that follows is
+   * "skip this person", not "no profile"; a hold that ends the run throws.
+   */
+  onHeld?: () => void;
 }): Promise<string | null> {
   const fullName = args.fullName.trim();
   if (fullName.length === 0) return null;
@@ -181,6 +185,7 @@ export async function findLinkedInUrl(args: {
 
   const tokens = [fullName, ...disambiguators];
   const query = `${tokens.map((t) => `"${t}"`).join(" ")} site:linkedin.com/in`;
+  assertHoldsAllowSpend();
   try {
     const search = await webSearch({ query, maxResults: 5 }, { playName: PLAY_NAME });
     args.accumCost(search.result.cost ?? 0);
@@ -207,7 +212,11 @@ export async function findLinkedInUrl(args: {
     logEvent("linkedin.search.miss", { full_name: fullName, disambiguators });
     return null;
   } catch (err) {
-    if (args.propagatePaymentHolds && isSettlementAmbiguous(err)) throw err;
+    // Held: neither a miss to cache nor an outage for the breaker.
+    if (skippedHeld({ playName: PLAY_NAME }, `${args.errKindPrefix}.linkedin_search`, err)) {
+      args.onHeld?.();
+      return null;
+    }
     const transient = isTransientToolError(err);
     recordResolutionOutcome(transient);
     // Caching a timeout/5xx would suppress this person's lookup for

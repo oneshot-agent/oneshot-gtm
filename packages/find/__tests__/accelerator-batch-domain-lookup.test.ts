@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 
 const lookups: string[] = [];
 const icpCalls: string[] = [];
+const state = vi.hoisted(() => ({ held: false, ycUrl: null as string | null, reads: 0 }));
 
 vi.mock("../src/_accelerator-search-adapter.ts", async () => {
   const actual = await vi.importActual<typeof import("../src/_accelerator-search-adapter.ts")>(
@@ -20,7 +21,7 @@ vi.mock("../src/_accelerator-search-adapter.ts", async () => {
           longDescription: null,
           industry: null,
           tags: [],
-          ycUrl: null,
+          ycUrl: state.ycUrl,
           founderLinkedinUrl: null,
           founderPhone: null,
         },
@@ -56,7 +57,8 @@ vi.mock("../src/_sdk-safe.ts", async () => {
     ...actual,
     safeCompanySearch: async (input: { name: string }) => {
       lookups.push(input.name);
-      return { result: { cost: 0.01, results: [] } };
+      const { markHeld } = await import("../src/_held.ts");
+      return markHeld(state.held, { result: { cost: 0.01, results: [] } });
     },
   };
 });
@@ -65,6 +67,10 @@ vi.mock("@oneshot-gtm/core", async () => {
   return {
     ...actual,
     logEvent: () => {},
+    webRead: async () => {
+      state.reads++;
+      return { result: { markdown: "", cost: 0.02 }, receiptId: 0 };
+    },
     getLedger: () => ({ isQueueDuplicate: () => false, enqueueTarget: () => 1 }),
   };
 });
@@ -83,4 +89,24 @@ it("looks a missing domain up only for a company that passed the ICP gate", asyn
   // No domain found: the pipeline still drops it rather than guessing.
   expect(out.droppedEnrichment).toBe(1);
   expect(out.costUsd).toBeCloseTo(0.01);
+});
+
+it("skips a company whose domain lookup is held, buying no founder page for it", async () => {
+  lookups.length = 0;
+  state.held = true;
+  state.ycUrl = "https://www.ycombinator.com/companies/fit-co";
+  try {
+    const out = await runAcceleratorBatchFinder({
+      dryRun: false,
+      cohorts: [{ cohort: "antler-2026", cohortLabel: "Antler 2026" }],
+      limit: 10,
+      concurrency: 1,
+    } as Parameters<typeof runAcceleratorBatchFinder>[0]);
+    expect(lookups).toEqual(["Fit Co"]);
+    expect(state.reads).toBe(0);
+    expect(out.droppedEnrichment).toBe(1);
+  } finally {
+    state.held = false;
+    state.ycUrl = null;
+  }
 });

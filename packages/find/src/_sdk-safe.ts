@@ -29,7 +29,7 @@ import type {
   VerifyEmailInput,
 } from "@oneshot-gtm/core";
 import { rethrowPendingPaid } from "./_pending-paid.ts";
-import { markHeld, skippedHeld } from "./_held.ts";
+import { assertHoldsAllowSpend, type HeldScope, markHeld, skippedHeld } from "./_held.ts";
 
 /**
  * Isolate failures from job-based contact-resolution SDK calls.
@@ -38,9 +38,17 @@ import { markHeld, skippedHeld } from "./_held.ts";
  * batch. Forward CallContext unchanged to preserve audit metadata.
  */
 
-/** Log a caught failure. True when it was a held call (see `skippedHeld`). */
-function swallow(ctx: CallContext, call: string, err: unknown): boolean {
-  if (skippedHeld(ctx, call, err)) return true;
+/**
+ * Log a caught failure. True when it was a held call this candidate skips;
+ * a hold that ends the run throws (see `heldDecision`).
+ */
+function swallow(
+  ctx: CallContext,
+  call: string,
+  err: unknown,
+  scope: HeldScope = "candidate",
+): boolean {
+  if (skippedHeld(ctx, call, err, scope)) return true;
   // The paid cache's own answers (a miss under cacheOnly, a remembered
   // failure) are not new errors.
   if (isPaidCacheMiss(err) || isCachedPaidFailure(err)) return false;
@@ -61,6 +69,7 @@ export async function safeFindEmail(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ): Promise<Awaited<ReturnType<typeof findEmail>>> {
+  assertHoldsAllowSpend();
   try {
     return await findEmail(input, ctx, cache);
   } catch (err) {
@@ -97,6 +106,7 @@ export async function safeVerifyEmail(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ): Promise<Awaited<ReturnType<typeof verifyEmail>>> {
+  assertHoldsAllowSpend();
   try {
     return await verifyEmail(input, ctx, cache);
   } catch (err) {
@@ -118,10 +128,6 @@ export async function safeVerifyEmail(
 }
 
 /**
- * peopleSearch that never throws. A failure resolves to an empty result set
- * (no candidates found) instead of aborting the whole finder run.
- */
-/**
  * Hard ceiling on one peopleSearch. The SDK polls a job with no end-to-end
  * deadline of its own; a wedged job otherwise blocks the finder forever
  * (measured 2026-09-07: a sequential run sat 10+ minutes on one domain
@@ -130,19 +136,26 @@ export async function safeVerifyEmail(
  */
 const PEOPLE_SEARCH_DEADLINE_MS = 120_000;
 
+/**
+ * peopleSearch that never throws. A failure resolves to an empty result set
+ * (no candidates found) instead of aborting the whole finder run. A new hold
+ * ends the run unless `policy.scope` says this search is one candidate's
+ * lookup (at its domain), not the run's source.
+ */
 export async function safePeopleSearch(
   input: PeopleSearchInput,
   ctx: CallContext,
   cache?: PaidCacheOptions,
-  policy?: { stopOnDeadline?: boolean },
+  policy?: { stopOnDeadline?: boolean; scope?: HeldScope },
 ): Promise<Awaited<ReturnType<typeof peopleSearch>>> {
   let live: ReturnType<typeof peopleSearch> | undefined;
+  assertHoldsAllowSpend();
   try {
     live = peopleSearch(input, ctx, cache);
     return await withDeadline(live, PEOPLE_SEARCH_DEADLINE_MS, "peopleSearch");
   } catch (err) {
     if (policy?.stopOnDeadline) rethrowPendingPaid(err, "peopleSearch", live);
-    const isHeld = swallow(ctx, "people_search", err);
+    const isHeld = swallow(ctx, "people_search", err, policy?.scope ?? "search");
     return markHeld(isHeld, {
       result: { status: "error", results: [], total_found: 0, cost: 0 },
       receiptId: 0,
@@ -172,13 +185,15 @@ function chargedOnDeadline(err: unknown, label: string, priceUsd: number): numbe
 
 /**
  * companySearch that never throws. A failure resolves to an empty result
- * set instead of aborting the whole finder run.
+ * set instead of aborting the whole finder run. `scope` as for safePeopleSearch.
  */
 export async function safeCompanySearch(
   input: CompanySearchInput,
   ctx: CallContext,
   cache?: PaidCacheOptions,
+  policy?: { scope?: HeldScope },
 ): Promise<Awaited<ReturnType<typeof companySearch>>> {
+  assertHoldsAllowSpend();
   try {
     return await withDeadline(
       companySearch(input, ctx, cache),
@@ -186,9 +201,12 @@ export async function safeCompanySearch(
       "companySearch",
     );
   } catch (err) {
-    swallow(ctx, "company_search", err);
+    const isHeld = swallow(ctx, "company_search", err, policy?.scope ?? "search");
     const cost = chargedOnDeadline(err, "companySearch", 0.01);
-    return { result: { status: "error", results: [], total_found: 0, cost }, receiptId: 0 };
+    return markHeld(isHeld, {
+      result: { status: "error", results: [], total_found: 0, cost },
+      receiptId: 0,
+    });
   }
 }
 
@@ -201,6 +219,7 @@ export async function safeEnrichCompany(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ): Promise<Awaited<ReturnType<typeof enrichCompany>>> {
+  assertHoldsAllowSpend();
   try {
     return await withDeadline(
       enrichCompany(input, ctx, cache),
@@ -224,10 +243,11 @@ export async function safeGovSolicitations(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ): Promise<Awaited<ReturnType<typeof govSolicitations>>> {
+  assertHoldsAllowSpend();
   try {
     return await govSolicitations(input, ctx, cache);
   } catch (err) {
-    swallow(ctx, "gov_solicitations", err);
+    swallow(ctx, "gov_solicitations", err, "search");
     return {
       result: {
         status: "error",
@@ -248,10 +268,11 @@ export async function safeLocalSearch(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ): Promise<Awaited<ReturnType<typeof localSearch>>> {
+  assertHoldsAllowSpend();
   try {
     return await localSearch(input, ctx, cache);
   } catch (err) {
-    swallow(ctx, "local_search", err);
+    swallow(ctx, "local_search", err, "search");
     return {
       result: {
         status: "error",
@@ -274,6 +295,7 @@ export async function safeLocalResolve(
   ctx: CallContext,
   cache?: PaidCacheOptions,
 ): Promise<Awaited<ReturnType<typeof localResolve>>> {
+  assertHoldsAllowSpend();
   try {
     return await localResolve(input, ctx, cache);
   } catch (err) {
@@ -327,6 +349,7 @@ export async function safeDeepResearchPerson(
   // is no person to look up, cached or not.
   if (opts.cacheOnly && !input.socialMediaUrl?.trim() && !input.email?.trim())
     return { result: FAILED_RESEARCH, receiptId: 0 };
+  assertHoldsAllowSpend();
   try {
     const live = deepResearchPerson(input, ctx, opts);
     // A deadline-abandoned promise must not surface as an unhandled rejection.

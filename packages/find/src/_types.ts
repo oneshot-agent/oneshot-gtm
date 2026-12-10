@@ -27,6 +27,8 @@ export interface FinderResult {
   halted?: string;
   /** Stop subsequent paid stages while a purchase outcome needs reconciliation. */
   stopPaid?: boolean;
+  /** Candidates skipped because one of their paid lookups is held (see `_held.ts`). */
+  skippedHeld?: number;
   /**
    * Per-cohort fetch outcomes for the multi-cohort accelerator-batch sweep.
    * Surfaces "yc-w26: 28, spc-2026-1: 0 (no hits)" on the trigger card so

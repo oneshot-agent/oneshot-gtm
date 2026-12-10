@@ -194,7 +194,7 @@ describe("resolveAndVerifyContact — no person on the record (SDK 0.32 needs on
     nextPeople = [];
     webReadThrows = new PaymentHeldError("held", undefined, { localRefusal: true });
     const res = await resolveAndVerifyContact(domainOnly);
-    expect(res).toMatchObject({ ok: false, reason: "not-found" });
+    expect(res).toMatchObject({ ok: false, reason: "held" });
     expect(findCalls).toBe(0);
   });
 

@@ -1,4 +1,5 @@
 import { safeFindEmail, safeVerifyEmail } from "./_sdk-safe.ts";
+import { assertHoldsAllowSpend, skippedHeld, wasHeld } from "./_held.ts";
 import { fetchProfileReadmeEmail, type EmailSource } from "./_github-readme.ts";
 import {
   deepResearchPerson,
@@ -214,6 +215,7 @@ export async function processRepoCandidate(
         attempted.add(email);
         const verified = await safeVerifyEmail({ email }, { playName });
         accumCost(verified.result.cost ?? 0);
+        if (wasHeld(verified)) throw new ContactStopped("held");
         if (candidate.emailSource)
           logEvent("github.readme.verification", {
             login: ghUserInfo?.login,
@@ -226,6 +228,12 @@ export async function processRepoCandidate(
     });
   } catch (error) {
     if (error instanceof ContactStopped && error.reason === "duplicate") result.droppedDuplicate++;
+    else if (
+      (error instanceof ContactStopped && error.reason === "held") ||
+      // A hold that ends the run rethrows here instead of reading as a deferral.
+      skippedHeld({ playName }, "contact", error)
+    )
+      result.droppedEnrichment++;
     else {
       logEvent("github.contact.deferred", { reason: "platform-error", playName }, "warn");
       result.droppedEnrichment++;
@@ -245,6 +253,10 @@ export async function processRepoCandidate(
       errKindPrefix,
     });
     accumCost(enr.costUsd);
+    if (enr.held) {
+      result.droppedEnrichment++;
+      return;
+    }
     contact.phone = contact.phone ?? enr.phone;
     contact.linkedinUrl = contact.linkedinUrl ?? enr.linkedinUrl;
     contact.title = contact.title ?? enr.title;
@@ -398,7 +410,7 @@ function profileTitle(profile: unknown): string | null {
 }
 
 class ContactStopped extends Error {
-  constructor(readonly reason: "duplicate" | "platform-error") {
+  constructor(readonly reason: "duplicate" | "platform-error" | "held") {
     super(reason);
     this.name = "ContactStopped";
   }
@@ -464,6 +476,7 @@ export async function resolveContact(args: {
     const nameTokens = [extract.authorFullName, extract.githubHandle].filter((t): t is string =>
       Boolean(t),
     );
+    let held = false;
     discoveredLinkedinUrl = await findLinkedInUrl({
       fullName: nameTokens[0] ?? "",
       disambiguators: [...nameTokens.slice(1), extract.companyName ?? ""].filter(
@@ -471,7 +484,11 @@ export async function resolveContact(args: {
       ),
       accumCost,
       errKindPrefix,
+      onHeld: () => {
+        held = true;
+      },
     });
+    if (held) throw new ContactStopped("held");
   }
 
   // Public profile email precedes paid discovery.
@@ -513,6 +530,7 @@ export async function resolveContact(args: {
   if (!companyForGate && discoveredLinkedinUrl) {
     const linkedinUrl = discoveredLinkedinUrl;
     try {
+      assertHoldsAllowSpend();
       const enriched = await enrichProfile({ linkedinUrl }, { playName });
       didEnrichByLinkedin = true;
       accumCost(enriched.result.cost ?? 0);
@@ -568,6 +586,7 @@ export async function resolveContact(args: {
       if (named) companyForGate = named;
     } catch (err) {
       if (err instanceof ContactStopped) throw err;
+      if (skippedHeld({ playName }, "enrich_profile", err)) throw new ContactStopped("held");
       logEvent(
         "error.swallowed",
         {
@@ -593,6 +612,7 @@ export async function resolveContact(args: {
     const hasEmail = false;
     if (!hasEmail && !(hasName && hasCompany)) return null;
     try {
+      assertHoldsAllowSpend();
       const dr = await deepResearchPerson(
         {
           // The owner's profile, not the repo: that is the URL the person-research
@@ -634,6 +654,7 @@ export async function resolveContact(args: {
       };
     } catch (err) {
       if (err instanceof ContactStopped) throw err;
+      if (skippedHeld({ playName }, "deep_research", err)) throw new ContactStopped("held");
       logEvent(
         "error.swallowed",
         {
@@ -705,6 +726,7 @@ async function tryFindEmail(
     { playName },
   );
   accumCost(found.result.cost ?? 0);
+  if (wasHeld(found)) throw new ContactStopped("held");
   if (found.result.status === "error") throw new ContactStopped("platform-error");
   if (found.result.found && found.result.email) {
     return { email: found.result.email, fullName: found.result.full_name ?? null };

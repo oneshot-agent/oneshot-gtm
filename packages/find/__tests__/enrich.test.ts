@@ -288,14 +288,19 @@ describe("enrichVerifiedContact — negative caching", () => {
   });
 });
 
-it("propagates new enrichment holds to a runner that bounds unresolved payments", async () => {
+it("throws a new enrichment hold outside a finder run; inside one, skips the person", async () => {
   paymentError = new core.PaymentHeldError("enrich-held", undefined, { executionUncertain: true });
-  await expect(
-    enrichVerifiedContact("held@example.com", {
-      playName: "free-pilot",
-      propagatePaymentHolds: true,
-    }),
-  ).rejects.toBe(paymentError);
+  await expect(enrichVerifiedContact("held@example.com", { playName: "free-pilot" })).rejects.toBe(
+    paymentError,
+  );
+  const { withHoldBudget } = await import("../src/_held.ts");
+  paymentError = new core.PaymentHeldError("enrich-held-2", undefined, {
+    executionUncertain: true,
+  });
+  const enr = await withHoldBudget(() =>
+    enrichVerifiedContact("held2@example.com", { playName: "free-pilot" }),
+  );
+  expect(enr).toMatchObject({ held: true, costUsd: 0, title: null });
 });
 
 it("does not turn a still-running enrichment into an empty profile", async () => {

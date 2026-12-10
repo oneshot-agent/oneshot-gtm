@@ -583,6 +583,8 @@ async function findOwner(args: {
     const probe = await safePeopleSearch(
       { companyDomains: [domain], jobTitles, limit: 1 },
       { playName: PLAY_NAME },
+      undefined,
+      { scope: "candidate" },
     );
     costUsd += probe.result.cost ?? 0;
     if (probe.result.status === "error") return { contact: null, costUsd, noMatch: false };
@@ -591,6 +593,8 @@ async function findOwner(args: {
   const search = await safePeopleSearch(
     { companyDomains: [domain], jobTitles, limit: rows },
     { playName: PLAY_NAME },
+    undefined,
+    { scope: "candidate" },
   );
   costUsd += search.result.cost ?? 0;
   if (search.result.status === "error") return { contact: null, costUsd, noMatch: false };
@@ -774,9 +778,12 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
 
     let domain = company.domain;
     if (!domain) {
+      // One company's domain: a hold skips the company, not the list.
       const found = await safeCompanySearch(
         { name: company.name, limit: 1 },
         { playName: PLAY_NAME },
+        undefined,
+        { scope: "candidate" },
       );
       result.costUsd += found.result.cost ?? 0;
       domain = sanitizeCompanyDomain(found.result.results?.[0]?.domain ?? null);
