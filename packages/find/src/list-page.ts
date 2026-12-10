@@ -20,7 +20,7 @@ import { safeCompanySearch, safePeopleSearch } from "./_sdk-safe.ts";
 import { type SignalVerifyConfig, verifySignal } from "./_signal-verify.ts";
 import type { FinderResult, ListPageCompany, RunOpts } from "./_types.ts";
 import { titleMatches } from "./_titles.ts";
-import { findTeamPageContact, nameSourceFields } from "./_team-page.ts";
+import { findTeamPageContact, gatePerson, isInferredPick, nameSourceFields } from "./_team-page.ts";
 
 export { titleMatches, titleWords } from "./_titles.ts";
 
@@ -525,7 +525,11 @@ async function findOwner(args: {
       ...base,
       fullName: null,
       allowMissingFullName: true,
-      teamPage: { paths: opts.teamPagePaths, budgetUsd: args.budgetUsd },
+      teamPage: {
+        paths: opts.teamPagePaths,
+        firstListed: opts.teamPageFirstListed,
+        budgetUsd: args.budgetUsd,
+      },
       person: { name: null, company: companyName, roleText: null, evidence },
     });
     return { contact, costUsd: contact.costUsd, noMatch: false };
@@ -544,6 +548,7 @@ async function findOwner(args: {
         jobTitles,
         strictTitles: true,
         paths: opts.teamPagePaths,
+        firstListed: opts.teamPageFirstListed,
         budgetUsd: args.budgetUsd == null ? null : args.budgetUsd - costUsd,
       },
     });
@@ -559,11 +564,14 @@ async function findOwner(args: {
       ...base,
       fullName,
       titleHint: title,
-      person: { name: fullName, company: companyName, roleText: title, evidence },
+      person: gatePerson(
+        { name: fullName, company: companyName, roleText: title, evidence },
+        source,
+      ),
     });
     costUsd += contact.costUsd;
     return {
-      contact: contact.ok ? { ...contact, nameSource: source } : contact,
+      contact: { ...contact, nameSource: source },
       costUsd,
       noMatch: false,
     };
@@ -653,9 +661,12 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
   const titlesHash = createHash("sha256")
     .update(JSON.stringify(jobTitles.map((t) => t.toLowerCase()).toSorted()))
     .digest("hex");
-  /** Where a company that came to nothing for these titles is remembered for a while. */
+  /**
+   * Where a company that came to nothing for these titles is remembered for a
+   * while. Turning `teamPageFirstListed` on widens who counts, so its misses are kept apart.
+   */
   const missKey = (dedupeKey: string): string =>
-    `list-page-miss:${dedupeKey}:${titlesHash.slice(0, 12)}`;
+    `list-page-miss:${dedupeKey}:${titlesHash.slice(0, 12)}${opts.teamPageFirstListed ? ":first-listed" : ""}`;
 
   // Read every list first, keeping the companies still to work: not queued
   // already, not named by an earlier list, and not a recent title miss. All
@@ -726,7 +737,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       }
       claimed.add(dedupeKey);
       if (
-        jobTitles.length > 0 &&
+        (jobTitles.length > 0 || opts.teamPageFirstListed) &&
         ledger.getProductResearchCache(missKey(dedupeKey), TITLE_MISS_TTL_MS)
       ) {
         result.droppedDuplicate++;
@@ -833,6 +844,13 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         ledger.setProductResearchCache(
           missKey(dedupeKey),
           JSON.stringify({ domain, at: new Date().toISOString() }),
+        );
+      } else if (reason === "role" && isInferredPick(contact?.nameSource)) {
+        // An inferred pick's rejection is about that person: left alone like a miss.
+        result.droppedRole = (result.droppedRole ?? 0) + 1;
+        ledger.setProductResearchCache(
+          missKey(dedupeKey),
+          JSON.stringify({ domain, reason, at: new Date().toISOString() }),
         );
       } else if (reason === "role") {
         // A verdict on the company's best match, not a hiccup: record it once
