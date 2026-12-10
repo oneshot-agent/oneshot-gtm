@@ -85,6 +85,10 @@ describe("teamPageLinks", () => {
       "https://www.smile.example/dr",
       "https://smile.example/index.php?page=staff",
     ]);
+    // A trailing slash inside a query is part of the query, not the path.
+    expect(
+      teamPageLinks("[Team](/?page=team)\n[Team](/?page=team/)", "smile.example", ["team"]),
+    ).toEqual(["https://smile.example/?page=team", "https://smile.example/?page=team/"]);
     // A page picked by its query alone, on the root path.
     expect(teamPageLinks("[Team](/?page=team)", "smile.example", ["team"])).toEqual([
       "https://smile.example/?page=team",

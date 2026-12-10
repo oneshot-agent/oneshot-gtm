@@ -124,7 +124,7 @@ export function teamPageLinks(
     const last = slug((segments.at(-1) ?? "").replace(/\.(html?|php|aspx?)$/i, ""));
     const text = slug(match[1]!.replace(/!\[[^\]]*\]/g, ""));
     const rank = paths.findIndex((p) => (last !== "" && p === last) || p === text);
-    const key = url.toString().replace(/\/$/, "");
+    const key = `${url.origin}${url.pathname.replace(/\/$/, "")}${url.search}`;
     if (rank === -1 || seen.has(key)) continue;
     seen.add(key);
     found.push({ url: url.toString(), rank, order: found.length });
