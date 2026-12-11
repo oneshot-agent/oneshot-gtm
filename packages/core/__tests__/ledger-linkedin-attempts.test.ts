@@ -2,7 +2,7 @@ import { Database as SqliteDatabase, type Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../src/ledger.ts";
 import {
   admitLinkedInDispatch,
@@ -93,6 +93,27 @@ describe("LinkedInSendAttemptStore", () => {
     expect(attempts.key("gtm:acme:cadence:7:luma-events:2")).toBe(
       "gtm:acme:cadence:7:luma-events:2",
     );
+  });
+
+  it("a stale failure cannot clear the text reserved by a newer retry", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    const other = new LinkedInSendAttemptStore((ledger as unknown as { db: Database }).db);
+    const sender = { workspace: "alpha", accountId: "account" };
+    attempts.noteDispatch(BASE, sender, TO, "first text");
+    const read = attempts.attempt.bind(attempts);
+    const spy = vi.spyOn(attempts, "attempt").mockImplementationOnce((base) => {
+      const attempt = read(base);
+      expect(other.markFailed(BASE, "content_rejected")).toBe(true);
+      expect(other.noteDispatch(other.key(BASE), sender, TO, "retry text")).not.toBeNull();
+      return attempt;
+    });
+    try {
+      expect(attempts.markFailed(BASE, "stale_failure")).toBe(false);
+      expect(attempts.key(BASE)).toBe(`${BASE}:r1`);
+      expect(attempts.dispatch(`${BASE}:r1`)?.text).toBe("retry text");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

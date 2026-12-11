@@ -249,14 +249,15 @@ export class LinkedInSendAttemptStore {
     const base = linkedInSendBaseKey(key);
     const attempt = this.attempt(base);
     if (linkedInSendKeyAt(base, attempt) !== key) return false;
-    this.db
+    const done = this.db
       .prepare(
         `INSERT INTO linkedin_send_attempts(base_key, attempt, last_code, updated_at)
          VALUES(?, ?, ?, datetime('now'))
          ON CONFLICT(base_key) DO UPDATE SET attempt = excluded.attempt,
-           sender_text = NULL, sender_text_key = NULL, last_code = excluded.last_code, updated_at = excluded.updated_at`,
+           sender_text = NULL, sender_text_key = NULL, last_code = excluded.last_code, updated_at = excluded.updated_at
+         WHERE linkedin_send_attempts.attempt = ?`,
       )
-      .run(base, attempt + 1, code ? code.slice(0, 80) : null);
-    return true;
+      .run(base, attempt + 1, code ? code.slice(0, 80) : null, attempt);
+    return done.changes > 0;
   }
 }
