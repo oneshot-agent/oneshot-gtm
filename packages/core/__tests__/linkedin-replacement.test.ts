@@ -147,9 +147,10 @@ it("keeps the participant run a captured replacement was buying", () => {
   });
   const pending = { idempotencyKey: "key-k", at: "2026-12-10T12:00:00.000Z", waiting: ["c1"] };
   store.saveProgress("attendees:wallet:new", { pending, error: "worker stopped" });
-  store.replaceAccount("wallet:old", account("new"), []);
-  expect(store.progress("attendees:wallet:old")).toMatchObject({ pending });
-  expect(store.progress("attendees:wallet:new")).toBeNull();
+  expect(() => store.replaceAccount("wallet:old", account("new"), [])).toThrow(/pending/);
+  expect(store.progress("attendees:wallet:new")).toMatchObject({ pending });
+  expect(store.account("wallet:new")).not.toBeNull();
+  expect(store.progress("attendees:wallet:old")).toBeNull();
 });
 it("moves the replacement's labels onto the messages they are kept under", () => {
   store.saveMessages("wallet:old", [

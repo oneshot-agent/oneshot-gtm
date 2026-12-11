@@ -126,7 +126,8 @@ export async function fillLinkedInChatAttendees(opts: {
     return result("unavailable", "not a connected account");
   if (!a.account.allowed_actions.includes("read"))
     return result("unavailable", "the account has no read access");
-  if (!waiting) return result("none");
+  if (!waiting && !store.progress<LinkedInAttendeeFill>(progressKey(accountKey))?.pending)
+    return result("none");
   // Every decision reads the state under the lease: another process may have bought or failed a run.
   const review = getReplyReviewStore();
   const token = write ? review.claim(progressKey(accountKey), 120_000) : null;
@@ -135,6 +136,21 @@ export async function fillLinkedInChatAttendees(opts: {
     return await step(a, store.progress<LinkedInAttendeeFill>(progressKey(accountKey)) ?? {});
   } finally {
     if (token) review.release(progressKey(accountKey), token);
+  }
+
+  function accountChanged() {
+    const current = store.account(accountKey);
+    return !current || current.removedAt || current.account.id !== a!.account.id;
+  }
+
+  function save(state: LinkedInAttendeeFill): boolean {
+    return store.db
+      .transaction(() => {
+        if (accountChanged()) return false;
+        store.saveProgress(progressKey(accountKey), state);
+        return true;
+      })
+      .immediate();
   }
 
   async function step(
@@ -154,7 +170,7 @@ export async function fillLinkedInChatAttendees(opts: {
       !state.error
     ) {
       if (write)
-        save(store, accountKey, {
+        save({
           ...state,
           error: "the last run filled no chat",
           nextAttemptAt: new Date(now + ATTENDEE_NO_PROGRESS_MS).toISOString(),
@@ -172,6 +188,7 @@ export async function fillLinkedInChatAttendees(opts: {
           kind: "status",
           accountId: a.account.id,
         });
+        if (accountChanged()) return result("unavailable", "the account changed during the fill");
         if (status.active_run || status.sync_state === "syncing")
           return result("waiting", "a sync run is in progress");
         if (status.sync_state === "reconnect_required")
@@ -183,7 +200,7 @@ export async function fillLinkedInChatAttendees(opts: {
           waiting: waitingIds,
         };
         delete state.error;
-        save(store, accountKey, state);
+        if (!save(state)) return result("unavailable", "the account changed during the fill");
       } else if (!write) return result("would_request", "retrying the run already started");
       const accepted = await call<Record<string, unknown>>(a.workspace, {
         kind: "sync",
@@ -191,7 +208,7 @@ export async function fillLinkedInChatAttendees(opts: {
         idempotencyKey: state.pending.idempotencyKey,
       });
       const requestId = typeof accepted.request_id === "string" ? accepted.request_id : undefined;
-      save(store, accountKey, {
+      save({
         lastRunAt: new Date(now).toISOString(),
         // The chats waiting when the run was bought, not when its answer came.
         waitingAtLastRun: state.pending.waiting ?? waitingIds,
@@ -199,10 +216,11 @@ export async function fillLinkedInChatAttendees(opts: {
       });
       return result("requested", undefined, requestId);
     } catch (e) {
+      if (accountChanged()) return result("unavailable", "the account changed during the fill");
       const error = e as Error & { code?: string };
       // A consumed key proves no run: the next try checks the account's runs, then picks a new key.
       if (state.pending && /idempotency-key was already used/i.test(error.message)) {
-        save(store, accountKey, {
+        save({
           ...state,
           pending: undefined,
           error: error.message,
@@ -214,7 +232,7 @@ export async function fillLinkedInChatAttendees(opts: {
         e instanceof PlatformUnavailableError && e.retryAt ? e.retryAt : now + ATTENDEE_RETRY_MS;
       // The pending key is kept: a run whose acceptance is unknown is retried under it.
       if (write)
-        save(store, accountKey, {
+        save({
           ...state,
           error: error.message,
           nextAttemptAt: new Date(Math.max(retryAt, now + 60_000)).toISOString(),
@@ -222,8 +240,4 @@ export async function fillLinkedInChatAttendees(opts: {
       return result("backoff", error.message);
     }
   }
-}
-
-function save(store: LinkedInInboxStore, accountKey: string, state: LinkedInAttendeeFill) {
-  store.saveProgress(progressKey(accountKey), state);
 }

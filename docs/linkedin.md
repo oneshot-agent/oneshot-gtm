@@ -233,15 +233,15 @@ The import waits when the day's profile-lookup limit is spent and resumes at the
 
 OneShot lists some conversations before it has read who is in them. Replies names those without a new lookup, from the first of:
 
-- the same conversation on a removed connection of the same LinkedIn member, when everyone who wrote in it is one of that copy's participants. The participants carry over, so the conversation drafts as one-to-one;
+- the same conversation on a removed connection of the same LinkedIn member, when everyone who wrote in it is one of that copy's participants. The participants carry over; a chat known to have just one other participant can draft as one-to-one;
 - who the one person writing in it was identified as;
 - the prospect that owns it.
 
 Otherwise it reads "LinkedIn conversation". A name is never guessed.
 
-People a removed connection identified count for the live connection of the same member, so these conversations also match prospects by profile. Every profile read records the person's provider id, including the one a cadence step makes before its note or message. A reply already recorded from the removed connection's copy is not recorded again.
+People a removed connection identified count for the live connection of the same member, so these conversations also match prospects by profile. A profile read records the person's identity when the result includes a provider id and a usable profile URL, including a read a cadence step makes before its note or message. A reply already recorded from the removed connection's copy is not recorded again.
 
-OneShot fills participants only inside a history sync run, up to 100 conversations a run, newest first. So the workspace that connected an account buys one run when conversations with replies lack participants: at most every 6 hours, never while a run is in progress or OneShot is paused, and not for a day after a run that filled none. `oneshot-gtm linkedin attendees [--write]` does the copy and the run now and prints both.
+OneShot fills participants only inside a history sync run, up to 100 conversations a run, newest first. After an inbox refresh, the scheduler checks accounts connected by the current workspace, when OneShot is configured and demo mode is off. Only connected accounts with read access and conversations with replies lacking participants can buy a new run: at most every 6 hours, never while a sync or backfill run is in progress or OneShot is paused, and not for a day after a run that filled none. Failed attempts back off, and an unresolved purchase keeps its key for retry. `oneshot-gtm linkedin attendees` defaults to a dry run: it reports what would be copied and bought without writing or buying. Add `--write` to copy known details and request a run subject to the same gates. Account replacement waits for active fills and unresolved participant runs to settle on their original connections, then preserves the later run's throttle and waiting-chat snapshot.
 
 ### Remove or replace a connection
 

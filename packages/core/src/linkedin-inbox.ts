@@ -1,3 +1,5 @@
+import type { LinkedInAttendeeFill } from "./linkedin-chat-attendees.ts";
+import { getReplyReviewStore } from "./reply-review-store.ts";
 import { sqliteToIso } from "./time.ts";
 import { triggerAngleRefresh } from "./angle.ts";
 import { Database } from "bun:sqlite";
@@ -377,6 +379,23 @@ export class LinkedInInboxStore {
   }
   /** Verified replacement keeps the local account/thread/message keys used by review and replay. */
   replaceAccount(accountKey: string, account: LinkedInAccount, matches: LinkedInMatch[]) {
+    const previous = this.account(accountKey);
+    if (!previous) throw new Error("Original LinkedIn account not found");
+    const review = getReplyReviewStore();
+    const leases: Array<[string, string]> = [];
+    try {
+      for (const key of new Set([accountKey, `${previous.wallet}:${account.id}`])) {
+        const leaseKey = `attendees:${key}`;
+        const token = review.claim(leaseKey, 120_000);
+        if (!token) throw new Error("A participant fill is active; wait before merging");
+        leases.push([leaseKey, token]);
+      }
+      this.mergeAccount(accountKey, account, matches);
+    } finally {
+      for (const [key, token] of leases) review.release(key, token);
+    }
+  }
+  private mergeAccount(accountKey: string, account: LinkedInAccount, matches: LinkedInMatch[]) {
     this.db
       .transaction(() => {
         const previous = this.account(accountKey);
@@ -413,6 +432,27 @@ export class LinkedInInboxStore {
         const replacementJob = this.progress<{ pending?: unknown }>(`backfill:${discoveredKey}`);
         if (replacementJob?.pending)
           throw new Error("Replacement has pending provider work; wait before merging");
+        const destinationFill =
+          this.progress<LinkedInAttendeeFill>(`attendees:${accountKey}`) ?? {};
+        const sourceFill = this.progress<LinkedInAttendeeFill>(`attendees:${discoveredKey}`) ?? {};
+        // An unresolved purchase must settle on its original connection under its original key.
+        if (destinationFill.pending || sourceFill.pending)
+          throw new Error("A participant run is pending; wait before merging");
+        const latestRun =
+          (Date.parse(sourceFill.lastRunAt ?? "") || 0) >
+          (Date.parse(destinationFill.lastRunAt ?? "") || 0)
+            ? sourceFill
+            : destinationFill;
+        const latestBackoff =
+          (Date.parse(sourceFill.nextAttemptAt ?? "") || 0) >
+          (Date.parse(destinationFill.nextAttemptAt ?? "") || 0)
+            ? sourceFill
+            : destinationFill;
+        this.saveProgress(`attendees:${accountKey}`, {
+          ...latestRun,
+          nextAttemptAt: latestBackoff.nextAttemptAt,
+          error: latestBackoff.error,
+        });
         this.saveAccount({
           ...previous,
           account,
@@ -437,13 +477,6 @@ export class LinkedInInboxStore {
         this.db.query("DELETE FROM conversations WHERE account_key=?").run(discoveredKey);
         this.db.query("DELETE FROM messages WHERE account_key=?").run(discoveredKey);
         this.db.query("DELETE FROM accounts WHERE key=?").run(discoveredKey);
-        // A participant run the merged record was buying is retried under its key, not bought again.
-        const fill = this.progress<{ pending?: unknown }>(`attendees:${discoveredKey}`);
-        if (
-          fill?.pending &&
-          !this.progress<{ pending?: unknown }>(`attendees:${accountKey}`)?.pending
-        )
-          this.saveProgress(`attendees:${accountKey}`, fill);
         this.db.query("DELETE FROM progress WHERE key=?").run(`attendees:${discoveredKey}`);
         for (const resource of ["active", "archived", "messages"])
           this.saveProgress(`${accountKey}:${resource}`, { started: new Date().toISOString() });
