@@ -444,6 +444,8 @@ export class LinkedInInboxStore {
         const destinationFill =
           this.progress<LinkedInAttendeeFill>(`attendees:${accountKey}`) ?? {};
         const sourceFill = this.progress<LinkedInAttendeeFill>(`attendees:${discoveredKey}`) ?? {};
+        if (source?.removedAt && sourceFill.pending)
+          throw new Error("Replacement connection was removed with pending participant work.");
         // An unresolved purchase must settle on its original connection under its original key.
         if (destinationFill.pending || sourceFill.pending)
           throw new LinkedInReplacementPendingError(

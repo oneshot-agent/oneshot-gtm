@@ -121,6 +121,66 @@ it.each(["pending", "active"])(
     });
   },
 );
+it.each([false, true])(
+  "settles a replacement with pending source attendee work (removed=%s)",
+  async (removed) => {
+    store.saveAccount({
+      ...store.account("wallet:old")!,
+      key: "wallet:new",
+      account: {
+        id: "new",
+        member_urn: "owner",
+        status: "connected",
+        allowed_actions: ["read"],
+      } as never,
+      ...(removed ? { removedAt: "2026-12-01T00:00:00Z" } : {}),
+    });
+    const source = store.account("wallet:new");
+    const progress = {
+      pending: { idempotencyKey: "source-run", at: new Date().toISOString(), waiting: [] },
+    };
+    store.saveProgress("attendees:wallet:new", progress);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await adoptPendingLinkedInReplacements();
+      expect(store.progress("replacement:wallet:old")).toMatchObject({
+        stage: removed ? "failed" : "awaiting_login",
+        error: expect.stringMatching(removed ? /removed.*pending participant/i : /pending/i),
+      });
+      expect(store.account("wallet:old")?.account.id).toBe("old");
+      expect(store.account("wallet:new")).toEqual(source);
+      expect(store.progress("attendees:wallet:new")).toEqual(progress);
+      const { fillLinkedInChatAttendees } = await import("@oneshot-gtm/core");
+      const call = vi.fn(async () => ({ request_id: "settled" }));
+      expect(
+        (
+          await fillLinkedInChatAttendees({
+            store,
+            accountKey: "wallet:new",
+            call: call as never,
+            write: true,
+          })
+        ).outcome,
+      ).toBe(removed ? "unavailable" : "requested");
+      await adoptPendingLinkedInReplacements();
+      if (removed) {
+        expect(call).not.toHaveBeenCalled();
+        expect(sdk).toHaveBeenCalledTimes(1);
+        expect(store.progress("attendees:wallet:new")).toEqual(progress);
+      } else {
+        expect(call).toHaveBeenCalledExactlyOnceWith("alpha", {
+          kind: "sync",
+          accountId: "new",
+          idempotencyKey: "source-run",
+        });
+        expect(store.progress("replacement:wallet:old")).toMatchObject({ stage: "complete" });
+        expect(store.account("wallet:old")?.account.id).toBe("new");
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  },
+);
 it("does not treat opening the login page as a completed grant", async () => {
   sdk.mockResolvedValue({ status: "pending" });
   await adoptPendingLinkedInReplacements();
