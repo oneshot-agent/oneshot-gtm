@@ -249,7 +249,7 @@ export class LinkedInSendAttemptStore {
         `INSERT INTO linkedin_send_attempts(base_key, attempt, last_code, updated_at)
          VALUES(?, ?, ?, datetime('now'))
          ON CONFLICT(base_key) DO UPDATE SET attempt = excluded.attempt,
-           last_code = excluded.last_code, updated_at = excluded.updated_at`,
+           sender_text = NULL, last_code = excluded.last_code, updated_at = excluded.updated_at`,
       )
       .run(base, attempt + 1, code ? code.slice(0, 80) : null);
     return true;
