@@ -482,6 +482,35 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
     expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
   });
 
+  it.each(["fresh", "v62"])(
+    "cannot re-admit an already admitted reservation on a %s ledger",
+    (schema) => {
+      const db = new SqliteDatabase(":memory:");
+      try {
+        runLedgerMigrations(
+          db,
+          schema === "v62" ? LEDGER_MIGRATIONS.filter((m) => m.version <= 62) : LEDGER_MIGRATIONS,
+        );
+        const attempts = new LinkedInSendAttemptStore(db);
+        const token = attempts.noteDispatch(BASE, SENDER, TO, "T")!;
+        expect(attempts.admitDispatch(BASE, token)).toBe(true);
+        const before = rowIn(db);
+        expect(before?.["sender_admitted_at"]).toEqual(expect.any(String));
+        runLedgerMigrations(db);
+        runLedgerMigrations(db);
+
+        expect(() => admit(db, BASE, token)).toThrow(REFUSED);
+        expect(rowIn(db)).toEqual(before);
+        expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
+        expect(attempts.admitDispatch(BASE, token)).toBe(true);
+        expect(rowIn(db)).toMatchObject({ sender_write: 3 });
+        expect(attempts.dispatch(BASE)?.text).toBe("T");
+      } finally {
+        db.close();
+      }
+    },
+  );
+
   it("cannot reserve a key nothing holds", () => {
     expect(() => reserve(rawDb(), BASE, crypto.randomUUID())).toThrow(REFUSED);
     expect(rowIn()).toBeNull();
