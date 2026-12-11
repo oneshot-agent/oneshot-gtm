@@ -32,6 +32,7 @@ export interface LinkedInAttendeeFill {
   lastRunAt?: string;
   lastRequestId?: string;
   waitingAtLastRun?: string[];
+  noProgressChecked?: boolean;
   nextAttemptAt?: string;
   error?: string;
 }
@@ -122,11 +123,7 @@ export async function fillLinkedInChatAttendees(opts: {
     ...(detail ? { detail } : {}),
     ...(requestId ? { requestId } : {}),
   });
-  if (!a || a.removedAt || a.account.status !== "connected")
-    return result("unavailable", "not a connected account");
-  if (!a.account.allowed_actions.includes("read"))
-    return result("unavailable", "the account has no read access");
-  if (!waiting) return result("none");
+  if (!a || a.removedAt) return result("unavailable", "not a connected account");
   // Every decision reads the state under the lease: another process may have bought or failed a run.
   const review = getReplyReviewStore();
   const token = write ? review.claim(progressKey(accountKey), 120_000) : null;
@@ -137,28 +134,73 @@ export async function fillLinkedInChatAttendees(opts: {
     if (token) review.release(progressKey(accountKey), token);
   }
 
+  function accountChanged() {
+    const current = store.account(accountKey);
+    return !current || current.removedAt || current.account.id !== a!.account.id;
+  }
+
+  function save(state: LinkedInAttendeeFill): boolean {
+    // Hold the lease database's write lock until progress commits in the inbox database.
+    return review.db
+      .transaction(() => {
+        if (
+          !token ||
+          !review.db
+            .query("SELECT 1 FROM review_leases WHERE key=? AND token=?")
+            .get(progressKey(accountKey), token)
+        )
+          return false;
+        return store.db
+          .transaction(() => {
+            if (accountChanged()) return false;
+            store.saveProgress(progressKey(accountKey), state);
+            return true;
+          })
+          .immediate();
+      })
+      .immediate();
+  }
+
+  function interrupted() {
+    return accountChanged()
+      ? result("unavailable", "the account changed during the fill")
+      : result("busy", "another fill superseded this operation");
+  }
+
   async function step(
     a: LinkedInAccountRecord,
     state: LinkedInAttendeeFill,
   ): Promise<LinkedInAttendeeFillResult> {
+    // Replaying a saved key must remain possible after its connection loses access.
+    if (!state.pending) {
+      if (a.account.status !== "connected") return result("unavailable", "not a connected account");
+      if (!a.account.allowed_actions.includes("read"))
+        return result("unavailable", "the account has no read access");
+      if (!waiting) return result("none");
+    }
     if (state.nextAttemptAt && Date.parse(state.nextAttemptAt) > now)
       return result("backoff", state.error ?? `next try ${state.nextAttemptAt}`);
     const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : Number.NaN;
     if (!state.pending && now - lastRun < ATTENDEE_RUN_INTERVAL_MS)
       return result("waiting", `last run ${state.lastRunAt}`);
+    state.noProgressChecked ??= state.error === "the last run filled no chat";
     // Every chat waiting at the last run still waits: wait a day, then try once more.
     if (
       !state.pending &&
       Array.isArray(state.waitingAtLastRun) &&
       state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
-      !state.error
+      !state.noProgressChecked
     ) {
-      if (write)
-        save(store, accountKey, {
+      if (
+        write &&
+        !save({
           ...state,
+          noProgressChecked: true,
           error: "the last run filled no chat",
           nextAttemptAt: new Date(now + ATTENDEE_NO_PROGRESS_MS).toISOString(),
-        });
+        })
+      )
+        return interrupted();
       return result("backoff", "the last run filled no chat");
     }
     if (isPlatformPaused(now)) return result("backoff", platformPauseReason(now) ?? "paused");
@@ -172,6 +214,7 @@ export async function fillLinkedInChatAttendees(opts: {
           kind: "status",
           accountId: a.account.id,
         });
+        if (accountChanged()) return result("unavailable", "the account changed during the fill");
         if (status.active_run || status.sync_state === "syncing")
           return result("waiting", "a sync run is in progress");
         if (status.sync_state === "reconnect_required")
@@ -183,7 +226,7 @@ export async function fillLinkedInChatAttendees(opts: {
           waiting: waitingIds,
         };
         delete state.error;
-        save(store, accountKey, state);
+        if (!save(state)) return interrupted();
       } else if (!write) return result("would_request", "retrying the run already started");
       const accepted = await call<Record<string, unknown>>(a.workspace, {
         kind: "sync",
@@ -191,39 +234,45 @@ export async function fillLinkedInChatAttendees(opts: {
         idempotencyKey: state.pending.idempotencyKey,
       });
       const requestId = typeof accepted.request_id === "string" ? accepted.request_id : undefined;
-      save(store, accountKey, {
-        lastRunAt: new Date(now).toISOString(),
-        // The chats waiting when the run was bought, not when its answer came.
-        waitingAtLastRun: state.pending.waiting ?? waitingIds,
-        ...(requestId ? { lastRequestId: requestId } : {}),
-      });
+      if (
+        !save({
+          lastRunAt: new Date(now).toISOString(),
+          // The chats waiting when the run was bought, not when its answer came.
+          waitingAtLastRun: state.pending.waiting ?? waitingIds,
+          ...(requestId ? { lastRequestId: requestId } : {}),
+        })
+      )
+        return interrupted();
       return result("requested", undefined, requestId);
     } catch (e) {
+      if (accountChanged()) return result("unavailable", "the account changed during the fill");
       const error = e as Error & { code?: string };
       // A consumed key proves no run: the next try checks the account's runs, then picks a new key.
       if (state.pending && /idempotency-key was already used/i.test(error.message)) {
-        save(store, accountKey, {
-          ...state,
-          pending: undefined,
-          error: error.message,
-          nextAttemptAt: new Date(now + ATTENDEE_RETRY_MS).toISOString(),
-        });
+        if (
+          !save({
+            ...state,
+            pending: undefined,
+            error: error.message,
+            nextAttemptAt: new Date(now + ATTENDEE_RETRY_MS).toISOString(),
+          })
+        )
+          return interrupted();
         return result("backoff", error.message);
       }
       const retryAt =
         e instanceof PlatformUnavailableError && e.retryAt ? e.retryAt : now + ATTENDEE_RETRY_MS;
       // The pending key is kept: a run whose acceptance is unknown is retried under it.
-      if (write)
-        save(store, accountKey, {
+      if (
+        write &&
+        !save({
           ...state,
           error: error.message,
           nextAttemptAt: new Date(Math.max(retryAt, now + 60_000)).toISOString(),
-        });
+        })
+      )
+        return interrupted();
       return result("backoff", error.message);
     }
   }
-}
-
-function save(store: LinkedInInboxStore, accountKey: string, state: LinkedInAttendeeFill) {
-  store.saveProgress(progressKey(accountKey), state);
 }

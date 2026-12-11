@@ -212,6 +212,33 @@ describe("linkedin reconcile", () => {
     expect(getLedger().linkedInPending.list()).toEqual([]);
   });
 
+  it("--write records the submitted text after a worker dies before pending and the preview is regenerated", async () => {
+    const ledger = getLedger();
+    const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
+    const token = ledger.linkedInSendAttempts.noteDispatch(
+      key,
+      { workspace: "acme", accountId: "acct-1" },
+      { kind: "reply", conversationId: "conv-1" },
+      "submitted before crash",
+    )!;
+    ledger.linkedInSendAttempts.admitDispatch(key, token);
+    expect(ledger.linkedInPending.get(key)).toBeNull();
+    ledger.setCadenceDraft({
+      prospectId,
+      playName: PLAY,
+      draft: {
+        subject: "LinkedIn message",
+        body: "regenerated preview",
+        flags: [],
+        payload: { kind: "linkedin_message", text: "regenerated preview" },
+      },
+    });
+    await commandLinkedInReconcile({ write: true }, linkedIn);
+    expect(sent()).toHaveLength(1);
+    expect(JSON.parse(sent()[0]!.metadata_json!)).toMatchObject({ body: "submitted before crash" });
+    expect(calls.every((op) => op["kind"] !== "reply" && op["kind"] !== "message")).toBe(true);
+  });
+
   it("--write records a recovered send at the time it was dispatched, not the time of the reconcile", async () => {
     const key = `gtm:acme:cadence:${prospectId}:${PLAY}:1`;
     getLedger().linkedInSendAttempts.noteDispatch(
@@ -230,7 +257,7 @@ describe("linkedin reconcile", () => {
     const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
     const unrecorded = [
       // An older ledger's dispatch, a missing kind, and a reply without its conversation.
-      "sender_kind = NULL, sender_conversation_id = NULL, sender_token = NULL",
+      "sender_kind = NULL, sender_conversation_id = NULL, sender_token = NULL, sender_write = NULL",
       "sender_kind = NULL",
       "sender_conversation_id = NULL",
     ];

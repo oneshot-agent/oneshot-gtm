@@ -2,6 +2,7 @@ import {
   getLinkedInInboxStore,
   getReplyReviewStore,
   LinkedInReplacementOwnerMismatchError,
+  LinkedInReplacementPendingError,
   linkedInMatches,
 } from "@oneshot-gtm/core";
 import type { LinkedInAccountRecord } from "@oneshot-gtm/core";
@@ -197,6 +198,15 @@ export async function adoptPendingLinkedInReplacements() {
         error: undefined,
       });
     } catch (e) {
+      if (e instanceof LinkedInReplacementPendingError) {
+        keepForMember(a, connected);
+        saveIfCurrent({
+          ...replacement,
+          newAccountId: connected.id,
+          error: e.message,
+        });
+        continue;
+      }
       if (e instanceof LinkedInReplacementOwnerMismatchError) {
         // Nothing was merged and both records are as they were. The login stays open, so a
         // later pass retries once the records agree. No record is saved for the new

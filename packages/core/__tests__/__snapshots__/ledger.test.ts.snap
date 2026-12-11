@@ -974,7 +974,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           attempt    INTEGER NOT NULL DEFAULT 0,
           last_code  TEXT,
           updated_at TEXT
-        , sender_key TEXT, sender_workspace TEXT, sender_account_id TEXT, sender_kind TEXT, sender_conversation_id TEXT, sender_profile TEXT, sender_token TEXT, sender_admitted_at TEXT, sender_reserved_key TEXT)",
+        , sender_key TEXT, sender_workspace TEXT, sender_account_id TEXT, sender_kind TEXT, sender_conversation_id TEXT, sender_profile TEXT, sender_token TEXT, sender_admitted_at TEXT, sender_reserved_key TEXT, sender_text TEXT, sender_text_key TEXT, sender_write INTEGER)",
       "tbl_name": "linkedin_send_attempts",
       "type": "table",
     },
@@ -1391,6 +1391,28 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           BEFORE UPDATE OF sender_key ON linkedin_send_attempts WHEN NEW.sender_key IS NOT NULL BEGIN
         SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
       END",
+      "tbl_name": "linkedin_send_attempts",
+      "type": "trigger",
+    },
+    {
+      "name": "linkedin_dispatch_writer_insert",
+      "sql": "CREATE TRIGGER linkedin_dispatch_writer_insert
+          BEFORE INSERT ON linkedin_send_attempts
+          WHEN NEW.sender_reserved_key IS NOT NULL AND NEW.sender_write IS NULL BEGIN
+        SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+      END",
+      "tbl_name": "linkedin_send_attempts",
+      "type": "trigger",
+    },
+    {
+      "name": "linkedin_dispatch_writer_update",
+      "sql": "CREATE TRIGGER linkedin_dispatch_writer_update
+          BEFORE UPDATE OF sender_reserved_key, sender_token, sender_admitted_at
+          ON linkedin_send_attempts
+          WHEN NEW.sender_write IS OLD.sender_write
+        BEGIN
+          SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+        END",
       "tbl_name": "linkedin_send_attempts",
       "type": "trigger",
     },

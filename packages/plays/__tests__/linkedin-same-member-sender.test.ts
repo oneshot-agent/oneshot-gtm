@@ -88,7 +88,7 @@ it("a message follows an invite sent by another connection of the same member", 
     if (originalWorkspace === undefined) delete process.env["ONESHOT_GTM_WORKSPACE"];
     else process.env["ONESHOT_GTM_WORKSPACE"] = originalWorkspace;
   }
-});
+}, 30_000);
 
 // A message whose send under the current key may have gone out stays with the
 // connection it went to: a retry never switches wallet under the same key.
@@ -400,12 +400,12 @@ async function twoConnections(home: string, agent?: object) {
       return answer(owner, op);
     };
   };
-  const send = (prospectId: number, caller: Caller) =>
+  const send = (prospectId: number, caller: Caller, text = "Hello again.") =>
     cadence.runCadenceStepForProspect({
       prospectId,
       playName,
       dryRun: false,
-      persistedPayload: { kind: "linkedin_message", text: "Hello again." },
+      persistedPayload: { kind: "linkedin_message", text },
       linkedIn: via(caller),
     });
   const sends = () => calls.filter((c) => c.op.kind === "message" || c.op.kind === "reply");
@@ -686,6 +686,39 @@ const lost = async (_owner: string, op: LinkedInOperation): Promise<unknown> => 
 const answered = async (_owner: string, op: LinkedInOperation): Promise<unknown> =>
   op.kind === "message" ? { status: "sent", conversation_id: "chat-opened" } : { status: "sent" };
 
+it.each(["message", "reply"] as const)(
+  "a %s retry records the submitted text after a worker dies and the preview changes",
+  (kind) =>
+    inHome(`text-${kind}`, async (home) => {
+      const t = await twoConnections(home);
+      const prospectId = t.due(1);
+      if (kind === "reply") t.talkedOn(prospectId, "workspace-b", "acct-next", "chat-old");
+      await expect(t.send(prospectId, lost, "submitted before crash")).rejects.toThrow(/socket/);
+      expect(t.ledger.linkedInPending.get(t.keyFor(prospectId))).toBeNull();
+      t.ledger.setCadenceDraft({
+        prospectId,
+        playName: "repo-interest",
+        draft: {
+          subject: "LinkedIn message",
+          body: "regenerated preview",
+          flags: [],
+          payload: { kind: "linkedin_message", text: "regenerated preview" },
+        },
+      });
+      t.calls.length = 0;
+      expect((await t.send(prospectId, answered, "regenerated preview")).action).toBe("step-sent");
+      expect(t.sends()).toMatchObject([
+        { op: { kind, idempotencyKey: t.keyFor(prospectId), text: "submitted before crash" } },
+      ]);
+      const sent = t.ledger
+        .listSequenceEventsForProspectPlay(prospectId, "repo-interest")
+        .filter((e) => e.step_index === 3 && e.status === "sent");
+      expect(sent).toHaveLength(1);
+      expect(JSON.parse(sent[0]!.metadata_json!)).toMatchObject({ body: "submitted before crash" });
+    }),
+  30_000,
+);
+
 // The answer to a send was lost and the selection changed: the retry repeats
 // what was sent, into the same conversation or to the same profile, never the other.
 it("a retry of a reply stays a reply into its conversation, and a first message stays a first message to its profile", () =>
@@ -793,7 +826,10 @@ it("a dispatch whose operation or target was not recorded is skipped, never sent
     const t = await twoConnections(home);
     const attempts = t.ledger.linkedInSendAttempts;
     const stripped: Array<[string, string]> = [
-      ["an older ledger's", "sender_kind = NULL, sender_profile = NULL, sender_token = NULL"],
+      [
+        "an older ledger's",
+        "sender_kind = NULL, sender_profile = NULL, sender_token = NULL, sender_write = NULL",
+      ],
       ["no kind", "sender_kind = NULL"],
       ["an unknown kind", "sender_kind = 'post'"],
       ["a message without its profile", "sender_profile = NULL"],

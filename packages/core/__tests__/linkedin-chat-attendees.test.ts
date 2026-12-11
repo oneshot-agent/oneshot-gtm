@@ -624,3 +624,469 @@ it("records a reply once when a live copy of the chat matches after a removed on
   expect(replies()).toContain(`${OTHER}:other-1`);
   ledger.close();
 });
+
+it.each([LIVE, "wallet-b:replacement"])(
+  "defers a merge while %s waits for status",
+  async (active) => {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveConversation(active, conversation("merge-chat"), []);
+    reply(active, "merge-chat");
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => (resume = resolve));
+    const call = vi.fn(async (workspace, op) => {
+      if (op.kind === "status") {
+        await held;
+        return { sync_state: "idle" };
+      }
+      return { request_id: "merge-run" };
+    });
+    const filling = fillLinkedInChatAttendees({
+      store,
+      accountKey: active,
+      call: call as never,
+      write: true,
+      now: NOW,
+    });
+    try {
+      expect(() => store.replaceAccount(LIVE, store.account(replacement)!.account, [])).toThrow(
+        /participant|fill/i,
+      );
+    } finally {
+      resume();
+      await filling;
+    }
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+    call.mockClear();
+    expect(
+      (
+        await fillLinkedInChatAttendees({
+          store,
+          accountKey: LIVE,
+          call: call as never,
+          write: true,
+          now: NOW + 1000,
+        })
+      ).outcome,
+    ).toBe("waiting");
+    expect(call).not.toHaveBeenCalled();
+    expect(store.progress(`attendees:${replacement}`)).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  "keeps the later run and its waiting snapshot (source later=%s)",
+  async (sourceLater) => {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    const recent = {
+      lastRunAt: new Date(NOW - 1000).toISOString(),
+      waitingAtLastRun: ["recent"],
+      lastRequestId: "recent-run",
+    };
+    const old = {
+      lastRunAt: new Date(NOW - 7 * 3600_000).toISOString(),
+      waitingAtLastRun: ["old"],
+    };
+    store.saveProgress(`attendees:${LIVE}`, sourceLater ? old : recent);
+    store.saveProgress(`attendees:${replacement}`, sourceLater ? recent : old);
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject(recent);
+    const call = vi.fn();
+    expect(
+      (await fillLinkedInChatAttendees({ store, accountKey: LIVE, call, write: true, now: NOW }))
+        .outcome,
+    ).toBe("waiting");
+    expect(call).not.toHaveBeenCalled();
+  },
+);
+
+it("settles both pending keys on their original connections before merging, even after chats fill", async () => {
+  const replacement = "wallet-b:replacement";
+  account(replacement);
+  for (const key of [LIVE, replacement]) {
+    store.saveProgress(`attendees:${key}`, {
+      pending: {
+        idempotencyKey: `run:${key}`,
+        at: new Date(NOW).toISOString(),
+        waiting: ["filled"],
+      },
+    });
+  }
+  const next = store.account(replacement)!.account;
+  expect(() => store.replaceAccount(LIVE, next, [])).toThrow(/pending/i);
+  const call = vi.fn(async () => ({ request_id: "settled" }));
+  for (const key of [LIVE, replacement]) {
+    expect(store.progress(`attendees:${key}`)).toMatchObject({
+      pending: { idempotencyKey: `run:${key}` },
+    });
+    expect(
+      (
+        await fillLinkedInChatAttendees({
+          store,
+          accountKey: key,
+          call: call as never,
+          write: true,
+          now: NOW,
+        })
+      ).outcome,
+    ).toBe("requested");
+  }
+  expect(call.mock.calls).toEqual([
+    ["alpha", { kind: "sync", accountId: "live", idempotencyKey: `run:${LIVE}` }],
+    ["alpha", { kind: "sync", accountId: "replacement", idempotencyKey: `run:${replacement}` }],
+  ]);
+  store.replaceAccount(LIVE, next, []);
+  expect(store.progress(`attendees:${replacement}`)).toBeNull();
+});
+
+it.each([
+  { active: false, error: "older sync failed" },
+  { active: true, error: "older sync failed" },
+  { active: false, error: "the last run filled no chat" },
+])(
+  "keeps an older merged error separate from the latest run's no-progress check (active=$active, error=$error)",
+  async ({ active, error }) => {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    store.saveProgress(`attendees:${LIVE}`, {
+      lastRunAt: new Date(NOW).toISOString(),
+      waitingAtLastRun: ["c1"],
+    });
+    const checkAt = NOW + ATTENDEE_RUN_INTERVAL_MS;
+    const retryAt = active ? checkAt + ATTENDEE_RETRY_MS : NOW - 1;
+    store.saveProgress(`attendees:${replacement}`, {
+      lastRunAt: new Date(NOW - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
+      waitingAtLastRun: ["old-chat"],
+      noProgressChecked: true,
+      error,
+      nextAttemptAt: new Date(retryAt).toISOString(),
+    });
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+    const call = caller({ status: idle, sync: { request_id: "next-run" } });
+    const fill = (now: number) =>
+      fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call,
+        write: true,
+        now,
+      });
+    if (active) {
+      expect(await fill(checkAt)).toMatchObject({
+        outcome: "backoff",
+        detail: "older sync failed",
+      });
+      expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+        nextAttemptAt: new Date(retryAt).toISOString(),
+      });
+    }
+    const assessAt = Math.max(checkAt, retryAt);
+    expect(await fill(assessAt)).toMatchObject({
+      outcome: "backoff",
+      detail: "the last run filled no chat",
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+      nextAttemptAt: new Date(assessAt + ATTENDEE_NO_PROGRESS_MS).toISOString(),
+    });
+    expect((await fill(assessAt + ATTENDEE_NO_PROGRESS_MS)).outcome).toBe("requested");
+    expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+  },
+);
+
+it.each([false, true])("keeps a completed legacy no-progress check (merged=%s)", async (merged) => {
+  store.saveConversation(LIVE, conversation("c1"), []);
+  reply(LIVE, "c1");
+  store.saveProgress(`attendees:${LIVE}`, {
+    lastRunAt: new Date(NOW - ATTENDEE_NO_PROGRESS_MS - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
+    waitingAtLastRun: ["c1"],
+    error: "the last run filled no chat",
+    nextAttemptAt: new Date(NOW - 1).toISOString(),
+  });
+  if (merged) {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveProgress(`attendees:${replacement}`, {
+      error: "older sync failed",
+      nextAttemptAt: new Date(NOW).toISOString(),
+    });
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+  }
+  const call = caller({ status: idle, sync: { request_id: "next-run" } });
+  expect(
+    (
+      await fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call,
+        write: true,
+        now: NOW,
+      })
+    ).outcome,
+  ).toBe("requested");
+  expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+});
+
+it.each(["status", "sync"])(
+  "keeps a legacy no-progress check after a failed %s call",
+  async (failedKind) => {
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    store.saveProgress(`attendees:${LIVE}`, {
+      lastRunAt: new Date(NOW - ATTENDEE_NO_PROGRESS_MS - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
+      waitingAtLastRun: ["c1"],
+      error: "the last run filled no chat",
+      nextAttemptAt: new Date(NOW).toISOString(),
+    });
+    const error = new Error(
+      failedKind === "status" ? "status timed out" : "Idempotency-Key was already used",
+    );
+    const failed = caller({ status: idle, [failedKind]: error });
+    expect(
+      await fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call: failed,
+        write: true,
+        now: NOW,
+      }),
+    ).toMatchObject({ outcome: "backoff", detail: error.message });
+    const retry = caller({ status: idle, sync: { request_id: "next-run" } });
+    expect(
+      (
+        await fillLinkedInChatAttendees({
+          store,
+          accountKey: LIVE,
+          call: retry,
+          write: true,
+          now: NOW + ATTENDEE_RETRY_MS,
+        })
+      ).outcome,
+    ).toBe("requested");
+    expect(retry.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+  },
+);
+
+it.each(["connected", "revoked"] as const)(
+  "settles a pending run without read access on a %s original before merging",
+  async (status) => {
+    const original = store.account(LIVE)!;
+    store.saveAccount({
+      ...original,
+      account: { ...original.account, status, allowed_actions: [] },
+    });
+    const pending = {
+      idempotencyKey: "original-run",
+      at: new Date(NOW).toISOString(),
+      waiting: ["filled"],
+    };
+    store.saveProgress(`attendees:${LIVE}`, { pending });
+    const call = caller({ sync: { request_id: "original-request" } });
+    const fill = (write: boolean, now = NOW) =>
+      fillLinkedInChatAttendees({ store, accountKey: LIVE, call, write, now });
+    expect((await fill(false)).outcome).toBe("would_request");
+    expect(call).not.toHaveBeenCalled();
+    expect(store.progress(`attendees:${LIVE}`)).toEqual({ pending });
+
+    call.mockRejectedValueOnce(new Error("answer lost"));
+    expect((await fill(true)).outcome).toBe("backoff");
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({ pending });
+    const next = { ...original.account, id: "replacement" };
+    expect(() => store.replaceAccount(LIVE, next, [])).toThrow(/pending/i);
+    expect((await fill(true, NOW + ATTENDEE_RETRY_MS)).outcome).toBe("requested");
+    expect(call.mock.calls).toEqual([
+      ["alpha", { kind: "sync", accountId: "live", idempotencyKey: "original-run" }],
+      ["alpha", { kind: "sync", accountId: "live", idempotencyKey: "original-run" }],
+    ]);
+    expect(store.progress(`attendees:${LIVE}`)).toEqual({
+      lastRunAt: new Date(NOW + ATTENDEE_RETRY_MS).toISOString(),
+      waitingAtLastRun: ["filled"],
+      lastRequestId: "original-request",
+    });
+    call.mockClear();
+    expect((await fill(true, NOW + ATTENDEE_RUN_INTERVAL_MS)).outcome).toBe("unavailable");
+    expect(call).not.toHaveBeenCalled();
+    store.replaceAccount(LIVE, next, []);
+    expect(store.account(LIVE)?.account.id).toBe("replacement");
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+      lastRunAt: new Date(NOW + ATTENDEE_RETRY_MS).toISOString(),
+      waitingAtLastRun: ["filled"],
+    });
+  },
+);
+
+it.each([false, true])(
+  "a status response after an expired lease cannot revive merged progress (error=%s)",
+  async (fails) => {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveConversation(replacement, conversation("late"), []);
+    reply(replacement, "late");
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => (resume = resolve));
+    const call = vi.fn(async () => {
+      await held;
+      if (fails) throw new Error("status timed out");
+      return { sync_state: "idle" };
+    });
+    const filling = fillLinkedInChatAttendees({
+      store,
+      accountKey: replacement,
+      call: call as never,
+      write: true,
+      now: NOW,
+    });
+    getReplyReviewStore()
+      .db.query("UPDATE review_leases SET until_ms=0 WHERE key=?")
+      .run(`attendees:${replacement}`);
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+    resume();
+    expect((await filling).outcome).toBe("unavailable");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(store.progress(`attendees:${replacement}`)).toBeNull();
+  },
+);
+
+it("keeps an accepted run's key through repeated permission refusals after its response is lost", async () => {
+  store.saveConversation(LIVE, conversation("c1"), []);
+  reply(LIVE, "c1");
+  const original = store.account(LIVE)!;
+  const accepted = new Map<string, string>();
+  const call = vi.fn(async (_workspace: string, op: { kind: string; idempotencyKey?: string }) => {
+    if (op.kind === "status") return idle;
+    if (store.account(LIVE)!.account.status === "revoked")
+      throw Object.assign(new Error("Account access revoked"), {
+        name: "ToolError",
+        statusCode: 403,
+      });
+    const key = op.idempotencyKey!;
+    if (!accepted.has(key)) {
+      accepted.set(key, "accepted-before-revocation");
+      throw new Error("response lost");
+    }
+    return { request_id: accepted.get(key) };
+  });
+  const fill = (now: number) =>
+    fillLinkedInChatAttendees({
+      store,
+      accountKey: LIVE,
+      call: call as never,
+      write: true,
+      now,
+    });
+  expect((await fill(NOW)).outcome).toBe("backoff");
+  store.saveAccount({
+    ...original,
+    account: { ...original.account, status: "revoked", allowed_actions: [] },
+  });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(await fill(NOW + attempt * ATTENDEE_RETRY_MS)).toMatchObject({
+      outcome: "backoff",
+      detail: "Account access revoked",
+    });
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+      pending: { idempotencyKey: [...accepted.keys()][0] },
+    });
+  }
+  expect(() => store.replaceAccount(LIVE, { ...original.account, id: "replacement" }, [])).toThrow(
+    /pending/,
+  );
+  store.saveAccount(original);
+  expect(await fill(NOW + 4 * ATTENDEE_RETRY_MS)).toMatchObject({
+    outcome: "requested",
+    requestId: "accepted-before-revocation",
+  });
+  expect(accepted.size).toBe(1);
+  expect(
+    new Set(
+      call.mock.calls.filter(([, op]) => op.kind === "sync").map(([, op]) => op.idempotencyKey),
+    ).size,
+  ).toBe(1);
+  expect(store.progress<{ pending?: unknown }>(`attendees:${LIVE}`)?.pending).toBeUndefined();
+});
+
+it.each(["status", "accepted", "timeout", "consumed"])(
+  "a superseded fill cannot overwrite acceptance after its late %s response",
+  async (response) => {
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    const key = `attendees:${LIVE}`;
+    if (response !== "status")
+      store.saveProgress(key, {
+        pending: {
+          idempotencyKey: "original-run",
+          at: new Date(NOW).toISOString(),
+          waiting: ["c1"],
+        },
+      });
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => (resume = resolve));
+    const late = vi.fn(async () => {
+      await held;
+      if (response === "timeout") throw new Error("sync timed out");
+      if (response === "consumed") throw new Error("Idempotency-Key was already used");
+      return response === "status" ? idle : { request_id: "old-answer" };
+    });
+    const filling = fillLinkedInChatAttendees({
+      store,
+      accountKey: LIVE,
+      call: late as never,
+      write: true,
+      now: NOW,
+    });
+    getReplyReviewStore().db.query("UPDATE review_leases SET until_ms=0 WHERE key=?").run(key);
+    const current = caller({ status: idle, sync: { request_id: "accepted-run" } });
+    try {
+      expect(
+        (
+          await fillLinkedInChatAttendees({
+            store,
+            accountKey: LIVE,
+            call: current,
+            write: true,
+            now: NOW + 120_001,
+          })
+        ).outcome,
+      ).toBe("requested");
+    } finally {
+      resume();
+    }
+    const accepted = store.progress(key);
+    expect((await filling).outcome).toBe("busy");
+    expect(store.progress(key)).toEqual(accepted);
+    expect(late).toHaveBeenCalledTimes(1);
+    store.replaceAccount(LIVE, { ...store.account(LIVE)!.account, id: "replacement" }, []);
+    expect(store.account(LIVE)?.account.id).toBe("replacement");
+  },
+);
+
+it("keeps the pending key when the current fill times out after lease expiry", async () => {
+  const key = `attendees:${LIVE}`;
+  const pending = {
+    idempotencyKey: "original-run",
+    at: new Date(NOW).toISOString(),
+    waiting: ["c1"],
+  };
+  store.saveProgress(key, { pending });
+  const call = vi.fn(async () => {
+    getReplyReviewStore().db.query("UPDATE review_leases SET until_ms=0 WHERE key=?").run(key);
+    throw new Error("sync timed out");
+  });
+  expect(
+    (
+      await fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call,
+        write: true,
+        now: NOW,
+      })
+    ).outcome,
+  ).toBe("backoff");
+  expect(store.progress(key)).toMatchObject({ pending, error: "sync timed out" });
+});
