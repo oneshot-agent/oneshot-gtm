@@ -832,6 +832,46 @@ it.each([false, true])("keeps a completed legacy no-progress check (merged=%s)",
   expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
 });
 
+it.each(["status", "sync"])(
+  "keeps a legacy no-progress check after a failed %s call",
+  async (failedKind) => {
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    store.saveProgress(`attendees:${LIVE}`, {
+      lastRunAt: new Date(NOW - ATTENDEE_NO_PROGRESS_MS - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
+      waitingAtLastRun: ["c1"],
+      error: "the last run filled no chat",
+      nextAttemptAt: new Date(NOW).toISOString(),
+    });
+    const error = new Error(
+      failedKind === "status" ? "status timed out" : "Idempotency-Key was already used",
+    );
+    const failed = caller({ status: idle, [failedKind]: error });
+    expect(
+      await fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call: failed,
+        write: true,
+        now: NOW,
+      }),
+    ).toMatchObject({ outcome: "backoff", detail: error.message });
+    const retry = caller({ status: idle, sync: { request_id: "next-run" } });
+    expect(
+      (
+        await fillLinkedInChatAttendees({
+          store,
+          accountKey: LIVE,
+          call: retry,
+          write: true,
+          now: NOW + ATTENDEE_RETRY_MS,
+        })
+      ).outcome,
+    ).toBe("requested");
+    expect(retry.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+  },
+);
+
 it.each(["connected", "revoked"] as const)(
   "settles a pending run without read access on a %s original before merging",
   async (status) => {
