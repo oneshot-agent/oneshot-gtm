@@ -123,6 +123,12 @@ export class LinkedInReplacementOwnerMismatchError extends Error {
     this.name = "LinkedInReplacementOwnerMismatchError";
   }
 }
+export class LinkedInReplacementPendingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LinkedInReplacementPendingError";
+  }
+}
 export interface LinkedInOwner {
   workspace: string;
   prospectId: number;
@@ -387,7 +393,10 @@ export class LinkedInInboxStore {
       for (const key of new Set([accountKey, `${previous.wallet}:${account.id}`])) {
         const leaseKey = `attendees:${key}`;
         const token = review.claim(leaseKey, 120_000);
-        if (!token) throw new Error("A participant fill is active; wait before merging");
+        if (!token)
+          throw new LinkedInReplacementPendingError(
+            "A participant fill is active; wait before merging",
+          );
         leases.push([leaseKey, token]);
       }
       this.mergeAccount(accountKey, account, matches);
@@ -437,7 +446,9 @@ export class LinkedInInboxStore {
         const sourceFill = this.progress<LinkedInAttendeeFill>(`attendees:${discoveredKey}`) ?? {};
         // An unresolved purchase must settle on its original connection under its original key.
         if (destinationFill.pending || sourceFill.pending)
-          throw new Error("A participant run is pending; wait before merging");
+          throw new LinkedInReplacementPendingError(
+            "A participant run is pending; wait before merging",
+          );
         const latestRun =
           (Date.parse(sourceFill.lastRunAt ?? "") || 0) >
           (Date.parse(destinationFill.lastRunAt ?? "") || 0)
