@@ -742,9 +742,13 @@ it("settles both pending keys on their original connections before merging, even
   expect(store.progress(`attendees:${replacement}`)).toBeNull();
 });
 
-it.each([false, true])(
-  "keeps an older merged error separate from the latest run's no-progress check (active=%s)",
-  async (active) => {
+it.each([
+  { active: false, error: "older sync failed" },
+  { active: true, error: "older sync failed" },
+  { active: false, error: "the last run filled no chat" },
+])(
+  "keeps an older merged error separate from the latest run's no-progress check (active=$active, error=$error)",
+  async ({ active, error }) => {
     const replacement = "wallet-b:replacement";
     account(replacement);
     store.saveConversation(LIVE, conversation("c1"), []);
@@ -759,7 +763,7 @@ it.each([false, true])(
       lastRunAt: new Date(NOW - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
       waitingAtLastRun: ["old-chat"],
       noProgressChecked: true,
-      error: "older sync failed",
+      error,
       nextAttemptAt: new Date(retryAt).toISOString(),
     });
     store.replaceAccount(LIVE, store.account(replacement)!.account, []);
@@ -794,6 +798,39 @@ it.each([false, true])(
     expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
   },
 );
+
+it.each([false, true])("keeps a completed legacy no-progress check (merged=%s)", async (merged) => {
+  store.saveConversation(LIVE, conversation("c1"), []);
+  reply(LIVE, "c1");
+  store.saveProgress(`attendees:${LIVE}`, {
+    lastRunAt: new Date(NOW - ATTENDEE_NO_PROGRESS_MS - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
+    waitingAtLastRun: ["c1"],
+    error: "the last run filled no chat",
+    nextAttemptAt: new Date(NOW - 1).toISOString(),
+  });
+  if (merged) {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveProgress(`attendees:${replacement}`, {
+      error: "older sync failed",
+      nextAttemptAt: new Date(NOW).toISOString(),
+    });
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+  }
+  const call = caller({ status: idle, sync: { request_id: "next-run" } });
+  expect(
+    (
+      await fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call,
+        write: true,
+        now: NOW,
+      })
+    ).outcome,
+  ).toBe("requested");
+  expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+});
 
 it.each(["connected", "revoked"] as const)(
   "settles a pending run without read access on a %s original before merging",

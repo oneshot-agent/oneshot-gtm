@@ -188,7 +188,7 @@ export async function fillLinkedInChatAttendees(opts: {
       !state.pending &&
       Array.isArray(state.waitingAtLastRun) &&
       state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
-      !state.noProgressChecked
+      !(state.noProgressChecked ?? state.error === "the last run filled no chat")
     ) {
       if (
         write &&

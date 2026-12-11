@@ -463,6 +463,8 @@ export class LinkedInInboxStore {
             : destinationFill;
         this.saveProgress(`attendees:${accountKey}`, {
           ...latestRun,
+          noProgressChecked:
+            latestRun.noProgressChecked ?? latestRun.error === "the last run filled no chat",
           nextAttemptAt: latestBackoff.nextAttemptAt,
           error: latestBackoff.error,
         });
