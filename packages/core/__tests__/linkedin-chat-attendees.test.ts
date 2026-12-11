@@ -742,6 +742,54 @@ it("settles both pending keys on their original connections before merging, even
   expect(store.progress(`attendees:${replacement}`)).toBeNull();
 });
 
+it.each(["connected", "revoked"] as const)(
+  "settles a pending run without read access on a %s original before merging",
+  async (status) => {
+    const original = store.account(LIVE)!;
+    store.saveAccount({
+      ...original,
+      account: { ...original.account, status, allowed_actions: [] },
+    });
+    const pending = {
+      idempotencyKey: "original-run",
+      at: new Date(NOW).toISOString(),
+      waiting: ["filled"],
+    };
+    store.saveProgress(`attendees:${LIVE}`, { pending });
+    const call = caller({ sync: { request_id: "original-request" } });
+    const fill = (write: boolean, now = NOW) =>
+      fillLinkedInChatAttendees({ store, accountKey: LIVE, call, write, now });
+    expect((await fill(false)).outcome).toBe("would_request");
+    expect(call).not.toHaveBeenCalled();
+    expect(store.progress(`attendees:${LIVE}`)).toEqual({ pending });
+
+    call.mockRejectedValueOnce(new Error("answer lost"));
+    expect((await fill(true)).outcome).toBe("backoff");
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({ pending });
+    const next = { ...original.account, id: "replacement" };
+    expect(() => store.replaceAccount(LIVE, next, [])).toThrow(/pending/i);
+    expect((await fill(true, NOW + ATTENDEE_RETRY_MS)).outcome).toBe("requested");
+    expect(call.mock.calls).toEqual([
+      ["alpha", { kind: "sync", accountId: "live", idempotencyKey: "original-run" }],
+      ["alpha", { kind: "sync", accountId: "live", idempotencyKey: "original-run" }],
+    ]);
+    expect(store.progress(`attendees:${LIVE}`)).toEqual({
+      lastRunAt: new Date(NOW + ATTENDEE_RETRY_MS).toISOString(),
+      waitingAtLastRun: ["filled"],
+      lastRequestId: "original-request",
+    });
+    call.mockClear();
+    expect((await fill(true, NOW + ATTENDEE_RUN_INTERVAL_MS)).outcome).toBe("unavailable");
+    expect(call).not.toHaveBeenCalled();
+    store.replaceAccount(LIVE, next, []);
+    expect(store.account(LIVE)?.account.id).toBe("replacement");
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+      lastRunAt: new Date(NOW + ATTENDEE_RETRY_MS).toISOString(),
+      waitingAtLastRun: ["filled"],
+    });
+  },
+);
+
 it.each([false, true])(
   "a status response after an expired lease cannot revive merged progress (error=%s)",
   async (fails) => {

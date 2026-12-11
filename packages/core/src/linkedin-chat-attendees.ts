@@ -122,12 +122,7 @@ export async function fillLinkedInChatAttendees(opts: {
     ...(detail ? { detail } : {}),
     ...(requestId ? { requestId } : {}),
   });
-  if (!a || a.removedAt || a.account.status !== "connected")
-    return result("unavailable", "not a connected account");
-  if (!a.account.allowed_actions.includes("read"))
-    return result("unavailable", "the account has no read access");
-  if (!waiting && !store.progress<LinkedInAttendeeFill>(progressKey(accountKey))?.pending)
-    return result("none");
+  if (!a || a.removedAt) return result("unavailable", "not a connected account");
   // Every decision reads the state under the lease: another process may have bought or failed a run.
   const review = getReplyReviewStore();
   const token = write ? review.claim(progressKey(accountKey), 120_000) : null;
@@ -157,6 +152,13 @@ export async function fillLinkedInChatAttendees(opts: {
     a: LinkedInAccountRecord,
     state: LinkedInAttendeeFill,
   ): Promise<LinkedInAttendeeFillResult> {
+    // Replaying a saved key must remain possible after its connection loses access.
+    if (!state.pending) {
+      if (a.account.status !== "connected") return result("unavailable", "not a connected account");
+      if (!a.account.allowed_actions.includes("read"))
+        return result("unavailable", "the account has no read access");
+      if (!waiting) return result("none");
+    }
     if (state.nextAttemptAt && Date.parse(state.nextAttemptAt) > now)
       return result("backoff", state.error ?? `next try ${state.nextAttemptAt}`);
     const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : Number.NaN;
