@@ -875,6 +875,64 @@ it.each([false, true])(
   },
 );
 
+it("keeps an accepted run's key through repeated permission refusals after its response is lost", async () => {
+  store.saveConversation(LIVE, conversation("c1"), []);
+  reply(LIVE, "c1");
+  const original = store.account(LIVE)!;
+  const accepted = new Map<string, string>();
+  const call = vi.fn(async (_workspace: string, op: { kind: string; idempotencyKey?: string }) => {
+    if (op.kind === "status") return idle;
+    if (store.account(LIVE)!.account.status === "revoked")
+      throw Object.assign(new Error("Account access revoked"), {
+        name: "ToolError",
+        statusCode: 403,
+      });
+    const key = op.idempotencyKey!;
+    if (!accepted.has(key)) {
+      accepted.set(key, "accepted-before-revocation");
+      throw new Error("response lost");
+    }
+    return { request_id: accepted.get(key) };
+  });
+  const fill = (now: number) =>
+    fillLinkedInChatAttendees({
+      store,
+      accountKey: LIVE,
+      call: call as never,
+      write: true,
+      now,
+    });
+  expect((await fill(NOW)).outcome).toBe("backoff");
+  store.saveAccount({
+    ...original,
+    account: { ...original.account, status: "revoked", allowed_actions: [] },
+  });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(await fill(NOW + attempt * ATTENDEE_RETRY_MS)).toMatchObject({
+      outcome: "backoff",
+      detail: "Account access revoked",
+    });
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+      pending: { idempotencyKey: [...accepted.keys()][0] },
+    });
+  }
+  expect(() => store.replaceAccount(LIVE, { ...original.account, id: "replacement" }, [])).toThrow(
+    /pending/,
+  );
+  store.saveAccount(original);
+  expect(await fill(NOW + 4 * ATTENDEE_RETRY_MS)).toMatchObject({
+    outcome: "requested",
+    requestId: "accepted-before-revocation",
+  });
+  expect(accepted.size).toBe(1);
+  expect(
+    new Set(
+      call.mock.calls.filter(([, op]) => op.kind === "sync").map(([, op]) => op.idempotencyKey),
+    ).size,
+  ).toBe(1);
+  expect(store.progress<{ pending?: unknown }>(`attendees:${LIVE}`)?.pending).toBeUndefined();
+});
+
 it.each(["status", "accepted", "timeout", "consumed"])(
   "a superseded fill cannot overwrite acceptance after its late %s response",
   async (response) => {
