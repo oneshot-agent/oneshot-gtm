@@ -1345,6 +1345,14 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "linkedin_send_attempts", "sender_text", "TEXT");
     },
   },
+  {
+    version: 61,
+    name: "linkedin-send-dispatch-text-key",
+    up: (db) => {
+      // Older writers can leave another attempt's text, so its owner cannot be backfilled.
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_text_key", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

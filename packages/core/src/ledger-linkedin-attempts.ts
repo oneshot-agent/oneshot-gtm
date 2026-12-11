@@ -48,7 +48,7 @@ export interface LinkedInDispatch {
   operation: LinkedInDispatchOperation | null;
   /** The reservation's id. Null on an older ledger's dispatch, which is never released. */
   token: string | null;
-  /** Absent for dispatches recorded before submitted text was persisted. */
+  /** Absent when the submitted text was not recorded under this exact key. */
   text?: string;
 }
 
@@ -109,14 +109,14 @@ export class LinkedInSendAttemptStore {
       .prepare(
         `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
            sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token, sender_text,
-           updated_at)
-         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           sender_text_key, updated_at)
+         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
          ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
            sender_workspace = excluded.sender_workspace,
            sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
            sender_conversation_id = excluded.sender_conversation_id,
            sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
-           sender_text = excluded.sender_text,
+           sender_text = excluded.sender_text, sender_text_key = excluded.sender_text_key,
            sender_admitted_at = NULL, updated_at = excluded.updated_at
          WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
            AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
@@ -133,6 +133,7 @@ export class LinkedInSendAttemptStore {
         operation.kind === "message" ? operation.profile : null,
         token,
         text,
+        key,
       );
     return done.changes > 0 ? token : null;
   }
@@ -164,7 +165,8 @@ export class LinkedInSendAttemptStore {
       .prepare(
         `UPDATE linkedin_send_attempts SET sender_reserved_key = NULL, sender_workspace = NULL,
            sender_account_id = NULL, sender_kind = NULL, sender_conversation_id = NULL,
-           sender_profile = NULL, sender_token = NULL, sender_text = NULL, updated_at = datetime('now')
+           sender_profile = NULL, sender_token = NULL, sender_text = NULL, sender_text_key = NULL,
+           updated_at = datetime('now')
          WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?
            AND sender_admitted_at IS NULL`,
       )
@@ -196,11 +198,12 @@ export class LinkedInSendAttemptStore {
           sender_profile: string | null;
           sender_token: string | null;
           sender_text: string | null;
+          sender_text_key: string | null;
         },
         [string]
       >(
         `SELECT sender_reserved_key, sender_workspace, sender_account_id, sender_kind,
-           sender_conversation_id, sender_profile, sender_token, sender_text
+           sender_conversation_id, sender_profile, sender_token, sender_text, sender_text_key
          FROM linkedin_send_attempts WHERE base_key = ?`,
       )
       .get(linkedInSendBaseKey(key));
@@ -216,7 +219,7 @@ export class LinkedInSendAttemptStore {
       sender: { workspace: row.sender_workspace, accountId: row.sender_account_id },
       operation,
       token: row.sender_token,
-      ...(row.sender_text !== null ? { text: row.sender_text } : {}),
+      ...(row.sender_text_key === key && row.sender_text !== null ? { text: row.sender_text } : {}),
     };
   }
 
@@ -249,7 +252,7 @@ export class LinkedInSendAttemptStore {
         `INSERT INTO linkedin_send_attempts(base_key, attempt, last_code, updated_at)
          VALUES(?, ?, ?, datetime('now'))
          ON CONFLICT(base_key) DO UPDATE SET attempt = excluded.attempt,
-           sender_text = NULL, last_code = excluded.last_code, updated_at = excluded.updated_at`,
+           sender_text = NULL, sender_text_key = NULL, last_code = excluded.last_code, updated_at = excluded.updated_at`,
       )
       .run(base, attempt + 1, code ? code.slice(0, 80) : null);
     return true;

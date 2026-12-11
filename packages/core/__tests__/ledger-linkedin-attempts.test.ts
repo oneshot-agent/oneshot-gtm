@@ -373,21 +373,58 @@ it("migrates dispatches without inventing old text and keeps new submitted text 
   }
 });
 
-it("does not give a pre-v60 retry the text from a definitively failed attempt", () => {
-  const attempts = ledger.linkedInSendAttempts;
-  const sender = { workspace: "alpha", accountId: "account" };
-  const token = attempts.noteDispatch(BASE, sender, TO, "failed attempt text")!;
-  expect(attempts.admitDispatch(BASE, token)).toBe(true);
-  expect(attempts.noteFailed(BASE, failed("content_rejected"))).toBe(true);
-  const key = attempts.key(BASE);
-  expect(key).toBe(`${BASE}:r1`);
+it("does not assign unkeyed v60 text to its current reservation on upgrade", () => {
+  const db = new SqliteDatabase(":memory:");
+  try {
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version <= 60),
+    );
+    db.prepare(`INSERT INTO linkedin_send_attempts
+      (base_key, attempt, sender_reserved_key, sender_workspace, sender_account_id,
+       sender_kind, sender_profile, sender_text)
+      VALUES (?, 1, ?, 'alpha', 'account', 'message', 'peer', 'possibly stale text')`).run(
+      BASE,
+      `${BASE}:r1`,
+    );
+    runLedgerMigrations(db);
+    runLedgerMigrations(db);
+    expect(new LinkedInSendAttemptStore(db).dispatch(`${BASE}:r1`)).toEqual({
+      sender: { workspace: "alpha", accountId: "account" },
+      operation: { kind: "message", profile: "peer" },
+      token: null,
+    });
+  } finally {
+    db.close();
+  }
+});
 
-  // The older writer shares this ledger but knows nothing about sender_text.
-  const db = (ledger as unknown as { db: Database }).db;
-  const retryToken = crypto.randomUUID();
-  const reserved = db
-    .prepare(
-      `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
+it.each(["current", "pre-v60"])(
+  "does not give a pre-v60 retry text after a %s failure write",
+  (writer) => {
+    const attempts = ledger.linkedInSendAttempts;
+    const sender = { workspace: "alpha", accountId: "account" };
+    const token = attempts.noteDispatch(BASE, sender, TO, "failed attempt text")!;
+    expect(attempts.admitDispatch(BASE, token)).toBe(true);
+    const db = (ledger as unknown as { db: Database }).db;
+    if (writer === "current") {
+      expect(attempts.noteFailed(BASE, failed("content_rejected"))).toBe(true);
+    } else {
+      db.prepare(
+        `INSERT INTO linkedin_send_attempts(base_key, attempt, last_code, updated_at)
+       VALUES(?, ?, ?, datetime('now'))
+       ON CONFLICT(base_key) DO UPDATE SET attempt = excluded.attempt,
+         last_code = excluded.last_code, updated_at = excluded.updated_at`,
+      ).run(BASE, attempts.attempt(BASE) + 1, "content_rejected");
+    }
+    const key = attempts.key(BASE);
+    expect(key).toBe(`${BASE}:r1`);
+
+    // The older writer shares this ledger but knows nothing about sender_text.
+    const retryToken = crypto.randomUUID();
+    const reserved = db
+      .prepare(
+        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
          sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token,
          updated_at)
        VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -401,10 +438,11 @@ it("does not give a pre-v60 retry the text from a definitively failed attempt", 
          AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
            CASE WHEN linkedin_send_attempts.attempt > 0
              THEN ':r' || linkedin_send_attempts.attempt ELSE '' END`,
-    )
-    .run(BASE, key, sender.workspace, sender.accountId, TO.kind, null, TO.profile, retryToken);
-  expect(reserved.changes).toBe(1);
-  expect(attempts.admitDispatch(key, retryToken)).toBe(true);
-  expect(ledger.linkedInPending.get(key)).toBeNull();
-  expect(attempts.dispatch(key)).toEqual({ sender, operation: TO, token: retryToken });
-});
+      )
+      .run(BASE, key, sender.workspace, sender.accountId, TO.kind, null, TO.profile, retryToken);
+    expect(reserved.changes).toBe(1);
+    expect(attempts.admitDispatch(key, retryToken)).toBe(true);
+    expect(ledger.linkedInPending.get(key)).toBeNull();
+    expect(attempts.dispatch(key)).toEqual({ sender, operation: TO, token: retryToken });
+  },
+);
