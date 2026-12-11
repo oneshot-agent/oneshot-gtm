@@ -32,6 +32,7 @@ export interface LinkedInAttendeeFill {
   lastRunAt?: string;
   lastRequestId?: string;
   waitingAtLastRun?: string[];
+  noProgressChecked?: boolean;
   nextAttemptAt?: string;
   error?: string;
 }
@@ -187,12 +188,13 @@ export async function fillLinkedInChatAttendees(opts: {
       !state.pending &&
       Array.isArray(state.waitingAtLastRun) &&
       state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
-      !state.error
+      !state.noProgressChecked
     ) {
       if (
         write &&
         !save({
           ...state,
+          noProgressChecked: true,
           error: "the last run filled no chat",
           nextAttemptAt: new Date(now + ATTENDEE_NO_PROGRESS_MS).toISOString(),
         })

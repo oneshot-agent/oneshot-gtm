@@ -742,6 +742,59 @@ it("settles both pending keys on their original connections before merging, even
   expect(store.progress(`attendees:${replacement}`)).toBeNull();
 });
 
+it.each([false, true])(
+  "keeps an older merged error separate from the latest run's no-progress check (active=%s)",
+  async (active) => {
+    const replacement = "wallet-b:replacement";
+    account(replacement);
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    store.saveProgress(`attendees:${LIVE}`, {
+      lastRunAt: new Date(NOW).toISOString(),
+      waitingAtLastRun: ["c1"],
+    });
+    const checkAt = NOW + ATTENDEE_RUN_INTERVAL_MS;
+    const retryAt = active ? checkAt + ATTENDEE_RETRY_MS : NOW - 1;
+    store.saveProgress(`attendees:${replacement}`, {
+      lastRunAt: new Date(NOW - ATTENDEE_RUN_INTERVAL_MS).toISOString(),
+      waitingAtLastRun: ["old-chat"],
+      noProgressChecked: true,
+      error: "older sync failed",
+      nextAttemptAt: new Date(retryAt).toISOString(),
+    });
+    store.replaceAccount(LIVE, store.account(replacement)!.account, []);
+    const call = caller({ status: idle, sync: { request_id: "next-run" } });
+    const fill = (now: number) =>
+      fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call,
+        write: true,
+        now,
+      });
+    if (active) {
+      expect(await fill(checkAt)).toMatchObject({
+        outcome: "backoff",
+        detail: "older sync failed",
+      });
+      expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+        nextAttemptAt: new Date(retryAt).toISOString(),
+      });
+    }
+    const assessAt = Math.max(checkAt, retryAt);
+    expect(await fill(assessAt)).toMatchObject({
+      outcome: "backoff",
+      detail: "the last run filled no chat",
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(store.progress(`attendees:${LIVE}`)).toMatchObject({
+      nextAttemptAt: new Date(assessAt + ATTENDEE_NO_PROGRESS_MS).toISOString(),
+    });
+    expect((await fill(assessAt + ATTENDEE_NO_PROGRESS_MS)).outcome).toBe("requested");
+    expect(call.mock.calls.map((c) => c[1].kind)).toEqual(["status", "sync"]);
+  },
+);
+
 it.each(["connected", "revoked"] as const)(
   "settles a pending run without read access on a %s original before merging",
   async (status) => {
