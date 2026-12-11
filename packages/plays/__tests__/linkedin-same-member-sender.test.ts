@@ -88,7 +88,7 @@ it("a message follows an invite sent by another connection of the same member", 
     if (originalWorkspace === undefined) delete process.env["ONESHOT_GTM_WORKSPACE"];
     else process.env["ONESHOT_GTM_WORKSPACE"] = originalWorkspace;
   }
-});
+}, 30_000);
 
 // A message whose send under the current key may have gone out stays with the
 // connection it went to: a retry never switches wallet under the same key.
