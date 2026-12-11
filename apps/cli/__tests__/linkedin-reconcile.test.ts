@@ -257,7 +257,7 @@ describe("linkedin reconcile", () => {
     const db = (getLedger() as unknown as { db: { exec(sql: string): void } }).db;
     const unrecorded = [
       // An older ledger's dispatch, a missing kind, and a reply without its conversation.
-      "sender_kind = NULL, sender_conversation_id = NULL, sender_token = NULL",
+      "sender_kind = NULL, sender_conversation_id = NULL, sender_token = NULL, sender_write = NULL",
       "sender_kind = NULL",
       "sender_conversation_id = NULL",
     ];

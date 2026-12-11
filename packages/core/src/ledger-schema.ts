@@ -1353,6 +1353,33 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "linkedin_send_attempts", "sender_text_key", "TEXT");
     },
   },
+  {
+    // A build that reserves, admits or releases without storing the text
+    // would leave another send's text under the key. Only writes that also
+    // advance `sender_write`, which that build does not know, get through.
+    version: 62,
+    name: "linkedin-send-dispatch-writer-fence",
+    up: (db) => {
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_write", "INTEGER");
+      const refuse = `BEGIN
+        SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+      END`;
+      db.exec(`
+        DROP TRIGGER IF EXISTS linkedin_dispatch_writer_insert;
+        CREATE TRIGGER linkedin_dispatch_writer_insert
+          BEFORE INSERT ON linkedin_send_attempts
+          WHEN NEW.sender_reserved_key IS NOT NULL AND NEW.sender_write IS NULL ${refuse};
+        DROP TRIGGER IF EXISTS linkedin_dispatch_writer_update;
+        CREATE TRIGGER linkedin_dispatch_writer_update
+          BEFORE UPDATE OF sender_reserved_key, sender_token, sender_admitted_at
+          ON linkedin_send_attempts
+          WHEN NEW.sender_write IS OLD.sender_write
+            AND (NEW.sender_reserved_key IS NOT OLD.sender_reserved_key
+              OR NEW.sender_token IS NOT OLD.sender_token
+              OR NEW.sender_admitted_at IS NOT OLD.sender_admitted_at) ${refuse};
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

@@ -172,7 +172,9 @@ describe("what a dispatch sent", () => {
     expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
     rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = 'post', sender_profile = 'p'");
     expect(attempts.dispatch(BASE)).toMatchObject({ sender: OLD, operation: null });
-    rawDb().exec("UPDATE linkedin_send_attempts SET sender_kind = NULL, sender_token = NULL");
+    rawDb().exec(
+      "UPDATE linkedin_send_attempts SET sender_kind = NULL, sender_token = NULL, sender_write = NULL",
+    );
     expect(attempts.dispatch(BASE)).toEqual({ sender: OLD, operation: null, token: null });
     expect(attempts.dispatchSender(BASE)).toEqual(OLD);
   });
@@ -218,7 +220,7 @@ describe("a reservation's admission", () => {
   it("is never assumed for an older ledger's dispatch, which has no token to release", () => {
     const attempts = ledger.linkedInSendAttempts;
     attempts.noteDispatch(BASE, OLD, TO);
-    rawDb().exec("UPDATE linkedin_send_attempts SET sender_token = NULL");
+    rawDb().exec("UPDATE linkedin_send_attempts SET sender_token = NULL, sender_write = NULL");
     expect(attempts.releaseDispatch(BASE, attempts.dispatch(BASE)!.token)).toBe(false);
     expect(attempts.dispatchSender(BASE)).toEqual(OLD);
   });
@@ -399,50 +401,195 @@ it("does not assign unkeyed v60 text to its current reservation on upgrade", () 
   }
 });
 
-it.each(["current", "pre-v60"])(
-  "does not give a pre-v60 retry text after a %s failure write",
-  (writer) => {
-    const attempts = ledger.linkedInSendAttempts;
-    const sender = { workspace: "alpha", accountId: "account" };
-    const token = attempts.noteDispatch(BASE, sender, TO, "failed attempt text")!;
-    expect(attempts.admitDispatch(BASE, token)).toBe(true);
-    const db = (ledger as unknown as { db: Database }).db;
-    if (writer === "current") {
-      expect(attempts.noteFailed(BASE, failed("content_rejected"))).toBe(true);
-    } else {
-      db.prepare(
-        `INSERT INTO linkedin_send_attempts(base_key, attempt, last_code, updated_at)
-       VALUES(?, ?, ?, datetime('now'))
-       ON CONFLICT(base_key) DO UPDATE SET attempt = excluded.attempt,
-         last_code = excluded.last_code, updated_at = excluded.updated_at`,
-      ).run(BASE, attempts.attempt(BASE) + 1, "content_rejected");
-    }
-    const key = attempts.key(BASE);
-    expect(key).toBe(`${BASE}:r1`);
-
-    // The older writer shares this ledger but knows nothing about sender_text.
-    const retryToken = crypto.randomUUID();
-    const reserved = db
+// A build from before the dispatch text reserves, admits and releases with
+// statements that leave `sender_text` alone, so the text under a key would
+// no longer be what was sent under it. The ledger refuses those writes.
+describe("a build from before the dispatch text, sharing the ledger", () => {
+  const SENDER = { workspace: "alpha", accountId: "account" };
+  const REFUSED = "LinkedIn message requires the current oneshot-gtm build: upgrade to send it";
+  const rawDb = () => (ledger as unknown as { db: Database }).db;
+  const rowIn = (db: Database, base = BASE) =>
+    db
+      .query<Record<string, unknown>, [string]>(
+        "SELECT * FROM linkedin_send_attempts WHERE base_key = ?",
+      )
+      .get(base);
+  // That build's statements, as it runs them.
+  const reserve = (db: Database, key: string, token: string) =>
+    db
       .prepare(
         `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
-         sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token,
-         updated_at)
-       VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
-         sender_workspace = excluded.sender_workspace,
-         sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
-         sender_conversation_id = excluded.sender_conversation_id,
-         sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
-         sender_admitted_at = NULL, updated_at = excluded.updated_at
-       WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
-         AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
-           CASE WHEN linkedin_send_attempts.attempt > 0
-             THEN ':r' || linkedin_send_attempts.attempt ELSE '' END`,
+           sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token,
+           updated_at)
+         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
+           sender_workspace = excluded.sender_workspace,
+           sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
+           sender_conversation_id = excluded.sender_conversation_id,
+           sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
+           sender_admitted_at = NULL, updated_at = excluded.updated_at
+         WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
+           AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
+             CASE WHEN linkedin_send_attempts.attempt > 0
+               THEN ':r' || linkedin_send_attempts.attempt ELSE '' END`,
       )
-      .run(BASE, key, sender.workspace, sender.accountId, TO.kind, null, TO.profile, retryToken);
-    expect(reserved.changes).toBe(1);
-    expect(attempts.admitDispatch(key, retryToken)).toBe(true);
-    expect(ledger.linkedInPending.get(key)).toBeNull();
-    expect(attempts.dispatch(key)).toEqual({ sender, operation: TO, token: retryToken });
-  },
-);
+      .run(
+        linkedInSendBaseKey(key),
+        key,
+        SENDER.workspace,
+        SENDER.accountId,
+        TO.kind,
+        null,
+        TO.profile,
+        token,
+      );
+  const admit = (db: Database, key: string, token: string) =>
+    db
+      .prepare(
+        `UPDATE linkedin_send_attempts
+         SET sender_admitted_at = COALESCE(sender_admitted_at, datetime('now'))
+         WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?`,
+      )
+      .run(linkedInSendBaseKey(key), key, token);
+  const release = (db: Database, key: string, token: string) =>
+    db
+      .prepare(
+        `UPDATE linkedin_send_attempts SET sender_reserved_key = NULL, sender_workspace = NULL,
+           sender_account_id = NULL, sender_kind = NULL, sender_conversation_id = NULL,
+           sender_profile = NULL, sender_token = NULL, updated_at = datetime('now')
+         WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?
+           AND sender_admitted_at IS NULL`,
+      )
+      .run(linkedInSendBaseKey(key), key, token);
+
+  it("cannot admit a reservation the current build made, so it sends nothing under that key", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    const token = attempts.noteDispatch(BASE, SENDER, TO, "T")!;
+    const before = rowIn(rawDb());
+    expect(() => admit(rawDb(), BASE, token)).toThrow(REFUSED);
+    expect(rowIn(rawDb())).toEqual(before);
+    expect(before).toMatchObject({ sender_admitted_at: null, sender_write: 1 });
+    expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
+  });
+
+  it("cannot release a reservation the current build made and reserve its key again", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    const token = attempts.noteDispatch(BASE, SENDER, TO, "T")!;
+    const before = rowIn(rawDb());
+    expect(() => release(rawDb(), BASE, token)).toThrow(REFUSED);
+    expect(() => reserve(rawDb(), BASE, crypto.randomUUID())).toThrow(REFUSED);
+    expect(rowIn(rawDb())).toEqual(before);
+    expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
+  });
+
+  it("cannot reserve a key nothing holds", () => {
+    expect(() => reserve(rawDb(), BASE, crypto.randomUUID())).toThrow(REFUSED);
+    expect(rowIn(rawDb())).toBeNull();
+    expect(ledger.linkedInSendAttempts.dispatch(BASE)).toBeNull();
+  });
+
+  it.each(["current", "pre-v60"])(
+    "does not give a pre-v60 retry text after a %s failure write",
+    (writer) => {
+      const attempts = ledger.linkedInSendAttempts;
+      const token = attempts.noteDispatch(BASE, SENDER, TO, "failed attempt text")!;
+      expect(attempts.admitDispatch(BASE, token)).toBe(true);
+      if (writer === "current") {
+        expect(attempts.noteFailed(BASE, failed("content_rejected"))).toBe(true);
+      } else {
+        rawDb()
+          .prepare(
+            `INSERT INTO linkedin_send_attempts(base_key, attempt, last_code, updated_at)
+             VALUES(?, ?, ?, datetime('now'))
+             ON CONFLICT(base_key) DO UPDATE SET attempt = excluded.attempt,
+               last_code = excluded.last_code, updated_at = excluded.updated_at`,
+          )
+          .run(BASE, attempts.attempt(BASE) + 1, "content_rejected");
+      }
+      const key = attempts.key(BASE);
+      expect(key).toBe(`${BASE}:r1`);
+
+      const retryToken = crypto.randomUUID();
+      expect(() => reserve(rawDb(), key, retryToken)).toThrow(REFUSED);
+      expect(attempts.admitDispatch(key, retryToken)).toBe(false);
+      expect(ledger.linkedInPending.get(key)).toBeNull();
+      expect(attempts.dispatch(key)).toBeNull();
+      // The retry the current build then makes carries its own text only.
+      const next = attempts.noteDispatch(key, SENDER, TO, "retry text")!;
+      expect(attempts.dispatch(key)).toEqual({
+        sender: SENDER,
+        operation: TO,
+        token: next,
+        text: "retry text",
+      });
+    },
+  );
+
+  it("leaves the current build reserving, admitting, releasing and reserving again", () => {
+    const attempts = ledger.linkedInSendAttempts;
+    const first = attempts.noteDispatch(BASE, SENDER, TO, "T")!;
+    expect(attempts.releaseDispatch(BASE, first)).toBe(true);
+    expect(attempts.dispatch(BASE)).toBeNull();
+    const second = attempts.noteDispatch(BASE, SENDER, TO, "T2")!;
+    expect(attempts.admitDispatch(BASE, second)).toBe(true);
+    expect(attempts.admitDispatch(BASE, second)).toBe(true);
+    expect(attempts.releaseDispatch(BASE, second)).toBe(false);
+    expect(attempts.dispatch(BASE)).toEqual({
+      sender: SENDER,
+      operation: TO,
+      token: second,
+      text: "T2",
+    });
+    expect(rowIn(rawDb())).toMatchObject({ sender_write: 5 });
+  });
+
+  it("keeps reservations made before the upgrade readable, and the current build's to finish", () => {
+    const db = new SqliteDatabase(":memory:");
+    try {
+      const fence = LEDGER_MIGRATIONS.find(
+        (m) => m.name === "linkedin-send-dispatch-writer-fence",
+      )!;
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version < fence.version),
+      );
+      const OTHER = "gtm:acme:cadence:8:luma-events:1";
+      const seed = db.prepare(
+        `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
+           sender_account_id, sender_kind, sender_profile, sender_token, sender_text, sender_text_key,
+           updated_at)
+         VALUES(?, 0, ?, 'alpha', 'account', 'message', ?, ?, 'T', ?, datetime('now'))`,
+      );
+      seed.run(BASE, BASE, TO.profile, "token-1", BASE);
+      seed.run(OTHER, OTHER, TO.profile, "token-2", OTHER);
+      runLedgerMigrations(db);
+      // Running the migration again leaves one copy of each trigger.
+      fence.up(db);
+      expect(
+        db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'linkedin_dispatch_writer_%' ORDER BY name",
+          )
+          .all(),
+      ).toEqual([
+        { name: "linkedin_dispatch_writer_insert" },
+        { name: "linkedin_dispatch_writer_update" },
+      ]);
+      const attempts = new LinkedInSendAttemptStore(db);
+      const kept = { sender: SENDER, operation: TO, token: "token-1", text: "T" };
+      expect(attempts.dispatch(BASE)).toEqual(kept);
+      expect(rowIn(db)).toMatchObject({ sender_write: null });
+      expect(() => admit(db, BASE, "token-1")).toThrow(REFUSED);
+      expect(() => release(db, BASE, "token-1")).toThrow(REFUSED);
+      expect(attempts.dispatch(BASE)).toEqual(kept);
+      expect(attempts.admitDispatch(BASE, "token-1")).toBe(true);
+      expect(rowIn(db)).toMatchObject({ sender_write: 1 });
+      expect(attempts.dispatch(BASE)).toEqual(kept);
+      expect(attempts.releaseDispatch(OTHER, "token-2")).toBe(true);
+      const next = attempts.noteDispatch(OTHER, SENDER, TO, "T2")!;
+      expect(attempts.dispatch(OTHER)).toMatchObject({ token: next, text: "T2" });
+    } finally {
+      db.close();
+    }
+  });
+});

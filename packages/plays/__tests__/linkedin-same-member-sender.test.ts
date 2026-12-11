@@ -826,7 +826,10 @@ it("a dispatch whose operation or target was not recorded is skipped, never sent
     const t = await twoConnections(home);
     const attempts = t.ledger.linkedInSendAttempts;
     const stripped: Array<[string, string]> = [
-      ["an older ledger's", "sender_kind = NULL, sender_profile = NULL, sender_token = NULL"],
+      [
+        "an older ledger's",
+        "sender_kind = NULL, sender_profile = NULL, sender_token = NULL, sender_write = NULL",
+      ],
       ["no kind", "sender_kind = NULL"],
       ["an unknown kind", "sender_kind = 'post'"],
       ["a message without its profile", "sender_profile = NULL"],

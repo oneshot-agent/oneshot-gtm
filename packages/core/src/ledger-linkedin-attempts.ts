@@ -109,15 +109,16 @@ export class LinkedInSendAttemptStore {
       .prepare(
         `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
            sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token, sender_text,
-           sender_text_key, updated_at)
-         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           sender_text_key, sender_write, updated_at)
+         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
          ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
            sender_workspace = excluded.sender_workspace,
            sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
            sender_conversation_id = excluded.sender_conversation_id,
            sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
            sender_text = excluded.sender_text, sender_text_key = excluded.sender_text_key,
-           sender_admitted_at = NULL, updated_at = excluded.updated_at
+           sender_admitted_at = NULL, updated_at = excluded.updated_at,
+           sender_write = COALESCE(linkedin_send_attempts.sender_write, 0) + 1
          WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
            AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
              CASE WHEN linkedin_send_attempts.attempt > 0
@@ -148,7 +149,8 @@ export class LinkedInSendAttemptStore {
     const done = this.db
       .prepare(
         `UPDATE linkedin_send_attempts
-         SET sender_admitted_at = COALESCE(sender_admitted_at, datetime('now'))
+         SET sender_admitted_at = COALESCE(sender_admitted_at, datetime('now')),
+           sender_write = COALESCE(sender_write, 0) + 1
          WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?`,
       )
       .run(linkedInSendBaseKey(key), key, token);
@@ -166,7 +168,7 @@ export class LinkedInSendAttemptStore {
         `UPDATE linkedin_send_attempts SET sender_reserved_key = NULL, sender_workspace = NULL,
            sender_account_id = NULL, sender_kind = NULL, sender_conversation_id = NULL,
            sender_profile = NULL, sender_token = NULL, sender_text = NULL, sender_text_key = NULL,
-           updated_at = datetime('now')
+           sender_write = COALESCE(sender_write, 0) + 1, updated_at = datetime('now')
          WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?
            AND sender_admitted_at IS NULL`,
       )
