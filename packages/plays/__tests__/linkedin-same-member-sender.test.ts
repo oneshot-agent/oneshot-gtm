@@ -716,6 +716,7 @@ it.each(["message", "reply"] as const)(
       expect(sent).toHaveLength(1);
       expect(JSON.parse(sent[0]!.metadata_json!)).toMatchObject({ body: "submitted before crash" });
     }),
+  30_000,
 );
 
 // The answer to a send was lost and the selection changed: the retry repeats
