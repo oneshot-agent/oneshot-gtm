@@ -183,12 +183,13 @@ export async function fillLinkedInChatAttendees(opts: {
     const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : Number.NaN;
     if (!state.pending && now - lastRun < ATTENDEE_RUN_INTERVAL_MS)
       return result("waiting", `last run ${state.lastRunAt}`);
+    state.noProgressChecked ??= state.error === "the last run filled no chat";
     // Every chat waiting at the last run still waits: wait a day, then try once more.
     if (
       !state.pending &&
       Array.isArray(state.waitingAtLastRun) &&
       state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
-      !(state.noProgressChecked ?? state.error === "the last run filled no chat")
+      !state.noProgressChecked
     ) {
       if (
         write &&
