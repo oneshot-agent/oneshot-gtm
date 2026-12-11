@@ -408,12 +408,12 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
   const SENDER = { workspace: "alpha", accountId: "account" };
   const REFUSED = "LinkedIn message requires the current oneshot-gtm build: upgrade to send it";
   const rawDb = () => (ledger as unknown as { db: Database }).db;
-  const rowIn = (db: Database, base = BASE) =>
+  const rowIn = (db: Database = rawDb()) =>
     db
       .query<Record<string, unknown>, [string]>(
         "SELECT * FROM linkedin_send_attempts WHERE base_key = ?",
       )
-      .get(base);
+      .get(BASE);
   // That build's statements, as it runs them.
   const reserve = (db: Database, key: string, token: string) =>
     db
@@ -465,9 +465,9 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
   it("cannot admit a reservation the current build made, so it sends nothing under that key", () => {
     const attempts = ledger.linkedInSendAttempts;
     const token = attempts.noteDispatch(BASE, SENDER, TO, "T")!;
-    const before = rowIn(rawDb());
+    const before = rowIn();
     expect(() => admit(rawDb(), BASE, token)).toThrow(REFUSED);
-    expect(rowIn(rawDb())).toEqual(before);
+    expect(rowIn()).toEqual(before);
     expect(before).toMatchObject({ sender_admitted_at: null, sender_write: 1 });
     expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
   });
@@ -475,16 +475,16 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
   it("cannot release a reservation the current build made and reserve its key again", () => {
     const attempts = ledger.linkedInSendAttempts;
     const token = attempts.noteDispatch(BASE, SENDER, TO, "T")!;
-    const before = rowIn(rawDb());
+    const before = rowIn();
     expect(() => release(rawDb(), BASE, token)).toThrow(REFUSED);
     expect(() => reserve(rawDb(), BASE, crypto.randomUUID())).toThrow(REFUSED);
-    expect(rowIn(rawDb())).toEqual(before);
+    expect(rowIn()).toEqual(before);
     expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
   });
 
   it("cannot reserve a key nothing holds", () => {
     expect(() => reserve(rawDb(), BASE, crypto.randomUUID())).toThrow(REFUSED);
-    expect(rowIn(rawDb())).toBeNull();
+    expect(rowIn()).toBeNull();
     expect(ledger.linkedInSendAttempts.dispatch(BASE)).toBeNull();
   });
 
@@ -540,7 +540,7 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
       token: second,
       text: "T2",
     });
-    expect(rowIn(rawDb())).toMatchObject({ sender_write: 5 });
+    expect(rowIn()).toMatchObject({ sender_write: 5 });
   });
 
   it("keeps reservations made before the upgrade readable, and the current build's to finish", () => {
