@@ -821,3 +821,84 @@ it.each([false, true])(
     expect(store.progress(`attendees:${replacement}`)).toBeNull();
   },
 );
+
+it.each(["status", "accepted", "timeout", "consumed"])(
+  "a superseded fill cannot overwrite acceptance after its late %s response",
+  async (response) => {
+    store.saveConversation(LIVE, conversation("c1"), []);
+    reply(LIVE, "c1");
+    const key = `attendees:${LIVE}`;
+    if (response !== "status")
+      store.saveProgress(key, {
+        pending: {
+          idempotencyKey: "original-run",
+          at: new Date(NOW).toISOString(),
+          waiting: ["c1"],
+        },
+      });
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => (resume = resolve));
+    const late = vi.fn(async () => {
+      await held;
+      if (response === "timeout") throw new Error("sync timed out");
+      if (response === "consumed") throw new Error("Idempotency-Key was already used");
+      return response === "status" ? idle : { request_id: "old-answer" };
+    });
+    const filling = fillLinkedInChatAttendees({
+      store,
+      accountKey: LIVE,
+      call: late as never,
+      write: true,
+      now: NOW,
+    });
+    getReplyReviewStore().db.query("UPDATE review_leases SET until_ms=0 WHERE key=?").run(key);
+    const current = caller({ status: idle, sync: { request_id: "accepted-run" } });
+    try {
+      expect(
+        (
+          await fillLinkedInChatAttendees({
+            store,
+            accountKey: LIVE,
+            call: current,
+            write: true,
+            now: NOW + 120_001,
+          })
+        ).outcome,
+      ).toBe("requested");
+    } finally {
+      resume();
+    }
+    const accepted = store.progress(key);
+    expect((await filling).outcome).toBe("busy");
+    expect(store.progress(key)).toEqual(accepted);
+    expect(late).toHaveBeenCalledTimes(1);
+    store.replaceAccount(LIVE, { ...store.account(LIVE)!.account, id: "replacement" }, []);
+    expect(store.account(LIVE)?.account.id).toBe("replacement");
+  },
+);
+
+it("keeps the pending key when the current fill times out after lease expiry", async () => {
+  const key = `attendees:${LIVE}`;
+  const pending = {
+    idempotencyKey: "original-run",
+    at: new Date(NOW).toISOString(),
+    waiting: ["c1"],
+  };
+  store.saveProgress(key, { pending });
+  const call = vi.fn(async () => {
+    getReplyReviewStore().db.query("UPDATE review_leases SET until_ms=0 WHERE key=?").run(key);
+    throw new Error("sync timed out");
+  });
+  expect(
+    (
+      await fillLinkedInChatAttendees({
+        store,
+        accountKey: LIVE,
+        call,
+        write: true,
+        now: NOW,
+      })
+    ).outcome,
+  ).toBe("backoff");
+  expect(store.progress(key)).toMatchObject({ pending, error: "sync timed out" });
+});

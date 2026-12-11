@@ -139,13 +139,31 @@ export async function fillLinkedInChatAttendees(opts: {
   }
 
   function save(state: LinkedInAttendeeFill): boolean {
-    return store.db
+    // Hold the lease database's write lock until progress commits in the inbox database.
+    return review.db
       .transaction(() => {
-        if (accountChanged()) return false;
-        store.saveProgress(progressKey(accountKey), state);
-        return true;
+        if (
+          !token ||
+          !review.db
+            .query("SELECT 1 FROM review_leases WHERE key=? AND token=?")
+            .get(progressKey(accountKey), token)
+        )
+          return false;
+        return store.db
+          .transaction(() => {
+            if (accountChanged()) return false;
+            store.saveProgress(progressKey(accountKey), state);
+            return true;
+          })
+          .immediate();
       })
       .immediate();
+  }
+
+  function interrupted() {
+    return accountChanged()
+      ? result("unavailable", "the account changed during the fill")
+      : result("busy", "another fill superseded this operation");
   }
 
   async function step(
@@ -171,12 +189,15 @@ export async function fillLinkedInChatAttendees(opts: {
       state.waitingAtLastRun.every((id) => waitingIds.includes(id)) &&
       !state.error
     ) {
-      if (write)
-        save({
+      if (
+        write &&
+        !save({
           ...state,
           error: "the last run filled no chat",
           nextAttemptAt: new Date(now + ATTENDEE_NO_PROGRESS_MS).toISOString(),
-        });
+        })
+      )
+        return interrupted();
       return result("backoff", "the last run filled no chat");
     }
     if (isPlatformPaused(now)) return result("backoff", platformPauseReason(now) ?? "paused");
@@ -202,7 +223,7 @@ export async function fillLinkedInChatAttendees(opts: {
           waiting: waitingIds,
         };
         delete state.error;
-        if (!save(state)) return result("unavailable", "the account changed during the fill");
+        if (!save(state)) return interrupted();
       } else if (!write) return result("would_request", "retrying the run already started");
       const accepted = await call<Record<string, unknown>>(a.workspace, {
         kind: "sync",
@@ -210,35 +231,44 @@ export async function fillLinkedInChatAttendees(opts: {
         idempotencyKey: state.pending.idempotencyKey,
       });
       const requestId = typeof accepted.request_id === "string" ? accepted.request_id : undefined;
-      save({
-        lastRunAt: new Date(now).toISOString(),
-        // The chats waiting when the run was bought, not when its answer came.
-        waitingAtLastRun: state.pending.waiting ?? waitingIds,
-        ...(requestId ? { lastRequestId: requestId } : {}),
-      });
+      if (
+        !save({
+          lastRunAt: new Date(now).toISOString(),
+          // The chats waiting when the run was bought, not when its answer came.
+          waitingAtLastRun: state.pending.waiting ?? waitingIds,
+          ...(requestId ? { lastRequestId: requestId } : {}),
+        })
+      )
+        return interrupted();
       return result("requested", undefined, requestId);
     } catch (e) {
       if (accountChanged()) return result("unavailable", "the account changed during the fill");
       const error = e as Error & { code?: string };
       // A consumed key proves no run: the next try checks the account's runs, then picks a new key.
       if (state.pending && /idempotency-key was already used/i.test(error.message)) {
-        save({
-          ...state,
-          pending: undefined,
-          error: error.message,
-          nextAttemptAt: new Date(now + ATTENDEE_RETRY_MS).toISOString(),
-        });
+        if (
+          !save({
+            ...state,
+            pending: undefined,
+            error: error.message,
+            nextAttemptAt: new Date(now + ATTENDEE_RETRY_MS).toISOString(),
+          })
+        )
+          return interrupted();
         return result("backoff", error.message);
       }
       const retryAt =
         e instanceof PlatformUnavailableError && e.retryAt ? e.retryAt : now + ATTENDEE_RETRY_MS;
       // The pending key is kept: a run whose acceptance is unknown is retried under it.
-      if (write)
-        save({
+      if (
+        write &&
+        !save({
           ...state,
           error: error.message,
           nextAttemptAt: new Date(Math.max(retryAt, now + 60_000)).toISOString(),
-        });
+        })
+      )
+        return interrupted();
       return result("backoff", error.message);
     }
   }
