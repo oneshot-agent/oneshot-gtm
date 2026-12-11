@@ -1338,6 +1338,13 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 60,
+    name: "linkedin-send-dispatch-text",
+    up: (db) => {
+      addColumnIfMissing(db, "linkedin_send_attempts", "sender_text", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

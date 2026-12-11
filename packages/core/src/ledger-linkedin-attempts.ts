@@ -48,6 +48,8 @@ export interface LinkedInDispatch {
   operation: LinkedInDispatchOperation | null;
   /** The reservation's id. Null on an older ledger's dispatch, which is never released. */
   token: string | null;
+  /** Absent for dispatches recorded before submitted text was persisted. */
+  text?: string;
 }
 
 /** A reservation as the process that submits its send finds it: the ledger file and the row. */
@@ -100,19 +102,21 @@ export class LinkedInSendAttemptStore {
     key: string,
     sender: { workspace: string; accountId: string },
     operation: LinkedInDispatchOperation,
+    text: string | null = null,
   ): string | null {
     const token = crypto.randomUUID();
     const done = this.db
       .prepare(
         `INSERT INTO linkedin_send_attempts(base_key, attempt, sender_reserved_key, sender_workspace,
-           sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token,
+           sender_account_id, sender_kind, sender_conversation_id, sender_profile, sender_token, sender_text,
            updated_at)
-         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
          ON CONFLICT(base_key) DO UPDATE SET sender_reserved_key = excluded.sender_reserved_key,
            sender_workspace = excluded.sender_workspace,
            sender_account_id = excluded.sender_account_id, sender_kind = excluded.sender_kind,
            sender_conversation_id = excluded.sender_conversation_id,
            sender_profile = excluded.sender_profile, sender_token = excluded.sender_token,
+           sender_text = excluded.sender_text,
            sender_admitted_at = NULL, updated_at = excluded.updated_at
          WHERE linkedin_send_attempts.sender_reserved_key IS NOT excluded.sender_reserved_key
            AND excluded.sender_reserved_key = linkedin_send_attempts.base_key ||
@@ -128,6 +132,7 @@ export class LinkedInSendAttemptStore {
         operation.kind === "reply" ? operation.conversationId : null,
         operation.kind === "message" ? operation.profile : null,
         token,
+        text,
       );
     return done.changes > 0 ? token : null;
   }
@@ -159,7 +164,7 @@ export class LinkedInSendAttemptStore {
       .prepare(
         `UPDATE linkedin_send_attempts SET sender_reserved_key = NULL, sender_workspace = NULL,
            sender_account_id = NULL, sender_kind = NULL, sender_conversation_id = NULL,
-           sender_profile = NULL, sender_token = NULL, updated_at = datetime('now')
+           sender_profile = NULL, sender_token = NULL, sender_text = NULL, updated_at = datetime('now')
          WHERE base_key = ? AND sender_reserved_key = ? AND sender_token = ?
            AND sender_admitted_at IS NULL`,
       )
@@ -190,11 +195,12 @@ export class LinkedInSendAttemptStore {
           sender_conversation_id: string | null;
           sender_profile: string | null;
           sender_token: string | null;
+          sender_text: string | null;
         },
         [string]
       >(
         `SELECT sender_reserved_key, sender_workspace, sender_account_id, sender_kind,
-           sender_conversation_id, sender_profile, sender_token
+           sender_conversation_id, sender_profile, sender_token, sender_text
          FROM linkedin_send_attempts WHERE base_key = ?`,
       )
       .get(linkedInSendBaseKey(key));
@@ -210,6 +216,7 @@ export class LinkedInSendAttemptStore {
       sender: { workspace: row.sender_workspace, accountId: row.sender_account_id },
       operation,
       token: row.sender_token,
+      ...(row.sender_text !== null ? { text: row.sender_text } : {}),
     };
   }
 

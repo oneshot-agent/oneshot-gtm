@@ -400,12 +400,12 @@ async function twoConnections(home: string, agent?: object) {
       return answer(owner, op);
     };
   };
-  const send = (prospectId: number, caller: Caller) =>
+  const send = (prospectId: number, caller: Caller, text = "Hello again.") =>
     cadence.runCadenceStepForProspect({
       prospectId,
       playName,
       dryRun: false,
-      persistedPayload: { kind: "linkedin_message", text: "Hello again." },
+      persistedPayload: { kind: "linkedin_message", text },
       linkedIn: via(caller),
     });
   const sends = () => calls.filter((c) => c.op.kind === "message" || c.op.kind === "reply");
@@ -685,6 +685,38 @@ const lost = async (_owner: string, op: LinkedInOperation): Promise<unknown> => 
 };
 const answered = async (_owner: string, op: LinkedInOperation): Promise<unknown> =>
   op.kind === "message" ? { status: "sent", conversation_id: "chat-opened" } : { status: "sent" };
+
+it.each(["message", "reply"] as const)(
+  "a %s retry records the submitted text after a worker dies and the preview changes",
+  (kind) =>
+    inHome(`text-${kind}`, async (home) => {
+      const t = await twoConnections(home);
+      const prospectId = t.due(1);
+      if (kind === "reply") t.talkedOn(prospectId, "workspace-b", "acct-next", "chat-old");
+      await expect(t.send(prospectId, lost, "submitted before crash")).rejects.toThrow(/socket/);
+      expect(t.ledger.linkedInPending.get(t.keyFor(prospectId))).toBeNull();
+      t.ledger.setCadenceDraft({
+        prospectId,
+        playName: "repo-interest",
+        draft: {
+          subject: "LinkedIn message",
+          body: "regenerated preview",
+          flags: [],
+          payload: { kind: "linkedin_message", text: "regenerated preview" },
+        },
+      });
+      t.calls.length = 0;
+      expect((await t.send(prospectId, answered, "regenerated preview")).action).toBe("step-sent");
+      expect(t.sends()).toMatchObject([
+        { op: { kind, idempotencyKey: t.keyFor(prospectId), text: "submitted before crash" } },
+      ]);
+      const sent = t.ledger
+        .listSequenceEventsForProspectPlay(prospectId, "repo-interest")
+        .filter((e) => e.step_index === 3 && e.status === "sent");
+      expect(sent).toHaveLength(1);
+      expect(JSON.parse(sent[0]!.metadata_json!)).toMatchObject({ body: "submitted before crash" });
+    }),
+);
 
 // The answer to a send was lost and the selection changed: the retry repeats
 // what was sent, into the same conversation or to the same profile, never the other.

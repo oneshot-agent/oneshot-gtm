@@ -392,7 +392,7 @@ function buildPending(input: {
       accountWorkspace: sender.workspace,
       accountId: sender.accountId,
       detail: {
-        text: payload.text,
+        text: dispatched?.text ?? payload.text,
         label: input.label,
         // A reply's answer names no conversation: the sent event takes it
         // from here, and the inbox attributes a reply in the chat by it.

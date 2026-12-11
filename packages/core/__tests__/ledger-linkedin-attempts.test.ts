@@ -325,3 +325,50 @@ describe("a build from before reservations, sharing the ledger", () => {
     }
   });
 });
+
+it("migrates dispatches without inventing old text and keeps new submitted text immutable per key", () => {
+  const db = new SqliteDatabase(":memory:");
+  try {
+    const migration = LEDGER_MIGRATIONS.find((m) => m.name === "linkedin-send-dispatch-text")!;
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version < migration.version),
+    );
+    db.prepare(`INSERT INTO linkedin_send_attempts
+      (base_key, attempt, sender_reserved_key, sender_workspace, sender_account_id,
+       sender_kind, sender_profile, updated_at) VALUES (?, 0, ?, 'alpha', 'account', 'message', 'peer', datetime('now'))`).run(
+      BASE,
+      BASE,
+    );
+    runLedgerMigrations(db);
+    runLedgerMigrations(db);
+    const attempts = new LinkedInSendAttemptStore(db);
+    expect(attempts.dispatch(BASE)?.text).toBeUndefined();
+    expect(
+      attempts.noteDispatch(
+        BASE,
+        { workspace: "alpha", accountId: "account" },
+        { kind: "message", profile: "peer" },
+        "new draft",
+      ),
+    ).toBeNull();
+    expect(attempts.dispatch(BASE)?.text).toBeUndefined();
+    attempts.markFailed(BASE, "content_rejected");
+    const key = attempts.key(BASE);
+    const sender = { workspace: "alpha", accountId: "account" };
+    const operation = { kind: "reply", conversationId: "chat" } as const;
+    const token = attempts.noteDispatch(key, sender, operation, "Submitted: café 👋")!;
+    expect(attempts.noteDispatch(key, sender, operation, "regenerated")).toBeNull();
+    expect(attempts.dispatch(key)).toEqual({
+      sender,
+      operation,
+      token,
+      text: "Submitted: café 👋",
+    });
+    expect(attempts.releaseDispatch(key, token)).toBe(true);
+    const next = attempts.noteDispatch(key, sender, operation, "replacement text");
+    expect(attempts.dispatch(key)).toMatchObject({ token: next, text: "replacement text" });
+  } finally {
+    db.close();
+  }
+});

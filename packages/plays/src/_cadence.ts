@@ -3653,7 +3653,7 @@ async function dispatchStepImpl(input: {
     // whatever the draft says now.
     const text = input.payload.text;
     const pendingText = pending?.detail["text"];
-    const sentText = typeof pendingText === "string" && pendingText ? pendingText : text;
+    const sentText = typeof pendingText === "string" ? pendingText : (dispatched?.text ?? text);
     // Into the conversation when there is one (`reply`). Connected, but no
     // 1:1 conversation yet (accepting an invite does not create one):
     // `message` opens it. A pending one goes on as the account it was sent from.
@@ -3690,7 +3690,7 @@ async function dispatchStepImpl(input: {
             kind: "reply",
             accountId: conversation.accountId,
             conversationId: conversation.conversationId,
-            text,
+            text: sentText,
             idempotencyKey,
             ...reserved(),
           }),
@@ -3709,7 +3709,7 @@ async function dispatchStepImpl(input: {
             kind: "message",
             accountId: sender.accountId,
             profile,
-            text,
+            text: sentText,
             idempotencyKey,
             playName: input.playName,
             ...reserved(),
@@ -3717,7 +3717,7 @@ async function dispatchStepImpl(input: {
         );
     }
     if (operation && !dispatched) {
-      const token = attempts.noteDispatch(idempotencyKey, sender, operation);
+      const token = attempts.noteDispatch(idempotencyKey, sender, operation, sentText);
       // Another try reserved the key since it was read: that one sends.
       if (!token) return { receiptIds, skipReason: LINKEDIN_SEND_TAKEN_OVER };
       reservation = { ledger: ledger.ledgerFile(), token };
