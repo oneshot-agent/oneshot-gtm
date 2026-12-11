@@ -501,7 +501,12 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
 
         expect(() => admit(db, BASE, token)).toThrow(REFUSED);
         expect(rowIn(db)).toEqual(before);
-        expect(attempts.dispatch(BASE)).toEqual({ sender: SENDER, operation: TO, token, text: "T" });
+        expect(attempts.dispatch(BASE)).toEqual({
+          sender: SENDER,
+          operation: TO,
+          token,
+          text: "T",
+        });
         expect(attempts.admitDispatch(BASE, token)).toBe(true);
         expect(rowIn(db)).toMatchObject({ sender_write: 3 });
         expect(attempts.dispatch(BASE)?.text).toBe("T");
@@ -593,7 +598,8 @@ describe("a build from before the dispatch text, sharing the ledger", () => {
       seed.run(OTHER, OTHER, TO.profile, "token-2", OTHER);
       runLedgerMigrations(db);
       // Running the migration again leaves one copy of each trigger.
-      fence.up(db);
+      for (const migration of LEDGER_MIGRATIONS.filter((m) => m.version >= fence.version))
+        migration.up(db);
       expect(
         db
           .query<{ name: string }, []>(

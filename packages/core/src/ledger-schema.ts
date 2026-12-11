@@ -1380,6 +1380,23 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 63,
+    name: "linkedin-send-dispatch-readmission-fence",
+    up: (db) => {
+      // An unchanged admission timestamp still authorizes the older sender to submit.
+      db.exec(`
+        DROP TRIGGER IF EXISTS linkedin_dispatch_writer_update;
+        CREATE TRIGGER linkedin_dispatch_writer_update
+          BEFORE UPDATE OF sender_reserved_key, sender_token, sender_admitted_at
+          ON linkedin_send_attempts
+          WHEN NEW.sender_write IS OLD.sender_write
+        BEGIN
+          SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
