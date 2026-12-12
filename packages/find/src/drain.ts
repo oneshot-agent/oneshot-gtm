@@ -9,8 +9,10 @@ import {
   type ProspectRecord,
   type QueueRow,
   channelOf,
+  CONTACTED_ELSEWHERE_FLAG,
   currentWorkspaceName,
   firstTouchSender,
+  recentTouchElsewhere,
 } from "@oneshot-gtm/core";
 import {
   type DraftedRow,
@@ -125,6 +127,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       // letting an email play dispatch it.
       if (sender === "unavailable") continue;
       if (sender === "manual" && hasCleanDraft(row)) continue;
+      // Another workspace emailed them inside the hold window: no redraft until it lapses.
+      if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
       rows.push(row);
     }
     if (batch.length < need) break;
@@ -269,10 +273,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
                 // An unsent draft carries the config it was written under.
                 ...(!draft.sent ? { configKey } : {}),
+                // A dry run keeps a live refusal's marker but never sets one.
                 ...(!draft.sent &&
-                !opts.dryRun &&
-                draft.flags.length > 0 &&
-                !draft.flags.some(isErrorFlag)
+                spendsRedraft(draft.flags) &&
+                (!opts.dryRun || heldByLiveDrain(row))
                   ? { drainHeld: true }
                   : {}),
               },
@@ -461,11 +465,37 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
   return drafted;
 }
 
-/** A copy flag gets one redraft; an error draft stays approved to be retried. */
+/**
+ * A copy flag gets one redraft; an error draft stays approved to be retried;
+ * `contacted-elsewhere` alone stays approved and waits (`waitingOutTouchElsewhere`).
+ */
 function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
   if (firstTouchSender(channelOf(row.channel)) !== "api") return false;
-  if (flags.length === 0 || flags.some(isErrorFlag)) return false;
+  if (!spendsRedraft(flags)) return false;
   return flags.some(isRedraftProofFlag) || heldByLiveDrain(row);
+}
+
+/** A refusal a redraft might clear: any flag but an error or the timed `contacted-elsewhere`. */
+function spendsRedraft(flags: readonly string[]): boolean {
+  if (flags.some(isErrorFlag)) return false;
+  return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
+}
+
+/** The saved draft was held for another workspace's touch, and that touch is still inside its window. */
+function waitingOutTouchElsewhere(row: QueueRow): boolean {
+  if (!row.last_draft_json) return false;
+  try {
+    const draft = JSON.parse(row.last_draft_json) as { flags?: unknown; sent?: unknown };
+    if (draft.sent === true || !Array.isArray(draft.flags)) return false;
+    if (!draft.flags.includes(CONTACTED_ELSEWHERE_FLAG)) return false;
+    const payload = JSON.parse(row.payload_json) as { email?: unknown; founderEmail?: unknown };
+    const email = [payload.email, payload.founderEmail].find(
+      (e): e is string => typeof e === "string" && e.trim() !== "",
+    );
+    return email !== undefined && recentTouchElsewhere(email) !== null;
+  } catch {
+    return false;
+  }
 }
 
 function isErrorFlag(flag: unknown): boolean {

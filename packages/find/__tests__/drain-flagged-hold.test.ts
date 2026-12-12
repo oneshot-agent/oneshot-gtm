@@ -20,7 +20,7 @@ vi.mock("../src/queue-offer.ts", () => ({
   resolveQueueTargetWithOffer: async (row: QueueRow) => JSON.parse(row.payload_json),
 }));
 
-const { getLedger } = await import("@oneshot-gtm/core");
+const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb } = await import("@oneshot-gtm/core");
 const { drainQueue } = await import("../src/drain.ts");
 
 const PLAY = "stack-consolidation";
@@ -164,9 +164,44 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(getLedger().getQueueRow(fresh)!.status).toBe("sent");
   });
 
+  it("a flagged drain dry run after a live refusal keeps the redraft spent", async () => {
+    const id = approve();
+    runMock.mockResolvedValue(drafted(["ai-vocab"]));
+
+    await drainNextLease();
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    await drainQueue({ playName: PLAY, dryRun: true });
+    const live = await drainNextLease();
+
+    expect(live.held).toEqual({ flagged: 1 });
+    expect(getLedger().getQueueRow(id)!.status).toBe("pending");
+  });
+
+  it("contacted elsewhere: stays approved, is not redrafted inside the window, sends once it lapses", async () => {
+    const id = approve();
+    getSharedDb().recordTouch({ email: `sam${n}@acme.example`, workspace: "beta", playName: "p" });
+    runMock
+      .mockResolvedValueOnce(drafted(["contacted-elsewhere"]))
+      .mockResolvedValueOnce(drafted([], true));
+
+    const first = await drainNextLease();
+    expect(first.held).toBeUndefined();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+
+    await drainNextLease();
+    await drainNextLease();
+    expect(runMock).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date(Date.now() + CONTACT_TOUCH_WINDOW_MS));
+    const later = await drainNextLease();
+    expect(runMock).toHaveBeenCalledTimes(2);
+    expect(later.sent).toBe(1);
+    expect(getLedger().getQueueRow(id)!.status).toBe("sent");
+  });
+
   it("re-approved after review, it is drafted once more, not on every lease", async () => {
     const id = approve();
-    runMock.mockResolvedValue(drafted(["contacted-elsewhere"]));
+    runMock.mockResolvedValue(drafted(["already-contacted"]));
 
     await drainNextLease();
     getLedger().setQueueStatus({ id, status: "approved", decidedBy: "human" });

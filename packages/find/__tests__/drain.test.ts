@@ -60,6 +60,8 @@ const recordKnownConnectionMock = vi.fn();
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
   currentWorkspaceName: () => "alpha",
+  CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
+  recentTouchElsewhere: () => null,
   channelOf: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .channelOf,
   firstTouchSender: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))

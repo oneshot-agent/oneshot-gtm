@@ -9,7 +9,6 @@ import {
   founderGreetingOf,
   getLedger,
   isCachedPaidFailure,
-  CONTACTED_ELSEWHERE_FLAG,
   LIVE_ELSEWHERE_FLAG,
   liveCadenceElsewhere,
   loadConfig,
@@ -1812,14 +1811,16 @@ export const ALREADY_CONTACTED_FLAG = "already-contacted";
 export const OFF_ICP_FLAG = "off-icp";
 export const FORMER_EMPLOYER_EMAIL_FLAG = "email-at-former-employer";
 
-/** About the person or the row, not the copy: a redraft leaves it standing. */
+/**
+ * About the person or the row, not the copy: a redraft leaves it standing.
+ * `contacted-elsewhere` is not one: it lapses when the touch leaves its window.
+ */
 export function isRedraftProofFlag(flag: string): boolean {
   return [
     ALREADY_ENROLLED_FLAG,
     ALREADY_CONTACTED_FLAG,
     OFF_ICP_FLAG,
     FORMER_EMPLOYER_EMAIL_FLAG,
-    CONTACTED_ELSEWHERE_FLAG,
     LIVE_ELSEWHERE_FLAG,
     EMAIL_MISMATCH_FLAG,
     WEAK_OFFER_FLAG,
