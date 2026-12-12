@@ -630,6 +630,69 @@ describe("unattended status sweep", () => {
     expect(ledger.getPollWatermark(`linkedin.invitations.since:alpha:acct-1`)).toBeNull();
   });
 
+  it("a failed list ends that account's pass: no per-invite call, while another account still sweeps", async () => {
+    // Two overdue invites on acct-1, one on acct-2 (sent from another workspace).
+    inviteSent({ daysAgo: 22 });
+    const second = ledger.upsertProspect({
+      name: "Sam Roe",
+      email: null,
+      linkedin_url: "https://www.linkedin.com/in/sam-roe/",
+      source: PLAY,
+    });
+    inviteSent({ daysAgo: 22, prospect: second });
+    const other = ledger.upsertProspect({
+      name: "Kim Park",
+      email: null,
+      linkedin_url: "https://www.linkedin.com/in/kim-park/",
+      source: PLAY,
+    });
+    inviteSent({ daysAgo: 22, prospect: other });
+    const event = ledger.listLinkedInInviteEvents(other, PLAY).at(-1)!;
+    const db = new Database(dbPath);
+    db.query("UPDATE sequence_events SET metadata_json = ? WHERE id = ?").run(
+      JSON.stringify({
+        ...JSON.parse(event.metadata_json ?? "{}"),
+        accountId: "acct-2",
+        accountWorkspace: "beta",
+      }),
+      event.id,
+    );
+    db.close();
+
+    const seen: Array<{ workspace: string; kind: unknown; accountId: unknown }> = [];
+    const li = async (workspace: string, op: unknown) => {
+      const o = op as Record<string, unknown>;
+      seen.push({ workspace, kind: o.kind, accountId: o.accountId });
+      if (o.accountId === "acct-1") throw new Error("LinkedIn workspace worker stopped");
+      if (o.kind === "invitations") return { invitations: [] };
+      if (o.kind === "invitation") return { invitation_id: "i", status: "pending" };
+      if (o.kind === "withdraw") return { status: "withdrawn" };
+      throw new Error(`unexpected ${String(o.kind)}`);
+    };
+    const out = await sweepLinkedInInvitations({ linkedIn: li });
+
+    // acct-1: the list, then nothing: no status read, no withdrawal.
+    expect(seen.filter((s) => s.accountId === "acct-1").map((s) => s.kind)).toEqual([
+      "invitations",
+    ]);
+    expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+    expect(ledger.getCadence(second, PLAY)!.status).toBe("active");
+    expect(inviteMeta()).not.toHaveProperty("withdrawAttempts");
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+    // acct-2 swept as usual: its overdue invite was withdrawn.
+    expect(seen.filter((s) => s.accountId === "acct-2")).toEqual([
+      { workspace: "beta", kind: "invitations", accountId: "acct-2" },
+      { workspace: "beta", kind: "invitation", accountId: "acct-2" },
+      { workspace: "beta", kind: "withdraw", accountId: "acct-2" },
+    ]);
+    expect(out).toMatchObject({ pending: 3, withdrawn: 1, stopped: 1, calls: 3 });
+    expect(ledger.getCadence(other, PLAY)).toMatchObject({
+      status: "stopped",
+      stop_reason: "invite_timeout",
+    });
+    expect(ledger.getPollWatermark("linkedin.invitations.since:beta:acct-2")).not.toBeNull();
+  });
+
   it("a full page of 100 may hide an accept: the invite is read on its own", async () => {
     inviteSent({ daysAgo: 2 });
     const li = caller({

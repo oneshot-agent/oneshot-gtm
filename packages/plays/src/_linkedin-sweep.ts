@@ -119,7 +119,6 @@ export async function sweepLinkedInInvitations(input: {
     const since = ledger.getPollWatermark(watermarkKey(account));
     const startedAt = new Date(nowMs - WATERMARK_OVERLAP_MS).toISOString();
     const changed = new Map<string, LinkedInInvitationInfo>();
-    let listed = false;
     let truncated = false;
     let unread = false;
     try {
@@ -134,13 +133,21 @@ export async function sweepLinkedInInvitations(input: {
       // The API has no cursor: a full page may hide more changes behind it.
       const rawCount = (res as { invitations?: unknown } | null)?.invitations;
       truncated = Array.isArray(rawCount) && rawCount.length >= INVITATIONS_PAGE;
-      listed = true;
     } catch (err) {
+      // The list failing (network down, the worker killed, a provider error)
+      // means every per-invite call would fail the same way, one by one, until
+      // the run's deadline. End this account's pass here: nothing is
+      // withdrawn, the watermark stays, and the next scheduled sweep retries.
+      // Other accounts still sweep.
       logEvent(
         "linkedin.invitation_sweep.list_failed",
-        { message_120: ((err as Error).message ?? "").slice(0, 120) },
+        {
+          message_120: ((err as Error).message ?? "").slice(0, 120),
+          skipped: items.length,
+        },
         "warn",
       );
+      continue;
     }
 
     for (const item of items) {
@@ -195,7 +202,7 @@ export async function sweepLinkedInInvitations(input: {
     }
     // Only a list we actually read, with every invite beyond a full page read
     // one by one, moves the watermark; otherwise the same window is retried.
-    if (listed && !unread) ledger.setPollWatermark(watermarkKey(account), startedAt);
+    if (!unread) ledger.setPollWatermark(watermarkKey(account), startedAt);
   }
   out.chatsLinked = linkInviteChats();
   if (out.accepted + out.stopped + out.chatsLinked > 0)
