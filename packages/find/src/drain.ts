@@ -30,6 +30,7 @@ import {
   WEAK_OFFER_FLAG,
   draftIsStale,
   queueDraftConfigKey,
+  isRedraftProofFlag,
 } from "@oneshot-gtm/plays";
 import { LIVE_ELSEWHERE_FLAG } from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
@@ -53,13 +54,21 @@ type DrainDraft = DraftedRow & {
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
   guard?: LinkedInGuardReason;
-  /** The send was held for the founder (a weak offer, none, an address at none of their companies, a live sequence elsewhere): counted per code in `DrainOutcome.held`. */
+  /** The send was held for the founder (a weak offer, none, an address at none of their companies, a live sequence elsewhere, any other send-time flag): counted per code in `DrainOutcome.held`. */
   hold?:
     | typeof WEAK_OFFER_FLAG
     | typeof NO_OFFER_FLAG
     | typeof EMAIL_MISMATCH_FLAG
-    | typeof LIVE_ELSEWHERE_FLAG;
+    | typeof LIVE_ELSEWHERE_FLAG
+    | typeof FLAGGED_HOLD;
 };
+
+/**
+ * Hold code of a row parked on any other send-time flag (off ICP, already
+ * contacted, ungrounded, ...): one a redraft cannot clear, or one the drain's
+ * redraft of an already flagged draft hit again.
+ */
+export const FLAGGED_HOLD = "flagged";
 
 export interface DrainOutcome {
   drained: number;
@@ -77,8 +86,9 @@ export interface DrainOutcome {
    * Rows whose send was held for the founder, by hold code (`weak-offer`: the
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
    * offer could be written; `live-elsewhere`: another workspace's sequence
-   * with them is live). They go back to pending with their draft: never
-   * sent. Absent when none were held.
+   * with them is live; `flagged`: any other send-time flag a redraft cannot
+   * clear, or one a redraft of an already flagged draft hit again). They go
+   * back to pending with their draft: never sent. Absent when none were held.
    */
   held?: Record<string, number>;
   /**
@@ -444,8 +454,40 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
       [EMAIL_MISMATCH_FLAG, WEAK_OFFER_FLAG, NO_OFFER_FLAG, LIVE_ELSEWHERE_FLAG] as const
     ).find((f) => drafted.flags.includes(f));
     if (hold) return { ...drafted, needsReview: true, hold };
+    // Any other send-time flag: the row would stay approved, and every drain
+    // after this one would pay for a redraft the same check stops again.
+    if (!opts.dryRun && heldForReview(row, drafted.flags))
+      return { ...drafted, needsReview: true, hold: FLAGGED_HOLD };
   }
   return drafted;
+}
+
+/**
+ * Whether a flagged, unsent draft on an API-sent row goes back to pending: a
+ * flag a redraft cannot clear holds it at once; a copy flag gets the one
+ * redraft, so it holds when the row's draft before this one was flagged too.
+ * An error draft stays approved for the next drain to retry.
+ */
+function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
+  if (firstTouchSender(channelOf(row.channel)) !== "api") return false;
+  if (flags.length === 0 || flags.some(isErrorFlag)) return false;
+  return flags.some(isRedraftProofFlag) || savedDraftFlagged(row);
+}
+
+function isErrorFlag(flag: unknown): boolean {
+  return typeof flag === "string" && flag.startsWith("error:");
+}
+
+/** The row's saved draft was held unsent on a flag other than an error. */
+function savedDraftFlagged(row: QueueRow): boolean {
+  if (!row.last_draft_json) return false;
+  try {
+    const d = JSON.parse(row.last_draft_json) as { sent?: unknown; flags?: unknown };
+    if (d.sent === true || !Array.isArray(d.flags)) return false;
+    return d.flags.some((f) => typeof f === "string" && !isErrorFlag(f));
+  } catch {
+    return false;
+  }
 }
 
 function firstDraft(drafted: DraftedRow[]): DraftedRow {
