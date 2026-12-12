@@ -36,7 +36,10 @@ const WATERMARK_OVERLAP_MS = 60 * 60_000;
 export const LINKEDIN_INVITE_SWEEP_DEADLINE_MS = 5 * 60_000;
 /** Inside the scheduler's wait, so nothing is withdrawn or watermarked after it gives up. */
 export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS - 30_000;
-/** The account a run's budget cut off, listed first by the next run so no account starves. */
+/**
+ * Where a run's budget cut off: the account, then a newline and the invite it
+ * had reached. The next run starts there, so no account or invite starves.
+ */
 const RESUME_KEY = "linkedin.invitations.resume";
 
 export interface LinkedInInviteSweepResult {
@@ -92,6 +95,12 @@ export async function sweepLinkedInInvitations(input: {
     // A poll's last wait call, and one read after it, still end inside the budget.
     jobDeadlineAt: () => Date.now() + deadlineAt - clock() - 2 * LINKEDIN_WORKER_TIMEOUT_MS,
   };
+  // Pending sends stop an invitation list's worker limit short of the budget,
+  // so the invites still get a list; the ones left stay pending for a later run.
+  const pendingBudget: LinkedInSweepBudget = {
+    timeLeft: () => budget.timeLeft() - LINKEDIN_WORKER_READ_TIMEOUT_MS,
+    jobDeadlineAt: () => budget.jobDeadlineAt() - LINKEDIN_WORKER_READ_TIMEOUT_MS,
+  };
   const out: LinkedInInviteSweepResult = {
     pending: 0,
     calls: 0,
@@ -99,7 +108,10 @@ export async function sweepLinkedInInvitations(input: {
     withdrawn: 0,
     stopped: 0,
     optedOut: 0,
-    pendingSends: await sweepLinkedInPendingSends({ linkedIn: input.linkedIn, budget }),
+    pendingSends: await sweepLinkedInPendingSends({
+      linkedIn: input.linkedIn,
+      budget: pendingBudget,
+    }),
     chatsLinked: 0,
   };
   const nowMs = (input.now ?? new Date()).getTime();
@@ -142,15 +154,22 @@ export async function sweepLinkedInInvitations(input: {
   }
 
   const resumeAt = ledger.getPollWatermark(RESUME_KEY) ?? "";
+  const [resumeAccount = "", resumeInvite = ""] = resumeAt.split("\n");
   const groups = [...byAccount.values()];
-  const first = Math.max(
-    0,
-    groups.findIndex((g) => accountKey(g.account) === resumeAt),
-  );
+  const found = groups.findIndex((g) => accountKey(g.account) === resumeAccount);
+  const first = Math.max(0, found);
   const accounts = [...groups.slice(first), ...groups.slice(0, first)];
+  if (found >= 0 && resumeInvite) {
+    const items = accounts[0]!.items;
+    const from = Math.max(
+      0,
+      items.findIndex((i) => i.invite.invitationId === resumeInvite),
+    );
+    accounts[0]!.items = [...items.slice(from), ...items.slice(0, from)];
+  }
   let cutOff = "";
-  const budgetExhausted = (at: number, stage: "list" | "invite"): void => {
-    cutOff = accountKey(accounts[at]!.account);
+  const budgetExhausted = (at: number, stage: "list" | "invite", invitationId?: string): void => {
+    cutOff = accountKey(accounts[at]!.account) + (invitationId ? `\n${invitationId}` : "");
     logEvent(
       "linkedin.invitation_sweep.budget_exhausted",
       { accounts_left: accounts.length - at, stage, ms_left: Math.max(0, budget.timeLeft()) },
@@ -211,7 +230,7 @@ export async function sweepLinkedInInvitations(input: {
         // After a failed list, one more failure means an outage: leave the rest.
         if (listFailed && optOutFailed) continue;
         if (!callsFit(2)) {
-          budgetExhausted(at, "invite");
+          budgetExhausted(at, "invite", id);
           break sweep;
         }
         out.calls++;
@@ -242,7 +261,7 @@ export async function sweepLinkedInInvitations(input: {
       // invitation (before withdrawing anything), so neither an accept past
       // the page nor one that slipped past the watermark is skipped.
       if (!callsFit(invitation ? 2 : 3)) {
-        budgetExhausted(at, "invite");
+        budgetExhausted(at, "invite", id);
         break sweep;
       }
       if (!invitation) out.calls++;

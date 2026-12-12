@@ -53,6 +53,7 @@ const {
   previewCadenceStep,
   advanceCadence,
   sweepLinkedInInvitations,
+  LINKEDIN_INVITE_SWEEP_BUDGET_MS,
 } = await import("../src/index.ts");
 await import("../src/repo-interest.ts");
 
@@ -832,6 +833,87 @@ describe("unattended status sweep", () => {
     expect(calls).toEqual([]);
     expect(out.pendingSends).toMatchObject({ checked: 1, pending: 1 });
     expect(ledger.linkedInPending.list()).toHaveLength(1);
+  });
+
+  /** A pending reply whose job read keeps failing short of an outcome. */
+  function pendingReply(key: string): void {
+    ledger.linkedInPending.record({
+      idempotencyKey: key,
+      kind: "reply",
+      requestId: `req-${key}`,
+      accountWorkspace: "alpha",
+      accountId: "acct-1",
+      prospectId,
+      playName: PLAY,
+      stepIndex: 1,
+      queueId: null,
+      detail: {},
+    });
+  }
+
+  it("pending sends leave the invitation list its read limit", async () => {
+    for (const key of ["k-a", "k-b", "k-c"]) pendingReply(key);
+    inviteSent({ daysAgo: 4 });
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 70_000;
+        throw new Error("still running");
+      },
+      invitations: () => ({ invitations: [] }),
+    });
+    const out = await sweepLinkedInInvitations({
+      linkedIn: li,
+      clock: () => t,
+      deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+    });
+    expect(kinds()).toEqual(["wait", "wait", "invitations"]);
+    expect(out.pendingSends).toMatchObject({ checked: 3, pending: 3 });
+    expect(ledger.linkedInPending.list()).toHaveLength(3);
+  });
+
+  it("a budget that reaches one pending send asks the one checked least recently next time", async () => {
+    for (const key of ["k-a", "k-b"]) pendingReply(key);
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 10_000;
+        throw new Error("still running");
+      },
+    });
+    const deadlineMs = LINKEDIN_WORKER_READ_TIMEOUT_MS + 45_000;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    t = 0;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    expect(calls.map((c) => c.requestId)).toEqual(["req-k-a", "req-k-b"]);
+  });
+
+  it("an account the budget cuts off mid-way resumes at the invite it reached", async () => {
+    // A full page: every invite is read on its own. Each run fits one read.
+    inviteSent({ daysAgo: 2 });
+    const second = anotherInvite("sam-roe", 2);
+    const third = anotherInvite("kim-park", 2);
+    let t = 0;
+    const li = caller({
+      invitations: () => {
+        t += 10_000;
+        return fullPage();
+      },
+      invitation: (o) => {
+        t += 60_000;
+        return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
+      },
+    });
+    for (let run = 0; run < 3; run++) {
+      t = 0;
+      await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+    }
+    expect(calls.filter((c) => c.kind === "invitation").map((c) => c.invitationId)).toEqual([
+      `inv-${prospectId}`,
+      `inv-${second}`,
+      `inv-${third}`,
+    ]);
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
   });
 
   it("a full page of 100 may hide an accept: the invite is read on its own", async () => {

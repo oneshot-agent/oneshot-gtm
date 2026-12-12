@@ -70,14 +70,18 @@ const RESOLVE_CALLS: Record<LinkedInPendingSend["kind"], number> = {
 };
 
 /**
- * Resolve every pending send. Per-send failures are logged and left pending,
- * as are those the budget does not reach.
+ * Resolve every pending send, least recently checked first, so a budget that
+ * cuts the sweep short reaches the others next time. Per-send failures are
+ * logged and left pending, as are those the budget does not reach.
  */
 export async function sweepLinkedInPendingSends(input: {
   linkedIn: LinkedInCaller;
   budget?: LinkedInSweepBudget;
 }): Promise<LinkedInPendingSweepResult> {
-  const pending = getLedger().linkedInPending.list();
+  // Never checked first; ties keep list()'s oldest-first order.
+  const pending = getLedger()
+    .linkedInPending.list()
+    .toSorted((a, b) => (a.lastCheckedAt ?? "").localeCompare(b.lastCheckedAt ?? ""));
   const out: LinkedInPendingSweepResult = {
     checked: pending.length,
     sent: 0,
