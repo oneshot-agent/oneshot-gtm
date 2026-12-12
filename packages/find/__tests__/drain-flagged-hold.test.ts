@@ -177,6 +177,22 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(getLedger().getQueueRow(id)!.status).toBe("pending");
   });
 
+  it("an error draft between two refusals keeps the redraft spent", async () => {
+    const id = approve();
+    runMock
+      .mockResolvedValueOnce(drafted(["ai-vocab"]))
+      .mockResolvedValueOnce(drafted(["error: provider timed out"]))
+      .mockResolvedValueOnce(drafted(["ai-vocab"]));
+
+    await drainNextLease();
+    await drainNextLease();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+    const third = await drainNextLease();
+
+    expect(third.held).toEqual({ flagged: 1 });
+    expect(getLedger().getQueueRow(id)!.status).toBe("pending");
+  });
+
   it("contacted elsewhere: stays approved, is not redrafted inside the window, sends once it lapses", async () => {
     const id = approve();
     getSharedDb().recordTouch({ email: `sam${n}@acme.example`, workspace: "beta", playName: "p" });

@@ -273,10 +273,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
                 // An unsent draft carries the config it was written under.
                 ...(!draft.sent ? { configKey } : {}),
-                // A dry run keeps a live refusal's marker but never sets one.
+                // Only a live refusal sets the marker; any later unsent draft keeps it.
                 ...(!draft.sent &&
-                spendsRedraft(draft.flags) &&
-                (!opts.dryRun || heldByLiveDrain(row))
+                (heldByLiveDrain(row) || (!opts.dryRun && spendsRedraft(draft.flags)))
                   ? { drainHeld: true }
                   : {}),
               },
