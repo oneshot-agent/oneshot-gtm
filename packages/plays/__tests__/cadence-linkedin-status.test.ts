@@ -754,6 +754,86 @@ describe("unattended status sweep", () => {
     expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
   });
 
+  it("the account a run's budget cut off is listed first by the next run", async () => {
+    inviteSent({ daysAgo: 4 });
+    sentFrom(anotherInvite("kim-park", 4), "beta", "acct-2");
+    let t = 0;
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, (o) => {
+      if (o.kind === "invitations") t += 20_000;
+    });
+    const deadlineMs = LINKEDIN_WORKER_READ_TIMEOUT_MS + 10_000;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    expect(seen).toHaveLength(1);
+    const firstRun = seen[0]!.accountId;
+
+    seen.length = 0;
+    t = 0;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.accountId).not.toBe(firstRun);
+
+    // A run that reaches every account starts from the top again.
+    seen.length = 0;
+    await sweepLinkedInInvitations({ linkedIn: li });
+    expect(seen.map((s) => s.accountId)).toEqual([firstRun, seen[1]!.accountId]);
+    expect(ledger.getPollWatermark("linkedin.invitations.resume")).toBe("");
+  });
+
+  it("a failed list still withdraws an opted-out person's invite, and reads nothing else", async () => {
+    inviteSent({ daysAgo: 22 });
+    const optedOut = anotherInvite("sam-roe", 4);
+    ledger.setCadenceStatus({ prospectId: optedOut, playName: PLAY, status: "unsubscribed" });
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, (o) => {
+      if (o.kind === "invitations") throw new Error("LinkedIn workspace worker stopped");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: li });
+    expect(seen.map((s) => s.kind)).toEqual(["invitations", "withdraw"]);
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    const optedOutEvent = ledger.listLinkedInInviteEvents(optedOut, PLAY).at(-1)!;
+    expect(optedOutEvent.status).toBe("withdrawn");
+    expect(JSON.parse(optedOutEvent.metadata_json ?? "{}")).toMatchObject({
+      withdrawnBy: "opt_out",
+    });
+    expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+  });
+
+  it("after a failed list, one failed opt-out withdrawal leaves the account's other opt-outs", async () => {
+    const opted = [prospectId, anotherInvite("sam-roe", 4), anotherInvite("kim-park", 4)];
+    inviteSent({ daysAgo: 4 });
+    for (const id of opted)
+      ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "unsubscribed" });
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, () => {
+      throw new Error("LinkedIn workspace worker stopped");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: li });
+    expect(seen.map((s) => s.kind)).toEqual(["invitations", "withdraw"]);
+    expect(out).toMatchObject({ pending: 3, withdrawn: 0, stopped: 0 });
+  });
+
+  it("pending sends the budget cannot fit are left pending, unasked", async () => {
+    ledger.linkedInPending.record({
+      idempotencyKey: "k-reply",
+      kind: "reply",
+      requestId: "req-1",
+      accountWorkspace: "alpha",
+      accountId: "acct-1",
+      prospectId,
+      playName: PLAY,
+      stepIndex: 1,
+      queueId: null,
+      detail: {},
+    });
+    const li = caller({});
+    const out = await sweepLinkedInInvitations({ linkedIn: li, clock: () => 0, deadlineMs: 1_000 });
+    expect(calls).toEqual([]);
+    expect(out.pendingSends).toMatchObject({ checked: 1, pending: 1 });
+    expect(ledger.linkedInPending.list()).toHaveLength(1);
+  });
+
   it("a full page of 100 may hide an accept: the invite is read on its own", async () => {
     inviteSent({ daysAgo: 2 });
     const li = caller({

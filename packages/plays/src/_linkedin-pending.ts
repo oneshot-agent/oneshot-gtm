@@ -4,6 +4,7 @@ import {
   isLinkedInSendPending,
   linkedInFailure,
   linkedInMessageConversationId,
+  LINKEDIN_WORKER_TIMEOUT_MS,
   logEvent,
   parseLinkedInRecovery,
   type LinkedInPendingSend,
@@ -55,9 +56,26 @@ function failureText(err: unknown): string {
   return `(${tagged})${reason && !tagged.includes(reason) ? `: ${reason}` : ""}`;
 }
 
-/** Resolve every pending send. Per-send failures are logged and left pending. */
+/** A caller's run budget: the time left on it, and when a job poll must stop to end inside it. */
+export interface LinkedInSweepBudget {
+  timeLeft(): number;
+  jobDeadlineAt(): number;
+}
+
+/** Most worker calls one resolution makes, besides job polls cut at the budget: recover, wait, a refusal's invitation read. */
+const RESOLVE_CALLS: Record<LinkedInPendingSend["kind"], number> = {
+  reply: 1,
+  message: 2,
+  invite: 3,
+};
+
+/**
+ * Resolve every pending send. Per-send failures are logged and left pending,
+ * as are those the budget does not reach.
+ */
 export async function sweepLinkedInPendingSends(input: {
   linkedIn: LinkedInCaller;
+  budget?: LinkedInSweepBudget;
 }): Promise<LinkedInPendingSweepResult> {
   const pending = getLedger().linkedInPending.list();
   const out: LinkedInPendingSweepResult = {
@@ -67,10 +85,20 @@ export async function sweepLinkedInPendingSends(input: {
     refused: 0,
     pending: 0,
   };
-  for (const p of pending) {
+  for (const [at, p] of pending.entries()) {
+    const { budget } = input;
+    if (budget && budget.timeLeft() < RESOLVE_CALLS[p.kind] * LINKEDIN_WORKER_TIMEOUT_MS) {
+      logEvent(
+        "linkedin.pending_send_sweep.budget_exhausted",
+        { left: pending.length - at },
+        "warn",
+      );
+      out.pending += pending.length - at;
+      break;
+    }
     let resolution: LinkedInPendingResolution;
     try {
-      resolution = await resolveLinkedInPendingSend(p, input.linkedIn);
+      resolution = await resolveLinkedInPendingSend(p, input.linkedIn, budget?.jobDeadlineAt());
     } catch (err) {
       logEvent(
         "linkedin.pending_send.resolve_failed",
@@ -95,6 +123,7 @@ export async function sweepLinkedInPendingSends(input: {
 export async function resolveLinkedInPendingSend(
   p: LinkedInPendingSend,
   linkedIn: LinkedInCaller,
+  jobDeadlineAt?: number,
 ): Promise<LinkedInPendingResolution> {
   const ledger = getLedger();
   const call = (operation: Parameters<LinkedInCaller>[1]) =>
@@ -119,7 +148,7 @@ export async function resolveLinkedInPendingSend(
   const requestId = recovery.requestId ?? p.requestId;
   if (requestId !== p.requestId) ledger.linkedInPending.record({ ...p, requestId });
   return p.kind === "invite"
-    ? resolveInvite({ ...p, requestId }, call)
+    ? resolveInvite({ ...p, requestId }, call, jobDeadlineAt)
     : resolveMessage({ ...p, requestId }, call);
 }
 
@@ -201,6 +230,7 @@ function inviteRowOf(value: unknown): LinkedInFirstTouchRow | null {
 async function resolveInvite(
   p: LinkedInPendingSend,
   call: (operation: Parameters<LinkedInCaller>[1]) => Promise<unknown>,
+  jobDeadlineAt: number | undefined,
 ): Promise<LinkedInPendingResolution> {
   const ledger = getLedger();
   const row = inviteRowOf(p.detail["row"]);
@@ -219,6 +249,7 @@ async function resolveInvite(
     workspace: currentWorkspaceName(),
     ...(continuation ? { continuation } : {}),
     ...(friend ? { friend: true } : {}),
+    ...(jobDeadlineAt !== undefined ? { jobDeadlineAt } : {}),
     ...(typeof p.detail["evidenceClause"] === "boolean"
       ? { evidenceClause: p.detail["evidenceClause"] }
       : {}),

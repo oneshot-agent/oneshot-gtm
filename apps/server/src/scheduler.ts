@@ -95,8 +95,6 @@ const NEWSFEED_SWEEP_INTERVAL_MS = 4 * 60 * 60_000;
  * acceptances and withdraws timed-out invites; it never sends a message.
  */
 const LINKEDIN_INVITE_SWEEP_INTERVAL_MS = 30 * 60_000;
-// Its deadline and the sweep's own budget inside it come from the sweep
-// (LINKEDIN_INVITE_SWEEP_DEADLINE_MS / LINKEDIN_INVITE_SWEEP_BUDGET_MS).
 /** The in-flight newsfeed sweep rides the live-profile interval; 25 calls at ~5-12 s fit easily. */
 const NEWSFEED_SWEEP_DEADLINE_MS = 15 * 60_000;
 /** Sent-folder delivery checks: every few minutes, a bounded batch of read-only mailbox searches. */

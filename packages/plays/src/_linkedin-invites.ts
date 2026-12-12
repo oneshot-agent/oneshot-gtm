@@ -290,6 +290,8 @@ export interface ResolveInviteInput {
   mode: "cadence" | "sweep";
   /** A status the caller already holds; undefined asks for it. */
   invitation?: LinkedInInvitationInfo | null;
+  /** When a withdrawal stops polling its job (Date.now time), so it ends inside the caller's run budget. */
+  jobDeadlineAt?: number;
 }
 
 /**
@@ -501,6 +503,7 @@ async function waitOrTimeOut(
       account,
       linkedIn: input.linkedIn,
       withdrawnBy: "timeout",
+      jobDeadlineAt: input.jobDeadlineAt,
     });
     if (attempt === "failed" || attempt === "not_pending") {
       // Failed: leave the invite's cadence running and try again in a day;
@@ -562,6 +565,7 @@ async function attemptWithdraw(input: {
   account: { workspace: string; accountId: string };
   linkedIn: LinkedInCaller;
   withdrawnBy: "timeout" | "opt_out";
+  jobDeadlineAt?: number | undefined;
 }): Promise<{ status: string | null } | "failed" | "not_pending"> {
   const ledger = getLedger();
   const { invite, account, linkedIn } = input;
@@ -581,6 +585,7 @@ async function attemptWithdraw(input: {
         idempotencyKey: withdrawKey,
         playName: input.playName,
       },
+      { deadlineAt: input.jobDeadlineAt },
     );
     const status = res.status ?? null;
     if (status === "not_pending") return "not_pending";
@@ -629,6 +634,7 @@ export async function withdrawInviteForOptOut(input: {
   invite: LiveLinkedInInvite;
   account: { workspace: string; accountId: string };
   linkedIn: LinkedInCaller;
+  jobDeadlineAt?: number;
 }): Promise<"withdrawn" | "ended" | "failed"> {
   const attempt = input.invite.invitationId
     ? await attemptWithdraw({ ...input, withdrawnBy: "opt_out" })

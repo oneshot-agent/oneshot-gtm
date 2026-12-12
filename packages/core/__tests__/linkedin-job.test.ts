@@ -66,6 +66,16 @@ describe("awaitLinkedInJob", () => {
     });
   });
 
+  it("a caller's earlier deadline cuts the polls short: pending after one wait", async () => {
+    _setLinkedInJobTimingForTests({ pauseMs: 0 });
+    const p = poller([running(), running(), { status: "sent" }]);
+    const out = await awaitLinkedInJob({ status: "pending", request_id: "job-3" }, p.call, {
+      deadlineAt: Date.now() - 1,
+    });
+    expect(out).toEqual({ state: "pending", requestId: "job-3" });
+    expect(p.ops).toHaveLength(1);
+  });
+
   it("throws a failed job with what it carries", async () => {
     const failed = Object.assign(new Error("Job failed: content_rejected"), {
       name: "JobError",

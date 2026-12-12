@@ -412,6 +412,8 @@ export interface SendLinkedInInviteInput {
    * LinkedIn sweep's mode: with nothing pending it answers NOT_PENDING_FLAG.
    */
   resumeOnly?: boolean;
+  /** When a resumed job stops polling (Date.now time), so the sweep ends inside its run budget. */
+  jobDeadlineAt?: number;
 }
 
 /** The invite guard for a row (or cadence step), as every invite runs it. */
@@ -527,6 +529,7 @@ export async function sendLinkedInInvite(
             awaitLinkedInJob(
               { status: "pending", request_id: pending.requestId },
               input.sender.call,
+              { deadlineAt: input.jobDeadlineAt },
             ),
     });
   }

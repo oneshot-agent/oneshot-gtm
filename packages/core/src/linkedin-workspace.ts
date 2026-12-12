@@ -7,17 +7,11 @@ import { currentSendClaim, SendClaimLostError } from "./send-fence.ts";
 import { currentWorkspaceName } from "./shared-db.ts";
 import { resolveWorkspaceHome } from "./workspaces.ts";
 
-/** How long a worker call may run before it is killed: sends, writes and quick reads. */
 export const LINKEDIN_WORKER_TIMEOUT_MS = 45_000;
-/**
- * The longer limit for listing invitations, a read that has taken over 45 s
- * on a slow provider day and would have succeeded. Well under the invitation
- * sweep's 5-minute run limit, so a killed list still leaves the run time to end.
- */
+/** Listing invitations has taken over 45 s on slow provider days and would have succeeded. */
 export const LINKEDIN_WORKER_READ_TIMEOUT_MS = 120_000;
 const SLOW_READ_KINDS: ReadonlySet<LinkedInOperation["kind"]> = new Set(["invitations"]);
 
-/** The worker's time limit for one operation: the longer read limit for slow reads, else 45 s. */
 export function linkedInWorkerTimeoutMs(operation: LinkedInOperation): number {
   return SLOW_READ_KINDS.has(operation.kind)
     ? LINKEDIN_WORKER_READ_TIMEOUT_MS
