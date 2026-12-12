@@ -56,6 +56,8 @@ vi.mock("@oneshot-gtm/find", () => ({
 }));
 
 vi.mock("@oneshot-gtm/plays", () => ({
+  LINKEDIN_INVITE_SWEEP_DEADLINE_MS: 5 * 60_000,
+  LINKEDIN_INVITE_SWEEP_BUDGET_MS: 4.5 * 60_000,
   backfillMailAddresses: async () => {},
   pollInboxReplies: async () => {
     calls.pollInboxReplies++;

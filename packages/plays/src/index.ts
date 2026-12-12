@@ -6,6 +6,8 @@ export * from "./_auto-reply.ts";
 export * from "./_linkedin-evidence.ts";
 export {
   expireUnsentLinkedInInvites,
+  LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+  LINKEDIN_INVITE_SWEEP_DEADLINE_MS,
   sweepLinkedInInvitations,
   type LinkedInInviteSweepResult,
 } from "./_linkedin-sweep.ts";

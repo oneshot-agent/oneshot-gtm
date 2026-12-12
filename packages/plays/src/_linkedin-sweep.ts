@@ -4,6 +4,8 @@ import {
   currentWorkspaceName,
   getLedger,
   linkAcceptedLinkedInInviteChats,
+  LINKEDIN_WORKER_READ_TIMEOUT_MS,
+  LINKEDIN_WORKER_TIMEOUT_MS,
   linkedInInviteExpiryDays,
   linkedInInviteTimeoutDays,
   linkedInOutreachAccount,
@@ -26,6 +28,14 @@ const INVITATIONS_PAGE = 100;
 const DAY_MS = 24 * 3600 * 1000;
 /** Re-read a margin before the last good look to tolerate clock skew. */
 const WATERMARK_OVERLAP_MS = 60 * 60_000;
+/** How long the scheduler waits on one invitation sweep before it logs a failure and moves on. */
+export const LINKEDIN_INVITE_SWEEP_DEADLINE_MS = 5 * 60_000;
+/**
+ * The sweep's own run budget, 30 s inside the scheduler's wait: the sweep
+ * starts no LinkedIn call that could still be running when the scheduler
+ * gives up on it, so nothing is withdrawn or watermarked after that.
+ */
+export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS - 30_000;
 
 export interface LinkedInInviteSweepResult {
   /** Invites still waiting on an answer when the sweep began. */
@@ -59,12 +69,26 @@ const watermarkKey = (a: { workspace: string; accountId: string }): string =>
  * cadence a reply or a stop ended is still recorded when accepted and still
  * withdrawn at the timeout. The invite of someone who opted out is withdrawn
  * at once.
+ *
+ * It runs within `deadlineMs` (LINKEDIN_INVITE_SWEEP_BUDGET_MS by default):
+ * an account's list starts only with a worker's read limit left, and a
+ * per-invite read or withdrawal only with a worker's call limit left for
+ * each call it may make.
+ * Otherwise the sweep stops there; an account it did not finish keeps its
+ * watermark, so the next run reads the same window again.
  */
 export async function sweepLinkedInInvitations(input: {
   linkedIn: LinkedInCaller;
   now?: Date;
+  /** The run budget, from the start of the sweep. */
+  deadlineMs?: number;
+  /** The real-time clock the budget is measured on (`now` only dates invites); tests inject one. */
+  clock?: () => number;
 }): Promise<LinkedInInviteSweepResult> {
   const ledger = getLedger();
+  const clock = input.clock ?? Date.now;
+  const deadlineAt = clock() + (input.deadlineMs ?? LINKEDIN_INVITE_SWEEP_BUDGET_MS);
+  const timeLeft = () => deadlineAt - clock();
   const out: LinkedInInviteSweepResult = {
     pending: 0,
     calls: 0,
@@ -114,7 +138,20 @@ export async function sweepLinkedInInvitations(input: {
     return out;
   }
 
-  for (const { account, items } of byAccount.values()) {
+  const accounts = [...byAccount.values()];
+  // Ends the run: this account and those after it keep their watermarks.
+  const budgetExhausted = (at: number, stage: "list" | "invite"): void => {
+    logEvent(
+      "linkedin.invitation_sweep.budget_exhausted",
+      { accounts_left: accounts.length - at, stage, ms_left: Math.max(0, timeLeft()) },
+      "warn",
+    );
+  };
+  sweep: for (const [at, { account, items }] of accounts.entries()) {
+    if (timeLeft() < LINKEDIN_WORKER_READ_TIMEOUT_MS) {
+      budgetExhausted(at, "list");
+      break;
+    }
     // Free read: only what changed since the last good look at this account.
     const since = ledger.getPollWatermark(watermarkKey(account));
     const startedAt = new Date(nowMs - WATERMARK_OVERLAP_MS).toISOString();
@@ -159,6 +196,10 @@ export async function sweepLinkedInInvitations(input: {
       // waits a day like any other.
       if (item.optedOut && (!invitation || invitation.status === "pending")) {
         if (nowMs - lastTry < DAY_MS) continue;
+        if (timeLeft() < LINKEDIN_WORKER_TIMEOUT_MS) {
+          budgetExhausted(at, "invite");
+          break sweep;
+        }
         out.calls++;
         const outcome = await withdrawInviteForOptOut({
           prospectId: item.prospectId,
@@ -183,6 +224,11 @@ export async function sweepLinkedInInvitations(input: {
       // Overdue, or the list was a full page: the resolver asks for that one
       // invitation (before withdrawing anything), so neither an accept past
       // the page nor one that slipped past the watermark is skipped.
+      // Unlisted, the resolver may read the invite and then withdraw it: two calls.
+      if (timeLeft() < (invitation ? 1 : 2) * LINKEDIN_WORKER_TIMEOUT_MS) {
+        budgetExhausted(at, "invite");
+        break sweep;
+      }
       if (!invitation) out.calls++;
       const resolution = await resolveLinkedInInvite({
         prospectId: item.prospectId,
