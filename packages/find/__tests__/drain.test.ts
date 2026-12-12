@@ -509,6 +509,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
         dryRun: false,
         // An unsent draft carries the config it was written under.
         configKey: "cfg-now",
+        drainHeld: true,
       },
       sentBy: "machine",
     });

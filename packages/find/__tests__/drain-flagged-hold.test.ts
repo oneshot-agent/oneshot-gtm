@@ -58,7 +58,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   runMock.mockReset();
   const ledger = getLedger();
-  for (const row of ledger.dequeueApproved({ playName: PLAY, limit: 1000 }))
+  for (const row of ledger.listQueue({ status: "approved", limit: 10_000 }))
     ledger.setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
 });
 
@@ -98,6 +98,44 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     await drainNextLease();
     await drainNextLease();
     expect(runMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a flagged preview draft does not spend the one redraft: the first live pass leaves it approved", async () => {
+    const id = approve();
+    getLedger().setQueueDraft({
+      id,
+      draft: {
+        subject: "hi",
+        body: "body",
+        flags: ["ai-vocab"],
+        sent: false,
+        receiptIds: [],
+        dryRun: true,
+      },
+    });
+    runMock.mockResolvedValue(drafted(["ai-vocab"]));
+
+    const first = await drainNextLease();
+
+    expect(first.held).toBeUndefined();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+  });
+
+  it("a flagged drain dry run does not spend the one redraft: the first live pass leaves it approved", async () => {
+    const id = approve();
+    runMock.mockResolvedValue(drafted(["ai-vocab"]));
+
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    await drainQueue({ playName: PLAY, dryRun: true });
+    const live = await drainNextLease();
+
+    expect(runMock).toHaveBeenCalledTimes(2);
+    expect(live.held).toBeUndefined();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+
+    const next = await drainNextLease();
+    expect(next.held).toEqual({ flagged: 1 });
+    expect(getLedger().getQueueRow(id)!.status).toBe("pending");
   });
 
   it("a copy flag the redraft clears sends as usual", async () => {

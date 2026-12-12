@@ -1807,23 +1807,12 @@ export const WEAK_OFFER_FLAG = "weak-offer";
 /** The draft flag, and the queue hold code, of a send held for an email that matches no current company. */
 export const EMAIL_MISMATCH_FLAG = "email-mismatch";
 
-/** Send gate: step 0 of this play already went to them. */
 export const ALREADY_ENROLLED_FLAG = "already-enrolled";
-
-/** Send gate: another play already first-touched them. */
 export const ALREADY_CONTACTED_FLAG = "already-contacted";
-
-/** Send gate: their fit was rejected (the finder's verdict, else the saved one). */
 export const OFF_ICP_FLAG = "off-icp";
-
-/** Lint: the stored address is at a company research says they have left (`lintStaleEmail`). */
 export const FORMER_EMPLOYER_EMAIL_FLAG = "email-at-former-employer";
 
-/**
- * A flag about the person or the row, never the copy: a redraft writes new
- * text and leaves it standing. The queue drain hands a row held on one back
- * for review instead of drafting it again on every pass.
- */
+/** About the person or the row, not the copy: a redraft leaves it standing. */
 export function isRedraftProofFlag(flag: string): boolean {
   return [
     ALREADY_ENROLLED_FLAG,
