@@ -1384,6 +1384,39 @@ describe("unattended status sweep", () => {
     }
   });
 
+  it("after a failed list, a withdrawal left running ahead does not stop the account's other opt-outs", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    const third = anotherInvite("kim-park", 2);
+    const sweep = sweepAtWorkerLimits([prospectId], { listMs: 80_000 });
+    const listDown = sweepAtWorkerLimits([prospectId], {
+      listMs: 80_000,
+      list: () => {
+        throw new Error("LinkedIn workspace worker stopped");
+      },
+    });
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await sweep();
+      expect(resumeInvite()).toBe(`inv-${third}`);
+      optOut(prospectId, third);
+      // The withdrawal ahead starts with 190 s left; its look, at 145 s, is
+      // withheld for the unread invite. That is no outage: the next opt-out
+      // is withdrawn, then the running job gets its look.
+      expect(await listDown()).toEqual([
+        ["invitations", undefined],
+        ["withdraw", `inv-${prospectId}`],
+        ["withdraw", `inv-${third}`],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", `job-inv-${prospectId}`],
+      ]);
+      expect(ledger.listLinkedInInviteEvents(third, PLAY).at(-1)!.status).toBe("withdrawn");
+      expect(inviteMeta()).not.toHaveProperty("lastWithdrawAttemptAt");
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
   it("a pass whose first run left an invite unread keeps its watermark when resumed", async () => {
     inviteSent({ daysAgo: 2 });
     anotherInvite("sam-roe", 2);

@@ -349,7 +349,8 @@ export async function sweepLinkedInInvitations(input: {
         }
         const outcome = await withdrawOptOut(account, item, ahead);
         if (outcome === "running" && ahead) queue.push({ ...item, polledLast: true });
-        if (outcome === "failed" || outcome === "running") optOutFailed = true;
+        // A job still running was accepted: no sign of an outage.
+        if (outcome === "failed") optOutFailed = true;
         continue;
       }
       if (listFailed || item.optOutOnly) continue;
