@@ -1601,6 +1601,49 @@ describe("unattended status sweep", () => {
     }
   });
 
+  it.each(["list", "read"])(
+    "a running tail withdrawal yields to the next opt-out while the held %s keeps failing",
+    async (failure) => {
+      inviteSent({ daysAgo: 2 });
+      const second = anotherInvite("sam-roe", 2);
+      anotherInvite("kim-park", 2);
+      const fourth = anotherInvite("ana-lima", 2);
+      const sweep = sweepAtWorkerLimits([prospectId], { listMs: 30_000, waitMs: 90_000 });
+      const outage = sweepAtWorkerLimits([prospectId], {
+        listMs: 80_000,
+        waitMs: 90_000,
+        list: () => {
+          if (failure === "list") throw new Error("list down");
+          return fullPage();
+        },
+        unreadable: [fourth],
+      });
+      const position = () => ledger.getPollWatermark("linkedin.invitations.resume");
+      _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+      try {
+        await sweep();
+        optOut(prospectId);
+        await sweep();
+        const saved = position();
+        expect(saved?.split("\n")).toMatchObject({ 1: `inv-${fourth}`, 3: "1" });
+        optOut(second);
+        const reads = [["invitations", undefined]];
+        if (failure === "read") reads.push(["invitation", `inv-${fourth}`]);
+        expect(await outage()).toEqual([
+          ...reads,
+          ["withdraw", `inv-${prospectId}`],
+          ["wait", `job-inv-${prospectId}`],
+        ]);
+        expect(position()).toBe(saved);
+        expect(await outage()).toEqual([...reads, ["withdraw", `inv-${second}`]]);
+        expect(position()).toBe(saved);
+        expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+      } finally {
+        _setLinkedInJobTimingForTests();
+      }
+    },
+  );
+
   it.each(["opt-out", "account"] as const)(
     "a held position survives failed lists while a later %s gets a turn",
     async (later) => {
