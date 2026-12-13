@@ -614,6 +614,36 @@ describe("an invitations-first run whose pending stage records an invite", () =>
     expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
     expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
   });
+
+  it("withdraws it though another account's open invite has the same invitation id", async () => {
+    await optedOutPendingInvite();
+    const other = ledger.upsertProspect({
+      name: "Sam Roe",
+      email: null,
+      linkedin_url: "https://www.linkedin.com/in/sam-roe",
+      source: LI_PLAY,
+    });
+    ledger.recordLinkedInInviteEvent({
+      prospectId: other,
+      playName: LI_PLAY,
+      stepIndex: 0,
+      status: "sent",
+      metadata: {
+        note: "hello",
+        body: "hello",
+        invitationId: "inv-1",
+        accountId: "acct-2",
+        accountWorkspace: "beta",
+        inviteStatus: "sent",
+      },
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(kinds()).toEqual(["invitations", "recover", "wait", "withdraw"]);
+    expect(calls.at(-1)).toMatchObject({ invitationId: "inv-1", accountId: "acct-1" });
+    expect(out).toMatchObject({ pending: 1, withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+    expect(ledger.listLinkedInInviteEvents(other, LI_PLAY).at(-1)!.status).toBe("sent");
+  });
 });
 
 /** A failed job carrying OneShot's reason fields. */

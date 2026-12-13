@@ -193,8 +193,10 @@ export async function sweepLinkedInInvitations(input: {
     }
     return outcome;
   };
-  /** Invitation ids the invitation stage saw. */
+  /** Invites the invitation stage saw: an invitation id is only known unique within its account. */
   const swept = new Set<string>();
+  const sweptKey = (account: Account, item: SweepItem): string =>
+    `${accountKey(account)}:${item.invite.invitationId!}`;
   const finish = async (): Promise<void> => {
     if (invitesFirst) out.pendingSends = await sweepPending();
     const next = !invitesFirst && (out.pendingSends.unreached > 0 || invitesCut) ? "1" : "";
@@ -205,7 +207,7 @@ export async function sweepLinkedInInvitations(input: {
     const asked = out.pendingSends.checked - out.pendingSends.unreached;
     const late = invitesFirst && asked > 0 ? pendingInvites() : [];
     for (const { account, item } of late) {
-      if (!item.optedOut || swept.has(item.invite.invitationId!)) continue;
+      if (!item.optedOut || swept.has(sweptKey(account, item))) continue;
       if (!callsFit(2)) break;
       await withdrawOptOut(account, item);
     }
@@ -221,7 +223,7 @@ export async function sweepLinkedInInvitations(input: {
     const group = byAccount.get(key) ?? { account, items: [] };
     group.items.push(item);
     byAccount.set(key, group);
-    swept.add(item.invite.invitationId!);
+    swept.add(sweptKey(account, item));
     out.pending++;
   }
   const logSwept = (): void =>
