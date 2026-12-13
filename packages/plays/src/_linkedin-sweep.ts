@@ -36,6 +36,8 @@ const WATERMARK_OVERLAP_MS = 60 * 60_000;
 export const LINKEDIN_INVITE_SWEEP_DEADLINE_MS = 5 * 60_000;
 /** Inside the scheduler's wait, so nothing is withdrawn or watermarked after it gives up. */
 export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS - 30_000;
+/** A call ahead of a saved position also costs local work its worker limit leaves out: ledger writes, the worker's stop. */
+const LOOK_AHEAD_SLACK_MS = 5_000;
 /**
  * Where a run's budget cut off, newline-separated: the account, the invite it
  * had reached and the watermark that account's pass will set (empty: none).
@@ -168,7 +170,8 @@ export async function sweepLinkedInInvitations(input: {
   // Ahead of a resumed pass's position no call starts unless the next unread
   // invite's three still fit after it: otherwise a job that never finishes
   // would end every run at the same invite.
-  const fitsAhead = (): boolean => callsFit(4);
+  const fitsAhead = (): boolean =>
+    budget.timeLeft() >= 4 * LINKEDIN_WORKER_TIMEOUT_MS + LOOK_AHEAD_SLACK_MS;
   let lookedAhead = false;
   // Kept for the whole run, so an invite recorded late meets its account's outage.
   const listFailed = new Set<string>();
