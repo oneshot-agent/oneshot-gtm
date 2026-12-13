@@ -1217,6 +1217,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       throw new LocalCostCapError(result.halted);
     }
   };
+  // Places rows with different ids can share a domain: the cap is per domain, not per row.
+  const titleSearchesUsed = new Map<string, number>();
   let domainFailures = 0;
   const domainOutcome = (failed: boolean) => {
     domainFailures = failed ? domainFailures + 1 : 0;
@@ -1296,11 +1298,15 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       domain,
       // A routed row is written to a named role: the wanted titles first.
       route ? jobTitles : [],
-      titleSearches,
+      titleSearches == null
+        ? null
+        : Math.max(0, titleSearches - (titleSearchesUsed.get(domain) ?? 0)),
       opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
       addCost,
       assertActive,
     );
+    if (found.titleSearchesRun)
+      titleSearchesUsed.set(domain, (titleSearchesUsed.get(domain) ?? 0) + found.titleSearchesRun);
     if (!found.held) domainOutcome(found.failed);
     if (found.failed) {
       result.droppedEnrichment++;
@@ -1373,8 +1379,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       if (contact.reason === "duplicate") result.droppedDuplicate++;
       else if (contact.reason === "role") {
         result.droppedRole = (result.droppedRole ?? 0) + 1;
-        // An inferred pick's rejection is about that person, not the business.
-        if (!isInferredPick(nameSource))
+        // An inferred pick's rejection is about that person, not the business; so is
+        // a fallback's when the cap left wanted titles unsearched.
+        if (!isInferredPick(nameSource) && !found.titlesCut)
           persistRoleRejection({
             playName: PLAY_NAME,
             dedupeKey,
@@ -1833,6 +1840,7 @@ function rowKey(row: PersonResult): string | null {
  * `named` tells an empty domain from one with no operator. Outcomes skip the
  * breaker, which counts contact calls only. No search starts past `budgetUsd`.
  * `titleSearches` caps the title searches; null runs one per pair of titles.
+ * `titlesCut`: the cap, not the index, left titles unsearched before the fallback.
  */
 async function personAtDomain(
   domain: string,
@@ -1847,6 +1855,8 @@ async function personAtDomain(
   costUsd: number;
   failed: boolean;
   held?: boolean;
+  titleSearchesRun?: number;
+  titlesCut?: boolean;
 }> {
   const spent = (costUsd: number) => budgetUsd != null && costUsd >= budgetUsd;
   assertActive();
@@ -1911,6 +1921,7 @@ async function personAtDomain(
     new Set(coverageKeys).size === returned && domainReadExhausted(lastResult, lastLimit, returned);
   const searchedTitles =
     titleSearches == null ? wanted : wanted.slice(0, titleSearches * MAX_TITLES_PER_SEARCH);
+  let titleSearchesRun = 0;
   if (searchedTitles.length > 0 && !exhausted && !spent(costUsd)) {
     const more = await titledPersonAtDomain(
       domain,
@@ -1920,12 +1931,22 @@ async function personAtDomain(
       assertActive,
     );
     costUsd += more.costUsd;
-    if (more.failed) return { person: null, named, costUsd, failed: true, held: more.held };
-    if (more.person) return { person: more.person, named, costUsd, failed: false };
+    titleSearchesRun = more.searches;
+    if (more.failed)
+      return { person: null, named, costUsd, failed: true, held: more.held, titleSearchesRun };
+    if (more.person)
+      return { person: more.person, named, costUsd, failed: false, titleSearchesRun };
   }
   const operating = rows.filter((r) => isOperatingTitle(r.title));
   const row = pickNamedPersonRow(operating);
-  return { person: row ? domainPerson(row) : null, named, costUsd, failed: false };
+  return {
+    person: row ? domainPerson(row) : null,
+    named,
+    costUsd,
+    failed: false,
+    titleSearchesRun,
+    titlesCut: !exhausted && searchedTitles.length < wanted.length,
+  };
 }
 
 // The live response has no `truncated` and counts only the page in `total_found`, so a short
@@ -1955,8 +1976,15 @@ async function titledPersonAtDomain(
   budgetUsd: number | null,
   onCost: (cost: number) => void,
   assertActive: () => void,
-): Promise<{ person: DomainPerson | null; costUsd: number; failed: boolean; held?: boolean }> {
+): Promise<{
+  person: DomainPerson | null;
+  costUsd: number;
+  failed: boolean;
+  held?: boolean;
+  searches: number;
+}> {
   let costUsd = 0;
+  let searches = 0;
   for (let i = 0; i < jobTitles.length; i += MAX_TITLES_PER_SEARCH) {
     if (budgetUsd != null && costUsd >= budgetUsd) break;
     const titles = jobTitles.slice(i, i + MAX_TITLES_PER_SEARCH);
@@ -1967,12 +1995,13 @@ async function titledPersonAtDomain(
       undefined,
       { stopOnDeadline: true, scope: "candidate" },
     );
+    searches++;
     costUsd += search.result.cost ?? 0;
     onCost(search.result.cost ?? 0);
     if (search.result.status === "error")
-      return { person: null, costUsd, failed: true, held: wasHeld(search) };
+      return { person: null, costUsd, failed: true, held: wasHeld(search), searches };
     const person = wantedTitleMatch((search.result.results ?? []) as PersonResult[], titles);
-    if (person) return { person, costUsd, failed: false };
+    if (person) return { person, costUsd, failed: false, searches };
   }
-  return { person: null, costUsd, failed: false };
+  return { person: null, costUsd, failed: false, searches };
 }

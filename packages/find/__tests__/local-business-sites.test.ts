@@ -779,6 +779,30 @@ describe("local engine — design-partner-loi with jobTitles", () => {
       expect(peopleSearchCalls.map((c) => c["limit"])).toEqual([3, 7]);
     });
 
+    it("counts the cap per domain when two places rows share one", async () => {
+      placesFor = () => [
+        biz({ domain: "desertair.example", address: "1 Main" }),
+        biz({ domain: "desertair.example", address: "2 Main" }),
+      ];
+      await run({ jobTitles: titles, titleSearchesPerDomain: 1, minSites: undefined });
+      expect(peopleSearchCalls.filter(domainOnly)).toHaveLength(4);
+      expect(titledCalls()).toEqual([["Title 1", "Title 2"]]);
+    });
+
+    it("leaves a rejected fallback unrecorded when the cap left titles unsearched", async () => {
+      personVerdict = "reject";
+      peopleFor = (input) =>
+        domainOnly(input)
+          ? [...staff(9), { full_name: "Pat Lin", title: "Office Manager" }, ...staff(2)]
+          : [];
+      const capped = await run({ jobTitles: titles, titleSearchesPerDomain: 1 });
+      expect(capped.droppedRole).toBe(1);
+      expect(enqueued).toHaveLength(0);
+
+      await run({ jobTitles: titles });
+      expect(enqueued.map((r) => r.initialStatus)).toEqual(["rejected"]);
+    });
+
     it.each([-1, 1.5])("ignores %s, like the other counts", async (bad) => {
       await run({ jobTitles: titles, titleSearchesPerDomain: bad });
       expect(titledCalls()).toHaveLength(8);

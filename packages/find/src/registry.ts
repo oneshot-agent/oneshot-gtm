@@ -1247,7 +1247,9 @@ export const TRIGGERS: TriggerSpec[] = [
         }
       }
       const titleSearches = cfg["titleSearchesPerDomain"];
+      // The b2b engine never reads it, and the save route only warns there.
       if (
+        cfg["engine"] === "local" &&
         titleSearches !== undefined &&
         titleSearches !== null &&
         !isTitleSearchesPerDomain(titleSearches)
@@ -1289,7 +1291,7 @@ export const TRIGGERS: TriggerSpec[] = [
           ? { locationsPerRun: cfg["locationsPerRun"] }
           : {}),
         ...(isLocalEngineCount(cfg["minSites"]) ? { minSites: cfg["minSites"] } : {}),
-        ...(isTitleSearchesPerDomain(cfg["titleSearchesPerDomain"])
+        ...(cfg["engine"] === "local" && isTitleSearchesPerDomain(cfg["titleSearchesPerDomain"])
           ? { titleSearchesPerDomain: cfg["titleSearchesPerDomain"] }
           : {}),
         ...teamPageOpts(cfg),

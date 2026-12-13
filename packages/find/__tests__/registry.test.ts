@@ -586,6 +586,16 @@ describe("checkReadiness", () => {
     }
   });
 
+  it("local-business ignores an invalid titleSearchesPerDomain on the b2b engine", () => {
+    const spec = TRIGGERS.find((t) => t.name === "local-business")!;
+    const base = { industries: ["Dentists"], yourEdge: "x" };
+    for (const bad of [-1, 1.5]) {
+      expect(checkReadiness(spec, { ...base, titleSearchesPerDomain: bad })).toEqual({
+        ready: true,
+      });
+    }
+  });
+
   it("accelerator-batch is not ready when both `cohorts` and legacy `cohort` are missing", () => {
     const spec = TRIGGERS.find((t) => t.name === "accelerator-batch");
     expect(spec).toBeDefined();
