@@ -71,6 +71,10 @@ let peopleFor: (input: Record<string, unknown>) => StubPerson[] = () => [];
 let peopleCost = 0;
 let peopleTruncated = false;
 let peopleIgnoreOffset = false;
+/** Answer as the live API does: no `truncated`, and `total_found` counts only the page. */
+let peopleLiveShape = false;
+/** A `total_found` larger than the index the fake pages from, when set. */
+let peopleTotalFound: number | null = null;
 let icpMatch: boolean | null = true;
 let personVerdict = "pass";
 let findEmailMissing = false;
@@ -152,11 +156,16 @@ vi.mock("../src/_sdk-safe.ts", () => ({
     const offset = peopleIgnoreOffset ? 0 : ((input["offset"] as number | undefined) ?? 0);
     const results = peopleFor(input).slice(offset, offset + (input["limit"] as number));
     afterPeople();
+    if (peopleLiveShape)
+      return {
+        result: { status: "ok", results, total_found: results.length, cost: peopleCost },
+        receiptId: 1,
+      };
     return {
       result: {
         status: "ok",
         results,
-        total_found: peopleFor(input).length,
+        total_found: peopleTotalFound ?? peopleFor(input).length,
         truncated: peopleTruncated,
         cost: peopleCost,
       },
@@ -330,6 +339,8 @@ beforeEach(() => {
   peopleCost = 0;
   peopleTruncated = false;
   peopleIgnoreOffset = false;
+  peopleLiveShape = false;
+  peopleTotalFound = null;
   icpMatch = true;
   personVerdict = "pass";
   findEmailMissing = false;
@@ -739,6 +750,66 @@ describe("local engine — design-partner-loi with jobTitles", () => {
     }
     expect(out.enqueued).toBe(1);
     expect(enqueued[0]!.payload["name"]).toBe("Robin Hale");
+  });
+
+  describe("with the live response shape (no truncated, total_found per page)", () => {
+    beforeEach(() => {
+      peopleLiveShape = true;
+    });
+    const titledCalls = () => peopleSearchCalls.filter((c) => c["jobTitles"]);
+
+    it("makes no title search when the probe finds no one", async () => {
+      peopleFor = (input) =>
+        domainOnly(input) ? [] : [{ full_name: "Robin Hale", title: "Owner" }];
+      await run();
+      expect(peopleSearchCalls).toEqual([{ companyDomains: ["desertair.example"], limit: 3 }]);
+    });
+
+    it("makes no title search when the probe comes back short", async () => {
+      peopleFor = (input) =>
+        domainOnly(input) ? staff(2) : [{ full_name: "Robin Hale", title: "Owner" }];
+      await run();
+      expect(peopleSearchCalls).toEqual([{ companyDomains: ["desertair.example"], limit: 3 }]);
+    });
+
+    it("makes no title search when the page after a full probe comes back short", async () => {
+      peopleFor = (input) =>
+        domainOnly(input) ? staff(7) : [{ full_name: "Robin Hale", title: "Owner" }];
+      await run();
+      expect(peopleSearchCalls.map((c) => c["limit"])).toEqual([3, 7]);
+      expect(titledCalls()).toEqual([]);
+    });
+
+    it("still runs the title searches when the page after a full probe is full", async () => {
+      peopleFor = (input) => {
+        if (domainOnly(input)) return staff(12);
+        return (input["jobTitles"] as string[]).includes("Owner")
+          ? [{ full_name: "Robin Hale", title: "Owner" }]
+          : [];
+      };
+      const out = await run();
+      expect(peopleSearchCalls.map((c) => c["jobTitles"] ?? c["limit"])).toEqual([
+        3,
+        7,
+        ["Director of Operations", "COO"],
+        ["Owner"],
+      ]);
+      expect(enqueued[0]!.payload["name"]).toBe("Robin Hale");
+      expect(out.enqueued).toBe(1);
+    });
+  });
+
+  it("runs the title searches after a short page whose total_found counts more people", async () => {
+    peopleTotalFound = 40;
+    peopleFor = (input) =>
+      domainOnly(input) ? staff(2) : [{ full_name: "Robin Hale", title: "Owner" }];
+    const out = await run();
+    expect(peopleSearchCalls.map((c) => c["jobTitles"] ?? c["limit"])).toEqual([
+      3,
+      ["Director of Operations", "COO"],
+      ["Owner"],
+    ]);
+    expect(out.enqueued).toBe(1);
   });
 
   it("finds the email of a titled person with none on file by name", async () => {
