@@ -652,6 +652,25 @@ describe("an invitations-first run whose pending stage records an invite", () =>
     expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
   });
 
+  it("keeps the listed acceptance when the same account's invite is recorded late", async () => {
+    await optedOutPendingInvite();
+    recordedInvite({ optedOut: false });
+    const acceptedAt = "2026-10-01T09:00:00Z";
+    const out = await sweepLinkedInInvitations({
+      linkedIn: inviteWentOut(undefined, {
+        invitations: () => ({
+          invitations: [{ invitation_id: "inv-1", status: "accepted", accepted_at: acceptedAt }],
+        }),
+        withdraw: () => ({ status: "not_pending" }),
+      }),
+    });
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1 });
+    expect.soft(kinds()).toEqual(["invitations", "recover", "wait"]);
+    expect.soft(out).toMatchObject({ accepted: 1, withdrawn: 0, stopped: 0 });
+    expect.soft(lateInviteMeta()).toMatchObject({ invitationStatus: "accepted", acceptedAt });
+    expect.soft(lateInviteMeta()).not.toHaveProperty("endedAt");
+  });
+
   it("withdraws it though another account's open invite has the same invitation id", async () => {
     await optedOutPendingInvite();
     const other = ledger.upsertProspect({
