@@ -543,6 +543,65 @@ describe("an invite LinkedIn refused frees the profile", () => {
   });
 });
 
+describe("an invitations-first run whose pending stage records an invite", () => {
+  /** A pending invite whose person has opted out since, on a run that sweeps invitations first. */
+  async function optedOutPendingInvite(): Promise<void> {
+    emailCadenceRunOut();
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    await sendInvite(
+      caller({ account: accountOk, invite: () => accepted("job-inv"), wait: stillRunning }),
+    ).catch(() => {});
+    _setLinkedInJobTimingForTests({ pauseMs: 0 });
+    ledger.setCadenceStatus({ prospectId, playName: EMAIL_PLAY, status: "unsubscribed" });
+    ledger.setPollWatermark("linkedin.invitations.first", "1");
+    calls = [];
+  }
+  /** The invite's job finished: it went out. `tick` charges the recover read to a test clock. */
+  const inviteWentOut = (tick: () => void = () => {}) =>
+    caller({
+      recover: () => {
+        tick();
+        return { tool: "linkedin", status: "completed", request_id: "job-inv" };
+      },
+      wait: () => ({ invitation_id: "inv-1", status: "sent" }),
+      invitations: () => ({ invitations: [] }),
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+  const inviteStatuses = () =>
+    ledger.listLinkedInInviteEvents(prospectId, EMAIL_PLAY).map((e) => e.status);
+
+  it("withdraws it in the same run when the person had opted out", async () => {
+    await optedOutPendingInvite();
+    const out = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1 });
+    expect(kinds()).toEqual(["recover", "wait", "withdraw"]);
+    expect(calls.at(-1)).toMatchObject({ invitationId: "inv-1", accountId: "acct-1" });
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1, stopped: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+    const withdrawn = ledger.listLinkedInInviteEvents(prospectId, EMAIL_PLAY).at(-1)!;
+    expect(JSON.parse(withdrawn.metadata_json!)).toMatchObject({ withdrawnBy: "opt_out" });
+  });
+
+  it("leaves it to the next run when the budget has no room for the withdrawal", async () => {
+    await optedOutPendingInvite();
+    let t = 0;
+    // The recover read leaves 60 s: short of the two call limits a withdrawal needs.
+    const li = inviteWentOut(() => (t += 140_000));
+    const out = await sweepLinkedInInvitations({
+      linkedIn: li,
+      clock: () => t,
+      deadlineMs: 200_000,
+    });
+    expect(out.pendingSends).toMatchObject({ sent: 1 });
+    expect(kinds()).toEqual(["recover", "wait"]);
+    expect(inviteStatuses()).toEqual(["sent"]);
+    // The next run's invitation stage finds it like any other invite.
+    const next = await sweepLinkedInInvitations({ linkedIn: li });
+    expect(next).toMatchObject({ pending: 1, withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+  });
+});
+
 /** A failed job carrying OneShot's reason fields. */
 const failedWith =
   (code: string, extra: Record<string, unknown> = {}) =>

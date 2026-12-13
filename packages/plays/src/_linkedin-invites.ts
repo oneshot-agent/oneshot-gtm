@@ -505,7 +505,7 @@ async function waitOrTimeOut(
       withdrawnBy: "timeout",
       jobDeadlineAt: input.jobDeadlineAt,
     });
-    if (attempt === "failed" || attempt === "not_pending") {
+    if (typeof attempt === "string") {
       // Failed: leave the invite's cadence running and try again in a day;
       // stopping here would strand the invite pending with nothing to retry
       // it. Not pending: accepted, or gone some other way. Nothing was
@@ -525,9 +525,9 @@ async function waitOrTimeOut(
           payload: null,
           receiptIds: [],
           note:
-            attempt === "failed"
-              ? `${note} — withdraw failed, retrying in a day`
-              : `${note} — invite no longer pending, re-checking its status`,
+            attempt === "not_pending"
+              ? `${note} — invite no longer pending, re-checking its status`
+              : `${note} — withdraw failed, retrying in a day`,
         },
       };
     }
@@ -556,9 +556,9 @@ async function waitOrTimeOut(
  * One withdrawal of a sent invite: records `withdrawn` (with who ended it)
  * when OneShot withdrew it. `failed`: the call failed; the attempt is noted on
  * the invite so the sweep waits a day before the next try, which goes under a
- * new key. A job still running when polling stopped is `failed` too, but not
- * noted: its outcome is unknown, and the next sweep checks it under the same
- * key. `not_pending`: there was nothing to withdraw (accepted, or gone).
+ * new key. `running`: the job was still running when polling stopped. Nothing
+ * is noted: its outcome is unknown, and the next sweep checks it under the
+ * same key. `not_pending`: there was nothing to withdraw (accepted, or gone).
  */
 async function attemptWithdraw(input: {
   prospectId: number;
@@ -568,7 +568,7 @@ async function attemptWithdraw(input: {
   linkedIn: LinkedInCaller;
   withdrawnBy: "timeout" | "opt_out";
   jobDeadlineAt?: number | undefined;
-}): Promise<{ status: string | null } | "failed" | "not_pending"> {
+}): Promise<{ status: string | null } | "failed" | "running" | "not_pending"> {
   const ledger = getLedger();
   const { invite, account, linkedIn } = input;
   const invitationId = invite.invitationId!;
@@ -609,7 +609,7 @@ async function attemptWithdraw(input: {
       { message_120: ((err as Error).message ?? "").slice(0, 120) },
       "warn",
     );
-    if ((err as { name?: unknown }).name === "LinkedInWithdrawPendingError") return "failed";
+    if ((err as { name?: unknown }).name === "LinkedInWithdrawPendingError") return "running";
     const prior = parseMeta(invite.event.metadata_json);
     const attempts = typeof prior.withdrawAttempts === "number" ? prior.withdrawAttempts : 0;
     ledger.updateLinkedInInviteEvent({
@@ -628,7 +628,8 @@ async function attemptWithdraw(input: {
  * timeout, and closed out: recorded `withdrawnBy: "opt_out"`, and any cadence
  * still active stopped as do-not-contact. An invite no longer pending
  * (accepted, or gone) is only closed out: an accepted connection is never
- * removed. A failed call leaves it for the sweep's next try, a day later.
+ * removed. A failed call leaves it for the sweep's next try, a day later;
+ * `running` (the job outlived the poll) leaves it for the next look.
  * Run by the unattended sweep only.
  */
 export async function withdrawInviteForOptOut(input: {
@@ -638,11 +639,11 @@ export async function withdrawInviteForOptOut(input: {
   account: { workspace: string; accountId: string };
   linkedIn: LinkedInCaller;
   jobDeadlineAt?: number;
-}): Promise<"withdrawn" | "ended" | "failed"> {
+}): Promise<"withdrawn" | "ended" | "failed" | "running"> {
   const attempt = input.invite.invitationId
     ? await attemptWithdraw({ ...input, withdrawnBy: "opt_out" })
     : "not_pending";
-  if (attempt === "failed") return "failed";
+  if (attempt === "failed" || attempt === "running") return attempt;
   const withdrawn = attempt !== "not_pending" && isWithdrawnStatus(attempt.status);
   endLinkedInInvite({
     prospectId: input.prospectId,

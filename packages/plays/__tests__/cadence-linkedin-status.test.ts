@@ -1071,6 +1071,96 @@ describe("unattended status sweep", () => {
     }
   });
 
+  /**
+   * A full page, each invite pending on its own read (60 s), and the first
+   * prospect's withdrawal never finishing: each look at its job costs `lookMs`.
+   */
+  function withdrawalStillRunning(tick: (ms: number) => void, lookMs: number) {
+    return caller({
+      invitations: () => {
+        tick(10_000);
+        return fullPage();
+      },
+      invitation: (o) => {
+        tick(60_000);
+        return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
+      },
+      withdraw: (o) =>
+        o.invitationId === `inv-${prospectId}`
+          ? { status: "pending", request_id: "job-w" }
+          : { status: "withdrawn" },
+      wait: () => {
+        tick(lookMs);
+        throw Object.assign(new Error("Job timed out"), { name: "JobTimeoutError" });
+      },
+    });
+  }
+
+  it("a resumed pass moves on past an earlier opt-out withdrawal that is still running", async () => {
+    inviteSent({ daysAgo: 2 });
+    const second = anotherInvite("sam-roe", 2);
+    const third = anotherInvite("kim-park", 2);
+    let t = 0;
+    const li = withdrawalStillRunning((ms) => (t += ms), 20_000);
+    const sweep = () => {
+      t = 0;
+      calls.length = 0;
+      return sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+    };
+    // Cut off at the second invite, after the first was read.
+    await sweep();
+    expect(ledger.getPollWatermark("linkedin.invitations.resume")).toContain(`inv-${second}`);
+    for (const id of [prospectId, third])
+      ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "unsubscribed" });
+    // A poll that runs on takes the whole budget, 20 s a look.
+    _setLinkedInJobTimingForTests({ deadlineMs: 100, pauseMs: 10 });
+    try {
+      const out = await sweep();
+      // One look at the running job, then the invites the pass had not reached.
+      expect(calls.slice(0, 6).map((c) => [c.kind, c.invitationId ?? c.requestId])).toEqual([
+        ["invitations", undefined],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", "job-w"],
+        ["invitation", `inv-${second}`],
+        ["withdraw", `inv-${third}`],
+        // Polled again last, under the same key.
+        ["withdraw", `inv-${prospectId}`],
+      ]);
+      expect(calls[5]!.idempotencyKey).toBe(calls[1]!.idempotencyKey);
+      expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+      expect(ledger.listLinkedInInviteEvents(third, PLAY).at(-1)!.status).toBe("withdrawn");
+      expect(ledger.getPollWatermark("linkedin.invitations.resume")).toBe("");
+      expect(inviteMeta()).not.toHaveProperty("lastWithdrawAttemptAt");
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
+  it("a running withdrawal the budget cannot poll last still lets the pass finish", async () => {
+    inviteSent({ daysAgo: 2 });
+    const second = anotherInvite("sam-roe", 2);
+    let t = 0;
+    const li = withdrawalStillRunning((ms) => (t += ms), 45_000);
+    const sweep = () => {
+      t = 0;
+      calls.length = 0;
+      return sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+    };
+    await sweep();
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    // The look and the second invite's read leave 85 s: short of the poll's two call limits.
+    await sweep();
+    expect(calls.map((c) => [c.kind, c.invitationId ?? c.requestId])).toEqual([
+      ["invitations", undefined],
+      ["withdraw", `inv-${prospectId}`],
+      ["wait", "job-w"],
+      ["invitation", `inv-${second}`],
+    ]);
+    // The pass is over: the next run starts a new one, not the same reads again.
+    expect(ledger.getPollWatermark("linkedin.invitations.resume")).toBe("");
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).not.toBeNull();
+  });
+
   it("a pass whose first run left an invite unread keeps its watermark when resumed", async () => {
     inviteSent({ daysAgo: 2 });
     anotherInvite("sam-roe", 2);
