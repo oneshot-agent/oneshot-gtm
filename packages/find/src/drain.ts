@@ -323,18 +323,25 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           // in the write that saves it: a drain that outlived its marker leaves
           // the row and its draft history to the sender that took it over. A
           // sent one is recorded as it went out.
-          const kept =
-            opts.dryRun || draft.sent
-              ? (persist(), true)
-              : ledger.inTransaction(() => {
-                  if (!stillClaimed(row.id, claimedAt)) return false;
-                  persist();
-                  return true;
-                });
+          // A dry run holds no claim: it must not write its snapshot over a draft saved since.
+          const kept = draft.sent
+            ? (persist(), true)
+            : ledger.inTransaction(() => {
+                if (
+                  opts.dryRun
+                    ? ledger.getQueueRow(row.id)?.last_draft_json !== row.last_draft_json
+                    : !stillClaimed(row.id, claimedAt)
+                )
+                  return false;
+                persist();
+                return true;
+              });
           if (!kept) {
             outcome.errors.push({
               id: row.id,
-              message: "another sender took the row over; this drain's draft was not kept",
+              message: opts.dryRun
+                ? "the row's draft changed during this dry run; its draft was not kept"
+                : "another sender took the row over; this drain's draft was not kept",
             });
             continue;
           }
@@ -502,7 +509,7 @@ function isErrorFlag(flag: unknown): boolean {
 }
 
 /** Previews and dry runs also save flagged drafts; only a live drain's refusal spends the redraft. */
-function heldByLiveDrain(row: QueueRow): boolean {
+export function heldByLiveDrain(row: Pick<QueueRow, "last_draft_json">): boolean {
   if (!row.last_draft_json) return false;
   try {
     return (JSON.parse(row.last_draft_json) as { drainHeld?: unknown }).drainHeld === true;
