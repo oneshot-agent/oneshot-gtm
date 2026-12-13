@@ -179,10 +179,18 @@ export async function sweepLinkedInInvitations(input: {
   /** After a failed list, one failed opt-out withdrawal means an outage: the account's rest is left. */
   const down = (account: Account): boolean =>
     listFailed.has(accountKey(account)) && optOutFailed.has(accountKey(account));
-  const lookAhead: LinkedInCaller = (workspace, operation) =>
-    operation.kind !== "wait" || fitsAhead()
-      ? input.linkedIn(workspace, operation)
-      : Promise.reject(new Error("left for after the unread invites"));
+  // Checked again at every dispatch: the local work before a call spends the
+  // budget too. Withheld like a job still running, so no failed try is noted
+  // and the withdrawal is polled last under the same key.
+  const lookAhead: LinkedInCaller = (workspace, operation) => {
+    if (fitsAhead()) return input.linkedIn(workspace, operation);
+    if (operation.kind !== "wait") out.calls--;
+    return Promise.reject(
+      Object.assign(new Error("left for after the unread invites"), {
+        name: "LinkedInWithdrawPendingError",
+      }),
+    );
+  };
   const withdrawOptOut = async (account: Account, item: SweepItem, ahead = false) => {
     out.calls++;
     lookedAhead ||= ahead;
