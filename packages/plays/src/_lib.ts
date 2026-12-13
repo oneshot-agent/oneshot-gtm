@@ -1806,6 +1806,27 @@ export const WEAK_OFFER_FLAG = "weak-offer";
 /** The draft flag, and the queue hold code, of a send held for an email that matches no current company. */
 export const EMAIL_MISMATCH_FLAG = "email-mismatch";
 
+export const ALREADY_ENROLLED_FLAG = "already-enrolled";
+export const ALREADY_CONTACTED_FLAG = "already-contacted";
+export const OFF_ICP_FLAG = "off-icp";
+export const FORMER_EMPLOYER_EMAIL_FLAG = "email-at-former-employer";
+
+/**
+ * About the person or the row, not the copy: a redraft leaves it standing.
+ * `contacted-elsewhere` is not one: it lapses when the touch leaves its window.
+ */
+export function isRedraftProofFlag(flag: string): boolean {
+  return [
+    ALREADY_ENROLLED_FLAG,
+    ALREADY_CONTACTED_FLAG,
+    OFF_ICP_FLAG,
+    FORMER_EMPLOYER_EMAIL_FLAG,
+    LIVE_ELSEWHERE_FLAG,
+    EMAIL_MISMATCH_FLAG,
+    WEAK_OFFER_FLAG,
+  ].includes(flag);
+}
+
 /**
  * True when a queue payload's work email lands at none of the companies
  * person research says they work at now (`emailMismatch`, written by find)
@@ -1933,13 +1954,13 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     if (existing) {
       const prior = ledger.listSequenceEventsForProspectPlay(existing.id, opts.playName);
       if (prior.some((e) => e.step_index === 0)) {
-        opts.flags.push("already-enrolled");
+        opts.flags.push(ALREADY_ENROLLED_FLAG);
         return { receiptIds: [], sent: false };
       }
       // Cross-play guard: never first-touch someone a DIFFERENT play already
       // first-touched. breakup-revive opts out.
       if (!opts.allowRecontact && ledger.prospectHasFirstTouch(existing.id)) {
-        opts.flags.push("already-contacted");
+        opts.flags.push(ALREADY_CONTACTED_FLAG);
         return { receiptIds: [], sent: false };
       }
     }
@@ -1968,7 +1989,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     const icpVerdict = opts.icp?.verdict ?? stored?.icp_verdict ?? null;
     if (icpVerdict === "reject") {
       const why = opts.icp?.reason ?? stored?.icp_verdict_reason ?? "role does not fit";
-      opts.flags.push("off-icp");
+      opts.flags.push(OFF_ICP_FLAG);
       logEvent(
         "play.skipped_off_icp",
         { play: opts.playName, to: opts.to, reason_120: why.slice(0, 120) },

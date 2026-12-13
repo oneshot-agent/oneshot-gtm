@@ -25,6 +25,7 @@ import {
   draftEmailFromPrompt,
   type DraftedEmail,
   emailMismatchHold,
+  FORMER_EMPLOYER_EMAIL_FLAG,
   errorDraft,
   firstNameFrom,
   hardBanFlags,
@@ -1017,7 +1018,7 @@ export function lintStaleEmail(target: unknown): string[] {
   const matching = research.organizations.filter((o) => companyKey(o.name) === finderCompany);
   // Someone who left and later returned to the finder's company still works there.
   const finderCompanyEnded = matching.length > 0 && matching.every((o) => !o.current);
-  return domainIsFinders && finderCompanyEnded ? ["email-at-former-employer"] : [];
+  return domainIsFinders && finderCompanyEnded ? [FORMER_EMPLOYER_EMAIL_FLAG] : [];
 }
 
 function nonBlank(value: unknown): boolean {

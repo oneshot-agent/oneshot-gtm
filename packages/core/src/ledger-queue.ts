@@ -1705,6 +1705,8 @@ export class QueueStore {
       knownConnection?: { readAt: string };
       /** The config the draft was written under (`draftConfigKey` in plays); unsent drafts only. */
       configKey?: string;
+      /** A live drain's send gate refused this draft. */
+      drainHeld?: boolean;
     };
     /** Why the draft being replaced was discarded; default `redraft` (a machine re-draft, no judgment). */
     discardReason?: DraftDiscardReason;

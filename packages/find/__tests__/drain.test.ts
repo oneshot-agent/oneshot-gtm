@@ -60,6 +60,8 @@ const recordKnownConnectionMock = vi.fn();
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
   currentWorkspaceName: () => "alpha",
+  CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
+  recentTouchElsewhere: () => null,
   channelOf: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .channelOf,
   firstTouchSender: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
@@ -125,6 +127,8 @@ vi.mock("@oneshot-gtm/plays", () => {
     WEAK_OFFER_FLAG: "weak-offer",
     NO_OFFER_FLAG: "no-offer",
     EMAIL_MISMATCH_FLAG: "email-mismatch",
+    isRedraftProofFlag: (f: string) =>
+      ["off-icp", "already-enrolled", "already-contacted"].includes(f),
     // Today's draft config key is "cfg-now"; a draft without it reads stale.
     queueDraftConfigKey: () => "cfg-now",
     draftIsStale: (d: { configKey?: unknown } | null, current: string) => d?.configKey !== current,
@@ -507,6 +511,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
         dryRun: false,
         // An unsent draft carries the config it was written under.
         configKey: "cfg-now",
+        drainHeld: true,
       },
       sentBy: "machine",
     });

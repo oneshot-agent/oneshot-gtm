@@ -9,8 +9,10 @@ import {
   type ProspectRecord,
   type QueueRow,
   channelOf,
+  CONTACTED_ELSEWHERE_FLAG,
   currentWorkspaceName,
   firstTouchSender,
+  recentTouchElsewhere,
 } from "@oneshot-gtm/core";
 import {
   type DraftedRow,
@@ -30,6 +32,7 @@ import {
   WEAK_OFFER_FLAG,
   draftIsStale,
   queueDraftConfigKey,
+  isRedraftProofFlag,
 } from "@oneshot-gtm/plays";
 import { LIVE_ELSEWHERE_FLAG } from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
@@ -58,8 +61,11 @@ type DrainDraft = DraftedRow & {
     | typeof WEAK_OFFER_FLAG
     | typeof NO_OFFER_FLAG
     | typeof EMAIL_MISMATCH_FLAG
-    | typeof LIVE_ELSEWHERE_FLAG;
+    | typeof LIVE_ELSEWHERE_FLAG
+    | typeof FLAGGED_HOLD;
 };
+
+export const FLAGGED_HOLD = "flagged";
 
 export interface DrainOutcome {
   drained: number;
@@ -77,8 +83,8 @@ export interface DrainOutcome {
    * Rows whose send was held for the founder, by hold code (`weak-offer`: the
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
    * offer could be written; `live-elsewhere`: another workspace's sequence
-   * with them is live). They go back to pending with their draft: never
-   * sent. Absent when none were held.
+   * with them is live; `flagged`: any other send-time flag). They go back to
+   * pending with their draft: never sent. Absent when none were held.
    */
   held?: Record<string, number>;
   /**
@@ -121,6 +127,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       // letting an email play dispatch it.
       if (sender === "unavailable") continue;
       if (sender === "manual" && hasCleanDraft(row)) continue;
+      // Another workspace emailed them inside the hold window: no redraft until it lapses.
+      if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
       rows.push(row);
     }
     if (batch.length < need) break;
@@ -265,6 +273,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
                 // An unsent draft carries the config it was written under.
                 ...(!draft.sent ? { configKey } : {}),
+                // Only a live refusal sets the marker; any later unsent draft keeps it.
+                ...(!draft.sent &&
+                (heldByLiveDrain(row) || (!opts.dryRun && spendsRedraft(draft.flags)))
+                  ? { drainHeld: true }
+                  : {}),
               },
               // Drain sends are unattended: the founder approved the row, never
               // this draft: recorded as `auto_sent`, apart from reviewed sends.
@@ -444,8 +457,58 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
       [EMAIL_MISMATCH_FLAG, WEAK_OFFER_FLAG, NO_OFFER_FLAG, LIVE_ELSEWHERE_FLAG] as const
     ).find((f) => drafted.flags.includes(f));
     if (hold) return { ...drafted, needsReview: true, hold };
+    // Left approved, every later lease would pay for a redraft the same check stops.
+    if (!opts.dryRun && heldForReview(row, drafted.flags))
+      return { ...drafted, needsReview: true, hold: FLAGGED_HOLD };
   }
   return drafted;
+}
+
+/**
+ * A copy flag gets one redraft; an error draft stays approved to be retried;
+ * `contacted-elsewhere` alone stays approved and waits (`waitingOutTouchElsewhere`).
+ */
+function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
+  if (firstTouchSender(channelOf(row.channel)) !== "api") return false;
+  if (!spendsRedraft(flags)) return false;
+  return flags.some(isRedraftProofFlag) || heldByLiveDrain(row);
+}
+
+/** A refusal a redraft might clear: any flag but an error or the timed `contacted-elsewhere`. */
+function spendsRedraft(flags: readonly string[]): boolean {
+  if (flags.some(isErrorFlag)) return false;
+  return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
+}
+
+/** The saved draft was held for another workspace's touch, and that touch is still inside its window. */
+function waitingOutTouchElsewhere(row: QueueRow): boolean {
+  if (!row.last_draft_json) return false;
+  try {
+    const draft = JSON.parse(row.last_draft_json) as { flags?: unknown; sent?: unknown };
+    if (draft.sent === true || !Array.isArray(draft.flags)) return false;
+    if (!draft.flags.includes(CONTACTED_ELSEWHERE_FLAG)) return false;
+    const payload = JSON.parse(row.payload_json) as { email?: unknown; founderEmail?: unknown };
+    const email = [payload.email, payload.founderEmail].find(
+      (e): e is string => typeof e === "string" && e.trim() !== "",
+    );
+    return email !== undefined && recentTouchElsewhere(email) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isErrorFlag(flag: unknown): boolean {
+  return typeof flag === "string" && flag.startsWith("error:");
+}
+
+/** Previews and dry runs also save flagged drafts; only a live drain's refusal spends the redraft. */
+function heldByLiveDrain(row: QueueRow): boolean {
+  if (!row.last_draft_json) return false;
+  try {
+    return (JSON.parse(row.last_draft_json) as { drainHeld?: unknown }).drainHeld === true;
+  } catch {
+    return false;
+  }
 }
 
 function firstDraft(drafted: DraftedRow[]): DraftedRow {

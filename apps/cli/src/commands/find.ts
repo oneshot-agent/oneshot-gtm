@@ -183,6 +183,11 @@ export async function commandFindDrain(opts: {
     note(
       `held for a live sequence in another workspace: ${elsewhere} row(s) back to pending. Send them once that sequence has ended (workspace overlaps lists them).`,
     );
+  const flagged = result.held?.["flagged"] ?? 0;
+  if (flagged > 0)
+    note(
+      `held on a send-time flag a redraft would not clear: ${flagged} row(s) back to pending with their flags. Review them on /queue.`,
+    );
 }
 
 export async function commandFindWatch(opts: {
