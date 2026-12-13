@@ -1546,7 +1546,7 @@ describe("unattended status sweep", () => {
     }
   });
 
-  it("a held position whose invite cannot be read is given up, so the account's earlier invites are read again", async () => {
+  it("a failed held read keeps its position without losing an earlier listed acceptance", async () => {
     inviteSent({ daysAgo: 2 });
     const second = anotherInvite("sam-roe", 2);
     anotherInvite("kim-park", 2);
@@ -1576,7 +1576,8 @@ describe("unattended status sweep", () => {
       optOut(prospectId);
       // The look ahead outlives its limit and ends the run where it began.
       await sweep();
-      const [, invite, , held] = position().split("\n");
+      const saved = position();
+      const [, invite, since, held] = saved.split("\n");
       expect([invite, held]).toEqual([`inv-${fourth}`, "1"]);
       const before = watermark();
       // Held: the unread invite gets its read before anything ahead of it. It fails.
@@ -1586,14 +1587,15 @@ describe("unattended status sweep", () => {
         ["withdraw", `inv-${prospectId}`],
         ["wait", `job-inv-${prospectId}`],
       ]);
-      // A resumed pass reads nothing before its position: holding it for an
-      // invite that cannot be read would leave the second's acceptance unrecorded.
-      expect(inviteMeta(second)).not.toHaveProperty("acceptedAt");
-      expect(position()).toBe("");
-      // Unread, so the same window is listed again by the new pass.
+      expect(position()).toBe(saved);
       expect(watermark()).toBe(before);
-      await readDown();
       expect(inviteMeta(second).acceptedAt).toBe("2026-10-10T09:00:00.000Z");
+      expect((await sweep()).slice(0, 2)).toEqual([
+        ["invitations", undefined],
+        ["invitation", `inv-${fourth}`],
+      ]);
+      expect(position()).toBe("");
+      expect(watermark()).toBe(since!);
     } finally {
       _setLinkedInJobTimingForTests();
     }

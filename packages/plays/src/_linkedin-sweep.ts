@@ -43,8 +43,7 @@ const LOOK_AHEAD_SLACK_MS = 5_000;
  * had reached and the watermark that account's pass will set (empty: none).
  * The next run starts there, so no account or invite starves. A fourth "1":
  * a run got no further than it began after withdrawals ahead of that invite,
- * kept until a run has the time to read it. A read that then fails gives the
- * position up: held, the account's earlier invites would stay unread with it.
+ * kept until a run can read it successfully.
  */
 const RESUME_KEY = "linkedin.invitations.resume";
 /** "1" after pending sends ran out of budget: the next run sweeps the invitations first. */
@@ -296,18 +295,20 @@ export async function sweepLinkedInInvitations(input: {
   // Of those earlier invites, anyone who opted out since is withdrawn first,
   // budget permitting.
   let resumedSince: string | null = null;
+  let earlier: SweepItem[] = [];
   if (found >= 0 && resumeInvite) {
     const items = accounts[0]!.items;
     const from = items.findIndex((i) => i.invite.invitationId === resumeInvite);
     if (from >= 0) {
-      const optOuts = items.slice(0, from).filter((i) => i.optedOut);
+      earlier = items.slice(0, from);
+      const optOuts = earlier.filter((i) => i.optedOut);
       for (const i of optOuts) i.optOutOnly = true;
       accounts[0]!.items = [...optOuts, ...items.slice(from)];
       resumedSince = resumeSince;
     }
   }
   let cutOff = "";
-  /** The held position's list failed: its invite stays unread, so no cut-off in this run moves it. */
+  /** A failed list or individual read must not let a later cut-off displace the held invite. */
   let heldUnread = false;
   const budgetExhausted = (
     at: number,
@@ -379,7 +380,8 @@ export async function sweepLinkedInInvitations(input: {
 
     // The watermark this pass may still set, carried by a cut-off.
     const listDown = listFailed.has(accountKey(account));
-    if (listDown && at === 0 && resumedSince !== null && resumeHeld !== "") {
+    const holding = at === 0 && resumedSince !== null && resumeHeld !== "";
+    if (listDown && holding) {
       heldUnread = true;
       cutOff = resumeAt;
     }
@@ -422,7 +424,18 @@ export async function sweepLinkedInInvitations(input: {
         budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
         break sweep;
       }
-      if ((await resolveInvite(item, invitation)) === "unknown") unread = true;
+      if ((await resolveInvite(item, invitation)) === "unknown") {
+        unread = true;
+        if (holding && id === resumeInvite) {
+          heldUnread = true;
+          cutOff = resumeAt;
+          // A persistent hold must not hide an acceptance from before the cursor.
+          for (const prior of earlier) {
+            const answer = changed.get(prior.invite.invitationId!);
+            if (answer?.status === "accepted") await resolveInvite(prior, answer);
+          }
+        }
+      }
     }
     // Only a list we actually read, with every invite beyond a full page read
     // one by one, moves the watermark; otherwise the same window is retried.
