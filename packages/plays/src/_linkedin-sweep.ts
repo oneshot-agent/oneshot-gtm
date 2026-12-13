@@ -248,8 +248,8 @@ export async function sweepLinkedInInvitations(input: {
     const late = invitesFirst && asked > 0 ? pendingInvites() : [];
     for (const { account, item } of late) {
       if (!item.optedOut || swept.has(sweptKey(account, item)) || down(account)) continue;
-      if (!callsFit(2)) break;
       const invitation = listedByAccount.get(accountKey(account))?.get(item.invite.invitationId!);
+      if (invitation?.status !== "accepted" && !callsFit(2)) continue;
       if (invitation && invitation.status !== "pending") await resolveInvite(item, invitation);
       else await withdrawOptOut(account, item);
     }
