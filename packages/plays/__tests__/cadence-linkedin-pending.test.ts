@@ -1210,10 +1210,11 @@ it.each([false, true])(
   async (pending) => {
     acceptedInvite();
     if (pending) _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
-    const before = Date.now();
+    let dispatchedAt: string | null = null;
     await sendMessage(
       caller({
         message: async () => {
+          dispatchedAt = ledger.linkedInSendAttempts.dispatchStartedAt(MESSAGE_KEY());
           await new Promise((resolve) => setTimeout(resolve, 1100));
           return pending ? accepted() : { status: "sent", conversation_id: "conv-new" };
         },
@@ -1225,7 +1226,7 @@ it.each([false, true])(
     const timestamp = pending
       ? ledger.linkedInPending.get(MESSAGE_KEY())!.createdAt
       : messageEvents()[0]!.created_at;
-    expect(Date.parse(timestamp.replace(" ", "T") + "Z")).toBeLessThanOrEqual(before);
+    expect(timestamp).toBe(dispatchedAt);
     if (pending) {
       await sendMessage(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
       expect(messageEvents()[0]!.created_at).toBe(timestamp);
