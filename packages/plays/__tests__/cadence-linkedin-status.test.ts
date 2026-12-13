@@ -1178,6 +1178,7 @@ describe("unattended status sweep", () => {
     running: number[],
     {
       listMs = LINKEDIN_WORKER_READ_TIMEOUT_MS,
+      readMs = LINKEDIN_WORKER_TIMEOUT_MS,
       withdrawMs = LINKEDIN_WORKER_TIMEOUT_MS,
       waitMs = LINKEDIN_WORKER_TIMEOUT_MS,
       replyMs = waitMs,
@@ -1186,6 +1187,7 @@ describe("unattended status sweep", () => {
       unreadable = [],
     }: {
       listMs?: number;
+      readMs?: number;
       withdrawMs?: number;
       waitMs?: number;
       replyMs?: number;
@@ -1196,7 +1198,7 @@ describe("unattended status sweep", () => {
   ) {
     let t = 0;
     const slow = <T>(answer: () => T): T => {
-      t += LINKEDIN_WORKER_TIMEOUT_MS;
+      t += readMs;
       return answer();
     };
     const li = caller({
@@ -1599,6 +1601,71 @@ describe("unattended status sweep", () => {
     } finally {
       _setLinkedInJobTimingForTests();
     }
+  });
+
+  function holdInvite(id: number) {
+    const saved = ["alpha:acct-1", `inv-${id}`, "2026-10-01T09:00:00Z", "1"].join("\n");
+    ledger.setPollWatermark("linkedin.invitations.resume", saved);
+    return () => {
+      expect(ledger.getPollWatermark("linkedin.invitations.resume")).toBe(saved);
+      expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+    };
+  }
+
+  it("a slow list and failed held read leave later overdue invites and accounts a turn", async () => {
+    inviteSent({ daysAgo: 2 });
+    const later = anotherInvite("sam-roe", 22);
+    const other = anotherInvite("kim-park", 22);
+    sentFrom(other, "beta", "acct-2");
+    const stillHeld = holdInvite(prospectId);
+    const sweep = sweepAtWorkerLimits([], { unreadable: [prospectId] });
+    expect(await sweep()).toContainEqual(["invitation", `inv-${prospectId}`]);
+    stillHeld();
+    expect(await sweep()).toContainEqual(["withdraw", `inv-${later}`]);
+    stillHeld();
+    expect(await sweep()).toContainEqual(["withdraw", `inv-${other}`]);
+    stillHeld();
+    expect(await sweep()).toContainEqual(["invitation", `inv-${prospectId}`]);
+  });
+
+  it("an overrunning held read yields to a deferred earlier opt-out", async () => {
+    inviteSent({ daysAgo: 2 });
+    const held = anotherInvite("sam-roe", 2);
+    optOut(prospectId);
+    const stillHeld = holdInvite(held);
+    const sweep = sweepAtWorkerLimits([], { unreadable: [held], readMs: 65_000 });
+    expect(await sweep()).toEqual([
+      ["invitations", undefined],
+      ["invitation", `inv-${held}`],
+    ]);
+    stillHeld();
+    expect(await sweep()).toContainEqual(["withdraw", `inv-${prospectId}`]);
+    stillHeld();
+  });
+
+  it("a failed held read lets earlier invites time out, listed or not", async () => {
+    inviteSent({ daysAgo: 22 });
+    const second = anotherInvite("sam-roe", 22);
+    const held = anotherInvite("kim-park", 2);
+    const stillHeld = holdInvite(held);
+    const sweep = sweepAtWorkerLimits([], {
+      unreadable: [held],
+      list: () => ({
+        invitations: [
+          ...fullPage().invitations.slice(1),
+          { invitation_id: `inv-${prospectId}`, status: "pending" },
+        ],
+      }),
+    });
+    expect(await sweep()).toEqual([
+      ["invitations", undefined],
+      ["invitation", `inv-${held}`],
+      ["withdraw", `inv-${prospectId}`],
+    ]);
+    stillHeld();
+    expect(await sweep()).toContainEqual(["withdraw", `inv-${second}`]);
+    expect(ledger.getCadence(second, PLAY)!.stop_reason).toBe("invite_timeout");
+    stillHeld();
   });
 
   it.each(["list", "read"])(
