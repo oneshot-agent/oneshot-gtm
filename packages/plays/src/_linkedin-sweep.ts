@@ -259,6 +259,7 @@ export async function sweepLinkedInInvitations(input: {
   };
   const nowMs = (input.now ?? new Date()).getTime();
   const timeoutMs = linkedInInviteTimeoutDays() * DAY_MS;
+  const overdue = (item: SweepItem) => nowMs - item.invite.invitedAtMs >= timeoutMs;
 
   // Pending invites, grouped by the account that sent them.
   const byAccount = new Map<string, { account: Account; items: SweepItem[] }>();
@@ -345,7 +346,8 @@ export async function sweepLinkedInInvitations(input: {
     const resumed = at === 0 && resumedSince !== null;
     const held =
       resumed &&
-      (reserveRetry || (reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "")));
+      (reserveRetry ||
+        (reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "")));
     // Cut off before its list, a resumed pass has moved nowhere: its position stays whole.
     cutOff = reached
       ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
@@ -403,29 +405,27 @@ export async function sweepLinkedInInvitations(input: {
     // The watermark this pass may still set, carried by a cut-off.
     const listDown = listFailed.has(accountKey(account));
     const holding = !retryLater && at === 0 && resumedSince !== null && resumeHeld !== "";
+    if (holding && listDown) heldUnread = true;
+    const queue = [...items];
+    if (holding && !listDown) {
+      for (const prior of earlier) {
+        if (prior.optedOut || !overdue(prior)) continue;
+        if (changed.get(prior.invite.invitationId!)?.status !== "accepted") queue.push(prior);
+      }
+    }
     const retryId = retryIndex === 0 ? retryInvite : tail;
     const retryFrom =
-      holding && retryId ? items.findIndex((item) => item.invite.invitationId === retryId) : -1;
+      holding && retryId ? queue.findIndex((item) => item.invite.invitationId === retryId) : -1;
     // A failed read can leave too little for even one more invite on every run.
     // Give that reservation to the blocked invite once, without advancing the hold.
-    if (holding && listDown) heldUnread = true;
-    else if (
-      retryFrom > 0 &&
-      retryIndex === 0 &&
-      retryHeld &&
-      !changed.has(resumeInvite) &&
-      !items[0]!.optedOut
-    ) {
-      heldUnread = true;
-      unread = true;
-      reserveRetry = true;
-    }
+    const retryReserved = retryFrom > 0 && retryIndex === 0 && retryHeld === "1";
     const passSince = (): string => (listDown || unread ? "" : startedAt);
     // Grows while it is walked: a withdrawal to poll last is appended.
-    const queue = [...items];
     for (const [index, item] of queue.entries()) {
+      if (holding && !heldUnread && index >= items.length) break;
       const id = item.invite.invitationId!;
       if (heldUnread && index < retryFrom) continue;
+      if (heldUnread && retryReserved) reserveRetry = index === retryFrom;
       const invitation = changed.get(id);
       const lastTry = Date.parse(item.invite.lastWithdrawAttemptAt ?? "");
       // They opted out: withdraw now, unless the list already shows the
@@ -450,14 +450,12 @@ export async function sweepLinkedInInvitations(input: {
           budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
           break sweep;
         }
-        reserveRetry = false;
         const outcome = await withdrawOptOut(account, item, ahead);
         if (outcome === "running" && ahead) queue.push({ ...item, polledLast: true });
         continue;
       }
       if (listDown || item.optOutOnly) continue;
-      const overdue = nowMs - item.invite.invitedAtMs >= timeoutMs;
-      if (!invitation && !overdue && !truncated) continue;
+      if (!invitation && !overdue(item) && !truncated) continue;
       // A withdrawal that failed waits a day before the next try, unless the
       // invitation changed since. The retry reads its status first, so an
       // accept hidden past a full page is still caught then.
@@ -465,16 +463,16 @@ export async function sweepLinkedInInvitations(input: {
       // Overdue, or the list was a full page: the resolver asks for that one
       // invitation (before withdrawing anything), so neither an accept past
       // the page nor one that slipped past the watermark is skipped.
-      if (!callsFit(invitation ? 2 : 3)) {
+      const deferred = retryReserved && index === 0 && !invitation;
+      if (!deferred && !callsFit(invitation ? 2 : 3)) {
         budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
         break sweep;
       }
-      reserveRetry = false;
-      if ((await resolveInvite(item, invitation)) === "unknown") {
+      if (deferred || (await resolveInvite(item, invitation)) === "unknown") {
         unread = true;
         if (holding && id === resumeInvite) {
           heldUnread = true;
-          reserveRetry = !callsFit(3);
+          reserveRetry = !deferred && !callsFit(3);
           // A persistent hold must not hide an acceptance from before the cursor.
           for (const prior of earlier) {
             const answer = changed.get(prior.invite.invitationId!);
