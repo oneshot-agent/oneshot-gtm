@@ -170,6 +170,12 @@ export async function sweepLinkedInInvitations(input: {
   // would end every run at the same invite.
   const fitsAhead = (): boolean => callsFit(4);
   let lookedAhead = false;
+  // Kept for the whole run, so an invite recorded late meets its account's outage.
+  const listFailed = new Set<string>();
+  const optOutFailed = new Set<string>();
+  /** After a failed list, one failed opt-out withdrawal means an outage: the account's rest is left. */
+  const down = (account: Account): boolean =>
+    listFailed.has(accountKey(account)) && optOutFailed.has(accountKey(account));
   const lookAhead: LinkedInCaller = (workspace, operation) =>
     operation.kind !== "wait" || fitsAhead()
       ? input.linkedIn(workspace, operation)
@@ -191,6 +197,8 @@ export async function sweepLinkedInInvitations(input: {
       out.withdrawn++;
       out.optedOut++;
     }
+    // A job still running was accepted: no sign of an outage.
+    if (outcome === "failed") optOutFailed.add(accountKey(account));
     return outcome;
   };
   /** Invites the invitation stage saw: an invitation id is only known unique within its account. */
@@ -207,7 +215,7 @@ export async function sweepLinkedInInvitations(input: {
     const asked = out.pendingSends.checked - out.pendingSends.unreached;
     const late = invitesFirst && asked > 0 ? pendingInvites() : [];
     for (const { account, item } of late) {
-      if (!item.optedOut || swept.has(sweptKey(account, item))) continue;
+      if (!item.optedOut || swept.has(sweptKey(account, item)) || down(account)) continue;
       if (!callsFit(2)) break;
       await withdrawOptOut(account, item);
     }
@@ -303,7 +311,6 @@ export async function sweepLinkedInInvitations(input: {
     const changed = new Map<string, LinkedInInvitationInfo>();
     let truncated = false;
     let unread = false;
-    let listFailed = false;
     try {
       out.calls++;
       const res = await input.linkedIn(account.workspace, {
@@ -320,7 +327,7 @@ export async function sweepLinkedInInvitations(input: {
       // Every per-invite read would fail the same way until the deadline. Only
       // opt-out withdrawals are still tried: an invite left to someone who
       // opted out could be accepted.
-      listFailed = true;
+      listFailed.add(accountKey(account));
       logEvent(
         "linkedin.invitation_sweep.list_failed",
         {
@@ -332,8 +339,8 @@ export async function sweepLinkedInInvitations(input: {
     }
 
     // The watermark this pass may still set, carried by a cut-off.
-    const passSince = (): string => (listFailed || unread ? "" : startedAt);
-    let optOutFailed = false;
+    const listDown = listFailed.has(accountKey(account));
+    const passSince = (): string => (listDown || unread ? "" : startedAt);
     // Grows while it is walked: a withdrawal to poll last is appended.
     const queue = [...items];
     for (const item of queue) {
@@ -345,8 +352,7 @@ export async function sweepLinkedInInvitations(input: {
       // waits a day like any other.
       if (item.optedOut && (!invitation || invitation.status === "pending")) {
         if (nowMs - lastTry < DAY_MS) continue;
-        // After a failed list, one more failure means an outage: leave the rest.
-        if (listFailed && optOutFailed) continue;
+        if (down(account)) continue;
         const ahead = item.optOutOnly === true && !item.polledLast;
         if (ahead ? resumeHeld !== "" || !fitsAhead() : !callsFit(2)) {
           if (ahead) queue.push({ ...item, polledLast: true });
@@ -357,11 +363,9 @@ export async function sweepLinkedInInvitations(input: {
         }
         const outcome = await withdrawOptOut(account, item, ahead);
         if (outcome === "running" && ahead) queue.push({ ...item, polledLast: true });
-        // A job still running was accepted: no sign of an outage.
-        if (outcome === "failed") optOutFailed = true;
         continue;
       }
-      if (listFailed || item.optOutOnly) continue;
+      if (listDown || item.optOutOnly) continue;
       const overdue = nowMs - item.invite.invitedAtMs >= timeoutMs;
       if (!invitation && !overdue && !truncated) continue;
       // A withdrawal that failed waits a day before the next try, unless the
