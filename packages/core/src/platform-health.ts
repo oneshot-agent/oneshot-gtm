@@ -171,6 +171,13 @@ export const VERDICT_CODES: ReadonlySet<string> = new Set([
   "source_unsupported",
 ]);
 export const TOOL_AUTH_COOLDOWN_MS = 30 * 60_000;
+/**
+ * OneShot answers `service_auth` for one request shape while others on the
+ * same tool work (2026-12-12: 7/7 domain searches ok, 2/2 industry+title
+ * searches failed), so only a streak with no success between pauses the tool.
+ */
+export const TOOL_AUTH_TRIP = 3;
+export const TOOL_AUTH_WINDOW_MS = 10 * 60_000;
 export const TOOL_MAX_COOLDOWN_MS = 15 * 60_000;
 
 interface Breaker {
@@ -183,6 +190,8 @@ interface Breaker {
   probe: { id: number; at: number } | null;
   kind: PlatformErrorKind;
   reason: string;
+  /** When each `service_auth` failure since the last success came. */
+  authFails: number[];
 }
 
 /** "platform" for the payment rail and reachability; one key per method for a tool outage. */
@@ -191,7 +200,15 @@ const breakers = new Map<string, Breaker>();
 function breakerFor(key: string): Breaker {
   let b = breakers.get(key);
   if (!b) {
-    b = { outcomes: [], open: false, openedAt: 0, probe: null, kind: "unavailable", reason: "" };
+    b = {
+      outcomes: [],
+      open: false,
+      openedAt: 0,
+      probe: null,
+      kind: "unavailable",
+      reason: "",
+      authFails: [],
+    };
     breakers.set(key, b);
   }
   return b;
@@ -220,8 +237,12 @@ function record(key: string, failed: PlatformError | null, now: number, probeId 
       b.requestId = undefined;
     }
     b.outcomes.push(false);
+    b.authFails = [];
   } else {
-    b.outcomes.push(true);
+    const auth = failed.reason === "service_auth";
+    if (auth) b.authFails = [...b.authFails.filter((t) => now - t < TOOL_AUTH_WINDOW_MS), now];
+    // A rejected request shape is not a bad patch: it pauses only through its own streak.
+    else b.outcomes.push(true);
     // Only a failure that sets the pause names it; a late one leaves the active pause's reason.
     const setPause = () => {
       b.kind = failed.kind;
@@ -232,27 +253,24 @@ function record(key: string, failed: PlatformError | null, now: number, probeId 
     if (b.open) {
       // The probe failed: wait another cooldown before the next one. A service_auth failure
       // from any call starts the authentication pause from now, even inside a shorter pause.
-      const authLonger =
-        failed.reason === "service_auth" &&
-        (b.cooldownMs ?? PLATFORM_COOLDOWN_MS) < TOOL_AUTH_COOLDOWN_MS;
+      const authLonger = auth && (b.cooldownMs ?? PLATFORM_COOLDOWN_MS) < TOOL_AUTH_COOLDOWN_MS;
       if (authLonger || decides(b, now, probeId)) {
-        b.cooldownMs =
-          failed.reason === "service_auth"
-            ? TOOL_AUTH_COOLDOWN_MS
-            : failed.kind === "tool"
-              ? Math.min((b.cooldownMs ?? PLATFORM_COOLDOWN_MS) * 2, TOOL_MAX_COOLDOWN_MS)
-              : PLATFORM_COOLDOWN_MS;
+        b.cooldownMs = auth
+          ? TOOL_AUTH_COOLDOWN_MS
+          : failed.kind === "tool"
+            ? Math.min((b.cooldownMs ?? PLATFORM_COOLDOWN_MS) * 2, TOOL_MAX_COOLDOWN_MS)
+            : PLATFORM_COOLDOWN_MS;
         setPause();
         b.probe = null;
       }
     } else if (
-      failed.reason === "service_auth" ||
-      b.outcomes.slice(-PLATFORM_WINDOW).filter(Boolean).length >= PLATFORM_TRIP
+      auth
+        ? b.authFails.length >= TOOL_AUTH_TRIP
+        : b.outcomes.slice(-PLATFORM_WINDOW).filter(Boolean).length >= PLATFORM_TRIP
     ) {
       b.open = true;
       setPause();
-      b.cooldownMs =
-        failed.reason === "service_auth" ? TOOL_AUTH_COOLDOWN_MS : PLATFORM_COOLDOWN_MS;
+      b.cooldownMs = auth ? TOOL_AUTH_COOLDOWN_MS : PLATFORM_COOLDOWN_MS;
       logEvent(
         "oneshot.platform_paused",
         { key, kind: failed.kind, reason: failed.reason, text: pauseReason(failed.kind) },
@@ -379,6 +397,33 @@ function methodKey(method: string, args: unknown[]): string {
   return method === "tool" && typeof args[0] === "string" ? `tool:${args[0]}` : method;
 }
 
+const PERSON_FIND_FILTERS = [
+  "company_domains",
+  "companies",
+  "job_titles",
+  "keywords",
+  "industry",
+  "location",
+  "seniority",
+  "skills",
+  "company_size",
+] as const;
+
+const valueCount = (v: unknown) => (Array.isArray(v) ? v.length : v ? 1 : 0);
+
+/** Which filters a people search sent, never their values: to see which shapes OneShot rejects. */
+function personFindShape(opts: unknown): Record<string, unknown> {
+  const o = (opts && typeof opts === "object" ? opts : {}) as Record<string, unknown>;
+  return {
+    filters: PERSON_FIND_FILTERS.filter((f) => valueCount(o[f]) > 0),
+    domains: valueCount(o.company_domains),
+    titles: valueCount(o.job_titles),
+    industry: valueCount(o.industry) > 0,
+    offset: typeof o.offset === "number" && o.offset > 0,
+    limit: typeof o.limit === "number" ? o.limit : null,
+  };
+}
+
 interface Probes {
   platform: number;
   tool: number;
@@ -405,9 +450,10 @@ function observe(method: string, args: unknown[], err: unknown | null, probes: P
     return;
   }
   const message = err instanceof Error ? err.message : String(err);
+  const params = method === "personFind" ? personFindShape(args[0]) : undefined;
   logEvent(
     "oneshot.call_failed",
-    { method: key, ...failed, message_500: message.slice(0, 500) },
+    { method: key, ...failed, ...(params ? { params } : {}), message_500: message.slice(0, 500) },
     "warn",
   );
   // Each call answers every probe it was: a tool outage says OneShot itself

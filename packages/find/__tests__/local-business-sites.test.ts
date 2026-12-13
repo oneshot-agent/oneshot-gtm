@@ -81,6 +81,8 @@ let beforeProgressCommit = () => {};
 let peopleThrows: (input: Record<string, unknown>) => Error | null = () => null;
 let peopleFails = false;
 let peopleHeld = false;
+/** A breaker-watched agent each people search goes through first, as the real wrapper's SDK. */
+let peopleAgent: { personFind: (input: Record<string, unknown>) => Promise<unknown> } | null = null;
 /** Domains whose people search is refused locally: an unresolved payment hold. */
 const heldDomains = new Set<string>();
 let findEmailCost = 0;
@@ -130,6 +132,13 @@ vi.mock("../src/_sdk-safe.ts", () => ({
     peopleSearchCalls.push(input);
     const thrown = peopleThrows(input);
     if (thrown) throw thrown;
+    if (peopleAgent) {
+      try {
+        await peopleAgent.personFind(input);
+      } catch {
+        return { result: { status: "error", results: [], cost: 0 }, receiptId: 0 };
+      }
+    }
     const heldDomain = heldDomains.has(
       (input["companyDomains"] as string[] | undefined)?.[0] ?? "",
     );
@@ -257,7 +266,7 @@ vi.mock("@oneshot-gtm/intel", async () => ({
   },
 }));
 
-const { PaymentHeldError } = await import("@oneshot-gtm/core");
+const { PaymentHeldError, watchAgent, _resetPlatformHealth } = await import("@oneshot-gtm/core");
 const { markHeld } = await import("../src/_held.ts");
 const { _resetBreaker } = await import("../src/_breaker.ts");
 const {
@@ -331,6 +340,8 @@ beforeEach(() => {
   peopleThrows = () => null;
   peopleFails = false;
   peopleHeld = false;
+  peopleAgent = null;
+  _resetPlatformHealth();
   heldDomains.clear();
   findEmailCost = 0;
   verifyThrows = null;
@@ -1180,6 +1191,31 @@ describe("local engine — a paid call left unresolved", () => {
     const out = await run();
     expect(peopleSearchCalls).toHaveLength(3);
     expect(out.halted).toMatch(/peopleSearch failed repeatedly/);
+  });
+
+  it("one service_auth people search skips that business and the run goes on", async () => {
+    placesFor = () => ["a", "b", "c", "d"].map((id) => biz({ id, domain: `${id}.example` }));
+    const raw = {
+      personFind: vi.fn(async (input: Record<string, unknown>) => {
+        if ((input["companyDomains"] as string[])[0] === "a.example")
+          throw Object.assign(new Error("Job failed: This tool is temporarily unavailable."), {
+            name: "JobError",
+            code: "service_auth",
+          });
+        return {};
+      }),
+    };
+    peopleAgent = watchAgent(raw);
+    const out = await run({ locationsPerRun: 1 });
+    expect(raw.personFind.mock.calls.map(([i]) => (i["companyDomains"] as string[])[0])).toEqual([
+      "a.example",
+      "b.example",
+      "c.example",
+      "d.example",
+    ]);
+    expect(out.halted).toBeUndefined();
+    expect(out.enqueued).toBe(3);
+    expect(retryList()).toEqual([["a.example", 0]]);
   });
 
   it("does not count held refusals as domain search outages", async () => {
