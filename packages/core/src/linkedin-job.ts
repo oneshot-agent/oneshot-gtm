@@ -115,7 +115,10 @@ export async function withdrawLinkedInInvite(
 ): Promise<{ status?: string }> {
   const job = await awaitLinkedInJob(await startLinkedInSend(() => call(operation)), call, opts);
   if (job.state === "pending") {
-    throw new Error("LinkedIn has not finished the withdrawal yet; the next try checks it again");
+    throw Object.assign(
+      new Error("LinkedIn has not finished the withdrawal yet; the next try checks it again"),
+      { name: "LinkedInWithdrawPendingError" },
+    );
   }
   return job.result as { status?: string };
 }

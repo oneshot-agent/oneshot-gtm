@@ -556,7 +556,9 @@ async function waitOrTimeOut(
  * One withdrawal of a sent invite: records `withdrawn` (with who ended it)
  * when OneShot withdrew it. `failed`: the call failed; the attempt is noted on
  * the invite so the sweep waits a day before the next try, which goes under a
- * new key. `not_pending`: there was nothing to withdraw (accepted, or gone).
+ * new key. A job still running when polling stopped is `failed` too, but not
+ * noted: its outcome is unknown, and the next sweep checks it under the same
+ * key. `not_pending`: there was nothing to withdraw (accepted, or gone).
  */
 async function attemptWithdraw(input: {
   prospectId: number;
@@ -607,6 +609,7 @@ async function attemptWithdraw(input: {
       { message_120: ((err as Error).message ?? "").slice(0, 120) },
       "warn",
     );
+    if ((err as { name?: unknown }).name === "LinkedInWithdrawPendingError") return "failed";
     const prior = parseMeta(invite.event.metadata_json);
     const attempts = typeof prior.withdrawAttempts === "number" ? prior.withdrawAttempts : 0;
     ledger.updateLinkedInInviteEvent({

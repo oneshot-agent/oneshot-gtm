@@ -100,8 +100,8 @@ export async function sweepLinkedInInvitations(input: {
     jobDeadlineAt: () => Date.now() + deadlineAt - clock() - 2 * LINKEDIN_WORKER_TIMEOUT_MS,
   };
   // Pending sends go first and stop an invitation list's worker limit short of
-  // the budget, so the invites still get a list. When that cut them short, the
-  // next run sweeps the invitations first, so neither stage starves the other.
+  // the budget, so the invites still get a list. When the budget cut either
+  // stage short, the next run sweeps the invitations first, so neither starves.
   // Sends left either way stay pending for a later run.
   const invitesFirst = ledger.getPollWatermark(INVITES_FIRST_KEY) === "1";
   const pendingBudget: LinkedInSweepBudget = invitesFirst
@@ -124,9 +124,10 @@ export async function sweepLinkedInInvitations(input: {
       : await sweepPending(),
     chatsLinked: 0,
   };
+  let invitesCut = false;
   const finish = async (): Promise<void> => {
     if (invitesFirst) out.pendingSends = await sweepPending();
-    const next = !invitesFirst && out.pendingSends.unreached > 0 ? "1" : "";
+    const next = !invitesFirst && (out.pendingSends.unreached > 0 || invitesCut) ? "1" : "";
     if (next !== (invitesFirst ? "1" : "")) ledger.setPollWatermark(INVITES_FIRST_KEY, next);
     out.chatsLinked = linkInviteChats();
   };
@@ -143,6 +144,8 @@ export async function sweepLinkedInInvitations(input: {
         playName: string;
         invite: LiveLinkedInInvite;
         optedOut: boolean;
+        /** Before a resumed pass's position: only a due opt-out withdrawal is tried. */
+        optOutOnly?: boolean;
       }>;
     }
   >();
@@ -177,11 +180,15 @@ export async function sweepLinkedInInvitations(input: {
   const accounts = [...groups.slice(first), ...groups.slice(0, first)];
   // A pass cut off mid-account finishes the invites it had not reached, then
   // sets the watermark of its first run: the earlier invites were read then.
+  // Of those earlier invites, anyone who opted out since is withdrawn first.
   let resumedSince: string | null = null;
   if (found >= 0 && resumeInvite) {
-    const from = accounts[0]!.items.findIndex((i) => i.invite.invitationId === resumeInvite);
+    const items = accounts[0]!.items;
+    const from = items.findIndex((i) => i.invite.invitationId === resumeInvite);
     if (from >= 0) {
-      accounts[0]!.items = accounts[0]!.items.slice(from);
+      const optOuts = items.slice(0, from).filter((i) => i.optedOut);
+      for (const i of optOuts) i.optOutOnly = true;
+      accounts[0]!.items = [...optOuts, ...items.slice(from)];
       resumedSince = resumeSince;
     }
   }
@@ -191,6 +198,7 @@ export async function sweepLinkedInInvitations(input: {
     stage: "list" | "invite",
     reached?: { invitationId: string; since: string },
   ): void => {
+    invitesCut = true;
     const key = accountKey(accounts[at]!.account);
     cutOff = reached ? [key, reached.invitationId, reached.since].join("\n") : key;
     logEvent(
@@ -258,7 +266,9 @@ export async function sweepLinkedInInvitations(input: {
         // After a failed list, one more failure means an outage: leave the rest.
         if (listFailed && optOutFailed) continue;
         if (!callsFit(2)) {
-          budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
+          // Cut before the resume position: the next run resumes where this one did.
+          const reached = item.optOutOnly ? resumeInvite : id;
+          budgetExhausted(at, "invite", { invitationId: reached, since: passSince() });
           break sweep;
         }
         out.calls++;
@@ -278,7 +288,7 @@ export async function sweepLinkedInInvitations(input: {
         }
         continue;
       }
-      if (listFailed) continue;
+      if (listFailed || item.optOutOnly) continue;
       const overdue = nowMs - item.invite.invitedAtMs >= timeoutMs;
       if (!invitation && !overdue && !truncated) continue;
       // A withdrawal that failed waits a day before the next try, unless the
