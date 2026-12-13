@@ -43,7 +43,8 @@ const LOOK_AHEAD_SLACK_MS = 5_000;
  * had reached and the watermark that account's pass will set (empty: none).
  * The next run starts there, so no account or invite starves. A fourth "1":
  * a run got no further than it began after withdrawals ahead of that invite,
- * kept until a run reads it.
+ * kept until a run has the time to read it. A read that then fails gives the
+ * position up: held, the account's earlier invites would stay unread with it.
  */
 const RESUME_KEY = "linkedin.invitations.resume";
 /** "1" after pending sends ran out of budget: the next run sweeps the invitations first. */
@@ -316,7 +317,7 @@ export async function sweepLinkedInInvitations(input: {
     invitesCut = true;
     const key = accountKey(accounts[at]!.account);
     // A call that outlived its limit can still spend the unread invite's time:
-    // until a run reads that invite, none makes a call ahead of it.
+    // until a run gets to read that invite, none makes a call ahead of it.
     const resumed = at === 0 && resumedSince !== null;
     const held =
       resumed && reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "");

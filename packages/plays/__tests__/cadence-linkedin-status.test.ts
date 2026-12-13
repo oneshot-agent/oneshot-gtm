@@ -1172,6 +1172,7 @@ describe("unattended status sweep", () => {
    * reply's), the list is a full page
    * unless `list` answers otherwise, and a withdrawal for anyone in `running`
    * never finishes. `keyMs`: how long the ledger takes to find a withdrawal's key.
+   * `unreadable`: invites whose own status read fails.
    */
   function sweepAtWorkerLimits(
     running: number[],
@@ -1182,6 +1183,7 @@ describe("unattended status sweep", () => {
       replyMs = waitMs,
       keyMs = 0,
       list = fullPage,
+      unreadable = [],
     }: {
       listMs?: number;
       withdrawMs?: number;
@@ -1189,6 +1191,7 @@ describe("unattended status sweep", () => {
       replyMs?: number;
       keyMs?: number;
       list?: () => unknown;
+      unreadable?: number[];
     } = {},
   ) {
     let t = 0;
@@ -1202,7 +1205,10 @@ describe("unattended status sweep", () => {
         return list();
       },
       invitation: (o) =>
-        slow(() => ({ invitation_id: o.invitationId, status: "pending", accepted_at: null })),
+        slow(() => {
+          if (unreadable.some((id) => o.invitationId === `inv-${id}`)) throw new Error("down");
+          return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
+        }),
       withdraw: (o) => {
         t += withdrawMs;
         return running.some((id) => o.invitationId === `inv-${id}`)
@@ -1535,6 +1541,59 @@ describe("unattended status sweep", () => {
       ]);
       expect(position()).toBe("");
       expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBe(since!);
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
+  it("a held position whose invite cannot be read is given up, so the account's earlier invites are read again", async () => {
+    inviteSent({ daysAgo: 2 });
+    const second = anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    const fourth = anotherInvite("ana-lima", 2);
+    const sweep = sweepAtWorkerLimits([prospectId], { listMs: 30_000, waitMs: 90_000 });
+    // The list answers and shows the second invite accepted; the fourth's own read fails.
+    const readDown = sweepAtWorkerLimits([prospectId], {
+      listMs: 30_000,
+      waitMs: 90_000,
+      unreadable: [fourth],
+      list: () => ({
+        invitations: [
+          ...fullPage().invitations.slice(1),
+          {
+            invitation_id: `inv-${second}`,
+            status: "accepted",
+            accepted_at: "2026-10-10T09:00:00.000Z",
+          },
+        ],
+      }),
+    });
+    const position = () => ledger.getPollWatermark("linkedin.invitations.resume") ?? "";
+    const watermark = () => ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1");
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await sweep();
+      optOut(prospectId);
+      // The look ahead outlives its limit and ends the run where it began.
+      await sweep();
+      const [, invite, , held] = position().split("\n");
+      expect([invite, held]).toEqual([`inv-${fourth}`, "1"]);
+      const before = watermark();
+      // Held: the unread invite gets its read before anything ahead of it. It fails.
+      expect(await readDown()).toEqual([
+        ["invitations", undefined],
+        ["invitation", `inv-${fourth}`],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", `job-inv-${prospectId}`],
+      ]);
+      // A resumed pass reads nothing before its position: holding it for an
+      // invite that cannot be read would leave the second's acceptance unrecorded.
+      expect(inviteMeta(second)).not.toHaveProperty("acceptedAt");
+      expect(position()).toBe("");
+      // Unread, so the same window is listed again by the new pass.
+      expect(watermark()).toBe(before);
+      await readDown();
+      expect(inviteMeta(second).acceptedAt).toBe("2026-10-10T09:00:00.000Z");
     } finally {
       _setLinkedInJobTimingForTests();
     }
