@@ -600,6 +600,20 @@ describe("an invitations-first run whose pending stage records an invite", () =>
     expect(next).toMatchObject({ pending: 1, withdrawn: 1, optedOut: 1 });
     expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
   });
+
+  it("withdraws it in the same run though the bookkeeping after its record failed", async () => {
+    await optedOutPendingInvite();
+    const busy = vi.spyOn(ledger, "clearCadenceSendError").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(busy).toHaveBeenCalledTimes(1);
+    // Recorded, but its resolution threw: counted pending, not sent.
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 0, pending: 1 });
+    expect(kinds()).toEqual(["recover", "wait", "withdraw"]);
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+  });
 });
 
 /** A failed job carrying OneShot's reason fields. */

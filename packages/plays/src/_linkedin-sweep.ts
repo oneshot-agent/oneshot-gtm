@@ -200,8 +200,10 @@ export async function sweepLinkedInInvitations(input: {
     const next = !invitesFirst && (out.pendingSends.unreached > 0 || invitesCut) ? "1" : "";
     if (next !== (invitesFirst ? "1" : "")) ledger.setPollWatermark(INVITES_FIRST_KEY, next);
     // An invite recorded just now missed the invitation stage: left alone,
-    // one to someone who opted out would stay open until the next run.
-    const late = invitesFirst && out.pendingSends.sent > 0 ? pendingInvites() : [];
+    // one to someone who opted out would stay open until the next run. Any
+    // send asked counts: a record can outlast a failure in the bookkeeping after it.
+    const asked = out.pendingSends.checked - out.pendingSends.unreached;
+    const late = invitesFirst && asked > 0 ? pendingInvites() : [];
     for (const { account, item } of late) {
       if (!item.optedOut || swept.has(item.invite.invitationId!)) continue;
       if (!callsFit(2)) break;
