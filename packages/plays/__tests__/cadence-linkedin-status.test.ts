@@ -1171,7 +1171,7 @@ describe("unattended status sweep", () => {
    * start a withdrawal, `waitMs` for a look at a job, `replyMs` for a pending
    * reply's), the list is a full page
    * unless `list` answers otherwise, and a withdrawal for anyone in `running`
-   * never finishes.
+   * never finishes. `keyMs`: how long the ledger takes to find a withdrawal's key.
    */
   function sweepAtWorkerLimits(
     running: number[],
@@ -1180,12 +1180,14 @@ describe("unattended status sweep", () => {
       withdrawMs = LINKEDIN_WORKER_TIMEOUT_MS,
       waitMs = LINKEDIN_WORKER_TIMEOUT_MS,
       replyMs = waitMs,
+      keyMs = 0,
       list = fullPage,
     }: {
       listMs?: number;
       withdrawMs?: number;
       waitMs?: number;
       replyMs?: number;
+      keyMs?: number;
       list?: () => unknown;
     } = {},
   ) {
@@ -1215,11 +1217,21 @@ describe("unattended status sweep", () => {
     return async () => {
       t = 0;
       calls.length = 0;
-      await sweepLinkedInInvitations({
-        linkedIn: li,
-        clock: () => t,
-        deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+      const attempts = ledger.linkedInSendAttempts;
+      const findKey = attempts.key.bind(attempts);
+      const lookup = vi.spyOn(attempts, "key").mockImplementation((base) => {
+        t += keyMs;
+        return findKey(base);
       });
+      try {
+        await sweepLinkedInInvitations({
+          linkedIn: li,
+          clock: () => t,
+          deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+        });
+      } finally {
+        lookup.mockRestore();
+      }
       return calls.map((c) => [c.kind, c.invitationId ?? c.requestId]);
     };
   }
@@ -1341,6 +1353,33 @@ describe("unattended status sweep", () => {
         ["wait", `job-inv-${prospectId}`],
       ]);
       expect(resumeInvite()).toBe("");
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
+  it("a withdrawal ahead is not started once its own setup has taken the unread invite's time", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    const third = anotherInvite("kim-park", 2);
+    const first = sweepAtWorkerLimits([prospectId], { listMs: 90_000 });
+    // An 80 s list leaves 190 s, room for a call ahead; finding its key then takes 11 s.
+    const sweep = sweepAtWorkerLimits([prospectId], { listMs: 80_000, keyMs: 11_000 });
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await first();
+      expect(resumeInvite()).toBe(`inv-${third}`);
+      optOut(prospectId);
+      // 179 s at dispatch: the withdrawal's call would leave the unread invite 134 s of its 135.
+      expect(await sweep()).toEqual([
+        ["invitations", undefined],
+        ["invitation", `inv-${third}`],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", `job-inv-${prospectId}`],
+      ]);
+      expect(resumeInvite()).toBe("");
+      // Not started is not a failed try: no day's wait.
+      expect(inviteMeta()).not.toHaveProperty("lastWithdrawAttemptAt");
     } finally {
       _setLinkedInJobTimingForTests();
     }
@@ -1500,6 +1539,63 @@ describe("unattended status sweep", () => {
       _setLinkedInJobTimingForTests();
     }
   });
+
+  it.each(["opt-out", "account"] as const)(
+    "a held position survives failed lists whose runs are cut off at a later %s",
+    async (later) => {
+      inviteSent({ daysAgo: 2 });
+      anotherInvite("sam-roe", 2);
+      anotherInvite("kim-park", 2);
+      const fourth = anotherInvite("ana-lima", 2);
+      const fifth = anotherInvite("lee-wong", 2);
+      const sixth = anotherInvite("joe-diaz", 2);
+      if (later === "account") sentFrom(sixth, "beta", "acct-2");
+      const running = [prospectId, fifth];
+      const sweep = sweepAtWorkerLimits(running, { listMs: 30_000, waitMs: 90_000 });
+      const listDown = sweepAtWorkerLimits(running, {
+        listMs: 80_000,
+        waitMs: 90_000,
+        list: () => {
+          throw new Error("LinkedIn workspace worker stopped");
+        },
+      });
+      const position = () => ledger.getPollWatermark("linkedin.invitations.resume") ?? "";
+      _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+      try {
+        await sweep();
+        optOut(prospectId);
+        // The look ahead outlives its limit and ends the run where it began.
+        await sweep();
+        const saved = position();
+        const [, invite, since, held] = saved.split("\n");
+        expect([invite, held]).toEqual([`inv-${fourth}`, "1"]);
+        optOut(fifth, ...(later === "opt-out" ? [sixth] : []));
+        // Two runs with the list down: the opt-out behind the unread invite is
+        // tried and leaves 55 s, short of the next opt-out's calls or the next account's list.
+        for (let n = 0; n < 2; n++) {
+          expect(await listDown()).toEqual([
+            ["invitations", undefined],
+            ["withdraw", `inv-${fifth}`],
+            ["wait", `job-inv-${fifth}`],
+          ]);
+          expect(position()).toBe(saved);
+        }
+        // The list is back and the position still held: the unread invite is read first.
+        expect(await sweep()).toEqual([
+          ["invitations", undefined],
+          ["invitation", `inv-${fourth}`],
+          ["withdraw", `inv-${fifth}`],
+          ["wait", `job-inv-${fifth}`],
+        ]);
+        // Read at last: the position moves on to where this run was cut off.
+        expect(position()).toBe(
+          later === "opt-out" ? ["alpha:acct-1", `inv-${sixth}`, since].join("\n") : "beta:acct-2",
+        );
+      } finally {
+        _setLinkedInJobTimingForTests();
+      }
+    },
+  );
 
   it("after a failed list, a withdrawal left running ahead does not stop the account's other opt-outs", async () => {
     inviteSent({ daysAgo: 2 });
