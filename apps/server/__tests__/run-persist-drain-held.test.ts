@@ -50,3 +50,32 @@ it("a /run preview of a row no live drain held adds none", () => {
   rowWithDraft("clean", false);
   expect("drainHeld" in preview("clean")).toBe(false);
 });
+
+it("the marker comes from the draft being replaced, not an earlier read of the row", () => {
+  rowWithDraft("stale", true);
+  const ledger = getLedger();
+  const stale = ledger.getQueueRowByDedupe("stack-consolidation", "stale")!;
+  // Another process clears the saved draft after /run read the held row.
+  ledger.setQueueDraft({
+    id: stale.id,
+    draft: { subject: "hi", body: "reset", flags: [], sent: false, receiptIds: [], dryRun: false },
+  });
+  const byDedupe = ledger.getQueueRowByDedupe.bind(ledger);
+  ledger.getQueueRowByDedupe = () => stale;
+  try {
+    persistDraftsToQueue({
+      playName: "stack-consolidation",
+      drafted: [{ subject: "hi", body: "new body", flags: [], receiptIds: [], sent: false }],
+      dryRun: true,
+      indexToDedupeKey: new Map([[0, "stale"]]),
+    });
+  } finally {
+    ledger.getQueueRowByDedupe = byDedupe;
+  }
+  const saved = JSON.parse(ledger.getQueueRow(stale.id)!.last_draft_json!) as Record<
+    string,
+    unknown
+  >;
+  expect(saved["body"]).toBe("new body");
+  expect("drainHeld" in saved).toBe(false);
+});
