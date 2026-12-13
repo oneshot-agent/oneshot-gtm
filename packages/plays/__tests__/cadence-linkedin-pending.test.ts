@@ -672,6 +672,14 @@ describe("an invitations-first run whose pending stage records an invite", () =>
     expect.soft(out).toMatchObject({ accepted: 1, withdrawn: 0, stopped: 0 });
     expect.soft(lateInviteMeta()).toMatchObject({ invitationStatus: "accepted", acceptedAt });
     expect.soft(lateInviteMeta()).not.toHaveProperty("endedAt");
+    // The next run's list starts after that answer: the invite is still not withdrawn or closed.
+    calls = [];
+    await sweepLinkedInInvitations({
+      linkedIn: inviteWentOut(undefined, { withdraw: () => ({ status: "not_pending" }) }),
+    });
+    expect.soft(calls).toEqual([expect.objectContaining({ changedSince: expect.any(String) })]);
+    expect.soft(lateInviteMeta()).toMatchObject({ invitationStatus: "accepted", acceptedAt });
+    expect.soft(lateInviteMeta()).not.toHaveProperty("endedAt");
   });
 
   it("withdraws it though another account's open invite has the same invitation id", async () => {
