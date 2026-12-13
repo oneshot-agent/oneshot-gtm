@@ -15,7 +15,7 @@ import {
   queueDraftSurface,
   verifyAndFilterTargets,
 } from "@oneshot-gtm/plays";
-import { backfillProspectId } from "@oneshot-gtm/find";
+import { backfillProspectId, heldByLiveDrain } from "@oneshot-gtm/find";
 import {
   isRunnablePlay,
   type CancelRunResponse,
@@ -817,6 +817,8 @@ export function persistDraftsToQueue(input: {
           ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
           // An unsent draft carries the config it was written under.
           ...configKey(input.configKeys, draft.sent, input.playName, row.channel),
+          // Replacing the draft must not reset the drain's one-redraft bound.
+          ...(!draft.sent && heldByLiveDrain(row) ? { drainHeld: true } : {}),
         },
         // A run's send is not a per-row review: the founder approved the
         // person; the draft went out unseen.

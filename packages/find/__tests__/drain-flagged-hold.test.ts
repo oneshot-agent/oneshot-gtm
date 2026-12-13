@@ -177,6 +177,41 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(getLedger().getQueueRow(id)!.status).toBe("pending");
   });
 
+  it("a dry run never writes its snapshot, or its marker, over a draft regenerated meanwhile", async () => {
+    const id = approve();
+    runMock.mockResolvedValueOnce(drafted(["ai-vocab"]));
+    await drainNextLease();
+    runMock.mockImplementationOnce(async () => {
+      getLedger().setQueueDraft({
+        id,
+        draft: {
+          subject: "new",
+          body: "regenerated",
+          flags: [],
+          sent: false,
+          receiptIds: [],
+          dryRun: true,
+        },
+      });
+      return drafted(["ai-vocab"]);
+    });
+
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    const dry = await drainQueue({ playName: PLAY, dryRun: true });
+
+    expect(dry.errors).toEqual([
+      { id, message: "the row's draft changed during this dry run; its draft was not kept" },
+    ]);
+    const saved = JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!);
+    expect(saved.body).toBe("regenerated");
+    expect(saved.drainHeld).toBeUndefined();
+
+    runMock.mockResolvedValueOnce(drafted(["ai-vocab"]));
+    const live = await drainNextLease();
+    expect(live.held).toBeUndefined();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+  });
+
   it("an error draft between two refusals keeps the redraft spent", async () => {
     const id = approve();
     runMock
