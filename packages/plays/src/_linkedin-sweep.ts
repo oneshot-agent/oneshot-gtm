@@ -48,6 +48,7 @@ const LOOK_AHEAD_SLACK_MS = 5_000;
 const RESUME_KEY = "linkedin.invitations.resume";
 /** A later cut-off must survive retries without displacing an unread held invite. */
 const RETRY_KEY = "linkedin.invitations.retry";
+const TAIL_KEY = "linkedin.invitations.tail";
 /** "1" after pending sends ran out of budget: the next run sweeps the invitations first. */
 const INVITES_FIRST_KEY = "linkedin.invitations.first";
 
@@ -292,6 +293,7 @@ export async function sweepLinkedInInvitations(input: {
   const first = Math.max(0, found);
   const accounts = [...groups.slice(first), ...groups.slice(0, first)];
   const retry = savedHeld ? (ledger.getPollWatermark(RETRY_KEY) ?? "") : "";
+  const tail = savedHeld ? (ledger.getPollWatermark(TAIL_KEY) ?? "") : "";
   const [retryAccount, retryInvite] = retry.split("\n");
   const retryIndex = retryAccount
     ? accounts.findIndex((group) => accountKey(group.account) === retryAccount)
@@ -317,12 +319,17 @@ export async function sweepLinkedInInvitations(input: {
     if (from >= 0) {
       earlier = items.slice(0, from);
       const optOuts = earlier.filter((i) => i.optedOut);
-      for (const i of optOuts) i.optOutOnly = true;
-      accounts[0]!.items = [...optOuts, ...items.slice(from)];
+      for (const item of optOuts) {
+        item.optOutOnly = true;
+        item.polledLast = !!resumeHeld;
+      }
+      const remaining = items.slice(from);
+      accounts[0]!.items = resumeHeld ? [...remaining, ...optOuts] : [...optOuts, ...remaining];
       resumedSince = resumeSince;
     }
   }
   let cutOff = "";
+  let tailCutOff = "";
   /** A failed list or individual read must not let a later cut-off displace the held invite. */
   let heldUnread = false;
   const budgetExhausted = (
@@ -395,10 +402,9 @@ export async function sweepLinkedInInvitations(input: {
     const listDown = listFailed.has(accountKey(account));
     const holding = !retryLater && at === 0 && resumedSince !== null && resumeHeld !== "";
     if (listDown && holding) heldUnread = true;
+    const retryId = retryIndex === 0 ? retryInvite : tail;
     const retryFrom =
-      holding && retryIndex === 0
-        ? items.findIndex((item) => item.invite.invitationId === retryInvite)
-        : -1;
+      holding && retryId ? items.findIndex((item) => item.invite.invitationId === retryId) : -1;
     const passSince = (): string => (listDown || unread ? "" : startedAt);
     // Grows while it is walked: a withdrawal to poll last is appended.
     const queue = [...items];
@@ -415,9 +421,17 @@ export async function sweepLinkedInInvitations(input: {
         if (down(account)) continue;
         const ahead = item.optOutOnly === true && !item.polledLast;
         if (ahead ? resumeHeld !== "" || !fitsAhead() : !callsFit(2)) {
-          if (ahead) queue.push({ ...item, polledLast: true });
-          // Polled last, every read of the pass is done: a later pass checks its job.
-          if (ahead || item.polledLast) continue;
+          if (ahead) {
+            queue.push({ ...item, polledLast: true });
+            continue;
+          }
+          if (item.polledLast) {
+            if (heldUnread) {
+              invitesCut = true;
+              tailCutOff = id;
+            }
+            break;
+          }
           budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
           break sweep;
         }
@@ -456,8 +470,10 @@ export async function sweepLinkedInInvitations(input: {
     if (passSince()) ledger.setPollWatermark(watermarkKey(account), startedAt);
   }
   if (heldUnread || retryLater) {
+    if (heldUnread && tailCutOff !== tail) ledger.setPollWatermark(TAIL_KEY, tailCutOff);
     if (cutOff !== retry) ledger.setPollWatermark(RETRY_KEY, cutOff);
   } else if (cutOff !== saved) {
+    if (tail) ledger.setPollWatermark(TAIL_KEY, "");
     if (retry) ledger.setPollWatermark(RETRY_KEY, "");
     ledger.setPollWatermark(RESUME_KEY, cutOff);
   }

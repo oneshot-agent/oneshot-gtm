@@ -1618,14 +1618,15 @@ describe("unattended status sweep", () => {
         },
         unreadable: [fourth],
       });
-      const position = () => ledger.getPollWatermark("linkedin.invitations.resume");
+      const position = () => ledger.getPollWatermark("linkedin.invitations.resume") ?? "";
       _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
       try {
         await sweep();
         optOut(prospectId);
         await sweep();
         const saved = position();
-        expect(saved?.split("\n")).toMatchObject({ 1: `inv-${fourth}`, 3: "1" });
+        const [, invite, , held] = saved.split("\n");
+        expect([invite, held]).toEqual([`inv-${fourth}`, "1"]);
         optOut(second);
         const reads = [["invitations", undefined]];
         if (failure === "read") reads.push(["invitation", `inv-${fourth}`]);
