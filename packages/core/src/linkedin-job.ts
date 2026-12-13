@@ -57,10 +57,11 @@ export function linkedInJobInFlight(answer: unknown): string | null {
 export async function awaitLinkedInJob(
   first: unknown,
   call: (operation: LinkedInOperation) => Promise<unknown>,
+  opts: { deadlineAt?: number | undefined } = {},
 ): Promise<LinkedInJobOutcome> {
   const requestId = linkedInJobInFlight(first);
   if (!requestId) return { state: "done", result: asRecord(first) ?? {} };
-  const deadline = Date.now() + timing.deadlineMs;
+  const deadline = Math.min(Date.now() + timing.deadlineMs, opts.deadlineAt ?? Infinity);
   for (;;) {
     try {
       // `wait` answers within a few seconds: the result once the job is done.
@@ -110,10 +111,14 @@ export async function startLinkedInSend(send: () => Promise<unknown>): Promise<u
 export async function withdrawLinkedInInvite(
   call: (operation: LinkedInOperation) => Promise<unknown>,
   operation: Extract<LinkedInOperation, { kind: "withdraw" }>,
+  opts: { deadlineAt?: number | undefined } = {},
 ): Promise<{ status?: string }> {
-  const job = await awaitLinkedInJob(await startLinkedInSend(() => call(operation)), call);
+  const job = await awaitLinkedInJob(await startLinkedInSend(() => call(operation)), call, opts);
   if (job.state === "pending") {
-    throw new Error("LinkedIn has not finished the withdrawal yet; the next try checks it again");
+    throw Object.assign(
+      new Error("LinkedIn has not finished the withdrawal yet; the next try checks it again"),
+      { name: "LinkedInWithdrawPendingError" },
+    );
   }
   return job.result as { status?: string };
 }

@@ -39,6 +39,8 @@ import {
   sweepBridgedCalls,
   sweepLinkedInInvitations,
   expireUnsentLinkedInInvites,
+  LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+  LINKEDIN_INVITE_SWEEP_DEADLINE_MS,
 } from "@oneshot-gtm/plays";
 import { callLinkedIn } from "./linkedin-client.ts";
 import { reportServerExecution } from "./telemetry.ts";
@@ -93,7 +95,6 @@ const NEWSFEED_SWEEP_INTERVAL_MS = 4 * 60 * 60_000;
  * acceptances and withdraws timed-out invites; it never sends a message.
  */
 const LINKEDIN_INVITE_SWEEP_INTERVAL_MS = 30 * 60_000;
-const LINKEDIN_INVITE_SWEEP_DEADLINE_MS = 5 * 60_000;
 /** The in-flight newsfeed sweep rides the live-profile interval; 25 calls at ~5-12 s fit easily. */
 const NEWSFEED_SWEEP_DEADLINE_MS = 15 * 60_000;
 /** Sent-folder delivery checks: every few minutes, a bounded batch of read-only mailbox searches. */
@@ -431,7 +432,10 @@ export function startScheduler(): SchedulerHandle {
         lag.step("linkedin-invite-sweep");
         try {
           await withDeadline(
-            sweepLinkedInInvitations({ linkedIn: callLinkedIn }),
+            sweepLinkedInInvitations({
+              linkedIn: callLinkedIn,
+              deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+            }),
             LINKEDIN_INVITE_SWEEP_DEADLINE_MS,
             "linkedin invitation sweep",
           );

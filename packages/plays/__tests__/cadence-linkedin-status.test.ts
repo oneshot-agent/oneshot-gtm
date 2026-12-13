@@ -45,7 +45,8 @@ vi.mock("@oneshot-gtm/intel", async () => {
   };
 });
 
-const { SendDeferredError } = await import("@oneshot-gtm/core");
+const { SendDeferredError, LINKEDIN_WORKER_READ_TIMEOUT_MS, _setLinkedInJobTimingForTests } =
+  await import("@oneshot-gtm/core");
 const { Ledger } = await import("@oneshot-gtm/core");
 const {
   enrollInCadence,
@@ -53,6 +54,7 @@ const {
   previewCadenceStep,
   advanceCadence,
   sweepLinkedInInvitations,
+  LINKEDIN_INVITE_SWEEP_BUDGET_MS,
 } = await import("../src/index.ts");
 await import("../src/repo-interest.ts");
 
@@ -565,6 +567,51 @@ const fullPage = () => ({
   })),
 });
 
+/** A second prospect with an invite sent `daysAgo`, from acct-1 like the first. */
+function anotherInvite(slug: string, daysAgo: number): number {
+  const id = ledger.upsertProspect({
+    name: slug,
+    email: null,
+    linkedin_url: `https://www.linkedin.com/in/${slug}/`,
+    source: PLAY,
+  });
+  inviteSent({ daysAgo, prospect: id });
+  return id;
+}
+
+/** Re-records a prospect's invite as sent from another account. */
+function sentFrom(id: number, workspace: string, accountId: string): void {
+  const event = ledger.listLinkedInInviteEvents(id, PLAY).at(-1)!;
+  const db = new Database(dbPath);
+  db.query("UPDATE sequence_events SET metadata_json = ? WHERE id = ?").run(
+    JSON.stringify({
+      ...JSON.parse(event.metadata_json ?? "{}"),
+      accountId,
+      accountWorkspace: workspace,
+    }),
+    event.id,
+  );
+  db.close();
+}
+
+type Seen = { workspace: string; kind: unknown; accountId: unknown };
+/**
+ * A caller that records which account each call went to and answers: an
+ * empty list, a pending invite, a withdrawal. `before` runs first and may
+ * throw or move a test clock.
+ */
+function accountCaller(seen: Seen[], before: (op: Record<string, unknown>) => void) {
+  return async (workspace: string, op: unknown) => {
+    const o = op as Record<string, unknown>;
+    seen.push({ workspace, kind: o.kind, accountId: o.accountId });
+    before(o);
+    if (o.kind === "invitations") return { invitations: [] };
+    if (o.kind === "invitation") return { invitation_id: "i", status: "pending" };
+    if (o.kind === "withdraw") return { status: "withdrawn" };
+    throw new Error(`unexpected ${String(o.kind)}`);
+  };
+}
+
 describe("unattended status sweep", () => {
   it("records an accept with acceptedAt and sends nothing", async () => {
     inviteSent();
@@ -628,6 +675,424 @@ describe("unattended status sweep", () => {
     });
     await sweepLinkedInInvitations({ linkedIn: bad });
     expect(ledger.getPollWatermark(`linkedin.invitations.since:alpha:acct-1`)).toBeNull();
+  });
+
+  it("a failed list ends that account's pass: no per-invite call, while another account still sweeps", async () => {
+    // Two overdue invites on acct-1, one on acct-2 (sent from another workspace).
+    inviteSent({ daysAgo: 22 });
+    const second = anotherInvite("sam-roe", 22);
+    const other = anotherInvite("kim-park", 22);
+    sentFrom(other, "beta", "acct-2");
+
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, (o) => {
+      if (o.accountId === "acct-1") throw new Error("LinkedIn workspace worker stopped");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: li });
+
+    // acct-1: the list, then nothing: no status read, no withdrawal.
+    expect(seen.filter((s) => s.accountId === "acct-1").map((s) => s.kind)).toEqual([
+      "invitations",
+    ]);
+    expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+    expect(ledger.getCadence(second, PLAY)!.status).toBe("active");
+    expect(inviteMeta()).not.toHaveProperty("withdrawAttempts");
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+    // acct-2 swept as usual: its overdue invite was withdrawn.
+    expect(seen.filter((s) => s.accountId === "acct-2")).toEqual([
+      { workspace: "beta", kind: "invitations", accountId: "acct-2" },
+      { workspace: "beta", kind: "invitation", accountId: "acct-2" },
+      { workspace: "beta", kind: "withdraw", accountId: "acct-2" },
+    ]);
+    expect(out).toMatchObject({ pending: 3, withdrawn: 1, stopped: 1, calls: 3 });
+    expect(ledger.getCadence(other, PLAY)).toMatchObject({
+      status: "stopped",
+      stop_reason: "invite_timeout",
+    });
+    expect(ledger.getPollWatermark("linkedin.invitations.since:beta:acct-2")).not.toBeNull();
+  });
+
+  it("with no read limit left in the run budget, the next account is not listed", async () => {
+    // A fresh invite on each account: one list each, no per-invite call.
+    inviteSent({ daysAgo: 4 });
+    sentFrom(anotherInvite("kim-park", 4), "beta", "acct-2");
+    let t = 0;
+    const seen: Seen[] = [];
+    // The first list takes 20 s of a budget 10 s over one read limit.
+    const li = accountCaller(seen, (o) => {
+      if (o.kind === "invitations") t += 20_000;
+    });
+    await sweepLinkedInInvitations({
+      linkedIn: li,
+      clock: () => t,
+      deadlineMs: LINKEDIN_WORKER_READ_TIMEOUT_MS + 10_000,
+    });
+    expect(seen.map((s) => s.kind)).toEqual(["invitations"]);
+    const listed = `linkedin.invitations.since:${seen[0]!.workspace}:${String(seen[0]!.accountId)}`;
+    const skipped = seen[0]!.accountId === "acct-1" ? "beta:acct-2" : "alpha:acct-1";
+    expect(ledger.getPollWatermark(listed)).not.toBeNull();
+    expect(ledger.getPollWatermark(`linkedin.invitations.since:${skipped}`)).toBeNull();
+  });
+
+  it("an account cut short by the run budget keeps its watermark, and its next invite is not read", async () => {
+    inviteSent({ daysAgo: 22 });
+    const second = anotherInvite("sam-roe", 22);
+    let t = 0;
+    const seen: Seen[] = [];
+    // 200 s budget: the list leaves 190 s, the first invite's read and
+    // withdrawal leave 80 s, short of the two call limits the next one needs.
+    const li = accountCaller(seen, (o) => {
+      t += o.kind === "invitations" ? 10_000 : o.kind === "invitation" ? 60_000 : 50_000;
+    });
+    const out = await sweepLinkedInInvitations({
+      linkedIn: li,
+      clock: () => t,
+      deadlineMs: 200_000,
+    });
+    expect(seen.map((s) => s.kind)).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(out).toMatchObject({ pending: 2, withdrawn: 1, stopped: 1 });
+    const cadences = [prospectId, second].map((id) => ledger.getCadence(id, PLAY)!.status);
+    expect(cadences.toSorted()).toEqual(["active", "stopped"]);
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+  });
+
+  it("the account a run's budget cut off is listed first by the next run", async () => {
+    inviteSent({ daysAgo: 4 });
+    sentFrom(anotherInvite("kim-park", 4), "beta", "acct-2");
+    let t = 0;
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, (o) => {
+      if (o.kind === "invitations") t += 20_000;
+    });
+    const deadlineMs = LINKEDIN_WORKER_READ_TIMEOUT_MS + 10_000;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    expect(seen).toHaveLength(1);
+    const firstRun = seen[0]!.accountId;
+
+    seen.length = 0;
+    t = 0;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.accountId).not.toBe(firstRun);
+
+    // A run that reaches every account starts from the top again.
+    seen.length = 0;
+    await sweepLinkedInInvitations({ linkedIn: li });
+    expect(seen.map((s) => s.accountId)).toEqual([firstRun, seen[1]!.accountId]);
+    expect(ledger.getPollWatermark("linkedin.invitations.resume")).toBe("");
+  });
+
+  it("a failed list still withdraws an opted-out person's invite, and reads nothing else", async () => {
+    inviteSent({ daysAgo: 22 });
+    const optedOut = anotherInvite("sam-roe", 4);
+    ledger.setCadenceStatus({ prospectId: optedOut, playName: PLAY, status: "unsubscribed" });
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, (o) => {
+      if (o.kind === "invitations") throw new Error("LinkedIn workspace worker stopped");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: li });
+    expect(seen.map((s) => s.kind)).toEqual(["invitations", "withdraw"]);
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    const optedOutEvent = ledger.listLinkedInInviteEvents(optedOut, PLAY).at(-1)!;
+    expect(optedOutEvent.status).toBe("withdrawn");
+    expect(JSON.parse(optedOutEvent.metadata_json ?? "{}")).toMatchObject({
+      withdrawnBy: "opt_out",
+    });
+    expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+  });
+
+  it("after a failed list, one failed opt-out withdrawal leaves the account's other opt-outs", async () => {
+    const opted = [prospectId, anotherInvite("sam-roe", 4), anotherInvite("kim-park", 4)];
+    inviteSent({ daysAgo: 4 });
+    for (const id of opted)
+      ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "unsubscribed" });
+    const seen: Seen[] = [];
+    const li = accountCaller(seen, () => {
+      throw new Error("LinkedIn workspace worker stopped");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: li });
+    expect(seen.map((s) => s.kind)).toEqual(["invitations", "withdraw"]);
+    expect(out).toMatchObject({ pending: 3, withdrawn: 0, stopped: 0 });
+  });
+
+  it("pending sends the budget cannot fit are left pending, unasked", async () => {
+    ledger.linkedInPending.record({
+      idempotencyKey: "k-reply",
+      kind: "reply",
+      requestId: "req-1",
+      accountWorkspace: "alpha",
+      accountId: "acct-1",
+      prospectId,
+      playName: PLAY,
+      stepIndex: 1,
+      queueId: null,
+      detail: {},
+    });
+    const li = caller({});
+    const out = await sweepLinkedInInvitations({ linkedIn: li, clock: () => 0, deadlineMs: 1_000 });
+    expect(calls).toEqual([]);
+    expect(out.pendingSends).toMatchObject({ checked: 1, pending: 1 });
+    expect(ledger.linkedInPending.list()).toHaveLength(1);
+  });
+
+  /** A pending reply whose job read keeps failing short of an outcome. */
+  function pendingReply(key: string): void {
+    ledger.linkedInPending.record({
+      idempotencyKey: key,
+      kind: "reply",
+      requestId: `req-${key}`,
+      accountWorkspace: "alpha",
+      accountId: "acct-1",
+      prospectId,
+      playName: PLAY,
+      stepIndex: 1,
+      queueId: null,
+      detail: {},
+    });
+  }
+
+  it("pending sends leave the invitation list its read limit", async () => {
+    for (const key of ["k-a", "k-b", "k-c"]) pendingReply(key);
+    inviteSent({ daysAgo: 4 });
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 70_000;
+        throw new Error("still running");
+      },
+      invitations: () => ({ invitations: [] }),
+    });
+    const out = await sweepLinkedInInvitations({
+      linkedIn: li,
+      clock: () => t,
+      deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+    });
+    expect(kinds()).toEqual(["wait", "wait", "invitations"]);
+    expect(out.pendingSends).toMatchObject({ checked: 3, pending: 3 });
+    expect(ledger.linkedInPending.list()).toHaveLength(3);
+  });
+
+  it("after pending sends ran out of budget, the next run sweeps the invitations first", async () => {
+    for (const key of ["k-a", "k-b", "k-c"]) pendingReply(key);
+    // Overdue and not in the list: its read and withdrawal need three call limits.
+    inviteSent({ daysAgo: 22 });
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 70_000;
+        throw new Error("still running");
+      },
+      invitations: () => {
+        t += 10_000;
+        return { invitations: [] };
+      },
+      invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "pending" }),
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    const sweep = () => {
+      t = 0;
+      calls.length = 0;
+      return sweepLinkedInInvitations({
+        linkedIn: li,
+        clock: () => t,
+        deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+      });
+    };
+    // Pending sends leave the list its limit, but not the invite its three.
+    const first = await sweep();
+    expect(kinds()).toEqual(["wait", "wait", "invitations"]);
+    expect(first.pendingSends).toMatchObject({ pending: 3, unreached: 1 });
+    // Invitations first: the invite is withdrawn, then the pending sends are asked.
+    const second = await sweep();
+    expect(kinds()).toEqual(["invitations", "invitation", "withdraw", "wait", "wait", "wait"]);
+    expect(second).toMatchObject({ withdrawn: 1, pendingSends: { checked: 3, unreached: 0 } });
+    // Nothing was cut short: pending sends go first again.
+    await sweep();
+    expect(kinds()[0]).toBe("wait");
+  });
+
+  it("an invite stage the budget cut short goes first next run, though every pending send was asked", async () => {
+    for (const key of ["k-a", "k-b"]) pendingReply(key);
+    inviteSent({ daysAgo: 22 });
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 70_000;
+        throw new Error("still running");
+      },
+      invitations: () => {
+        t += 10_000;
+        return { invitations: [] };
+      },
+      invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "pending" }),
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    const sweep = () => {
+      t = 0;
+      calls.length = 0;
+      return sweepLinkedInInvitations({
+        linkedIn: li,
+        clock: () => t,
+        deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+      });
+    };
+    // Both pending sends asked, leaving the list but not the overdue invite.
+    const first = await sweep();
+    expect(kinds()).toEqual(["wait", "wait", "invitations"]);
+    expect(first.pendingSends).toMatchObject({ checked: 2, unreached: 0 });
+    const second = await sweep();
+    expect(kinds().slice(0, 3)).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(second.withdrawn).toBe(1);
+  });
+
+  it("a budget that reaches one pending send asks the one checked least recently next time", async () => {
+    for (const key of ["k-a", "k-b"]) pendingReply(key);
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 10_000;
+        throw new Error("still running");
+      },
+    });
+    const deadlineMs = LINKEDIN_WORKER_READ_TIMEOUT_MS + 45_000;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    t = 0;
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
+    // The second run, cut short before, has the whole budget and asks k-b first.
+    expect(calls.map((c) => c.requestId)).toEqual(["req-k-a", "req-k-b", "req-k-a"]);
+  });
+
+  /** A caller answering a full page, then each invite pending; each list costs 10 s, each read 60 s. */
+  function slowFullPage(tick: (ms: number) => void, readFails?: (id: unknown) => boolean) {
+    return caller({
+      invitations: () => {
+        tick(10_000);
+        return fullPage();
+      },
+      invitation: (o) => {
+        tick(60_000);
+        if (readFails?.(o.invitationId)) throw new Error("down");
+        return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
+      },
+    });
+  }
+
+  it("an account the budget cuts off mid-way resumes at the invite it reached, then moves on", async () => {
+    // A full page: every invite is read on its own. Each run fits one read.
+    inviteSent({ daysAgo: 2 });
+    const second = anotherInvite("sam-roe", 2);
+    const third = anotherInvite("kim-park", 2);
+    const other = anotherInvite("lee-chan", 2);
+    sentFrom(other, "beta", "acct-2");
+    let t = 0;
+    const li = slowFullPage((ms) => (t += ms));
+    for (let run = 0; run < 3; run++) {
+      t = 0;
+      await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+      expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toEqual(
+        run < 2 ? null : expect.any(String),
+      );
+    }
+    const reads = calls.map((c) => (c.kind === "invitation" ? c.invitationId : c.accountId));
+    expect(reads).toEqual([
+      "acct-1",
+      `inv-${prospectId}`,
+      "acct-1",
+      `inv-${second}`,
+      "acct-1",
+      `inv-${third}`,
+      // The pass over acct-1 is done: the third run lists the next account.
+      "acct-2",
+    ]);
+  });
+
+  it("a resumed pass still withdraws an earlier invite whose person opted out since, and reads nothing else of it", async () => {
+    inviteSent({ daysAgo: 2 });
+    const second = anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    let t = 0;
+    const li = caller({
+      invitations: () => {
+        t += 10_000;
+        return fullPage();
+      },
+      invitation: (o) => {
+        t += 60_000;
+        return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
+      },
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    const sweep = () => {
+      t = 0;
+      calls.length = 0;
+      return sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+    };
+    await sweep();
+    expect(calls.map((c) => c.invitationId ?? c.kind)).toEqual([
+      "invitations",
+      `inv-${prospectId}`,
+    ]);
+    // The first invite was read; its person opts out before the next run.
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const out = await sweep();
+    expect(calls.map((c) => [c.kind, c.invitationId])).toEqual([
+      ["invitations", undefined],
+      ["withdraw", `inv-${prospectId}`],
+      ["invitation", `inv-${second}`],
+    ]);
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+  });
+
+  it("a withdrawal still running when its poll stops gets no day-long wait", async () => {
+    inviteSent({ daysAgo: 22 });
+    // Polling stops after one `wait`: the job is left running.
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      const li = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "pending" }),
+        withdraw: () => ({ status: "pending", request_id: "job-w" }),
+        wait: () => {
+          throw Object.assign(new Error("Job timed out"), { name: "JobTimeoutError" });
+        },
+      });
+      await sweepLinkedInInvitations({ linkedIn: li });
+      expect(kinds()).toEqual(["invitations", "invitation", "withdraw", "wait"]);
+      expect(inviteMeta()).not.toHaveProperty("lastWithdrawAttemptAt");
+      expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+      // The next run checks the same job again, under the same key.
+      await sweepLinkedInInvitations({ linkedIn: li });
+      const withdraws = calls.filter((c) => c.kind === "withdraw");
+      expect(withdraws).toHaveLength(2);
+      expect(withdraws[1]!.idempotencyKey).toBe(withdraws[0]!.idempotencyKey);
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
+  it("a pass whose first run left an invite unread keeps its watermark when resumed", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    let t = 0;
+    const li = slowFullPage(
+      (ms) => (t += ms),
+      (id) => id === `inv-${prospectId}`,
+    );
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+    expect(kinds()).toEqual(["invitations", "invitation"]);
+    t = 0;
+    // Room for the rest of the pass.
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 400_000 });
+    expect(kinds()).toEqual([
+      "invitations",
+      "invitation",
+      "invitations",
+      "invitation",
+      "invitation",
+    ]);
+    expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
   });
 
   it("a full page of 100 may hide an accept: the invite is read on its own", async () => {
