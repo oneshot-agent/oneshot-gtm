@@ -37,8 +37,9 @@ export const LINKEDIN_INVITE_SWEEP_DEADLINE_MS = 5 * 60_000;
 /** Inside the scheduler's wait, so nothing is withdrawn or watermarked after it gives up. */
 export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS - 30_000;
 /**
- * Where a run's budget cut off: the account, then a newline and the invite it
- * had reached. The next run starts there, so no account or invite starves.
+ * Where a run's budget cut off, newline-separated: the account, the invite it
+ * had reached and the watermark that account's pass will set (empty: none).
+ * The next run starts there, so no account or invite starves.
  */
 const RESUME_KEY = "linkedin.invitations.resume";
 
@@ -154,22 +155,29 @@ export async function sweepLinkedInInvitations(input: {
   }
 
   const resumeAt = ledger.getPollWatermark(RESUME_KEY) ?? "";
-  const [resumeAccount = "", resumeInvite = ""] = resumeAt.split("\n");
+  const [resumeAccount = "", resumeInvite = "", resumeSince = ""] = resumeAt.split("\n");
   const groups = [...byAccount.values()];
   const found = groups.findIndex((g) => accountKey(g.account) === resumeAccount);
   const first = Math.max(0, found);
   const accounts = [...groups.slice(first), ...groups.slice(0, first)];
+  // A pass cut off mid-account finishes the invites it had not reached, then
+  // sets the watermark of its first run: the earlier invites were read then.
+  let resumedSince: string | null = null;
   if (found >= 0 && resumeInvite) {
-    const items = accounts[0]!.items;
-    const from = Math.max(
-      0,
-      items.findIndex((i) => i.invite.invitationId === resumeInvite),
-    );
-    accounts[0]!.items = [...items.slice(from), ...items.slice(0, from)];
+    const from = accounts[0]!.items.findIndex((i) => i.invite.invitationId === resumeInvite);
+    if (from >= 0) {
+      accounts[0]!.items = accounts[0]!.items.slice(from);
+      resumedSince = resumeSince;
+    }
   }
   let cutOff = "";
-  const budgetExhausted = (at: number, stage: "list" | "invite", invitationId?: string): void => {
-    cutOff = accountKey(accounts[at]!.account) + (invitationId ? `\n${invitationId}` : "");
+  const budgetExhausted = (
+    at: number,
+    stage: "list" | "invite",
+    reached?: { invitationId: string; since: string },
+  ): void => {
+    const key = accountKey(accounts[at]!.account);
+    cutOff = reached ? [key, reached.invitationId, reached.since].join("\n") : key;
     logEvent(
       "linkedin.invitation_sweep.budget_exhausted",
       { accounts_left: accounts.length - at, stage, ms_left: Math.max(0, budget.timeLeft()) },
@@ -185,7 +193,10 @@ export async function sweepLinkedInInvitations(input: {
     }
     // Free read: only what changed since the last good look at this account.
     const since = ledger.getPollWatermark(watermarkKey(account));
-    const startedAt = new Date(nowMs - WATERMARK_OVERLAP_MS).toISOString();
+    const startedAt =
+      at === 0 && resumedSince !== null
+        ? resumedSince
+        : new Date(nowMs - WATERMARK_OVERLAP_MS).toISOString();
     const changed = new Map<string, LinkedInInvitationInfo>();
     let truncated = false;
     let unread = false;
@@ -217,6 +228,8 @@ export async function sweepLinkedInInvitations(input: {
       );
     }
 
+    // The watermark this pass may still set, carried by a cut-off.
+    const passSince = (): string => (listFailed || unread ? "" : startedAt);
     let optOutFailed = false;
     for (const item of items) {
       const id = item.invite.invitationId!;
@@ -230,7 +243,7 @@ export async function sweepLinkedInInvitations(input: {
         // After a failed list, one more failure means an outage: leave the rest.
         if (listFailed && optOutFailed) continue;
         if (!callsFit(2)) {
-          budgetExhausted(at, "invite", id);
+          budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
           break sweep;
         }
         out.calls++;
@@ -261,7 +274,7 @@ export async function sweepLinkedInInvitations(input: {
       // invitation (before withdrawing anything), so neither an accept past
       // the page nor one that slipped past the watermark is skipped.
       if (!callsFit(invitation ? 2 : 3)) {
-        budgetExhausted(at, "invite", id);
+        budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
         break sweep;
       }
       if (!invitation) out.calls++;
@@ -284,7 +297,7 @@ export async function sweepLinkedInInvitations(input: {
     }
     // Only a list we actually read, with every invite beyond a full page read
     // one by one, moves the watermark; otherwise the same window is retried.
-    if (!listFailed && !unread) ledger.setPollWatermark(watermarkKey(account), startedAt);
+    if (passSince()) ledger.setPollWatermark(watermarkKey(account), startedAt);
   }
   if (cutOff !== resumeAt) ledger.setPollWatermark(RESUME_KEY, cutOff);
   out.chatsLinked = linkInviteChats();

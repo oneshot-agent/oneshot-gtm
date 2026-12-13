@@ -888,30 +888,70 @@ describe("unattended status sweep", () => {
     expect(calls.map((c) => c.requestId)).toEqual(["req-k-a", "req-k-b"]);
   });
 
-  it("an account the budget cuts off mid-way resumes at the invite it reached", async () => {
+  /** A caller answering a full page, then each invite pending; each list costs 10 s, each read 60 s. */
+  function slowFullPage(tick: (ms: number) => void, readFails?: (id: unknown) => boolean) {
+    return caller({
+      invitations: () => {
+        tick(10_000);
+        return fullPage();
+      },
+      invitation: (o) => {
+        tick(60_000);
+        if (readFails?.(o.invitationId)) throw new Error("down");
+        return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
+      },
+    });
+  }
+
+  it("an account the budget cuts off mid-way resumes at the invite it reached, then moves on", async () => {
     // A full page: every invite is read on its own. Each run fits one read.
     inviteSent({ daysAgo: 2 });
     const second = anotherInvite("sam-roe", 2);
     const third = anotherInvite("kim-park", 2);
+    const other = anotherInvite("lee-chan", 2);
+    sentFrom(other, "beta", "acct-2");
     let t = 0;
-    const li = caller({
-      invitations: () => {
-        t += 10_000;
-        return fullPage();
-      },
-      invitation: (o) => {
-        t += 60_000;
-        return { invitation_id: o.invitationId, status: "pending", accepted_at: null };
-      },
-    });
+    const li = slowFullPage((ms) => (t += ms));
     for (let run = 0; run < 3; run++) {
       t = 0;
       await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+      expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toEqual(
+        run < 2 ? null : expect.any(String),
+      );
     }
-    expect(calls.filter((c) => c.kind === "invitation").map((c) => c.invitationId)).toEqual([
+    const reads = calls.map((c) => (c.kind === "invitation" ? c.invitationId : c.accountId));
+    expect(reads).toEqual([
+      "acct-1",
       `inv-${prospectId}`,
+      "acct-1",
       `inv-${second}`,
+      "acct-1",
       `inv-${third}`,
+      // The pass over acct-1 is done: the third run lists the next account.
+      "acct-2",
+    ]);
+  });
+
+  it("a pass whose first run left an invite unread keeps its watermark when resumed", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    let t = 0;
+    const li = slowFullPage(
+      (ms) => (t += ms),
+      (id) => id === `inv-${prospectId}`,
+    );
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 200_000 });
+    expect(kinds()).toEqual(["invitations", "invitation"]);
+    t = 0;
+    // Room for the rest of the pass.
+    await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs: 400_000 });
+    expect(kinds()).toEqual([
+      "invitations",
+      "invitation",
+      "invitations",
+      "invitation",
+      "invitation",
     ]);
     expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
   });
