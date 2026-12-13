@@ -42,6 +42,8 @@ export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS
  * The next run starts there, so no account or invite starves.
  */
 const RESUME_KEY = "linkedin.invitations.resume";
+/** "1" after pending sends ran out of budget: the next run sweeps the invitations first. */
+const INVITES_FIRST_KEY = "linkedin.invitations.first";
 
 export interface LinkedInInviteSweepResult {
   /** Invites still waiting on an answer when the sweep began. */
@@ -69,9 +71,10 @@ const watermarkKey = (a: { workspace: string; accountId: string }): string =>
  * withdraws invites that outlived linkedInInviteTimeoutDays(). It records
  * acceptances (`acceptedAt`) and nothing else a person would see. It never
  * drafts and never sends a message: the first message appears on /cadences
- * as due, like any follow-up, to be reviewed and sent there. First it
+ * as due, like any follow-up, to be reviewed and sent there. It also
  * records the outcome of sends that were still pending (_linkedin-pending.ts),
- * which only reads OneShot's records.
+ * which only reads OneShot's records: first, or last after a run whose budget
+ * cut them short.
  *
  * It watches every pending invite whatever its cadence's status, so one whose
  * cadence a reply or a stop ended is still recorded when accepted and still
@@ -96,12 +99,19 @@ export async function sweepLinkedInInvitations(input: {
     // A poll's last wait call, and one read after it, still end inside the budget.
     jobDeadlineAt: () => Date.now() + deadlineAt - clock() - 2 * LINKEDIN_WORKER_TIMEOUT_MS,
   };
-  // Pending sends stop an invitation list's worker limit short of the budget,
-  // so the invites still get a list; the ones left stay pending for a later run.
-  const pendingBudget: LinkedInSweepBudget = {
-    timeLeft: () => budget.timeLeft() - LINKEDIN_WORKER_READ_TIMEOUT_MS,
-    jobDeadlineAt: () => budget.jobDeadlineAt() - LINKEDIN_WORKER_READ_TIMEOUT_MS,
-  };
+  // Pending sends go first and stop an invitation list's worker limit short of
+  // the budget, so the invites still get a list. When that cut them short, the
+  // next run sweeps the invitations first, so neither stage starves the other.
+  // Sends left either way stay pending for a later run.
+  const invitesFirst = ledger.getPollWatermark(INVITES_FIRST_KEY) === "1";
+  const pendingBudget: LinkedInSweepBudget = invitesFirst
+    ? budget
+    : {
+        timeLeft: () => budget.timeLeft() - LINKEDIN_WORKER_READ_TIMEOUT_MS,
+        jobDeadlineAt: () => budget.jobDeadlineAt() - LINKEDIN_WORKER_READ_TIMEOUT_MS,
+      };
+  const sweepPending = () =>
+    sweepLinkedInPendingSends({ linkedIn: input.linkedIn, budget: pendingBudget });
   const out: LinkedInInviteSweepResult = {
     pending: 0,
     calls: 0,
@@ -109,11 +119,16 @@ export async function sweepLinkedInInvitations(input: {
     withdrawn: 0,
     stopped: 0,
     optedOut: 0,
-    pendingSends: await sweepLinkedInPendingSends({
-      linkedIn: input.linkedIn,
-      budget: pendingBudget,
-    }),
+    pendingSends: invitesFirst
+      ? { checked: 0, sent: 0, failed: 0, refused: 0, pending: 0, unreached: 0 }
+      : await sweepPending(),
     chatsLinked: 0,
+  };
+  const finish = async (): Promise<void> => {
+    if (invitesFirst) out.pendingSends = await sweepPending();
+    const next = !invitesFirst && out.pendingSends.unreached > 0 ? "1" : "";
+    if (next !== (invitesFirst ? "1" : "")) ledger.setPollWatermark(INVITES_FIRST_KEY, next);
+    out.chatsLinked = linkInviteChats();
   };
   const nowMs = (input.now ?? new Date()).getTime();
   const timeoutMs = linkedInInviteTimeoutDays() * DAY_MS;
@@ -150,7 +165,7 @@ export async function sweepLinkedInInvitations(input: {
     out.pending++;
   }
   if (out.pending === 0) {
-    out.chatsLinked = linkInviteChats();
+    await finish();
     return out;
   }
 
@@ -300,7 +315,7 @@ export async function sweepLinkedInInvitations(input: {
     if (passSince()) ledger.setPollWatermark(watermarkKey(account), startedAt);
   }
   if (cutOff !== resumeAt) ledger.setPollWatermark(RESUME_KEY, cutOff);
-  out.chatsLinked = linkInviteChats();
+  await finish();
   if (out.accepted + out.stopped + out.chatsLinked > 0)
     logEvent("linkedin.invitation_sweep", {
       pending: out.pending,

@@ -40,6 +40,8 @@ export interface LinkedInPendingSweepResult {
   refused: number;
   /** Still running, or unknown to OneShot: asked again on the next sweep. */
   pending: number;
+  /** Of `pending`, sends the budget did not reach. */
+  unreached: number;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -88,6 +90,7 @@ export async function sweepLinkedInPendingSends(input: {
     failed: 0,
     refused: 0,
     pending: 0,
+    unreached: 0,
   };
   for (const [at, p] of pending.entries()) {
     const { budget } = input;
@@ -98,6 +101,7 @@ export async function sweepLinkedInPendingSends(input: {
         "warn",
       );
       out.pending += pending.length - at;
+      out.unreached = pending.length - at;
       break;
     }
     let resolution: LinkedInPendingResolution;

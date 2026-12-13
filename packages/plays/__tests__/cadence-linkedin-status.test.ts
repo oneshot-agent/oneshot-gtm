@@ -872,6 +872,45 @@ describe("unattended status sweep", () => {
     expect(ledger.linkedInPending.list()).toHaveLength(3);
   });
 
+  it("after pending sends ran out of budget, the next run sweeps the invitations first", async () => {
+    for (const key of ["k-a", "k-b", "k-c"]) pendingReply(key);
+    // Overdue and not in the list: its read and withdrawal need three call limits.
+    inviteSent({ daysAgo: 22 });
+    let t = 0;
+    const li = caller({
+      wait: () => {
+        t += 70_000;
+        throw new Error("still running");
+      },
+      invitations: () => {
+        t += 10_000;
+        return { invitations: [] };
+      },
+      invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "pending" }),
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    const sweep = () => {
+      t = 0;
+      calls.length = 0;
+      return sweepLinkedInInvitations({
+        linkedIn: li,
+        clock: () => t,
+        deadlineMs: LINKEDIN_INVITE_SWEEP_BUDGET_MS,
+      });
+    };
+    // Pending sends leave the list its limit, but not the invite its three.
+    const first = await sweep();
+    expect(kinds()).toEqual(["wait", "wait", "invitations"]);
+    expect(first.pendingSends).toMatchObject({ pending: 3, unreached: 1 });
+    // Invitations first: the invite is withdrawn, then the pending sends are asked.
+    const second = await sweep();
+    expect(kinds()).toEqual(["invitations", "invitation", "withdraw", "wait", "wait", "wait"]);
+    expect(second).toMatchObject({ withdrawn: 1, pendingSends: { checked: 3, unreached: 0 } });
+    // Nothing was cut short: pending sends go first again.
+    await sweep();
+    expect(kinds()[0]).toBe("wait");
+  });
+
   it("a budget that reaches one pending send asks the one checked least recently next time", async () => {
     for (const key of ["k-a", "k-b"]) pendingReply(key);
     let t = 0;
@@ -885,7 +924,8 @@ describe("unattended status sweep", () => {
     await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
     t = 0;
     await sweepLinkedInInvitations({ linkedIn: li, clock: () => t, deadlineMs });
-    expect(calls.map((c) => c.requestId)).toEqual(["req-k-a", "req-k-b"]);
+    // The second run, cut short before, has the whole budget and asks k-b first.
+    expect(calls.map((c) => c.requestId)).toEqual(["req-k-a", "req-k-b", "req-k-a"]);
   });
 
   /** A caller answering a full page, then each invite pending; each list costs 10 s, each read 60 s. */
