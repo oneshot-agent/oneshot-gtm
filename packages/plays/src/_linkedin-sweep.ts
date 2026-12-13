@@ -366,6 +366,9 @@ export async function sweepLinkedInInvitations(input: {
 
     // The watermark this pass may still set, carried by a cut-off.
     const listDown = listFailed.has(accountKey(account));
+    // A held position outlives a failed list: its invite is still unread. A
+    // cut-off later in this run replaces it, so nothing behind it starves.
+    if (listDown && at === 0 && resumedSince !== null && resumeHeld !== "") cutOff = resumeAt;
     const passSince = (): string => (listDown || unread ? "" : startedAt);
     // Grows while it is walked: a withdrawal to poll last is appended.
     const queue = [...items];
