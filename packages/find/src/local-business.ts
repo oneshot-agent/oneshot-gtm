@@ -158,6 +158,12 @@ export interface LocalBusinessFinderOpts extends RunOpts {
    * candidate, as before.
    */
   minSites?: number;
+  /**
+   * `local` engine only: the most title-scoped people searches (two titles
+   * each, in `jobTitles` order) one domain may get; `0` makes none. Unset:
+   * every title is searched, as before.
+   */
+  titleSearchesPerDomain?: number;
 }
 
 /** A per-run count from the config, or the default when missing or out of range. */
@@ -916,6 +922,16 @@ function optionalCount(value: unknown): number | null {
     : null;
 }
 
+/** `titleSearchesPerDomain` from 0 to the per-run maximum, else null (no cap). */
+function optionalSearchCap(value: unknown): number | null {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_PER_RUN_SETTING
+    ? value
+    : null;
+}
+
 function localRotationHash(industries: string[], locations: string[]): string {
   return createHash("sha256")
     .update(JSON.stringify({ engine: "local", industries, locations }))
@@ -1119,6 +1135,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
   const dedupeScope = dedupePlayNames(PLAY_NAME);
   const locationsPerRun = optionalCount(opts.locationsPerRun);
   const minSites = optionalCount(opts.minSites);
+  const titleSearches = optionalSearchCap(opts.titleSearchesPerDomain);
 
   const result: FinderResult = {
     source: SOURCE,
@@ -1173,6 +1190,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       ? { locations_per_run: locationsPerRun, cursor: start, retries: savedRetries.length }
       : {}),
     ...(minSites != null ? { min_sites: minSites } : {}),
+    ...(titleSearches != null ? { title_searches_per_domain: titleSearches } : {}),
     limit,
   });
 
@@ -1278,6 +1296,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       domain,
       // A routed row is written to a named role: the wanted titles first.
       route ? jobTitles : [],
+      titleSearches,
       opts.maxCostUsd != null ? opts.maxCostUsd - result.costUsd : null,
       addCost,
       assertActive,
@@ -1813,10 +1832,12 @@ function rowKey(row: PersonResult): string | null {
  * exhausted; else someone who runs the business, never anyone else.
  * `named` tells an empty domain from one with no operator. Outcomes skip the
  * breaker, which counts contact calls only. No search starts past `budgetUsd`.
+ * `titleSearches` caps the title searches; null runs one per pair of titles.
  */
 async function personAtDomain(
   domain: string,
   wanted: string[],
+  titleSearches: number | null,
   budgetUsd: number | null,
   onCost: (cost: number) => void,
   assertActive: () => void,
@@ -1888,10 +1909,12 @@ async function personAtDomain(
   if (titled) return { person: titled, named, costUsd, failed: false };
   const exhausted =
     new Set(coverageKeys).size === returned && domainReadExhausted(lastResult, lastLimit, returned);
-  if (wanted.length > 0 && !exhausted && !spent(costUsd)) {
+  const searchedTitles =
+    titleSearches == null ? wanted : wanted.slice(0, titleSearches * MAX_TITLES_PER_SEARCH);
+  if (searchedTitles.length > 0 && !exhausted && !spent(costUsd)) {
     const more = await titledPersonAtDomain(
       domain,
-      wanted,
+      searchedTitles,
       budgetUsd == null ? null : budgetUsd - costUsd,
       onCost,
       assertActive,

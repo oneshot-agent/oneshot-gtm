@@ -570,6 +570,22 @@ describe("checkReadiness", () => {
     }
   });
 
+  it("local-business accepts titleSearchesPerDomain from 0 to 1000 and refuses anything else", () => {
+    const spec = TRIGGERS.find((t) => t.name === "local-business")!;
+    const base = { engine: "local", industries: ["hvac contractor"], yourEdge: "x" };
+    for (const ok of [0, 1, 1000]) {
+      expect(checkReadiness(spec, { ...base, titleSearchesPerDomain: ok })).toEqual({
+        ready: true,
+      });
+    }
+    for (const bad of [-1, 1.5, "1", 1001]) {
+      expect(checkReadiness(spec, { ...base, titleSearchesPerDomain: bad })).toEqual({
+        ready: false,
+        reason: "`titleSearchesPerDomain` must be a whole number from 0 to 1000",
+      });
+    }
+  });
+
   it("accelerator-batch is not ready when both `cohorts` and legacy `cohort` are missing", () => {
     const spec = TRIGGERS.find((t) => t.name === "accelerator-batch");
     expect(spec).toBeDefined();

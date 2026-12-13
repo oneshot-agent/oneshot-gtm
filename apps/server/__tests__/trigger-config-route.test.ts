@@ -160,6 +160,16 @@ describe("setTriggerConfigRoute — local engine counts", () => {
     expect(upserts).toHaveLength(1);
   });
 
+  it("warns that the b2b engine ignores titleSearchesPerDomain", async () => {
+    const res = await setTriggerConfigRoute(
+      req({ config: { industries: ["Dentists"], titleSearchesPerDomain: 1 } }),
+      { name: "local-business" },
+    );
+    expect(((await res.json()) as { warnings: string[] }).warnings).toEqual([
+      'titleSearchesPerDomain only apply with engine "local" — the b2b engine ignores them',
+    ]);
+  });
+
   it("says nothing when they are set on the local engine", async () => {
     const res = await setTriggerConfigRoute(
       req({ config: { engine: "local", industries: ["hvac"], locationsPerRun: 5, minSites: 2 } }),

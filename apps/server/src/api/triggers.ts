@@ -286,9 +286,11 @@ export async function setTriggerConfigRoute(
     );
     if (unknown.length > 0) warnings.push(`industries ${unknownIndustriesNote(unknown)}`);
   }
-  // `locationsPerRun` and `minSites` only change the places search.
+  // These change the places search and the per-domain read, which b2b has neither of.
   if (name === "local-business" && cfg["engine"] !== "local") {
-    const unread = LOCAL_ENGINE_COUNTS.filter((key) => cfg[key] !== undefined);
+    const unread = [...LOCAL_ENGINE_COUNTS, "titleSearchesPerDomain"].filter(
+      (key) => cfg[key] !== undefined,
+    );
     if (unread.length > 0) {
       warnings.push(
         `${unread.join(" and ")} only apply with engine "local" — the b2b engine ignores them`,

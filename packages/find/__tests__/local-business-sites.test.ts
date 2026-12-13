@@ -752,6 +752,39 @@ describe("local engine — design-partner-loi with jobTitles", () => {
     expect(enqueued[0]!.payload["name"]).toBe("Robin Hale");
   });
 
+  describe("titleSearchesPerDomain", () => {
+    const titles = Array.from({ length: 15 }, (_, i) => `Title ${i + 1}`);
+    const titledCalls = () =>
+      peopleSearchCalls.filter((c) => c["jobTitles"]).map((c) => c["jobTitles"]);
+
+    beforeEach(() => {
+      peopleTruncated = true;
+      peopleFor = (input) => (domainOnly(input) ? staff(12) : []);
+    });
+
+    it("runs a search for every pair of the 15 titles when unset", async () => {
+      await run({ jobTitles: titles });
+      expect(titledCalls()).toHaveLength(8);
+      expect(titledCalls().at(-1)).toEqual(["Title 15"]);
+    });
+
+    it("runs only the first pair at 1", async () => {
+      await run({ jobTitles: titles, titleSearchesPerDomain: 1 });
+      expect(titledCalls()).toEqual([["Title 1", "Title 2"]]);
+    });
+
+    it("runs no title search at 0 and still reads the domain", async () => {
+      await run({ jobTitles: titles, titleSearchesPerDomain: 0 });
+      expect(titledCalls()).toEqual([]);
+      expect(peopleSearchCalls.map((c) => c["limit"])).toEqual([3, 7]);
+    });
+
+    it.each([-1, 1.5])("ignores %s, like the other counts", async (bad) => {
+      await run({ jobTitles: titles, titleSearchesPerDomain: bad });
+      expect(titledCalls()).toHaveLength(8);
+    });
+  });
+
   describe("with the live response shape (no truncated, total_found per page)", () => {
     beforeEach(() => {
       peopleLiveShape = true;
