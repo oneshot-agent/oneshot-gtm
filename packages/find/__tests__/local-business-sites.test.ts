@@ -752,6 +752,63 @@ describe("local engine — design-partner-loi with jobTitles", () => {
     expect(enqueued[0]!.payload["name"]).toBe("Robin Hale");
   });
 
+  describe("titleSearchesPerDomain", () => {
+    const titles = Array.from({ length: 15 }, (_, i) => `Title ${i + 1}`);
+    const titledCalls = () =>
+      peopleSearchCalls.filter((c) => c["jobTitles"]).map((c) => c["jobTitles"]);
+
+    beforeEach(() => {
+      peopleTruncated = true;
+      peopleFor = (input) => (domainOnly(input) ? staff(12) : []);
+    });
+
+    it("runs a search for every pair of the 15 titles when unset", async () => {
+      await run({ jobTitles: titles });
+      expect(titledCalls()).toHaveLength(8);
+      expect(titledCalls().at(-1)).toEqual(["Title 15"]);
+    });
+
+    it("runs only the first pair at 1", async () => {
+      await run({ jobTitles: titles, titleSearchesPerDomain: 1 });
+      expect(titledCalls()).toEqual([["Title 1", "Title 2"]]);
+    });
+
+    it("runs no title search at 0 and still reads the domain", async () => {
+      await run({ jobTitles: titles, titleSearchesPerDomain: 0 });
+      expect(titledCalls()).toEqual([]);
+      expect(peopleSearchCalls.map((c) => c["limit"])).toEqual([3, 7]);
+    });
+
+    it("counts the cap per domain when two places rows share one", async () => {
+      placesFor = () => [
+        biz({ domain: "desertair.example", address: "1 Main" }),
+        biz({ domain: "desertair.example", address: "2 Main" }),
+      ];
+      await run({ jobTitles: titles, titleSearchesPerDomain: 1, minSites: undefined });
+      expect(peopleSearchCalls.filter(domainOnly)).toHaveLength(4);
+      expect(titledCalls()).toEqual([["Title 1", "Title 2"]]);
+    });
+
+    it("leaves a rejected fallback unrecorded when the cap left titles unsearched", async () => {
+      personVerdict = "reject";
+      peopleFor = (input) =>
+        domainOnly(input)
+          ? [...staff(9), { full_name: "Pat Lin", title: "Office Manager" }, ...staff(2)]
+          : [];
+      const capped = await run({ jobTitles: titles, titleSearchesPerDomain: 1 });
+      expect(capped.droppedRole).toBe(1);
+      expect(enqueued).toHaveLength(0);
+
+      await run({ jobTitles: titles });
+      expect(enqueued.map((r) => r.initialStatus)).toEqual(["rejected"]);
+    });
+
+    it.each([-1, 1.5])("ignores %s, like the other counts", async (bad) => {
+      await run({ jobTitles: titles, titleSearchesPerDomain: bad });
+      expect(titledCalls()).toHaveLength(8);
+    });
+  });
+
   describe("with the live response shape (no truncated, total_found per page)", () => {
     beforeEach(() => {
       peopleLiveShape = true;
@@ -1649,6 +1706,30 @@ describe("local engine — held candidates and the cursor", () => {
     expect(searchedLocations()).toEqual(["Austin, TX", "Phoenix, AZ"]);
     expect(domainsSearched()).toEqual(["held.example"]);
     expect(retryList()).toEqual([]);
+  });
+
+  it("acknowledges a retry whose capped title search misses, recording no verdict", async () => {
+    const routed = {
+      play: "design-partner-loi",
+      buyerType: "enterprise",
+      jobTitles: ["CEO", "COO", "Owner"],
+      titleSearchesPerDomain: 1,
+    };
+    placesFor = (loc) => (loc === "Phoenix, AZ" ? twoSites("held.example") : []);
+    heldDomains.add("held.example");
+    await run(routed);
+    expect(retryList()).toEqual([["held.example", 0]]);
+
+    // Rerunning the same capped search would only buy the same miss; the group
+    // stays unrecorded, so the rotation reaches it again from its location.
+    heldDomains.clear();
+    peopleTruncated = true;
+    peopleFor = (input) => (domainOnly(input) ? staff(12) : []);
+    peopleSearchCalls.length = 0;
+    await run(routed);
+    expect(peopleSearchCalls.filter((c) => c["jobTitles"])).toHaveLength(1);
+    expect(retryList()).toEqual([]);
+    expect(enqueued).toEqual([]);
   });
 
   it("drops a candidate still failing after five later runs", async () => {
