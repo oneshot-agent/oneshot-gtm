@@ -201,6 +201,26 @@ export async function sweepLinkedInInvitations(input: {
     if (outcome === "failed") optOutFailed.add(accountKey(account));
     return outcome;
   };
+  const resolveInvite = async (item: SweepItem, invitation: LinkedInInvitationInfo | undefined) => {
+    if (!invitation) out.calls++;
+    const resolution = await resolveLinkedInInvite({
+      prospectId: item.prospectId,
+      playName: item.playName,
+      prospectLinkedinUrl: null,
+      linkedIn: input.linkedIn,
+      dryRun: false,
+      mode: "sweep",
+      jobDeadlineAt: budget.jobDeadlineAt(),
+      ...(invitation ? { invitation } : {}),
+    });
+    if (resolution.state === "accepted") out.accepted++;
+    else if (resolution.state === "result" && resolution.result.action === "completed") {
+      out.stopped++;
+      if (resolution.withdrewNow) out.withdrawn++;
+    }
+    return resolution.state;
+  };
+  const listedByAccount = new Map<string, Map<string, LinkedInInvitationInfo>>();
   /** Invites the invitation stage saw: an invitation id is only known unique within its account. */
   const swept = new Set<string>();
   const sweptKey = (account: Account, item: SweepItem): string =>
@@ -217,7 +237,9 @@ export async function sweepLinkedInInvitations(input: {
     for (const { account, item } of late) {
       if (!item.optedOut || swept.has(sweptKey(account, item)) || down(account)) continue;
       if (!callsFit(2)) break;
-      await withdrawOptOut(account, item);
+      const invitation = listedByAccount.get(accountKey(account))?.get(item.invite.invitationId!);
+      if (invitation && invitation.status !== "pending") await resolveInvite(item, invitation);
+      else await withdrawOptOut(account, item);
     }
     out.chatsLinked = linkInviteChats();
   };
@@ -320,6 +342,7 @@ export async function sweepLinkedInInvitations(input: {
         limit: INVITATIONS_PAGE,
       });
       for (const i of parseLinkedInInvitations(res)) changed.set(i.invitationId, i);
+      if (invitesFirst) listedByAccount.set(accountKey(account), changed);
       // The API has no cursor: a full page may hide more changes behind it.
       const rawCount = (res as { invitations?: unknown } | null)?.invitations;
       truncated = Array.isArray(rawCount) && rawCount.length >= INVITATIONS_PAGE;
@@ -379,23 +402,7 @@ export async function sweepLinkedInInvitations(input: {
         budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
         break sweep;
       }
-      if (!invitation) out.calls++;
-      const resolution = await resolveLinkedInInvite({
-        prospectId: item.prospectId,
-        playName: item.playName,
-        prospectLinkedinUrl: null,
-        linkedIn: input.linkedIn,
-        dryRun: false,
-        mode: "sweep",
-        jobDeadlineAt: budget.jobDeadlineAt(),
-        ...(invitation ? { invitation } : {}),
-      });
-      if (resolution.state === "unknown") unread = true;
-      if (resolution.state === "accepted") out.accepted++;
-      else if (resolution.state === "result" && resolution.result.action === "completed") {
-        out.stopped++;
-        if (resolution.withdrewNow) out.withdrawn++;
-      }
+      if ((await resolveInvite(item, invitation)) === "unknown") unread = true;
     }
     // Only a list we actually read, with every invite beyond a full page read
     // one by one, moves the watermark; otherwise the same window is retried.
