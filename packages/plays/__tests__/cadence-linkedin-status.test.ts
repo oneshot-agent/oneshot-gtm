@@ -1384,6 +1384,45 @@ describe("unattended status sweep", () => {
     }
   });
 
+  it("a held position survives whole a run pending sends cut short before the list", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    const fourth = anotherInvite("ana-lima", 2);
+    const sweep = sweepAtWorkerLimits([prospectId], {
+      listMs: 30_000,
+      waitMs: 90_000,
+      replyMs: 51_000,
+    });
+    const position = () => ledger.getPollWatermark("linkedin.invitations.resume") ?? "";
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await sweep();
+      optOut(prospectId);
+      for (const key of ["k-a", "k-b", "k-c"]) pendingReply(key);
+      // Invitations first: the look ahead outlives its limit and ends the run where it began.
+      await sweep();
+      const saved = position();
+      const [, invite, since, held] = saved.split("\n");
+      expect([invite, held]).toEqual([`inv-${fourth}`, "1"]);
+      expect(since).not.toBe("");
+      // Pending sends first: each outlives its limit, and 117 s are left, short of a list's.
+      expect((await sweep()).map((c) => c[0])).toEqual(["wait", "wait", "wait"]);
+      expect(position()).toBe(saved);
+      // Still held: the unread invite is read before anything ahead of it.
+      expect((await sweep()).slice(0, 4)).toEqual([
+        ["invitations", undefined],
+        ["invitation", `inv-${fourth}`],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", `job-inv-${prospectId}`],
+      ]);
+      expect(position()).toBe("");
+      expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBe(since!);
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
   it("after a failed list, a withdrawal left running ahead does not stop the account's other opt-outs", async () => {
     inviteSent({ daysAgo: 2 });
     anotherInvite("sam-roe", 2);

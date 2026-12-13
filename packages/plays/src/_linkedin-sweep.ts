@@ -274,11 +274,15 @@ export async function sweepLinkedInInvitations(input: {
     const key = accountKey(accounts[at]!.account);
     // A call that outlived its limit can still spend the unread invite's time:
     // until a run reads that invite, none makes a call ahead of it.
-    const sameInvite = at === 0 && resumedSince !== null && reached?.invitationId === resumeInvite;
-    const held = sameInvite && (lookedAhead || resumeHeld !== "");
+    const resumed = at === 0 && resumedSince !== null;
+    const held =
+      resumed && reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "");
+    // Cut off before its list, a resumed pass has moved nowhere: its position stays whole.
     cutOff = reached
       ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
-      : key;
+      : resumed
+        ? resumeAt
+        : key;
     logEvent(
       "linkedin.invitation_sweep.budget_exhausted",
       { accounts_left: accounts.length - at, stage, ms_left: Math.max(0, budget.timeLeft()) },
