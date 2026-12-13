@@ -36,10 +36,15 @@ const WATERMARK_OVERLAP_MS = 60 * 60_000;
 export const LINKEDIN_INVITE_SWEEP_DEADLINE_MS = 5 * 60_000;
 /** Inside the scheduler's wait, so nothing is withdrawn or watermarked after it gives up. */
 export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS - 30_000;
+/** A call ahead of a saved position also costs local work its worker limit leaves out: ledger writes, the worker's stop. */
+const LOOK_AHEAD_SLACK_MS = 5_000;
 /**
  * Where a run's budget cut off, newline-separated: the account, the invite it
  * had reached and the watermark that account's pass will set (empty: none).
- * The next run starts there, so no account or invite starves.
+ * The next run starts there, so no account or invite starves. A fourth "1":
+ * a run got no further than it began after withdrawals ahead of that invite,
+ * kept until a run has the time to read it. A read that then fails gives the
+ * position up: held, the account's earlier invites would stay unread with it.
  */
 const RESUME_KEY = "linkedin.invitations.resume";
 /** "1" after pending sends ran out of budget: the next run sweeps the invitations first. */
@@ -61,10 +66,43 @@ export interface LinkedInInviteSweepResult {
   chatsLinked: number;
 }
 
-const accountKey = (a: { workspace: string; accountId: string }): string =>
-  `${a.workspace}:${a.accountId}`;
-const watermarkKey = (a: { workspace: string; accountId: string }): string =>
-  `linkedin.invitations.since:${accountKey(a)}`;
+type Account = { workspace: string; accountId: string };
+interface SweepItem {
+  prospectId: number;
+  playName: string;
+  invite: LiveLinkedInInvite;
+  optedOut: boolean;
+  /** Before a resumed pass's position: only a due opt-out withdrawal is tried. */
+  optOutOnly?: boolean;
+  /** Its withdrawal waits for the remaining invites: still running, or no room ahead of them. */
+  polledLast?: boolean;
+}
+
+const accountKey = (a: Account): string => `${a.workspace}:${a.accountId}`;
+const watermarkKey = (a: Account): string => `linkedin.invitations.since:${accountKey(a)}`;
+
+/** Every invite still waiting on an answer, with the account that sent it. */
+function pendingInvites(): Array<{ account: Account; item: SweepItem }> {
+  const fallback = linkedInOutreachAccount();
+  const pending: Array<{ account: Account; item: SweepItem }> = [];
+  for (const c of getLedger().listLinkedInInviteCadences()) {
+    const invite = liveLinkedInInvite(c.prospect_id, c.play_name);
+    if (!invite || invite.withdrawn || !invite.invitationId) continue;
+    if (invite.acceptedAt || invite.alreadyConnected || invite.endedAt) continue;
+    const account = invite.sentBy ?? fallback;
+    if (!account) continue;
+    pending.push({
+      account,
+      item: {
+        prospectId: c.prospect_id,
+        playName: c.play_name,
+        invite,
+        optedOut: c.opted_out === 1,
+      },
+    });
+  }
+  return pending;
+}
 
 /**
  * The unattended half of the LinkedIn cadence: reads invitation statuses and
@@ -74,12 +112,15 @@ const watermarkKey = (a: { workspace: string; accountId: string }): string =>
  * as due, like any follow-up, to be reviewed and sent there. It also
  * records the outcome of sends that were still pending (_linkedin-pending.ts),
  * which only reads OneShot's records: first, or last after a run whose budget
- * cut them short.
+ * cut them short. An invite they record on such a late run still gets its
+ * opt-out check in that run.
  *
  * It watches every pending invite whatever its cadence's status, so one whose
  * cadence a reply or a stop ended is still recorded when accepted and still
  * withdrawn at the timeout. The invite of someone who opted out is withdrawn
- * at once.
+ * at once. On a resumed pass, a withdrawal ahead of the saved position never
+ * takes the time the next unread invite needs: one that would, or is still
+ * running after one look, is polled after the invites the pass had not reached.
  *
  * No call starts unless the worker limits of the calls it may make fit in
  * `deadlineMs`; an account the run did not finish keeps its watermark.
@@ -125,62 +166,135 @@ export async function sweepLinkedInInvitations(input: {
     chatsLinked: 0,
   };
   let invitesCut = false;
+  const callsFit = (calls: number): boolean =>
+    budget.timeLeft() >= calls * LINKEDIN_WORKER_TIMEOUT_MS;
+  // Ahead of a resumed pass's position no call starts unless the next unread
+  // invite's three still fit after it: otherwise a job that never finishes
+  // would end every run at the same invite.
+  const fitsAhead = (): boolean =>
+    budget.timeLeft() >= 4 * LINKEDIN_WORKER_TIMEOUT_MS + LOOK_AHEAD_SLACK_MS;
+  let lookedAhead = false;
+  // Kept for the whole run, so an invite recorded late meets its account's outage.
+  const listFailed = new Set<string>();
+  const optOutFailed = new Set<string>();
+  /** After a failed list, one failed opt-out withdrawal means an outage: the account's rest is left. */
+  const down = (account: Account): boolean =>
+    listFailed.has(accountKey(account)) && optOutFailed.has(accountKey(account));
+  // Checked again at every dispatch: the local work before a call spends the
+  // budget too. Withheld like a job still running, so no failed try is noted
+  // and the withdrawal is polled last under the same key.
+  const lookAhead: LinkedInCaller = (workspace, operation) => {
+    if (fitsAhead()) return input.linkedIn(workspace, operation);
+    if (operation.kind !== "wait") out.calls--;
+    return Promise.reject(
+      Object.assign(new Error("left for after the unread invites"), {
+        name: "LinkedInWithdrawPendingError",
+      }),
+    );
+  };
+  const withdrawOptOut = async (account: Account, item: SweepItem, ahead = false) => {
+    out.calls++;
+    lookedAhead ||= ahead;
+    const outcome = await withdrawInviteForOptOut({
+      prospectId: item.prospectId,
+      playName: item.playName,
+      invite: item.invite,
+      account,
+      linkedIn: ahead ? lookAhead : input.linkedIn,
+      // Ahead, the job gets one look.
+      jobDeadlineAt: ahead ? Date.now() : budget.jobDeadlineAt(),
+    });
+    if (outcome === "withdrawn" || outcome === "ended") out.stopped++;
+    if (outcome === "withdrawn") {
+      out.withdrawn++;
+      out.optedOut++;
+    }
+    // A job still running was accepted: no sign of an outage.
+    if (outcome === "failed") optOutFailed.add(accountKey(account));
+    return outcome;
+  };
+  const resolveInvite = async (item: SweepItem, invitation: LinkedInInvitationInfo | undefined) => {
+    if (!invitation) out.calls++;
+    const resolution = await resolveLinkedInInvite({
+      prospectId: item.prospectId,
+      playName: item.playName,
+      prospectLinkedinUrl: null,
+      linkedIn: input.linkedIn,
+      dryRun: false,
+      mode: "sweep",
+      jobDeadlineAt: budget.jobDeadlineAt(),
+      ...(invitation ? { invitation } : {}),
+    });
+    if (resolution.state === "accepted") out.accepted++;
+    else if (resolution.state === "result" && resolution.result.action === "completed") {
+      out.stopped++;
+      if (resolution.withdrewNow) out.withdrawn++;
+    }
+    return resolution.state;
+  };
+  const listedByAccount = new Map<string, Map<string, LinkedInInvitationInfo>>();
+  /** Invites the invitation stage saw: an invitation id is only known unique within its account. */
+  const swept = new Set<string>();
+  const sweptKey = (account: Account, item: SweepItem): string =>
+    `${accountKey(account)}:${item.invite.invitationId!}`;
   const finish = async (): Promise<void> => {
     if (invitesFirst) out.pendingSends = await sweepPending();
     const next = !invitesFirst && (out.pendingSends.unreached > 0 || invitesCut) ? "1" : "";
     if (next !== (invitesFirst ? "1" : "")) ledger.setPollWatermark(INVITES_FIRST_KEY, next);
+    // An invite recorded just now missed the invitation stage: left alone,
+    // one to someone who opted out would stay open until the next run. Any
+    // send asked counts: a record can outlast a failure in the bookkeeping after it.
+    const asked = out.pendingSends.checked - out.pendingSends.unreached;
+    const late = invitesFirst && asked > 0 ? pendingInvites() : [];
+    for (const { account, item } of late) {
+      if (!item.optedOut || swept.has(sweptKey(account, item)) || down(account)) continue;
+      if (!callsFit(2)) break;
+      const invitation = listedByAccount.get(accountKey(account))?.get(item.invite.invitationId!);
+      if (invitation && invitation.status !== "pending") await resolveInvite(item, invitation);
+      else await withdrawOptOut(account, item);
+    }
     out.chatsLinked = linkInviteChats();
   };
   const nowMs = (input.now ?? new Date()).getTime();
   const timeoutMs = linkedInInviteTimeoutDays() * DAY_MS;
 
   // Pending invites, grouped by the account that sent them.
-  const byAccount = new Map<
-    string,
-    {
-      account: { workspace: string; accountId: string };
-      items: Array<{
-        prospectId: number;
-        playName: string;
-        invite: LiveLinkedInInvite;
-        optedOut: boolean;
-        /** Before a resumed pass's position: only a due opt-out withdrawal is tried. */
-        optOutOnly?: boolean;
-      }>;
-    }
-  >();
-  const fallback = linkedInOutreachAccount();
-  for (const c of ledger.listLinkedInInviteCadences()) {
-    const invite = liveLinkedInInvite(c.prospect_id, c.play_name);
-    if (!invite || invite.withdrawn || !invite.invitationId) continue;
-    if (invite.acceptedAt || invite.alreadyConnected || invite.endedAt) continue;
-    const account = invite.sentBy ?? fallback;
-    if (!account) continue;
+  const byAccount = new Map<string, { account: Account; items: SweepItem[] }>();
+  for (const { account, item } of pendingInvites()) {
     const key = accountKey(account);
     const group = byAccount.get(key) ?? { account, items: [] };
-    group.items.push({
-      prospectId: c.prospect_id,
-      playName: c.play_name,
-      invite,
-      optedOut: c.opted_out === 1,
-    });
+    group.items.push(item);
     byAccount.set(key, group);
+    swept.add(sweptKey(account, item));
     out.pending++;
   }
+  const logSwept = (): void =>
+    logEvent("linkedin.invitation_sweep", {
+      pending: out.pending,
+      calls: out.calls,
+      accepted: out.accepted,
+      withdrawn: out.withdrawn,
+      stopped: out.stopped,
+      opted_out: out.optedOut,
+      chats_linked: out.chatsLinked,
+    });
   if (out.pending === 0) {
     await finish();
+    if (out.stopped > 0) logSwept();
     return out;
   }
 
   const resumeAt = ledger.getPollWatermark(RESUME_KEY) ?? "";
-  const [resumeAccount = "", resumeInvite = "", resumeSince = ""] = resumeAt.split("\n");
+  const [resumeAccount = "", resumeInvite = "", resumeSince = "", resumeHeld = ""] =
+    resumeAt.split("\n");
   const groups = [...byAccount.values()];
   const found = groups.findIndex((g) => accountKey(g.account) === resumeAccount);
   const first = Math.max(0, found);
   const accounts = [...groups.slice(first), ...groups.slice(0, first)];
   // A pass cut off mid-account finishes the invites it had not reached, then
   // sets the watermark of its first run: the earlier invites were read then.
-  // Of those earlier invites, anyone who opted out since is withdrawn first.
+  // Of those earlier invites, anyone who opted out since is withdrawn first,
+  // budget permitting.
   let resumedSince: string | null = null;
   if (found >= 0 && resumeInvite) {
     const items = accounts[0]!.items;
@@ -193,6 +307,8 @@ export async function sweepLinkedInInvitations(input: {
     }
   }
   let cutOff = "";
+  /** The held position's list failed: its invite stays unread, so no cut-off in this run moves it. */
+  let heldUnread = false;
   const budgetExhausted = (
     at: number,
     stage: "list" | "invite",
@@ -200,15 +316,25 @@ export async function sweepLinkedInInvitations(input: {
   ): void => {
     invitesCut = true;
     const key = accountKey(accounts[at]!.account);
-    cutOff = reached ? [key, reached.invitationId, reached.since].join("\n") : key;
+    // A call that outlived its limit can still spend the unread invite's time:
+    // until a run gets to read that invite, none makes a call ahead of it.
+    const resumed = at === 0 && resumedSince !== null;
+    const held =
+      resumed && reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "");
+    // Cut off before its list, a resumed pass has moved nowhere: its position stays whole.
+    if (!heldUnread) {
+      cutOff = reached
+        ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
+        : resumed
+          ? resumeAt
+          : key;
+    }
     logEvent(
       "linkedin.invitation_sweep.budget_exhausted",
       { accounts_left: accounts.length - at, stage, ms_left: Math.max(0, budget.timeLeft()) },
       "warn",
     );
   };
-  const callsFit = (calls: number): boolean =>
-    budget.timeLeft() >= calls * LINKEDIN_WORKER_TIMEOUT_MS;
   sweep: for (const [at, { account, items }] of accounts.entries()) {
     if (budget.timeLeft() < LINKEDIN_WORKER_READ_TIMEOUT_MS) {
       budgetExhausted(at, "list");
@@ -223,7 +349,6 @@ export async function sweepLinkedInInvitations(input: {
     const changed = new Map<string, LinkedInInvitationInfo>();
     let truncated = false;
     let unread = false;
-    let listFailed = false;
     try {
       out.calls++;
       const res = await input.linkedIn(account.workspace, {
@@ -233,6 +358,7 @@ export async function sweepLinkedInInvitations(input: {
         limit: INVITATIONS_PAGE,
       });
       for (const i of parseLinkedInInvitations(res)) changed.set(i.invitationId, i);
+      if (invitesFirst) listedByAccount.set(accountKey(account), changed);
       // The API has no cursor: a full page may hide more changes behind it.
       const rawCount = (res as { invitations?: unknown } | null)?.invitations;
       truncated = Array.isArray(rawCount) && rawCount.length >= INVITATIONS_PAGE;
@@ -240,7 +366,7 @@ export async function sweepLinkedInInvitations(input: {
       // Every per-invite read would fail the same way until the deadline. Only
       // opt-out withdrawals are still tried: an invite left to someone who
       // opted out could be accepted.
-      listFailed = true;
+      listFailed.add(accountKey(account));
       logEvent(
         "linkedin.invitation_sweep.list_failed",
         {
@@ -252,9 +378,15 @@ export async function sweepLinkedInInvitations(input: {
     }
 
     // The watermark this pass may still set, carried by a cut-off.
-    const passSince = (): string => (listFailed || unread ? "" : startedAt);
-    let optOutFailed = false;
-    for (const item of items) {
+    const listDown = listFailed.has(accountKey(account));
+    if (listDown && at === 0 && resumedSince !== null && resumeHeld !== "") {
+      heldUnread = true;
+      cutOff = resumeAt;
+    }
+    const passSince = (): string => (listDown || unread ? "" : startedAt);
+    // Grows while it is walked: a withdrawal to poll last is appended.
+    const queue = [...items];
+    for (const item of queue) {
       const id = item.invite.invitationId!;
       const invitation = changed.get(id);
       const lastTry = Date.parse(item.invite.lastWithdrawAttemptAt ?? "");
@@ -263,32 +395,20 @@ export async function sweepLinkedInInvitations(input: {
       // waits a day like any other.
       if (item.optedOut && (!invitation || invitation.status === "pending")) {
         if (nowMs - lastTry < DAY_MS) continue;
-        // After a failed list, one more failure means an outage: leave the rest.
-        if (listFailed && optOutFailed) continue;
-        if (!callsFit(2)) {
-          // Cut before the resume position: the next run resumes where this one did.
-          const reached = item.optOutOnly ? resumeInvite : id;
-          budgetExhausted(at, "invite", { invitationId: reached, since: passSince() });
+        if (down(account)) continue;
+        const ahead = item.optOutOnly === true && !item.polledLast;
+        if (ahead ? resumeHeld !== "" || !fitsAhead() : !callsFit(2)) {
+          if (ahead) queue.push({ ...item, polledLast: true });
+          // Polled last, every read of the pass is done: a later pass checks its job.
+          if (ahead || item.polledLast) continue;
+          budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
           break sweep;
         }
-        out.calls++;
-        const outcome = await withdrawInviteForOptOut({
-          prospectId: item.prospectId,
-          playName: item.playName,
-          invite: item.invite,
-          account,
-          linkedIn: input.linkedIn,
-          jobDeadlineAt: budget.jobDeadlineAt(),
-        });
-        if (outcome === "failed") optOutFailed = true;
-        else out.stopped++;
-        if (outcome === "withdrawn") {
-          out.withdrawn++;
-          out.optedOut++;
-        }
+        const outcome = await withdrawOptOut(account, item, ahead);
+        if (outcome === "running" && ahead) queue.push({ ...item, polledLast: true });
         continue;
       }
-      if (listFailed || item.optOutOnly) continue;
+      if (listDown || item.optOutOnly) continue;
       const overdue = nowMs - item.invite.invitedAtMs >= timeoutMs;
       if (!invitation && !overdue && !truncated) continue;
       // A withdrawal that failed waits a day before the next try, unless the
@@ -302,23 +422,7 @@ export async function sweepLinkedInInvitations(input: {
         budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
         break sweep;
       }
-      if (!invitation) out.calls++;
-      const resolution = await resolveLinkedInInvite({
-        prospectId: item.prospectId,
-        playName: item.playName,
-        prospectLinkedinUrl: null,
-        linkedIn: input.linkedIn,
-        dryRun: false,
-        mode: "sweep",
-        jobDeadlineAt: budget.jobDeadlineAt(),
-        ...(invitation ? { invitation } : {}),
-      });
-      if (resolution.state === "unknown") unread = true;
-      if (resolution.state === "accepted") out.accepted++;
-      else if (resolution.state === "result" && resolution.result.action === "completed") {
-        out.stopped++;
-        if (resolution.withdrewNow) out.withdrawn++;
-      }
+      if ((await resolveInvite(item, invitation)) === "unknown") unread = true;
     }
     // Only a list we actually read, with every invite beyond a full page read
     // one by one, moves the watermark; otherwise the same window is retried.
@@ -326,16 +430,7 @@ export async function sweepLinkedInInvitations(input: {
   }
   if (cutOff !== resumeAt) ledger.setPollWatermark(RESUME_KEY, cutOff);
   await finish();
-  if (out.accepted + out.stopped + out.chatsLinked > 0)
-    logEvent("linkedin.invitation_sweep", {
-      pending: out.pending,
-      calls: out.calls,
-      accepted: out.accepted,
-      withdrawn: out.withdrawn,
-      stopped: out.stopped,
-      opted_out: out.optedOut,
-      chats_linked: out.chatsLinked,
-    });
+  if (out.accepted + out.stopped + out.chatsLinked > 0) logSwept();
   return out;
 }
 

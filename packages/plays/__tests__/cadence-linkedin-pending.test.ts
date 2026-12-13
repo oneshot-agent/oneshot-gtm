@@ -543,6 +543,251 @@ describe("an invite LinkedIn refused frees the profile", () => {
   });
 });
 
+/** An invitation list the worker could not answer. */
+const listDown = (): never => {
+  throw new Error("LinkedIn workspace worker stopped");
+};
+
+describe("an invitations-first run whose pending stage records an invite", () => {
+  /** A pending invite whose person has opted out since, on a run that sweeps invitations first. */
+  async function optedOutPendingInvite(): Promise<void> {
+    emailCadenceRunOut();
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    await sendInvite(
+      caller({ account: accountOk, invite: () => accepted("job-inv"), wait: stillRunning }),
+    ).catch(() => {});
+    _setLinkedInJobTimingForTests({ pauseMs: 0 });
+    ledger.setCadenceStatus({ prospectId, playName: EMAIL_PLAY, status: "unsubscribed" });
+    ledger.setPollWatermark("linkedin.invitations.first", "1");
+    calls = [];
+  }
+  /** The invite's job finished: it went out. `tick` charges the recover read to a test clock. */
+  const inviteWentOut = (
+    tick: () => void = () => {},
+    replies: Partial<Record<string, Reply>> = {},
+  ) =>
+    caller({
+      recover: () => {
+        tick();
+        return { tool: "linkedin", status: "completed", request_id: "job-inv" };
+      },
+      wait: () => ({ invitation_id: "inv-1", status: "sent" }),
+      invitations: () => ({ invitations: [] }),
+      withdraw: () => ({ status: "withdrawn" }),
+      ...replies,
+    });
+  const inviteStatuses = () =>
+    ledger.listLinkedInInviteEvents(prospectId, EMAIL_PLAY).map((e) => e.status);
+  const lateInviteMeta = (id: number = prospectId): Record<string, unknown> =>
+    JSON.parse(ledger.listLinkedInInviteEvents(id, EMAIL_PLAY).at(-1)!.metadata_json ?? "{}");
+  /** Someone else's invite, recorded before the run, from `accountId`. */
+  function recordedInvite(opts: { optedOut: boolean; accountId?: string; workspace?: string }) {
+    const other = ledger.upsertProspect({
+      name: "Kim Park",
+      email: null,
+      linkedin_url: "https://www.linkedin.com/in/kim-park",
+      source: LI_PLAY,
+    });
+    ledger.recordLinkedInInviteEvent({
+      prospectId: other,
+      playName: LI_PLAY,
+      stepIndex: 0,
+      status: "sent",
+      metadata: {
+        note: "hello",
+        body: "hello",
+        invitationId: "inv-0",
+        accountId: opts.accountId ?? "acct-1",
+        accountWorkspace: opts.workspace ?? "alpha",
+        inviteStatus: "sent",
+      },
+    });
+    if (!opts.optedOut) return;
+    enrollInCadence({ prospectId: other, playName: LI_PLAY, channel: "linkedin" });
+    ledger.setCadenceStatus({ prospectId: other, playName: LI_PLAY, status: "unsubscribed" });
+  }
+
+  it("withdraws it in the same run when the person had opted out", async () => {
+    await optedOutPendingInvite();
+    const out = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1 });
+    expect(kinds()).toEqual(["recover", "wait", "withdraw"]);
+    expect(calls.at(-1)).toMatchObject({ invitationId: "inv-1", accountId: "acct-1" });
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1, stopped: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+    const withdrawn = ledger.listLinkedInInviteEvents(prospectId, EMAIL_PLAY).at(-1)!;
+    expect(JSON.parse(withdrawn.metadata_json!)).toMatchObject({ withdrawnBy: "opt_out" });
+  });
+
+  it("leaves it to the next run when the budget has no room for the withdrawal", async () => {
+    await optedOutPendingInvite();
+    let t = 0;
+    // The recover read leaves 60 s: short of the two call limits a withdrawal needs.
+    const li = inviteWentOut(() => (t += 140_000));
+    const out = await sweepLinkedInInvitations({
+      linkedIn: li,
+      clock: () => t,
+      deadlineMs: 200_000,
+    });
+    expect(out.pendingSends).toMatchObject({ sent: 1 });
+    expect(kinds()).toEqual(["recover", "wait"]);
+    expect(inviteStatuses()).toEqual(["sent"]);
+    // The next run's invitation stage finds it like any other invite.
+    const next = await sweepLinkedInInvitations({ linkedIn: li });
+    expect(next).toMatchObject({ pending: 1, withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+  });
+
+  it("withdraws it in the same run though the bookkeeping after its record failed", async () => {
+    await optedOutPendingInvite();
+    const busy = vi.spyOn(ledger, "clearCadenceSendError").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(busy).toHaveBeenCalledTimes(1);
+    // Recorded, but its resolution threw: counted pending, not sent.
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 0, pending: 1 });
+    expect(kinds()).toEqual(["recover", "wait", "withdraw"]);
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+  });
+
+  it("keeps the listed acceptance when the same account's invite is recorded late", async () => {
+    await optedOutPendingInvite();
+    recordedInvite({ optedOut: false });
+    const acceptedAt = "2026-10-01T09:00:00Z";
+    const out = await sweepLinkedInInvitations({
+      linkedIn: inviteWentOut(undefined, {
+        invitations: () => ({
+          invitations: [{ invitation_id: "inv-1", status: "accepted", accepted_at: acceptedAt }],
+        }),
+        withdraw: () => ({ status: "not_pending" }),
+      }),
+    });
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1 });
+    expect.soft(kinds()).toEqual(["invitations", "recover", "wait"]);
+    expect.soft(out).toMatchObject({ accepted: 1, withdrawn: 0, stopped: 0 });
+    expect.soft(lateInviteMeta()).toMatchObject({ invitationStatus: "accepted", acceptedAt });
+    expect.soft(lateInviteMeta()).not.toHaveProperty("endedAt");
+  });
+
+  it("withdraws it though another account's open invite has the same invitation id", async () => {
+    await optedOutPendingInvite();
+    const other = ledger.upsertProspect({
+      name: "Sam Roe",
+      email: null,
+      linkedin_url: "https://www.linkedin.com/in/sam-roe",
+      source: LI_PLAY,
+    });
+    ledger.recordLinkedInInviteEvent({
+      prospectId: other,
+      playName: LI_PLAY,
+      stepIndex: 0,
+      status: "sent",
+      metadata: {
+        note: "hello",
+        body: "hello",
+        invitationId: "inv-1",
+        accountId: "acct-2",
+        accountWorkspace: "beta",
+        inviteStatus: "sent",
+      },
+    });
+    const out = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(kinds()).toEqual(["invitations", "recover", "wait", "withdraw"]);
+    expect(calls.at(-1)).toMatchObject({ invitationId: "inv-1", accountId: "acct-1" });
+    expect(out).toMatchObject({ pending: 1, withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+    expect(ledger.listLinkedInInviteEvents(other, LI_PLAY).at(-1)!.status).toBe("sent");
+  });
+
+  it("leaves it alone when its account's list and an earlier opt-out withdrawal failed", async () => {
+    await optedOutPendingInvite();
+    recordedInvite({ optedOut: true });
+    const out = await sweepLinkedInInvitations({
+      linkedIn: inviteWentOut(undefined, {
+        invitations: listDown,
+        withdraw: jobFailed("internal_error"),
+      }),
+    });
+    expect(out.pendingSends).toMatchObject({ checked: 1, sent: 1 });
+    // The outage the invitation stage saw still holds: no second withdrawal is tried.
+    expect(kinds()).toEqual(["invitations", "withdraw", "recover", "wait"]);
+    expect(calls[1]).toMatchObject({ invitationId: "inv-0" });
+    expect(lateInviteMeta()).not.toHaveProperty("lastWithdrawAttemptAt");
+    // Untried, it waits no day: the next run withdraws it.
+    const next = await sweepLinkedInInvitations({ linkedIn: inviteWentOut() });
+    expect(next).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+  });
+
+  it("withdraws it though another account is down", async () => {
+    await optedOutPendingInvite();
+    recordedInvite({ optedOut: true, accountId: "acct-2", workspace: "beta" });
+    const out = await sweepLinkedInInvitations({
+      linkedIn: inviteWentOut(undefined, {
+        invitations: listDown,
+        withdraw: (o) =>
+          o.accountId === "acct-2" ? jobFailed("internal_error")() : { status: "withdrawn" },
+      }),
+    });
+    expect(kinds()).toEqual(["invitations", "withdraw", "recover", "wait", "withdraw"]);
+    expect(calls.at(-1)).toMatchObject({ invitationId: "inv-1", accountId: "acct-1" });
+    expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
+  });
+
+  /** Two late invites to people who opted out, from an account whose list failed. */
+  async function twoLateInvitesAfterFailedList(withdraw: Reply) {
+    await optedOutPendingInvite();
+    const first = prospectId;
+    prospectId = ledger.upsertProspect({
+      name: "Sam Roe",
+      email: "sam@example.com",
+      linkedin_url: "https://www.linkedin.com/in/sam-roe",
+      source: LI_PLAY,
+    });
+    await optedOutPendingInvite();
+    const second = prospectId;
+    prospectId = first;
+    recordedInvite({ optedOut: false });
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    let recorded = 0;
+    const out = await sweepLinkedInInvitations({
+      linkedIn: inviteWentOut(undefined, {
+        invitations: listDown,
+        wait: (o) =>
+          o.requestId === "job-w"
+            ? stillRunning()
+            : { invitation_id: `inv-${++recorded}`, status: "sent" },
+        withdraw,
+      }),
+    });
+    expect(out.pendingSends).toMatchObject({ checked: 2, sent: 2 });
+    return { second, withdrawals: calls.filter((c) => c.kind === "withdraw") };
+  }
+
+  it("after a failed list, the first late withdrawal to fail leaves the account's other late invite", async () => {
+    const { second, withdrawals } = await twoLateInvitesAfterFailedList(
+      jobFailed("internal_error"),
+    );
+    expect(withdrawals).toHaveLength(1);
+    expect(lateInviteMeta()).toHaveProperty("lastWithdrawAttemptAt");
+    expect(lateInviteMeta(second)).not.toHaveProperty("lastWithdrawAttemptAt");
+  });
+
+  it("after a failed list, a late withdrawal still running does not stop the account's other late invite", async () => {
+    const { second, withdrawals } = await twoLateInvitesAfterFailedList(() => ({
+      status: "pending",
+      request_id: "job-w",
+    }));
+    expect(withdrawals).toHaveLength(2);
+    expect(new Set(withdrawals.map((c) => c.invitationId)).size).toBe(2);
+    for (const id of [prospectId, second])
+      expect(lateInviteMeta(id)).not.toHaveProperty("lastWithdrawAttemptAt");
+  });
+});
+
 /** A failed job carrying OneShot's reason fields. */
 const failedWith =
   (code: string, extra: Record<string, unknown> = {}) =>
