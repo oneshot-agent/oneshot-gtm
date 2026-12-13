@@ -306,6 +306,8 @@ export async function sweepLinkedInInvitations(input: {
     }
   }
   let cutOff = "";
+  /** The held position's list failed: its invite stays unread, so no cut-off in this run moves it. */
+  let heldUnread = false;
   const budgetExhausted = (
     at: number,
     stage: "list" | "invite",
@@ -319,11 +321,13 @@ export async function sweepLinkedInInvitations(input: {
     const held =
       resumed && reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "");
     // Cut off before its list, a resumed pass has moved nowhere: its position stays whole.
-    cutOff = reached
-      ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
-      : resumed
-        ? resumeAt
-        : key;
+    if (!heldUnread) {
+      cutOff = reached
+        ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
+        : resumed
+          ? resumeAt
+          : key;
+    }
     logEvent(
       "linkedin.invitation_sweep.budget_exhausted",
       { accounts_left: accounts.length - at, stage, ms_left: Math.max(0, budget.timeLeft()) },
@@ -374,9 +378,10 @@ export async function sweepLinkedInInvitations(input: {
 
     // The watermark this pass may still set, carried by a cut-off.
     const listDown = listFailed.has(accountKey(account));
-    // A held position outlives a failed list: its invite is still unread. A
-    // cut-off later in this run replaces it, so nothing behind it starves.
-    if (listDown && at === 0 && resumedSince !== null && resumeHeld !== "") cutOff = resumeAt;
+    if (listDown && at === 0 && resumedSince !== null && resumeHeld !== "") {
+      heldUnread = true;
+      cutOff = resumeAt;
+    }
     const passSince = (): string => (listDown || unread ? "" : startedAt);
     // Grows while it is walked: a withdrawal to poll last is appended.
     const queue = [...items];
