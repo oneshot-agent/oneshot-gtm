@@ -422,7 +422,7 @@ describe("structured upstream failures", () => {
     expect(isTransientToolError(miss)).toBe(false);
   });
 
-  it("pauses only the affected tool immediately for 30 minutes, then admits one recovery probe", async () => {
+  it("pauses only the affected tool for 30 minutes after a service_auth streak, then admits one recovery probe", async () => {
     vi.useFakeTimers();
     let recover = false;
     let release: (() => void) | undefined;
@@ -437,21 +437,21 @@ describe("structured upstream failures", () => {
       companyFind: vi.fn(async () => ({ results: [] })),
     };
     const agent = watchAgent(raw);
-    await agent.personFind().catch(() => {});
+    for (let i = 0; i < 3; i++) await agent.personFind().catch(() => {});
     const paused = (await agent.personFind().catch((e: unknown) => e)) as InstanceType<
       typeof PlatformUnavailableError
     >;
     expect(paused.requestId).toBe("job-reference");
     expect(paused.retryAt).toBe(Date.now() + 30 * 60_000);
     expect(paused.message).toContain("support required");
-    expect(raw.personFind).toHaveBeenCalledTimes(1);
+    expect(raw.personFind).toHaveBeenCalledTimes(3);
     await agent.companyFind();
     expect(isPlatformPaused()).toBe(false);
     vi.setSystemTime(Date.now() + 30 * 60_000 + 1);
     recover = true;
     const probe = agent.personFind();
     await expect(agent.personFind()).rejects.toBeInstanceOf(PlatformUnavailableError);
-    expect(raw.personFind).toHaveBeenCalledTimes(2);
+    expect(raw.personFind).toHaveBeenCalledTimes(4);
     release?.();
     await probe;
     expect(events.some((e) => e.kind === "oneshot.platform_resumed")).toBe(true);
@@ -515,7 +515,7 @@ describe("structured upstream failures", () => {
     };
     const agent = watchAgent(raw);
     const stale = agent.personFind().catch(() => {});
-    await agent.personFind().catch(() => {});
+    for (let i = 0; i < 3; i++) await agent.personFind().catch(() => {});
     vi.setSystemTime(Date.now() + 10_000);
     fail?.(Object.assign(jobError("service_unavailable"), { jobId: "late-job" }));
     await stale;
@@ -542,7 +542,7 @@ describe("structured upstream failures", () => {
     };
     const agent = watchAgent(raw);
     const stale = agent.personFind();
-    await agent.personFind().catch(() => {});
+    for (let i = 0; i < 3; i++) await agent.personFind().catch(() => {});
     const before = (await agent.personFind().catch((e: unknown) => e)) as InstanceType<
       typeof PlatformUnavailableError
     >;
@@ -552,7 +552,81 @@ describe("structured upstream failures", () => {
     const after = await agent.personFind().catch((e: unknown) => e);
     expect(after).toBeInstanceOf(PlatformUnavailableError);
     expect((after as typeof before).retryAt).toBe(before.retryAt);
+    expect(raw.personFind).toHaveBeenCalledTimes(4);
+  });
+
+  it("one service_auth failure fails only that call; the next goes through", async () => {
+    let calls = 0;
+    const raw = {
+      personFind: vi.fn(async () => {
+        if (++calls === 1) throw jobError("service_auth");
+        return { results: [] };
+      }),
+    };
+    const agent = watchAgent(raw);
+    await expect(agent.personFind()).rejects.toMatchObject({ code: "service_auth" });
+    await expect(agent.personFind()).resolves.toEqual({ results: [] });
     expect(raw.personFind).toHaveBeenCalledTimes(2);
+    expect(events.some((e) => e.kind === "oneshot.platform_paused")).toBe(false);
+  });
+
+  it("a success between service_auth failures resets the streak", async () => {
+    const outcomes = ["auth", "auth", "ok", "auth", "auth", "ok"];
+    const raw = {
+      personFind: vi.fn(async () => {
+        if (outcomes.shift() === "auth") throw jobError("service_auth");
+        return { results: [] };
+      }),
+    };
+    const agent = watchAgent(raw);
+    for (let i = 0; i < 6; i++) await agent.personFind().catch(() => {});
+    expect(raw.personFind).toHaveBeenCalledTimes(6);
+    expect(events.some((e) => e.kind === "oneshot.platform_paused")).toBe(false);
+  });
+
+  it("service_auth failures spread past the window do not pause the tool", async () => {
+    vi.useFakeTimers();
+    const raw = {
+      personFind: vi.fn(async () => {
+        throw jobError("service_auth");
+      }),
+    };
+    const agent = watchAgent(raw);
+    for (let i = 0; i < 3; i++) {
+      await agent.personFind().catch(() => {});
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+    }
+    expect(raw.personFind).toHaveBeenCalledTimes(3);
+    await agent.personFind().catch(() => {});
+    expect(raw.personFind).toHaveBeenCalledTimes(4);
+  });
+
+  it("logs a failed people search's filter shape, never its values", async () => {
+    const raw = {
+      personFind: vi.fn(async (_opts: Record<string, unknown>) => {
+        throw jobError("service_auth");
+      }),
+    };
+    await watchAgent(raw)
+      .personFind({
+        industry: ["Dentists"],
+        job_titles: ["Owner", "Practice Manager"],
+        company_domains: ["clinic.example"],
+        limit: 25,
+        offset: 25,
+        memo: "dental-metro research.people",
+      })
+      .catch(() => {});
+    const failed = events.find((e) => e.kind === "oneshot.call_failed");
+    expect(failed?.ctx.params).toEqual({
+      filters: ["company_domains", "job_titles", "industry"],
+      domains: 1,
+      titles: 2,
+      industry: true,
+      offset: true,
+      limit: 25,
+    });
+    expect(JSON.stringify(failed?.ctx)).not.toMatch(/clinic|Dentists|Owner|dental-metro/);
   });
 
   it("backs off failed transient probes to 15 minutes and resets on success", async () => {
