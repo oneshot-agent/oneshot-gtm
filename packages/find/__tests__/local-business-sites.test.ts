@@ -1708,6 +1708,30 @@ describe("local engine — held candidates and the cursor", () => {
     expect(retryList()).toEqual([]);
   });
 
+  it("acknowledges a retry whose capped title search misses, recording no verdict", async () => {
+    const routed = {
+      play: "design-partner-loi",
+      buyerType: "enterprise",
+      jobTitles: ["CEO", "COO", "Owner"],
+      titleSearchesPerDomain: 1,
+    };
+    placesFor = (loc) => (loc === "Phoenix, AZ" ? twoSites("held.example") : []);
+    heldDomains.add("held.example");
+    await run(routed);
+    expect(retryList()).toEqual([["held.example", 0]]);
+
+    // Rerunning the same capped search would only buy the same miss; the group
+    // stays unrecorded, so the rotation reaches it again from its location.
+    heldDomains.clear();
+    peopleTruncated = true;
+    peopleFor = (input) => (domainOnly(input) ? staff(12) : []);
+    peopleSearchCalls.length = 0;
+    await run(routed);
+    expect(peopleSearchCalls.filter((c) => c["jobTitles"])).toHaveLength(1);
+    expect(retryList()).toEqual([]);
+    expect(enqueued).toEqual([]);
+  });
+
   it("drops a candidate still failing after five later runs", async () => {
     researchCache.set(
       localSearchRetryKey(INDUSTRIES, METROS),
