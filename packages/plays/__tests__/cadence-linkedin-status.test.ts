@@ -1776,6 +1776,76 @@ describe("unattended status sweep", () => {
     },
   );
 
+  it("a list outage that does not end keeps giving every opt-out and other account its turn", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    const fourth = anotherInvite("ana-lima", 2);
+    const fifth = anotherInvite("lee-wong", 2);
+    const sixth = anotherInvite("joe-diaz", 2);
+    const seventh = anotherInvite("eva-mora", 2);
+    const eighth = anotherInvite("ian-cole", 2);
+    sentFrom(seventh, "beta", "acct-2");
+    sentFrom(eighth, "gamma", "acct-3");
+    // No withdrawal ever finishes, and the first account's list stops answering.
+    const running = [prospectId, fifth, sixth, seventh];
+    const sweep = sweepAtWorkerLimits(running, { listMs: 30_000, waitMs: 90_000 });
+    const listDown = sweepAtWorkerLimits(running, {
+      listMs: 80_000,
+      waitMs: 90_000,
+      list: (op) => {
+        if (op.accountId !== "acct-1") return { invitations: [] };
+        throw new Error("LinkedIn workspace worker stopped");
+      },
+    });
+    const position = () => ledger.getPollWatermark("linkedin.invitations.resume") ?? "";
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await sweep();
+      optOut(prospectId);
+      // The look ahead outlives its limit and ends the run where it began.
+      await sweep();
+      const saved = position();
+      const [, invite, since, held] = saved.split("\n");
+      expect([invite, held]).toEqual([`inv-${fourth}`, "1"]);
+      optOut(fifth, sixth, seventh);
+      // Each run has room for one withdrawal. What it withdrew, and which other account it listed:
+      const turns: unknown[][] = [];
+      for (let run = 0; run < 14; run++) {
+        await listDown();
+        turns.push(
+          calls
+            .filter(
+              (c) =>
+                c.kind === "withdraw" || (c.kind === "invitations" && c.accountId !== "acct-1"),
+            )
+            .map((c) => c.invitationId ?? c.accountId),
+        );
+        expect(position()).toBe(saved);
+      }
+      expect(turns.slice(0, 7)).toEqual([
+        [`inv-${fifth}`],
+        [`inv-${sixth}`],
+        ["acct-2", `inv-${seventh}`],
+        ["acct-3"],
+        [`inv-${prospectId}`],
+        ["acct-2", `inv-${seventh}`],
+        ["acct-3"],
+      ]);
+      // The same round again: nobody's turn depends on the outage ending.
+      expect(turns.slice(7)).toEqual(turns.slice(0, 7));
+      expect(ledger.getPollWatermark("linkedin.invitations.since:alpha:acct-1")).toBeNull();
+      // The list is back: the unread invite is read first, and its pass keeps its watermark.
+      expect((await sweep()).slice(0, 2)).toEqual([
+        ["invitations", undefined],
+        ["invitation", `inv-${fourth}`],
+      ]);
+      expect(position()).toBe(["alpha:acct-1", `inv-${sixth}`, since].join("\n"));
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
   it("after a failed list, a withdrawal left running ahead does not stop the account's other opt-outs", async () => {
     inviteSent({ daysAgo: 2 });
     anotherInvite("sam-roe", 2);
