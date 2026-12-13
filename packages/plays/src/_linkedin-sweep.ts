@@ -294,7 +294,7 @@ export async function sweepLinkedInInvitations(input: {
   const accounts = [...groups.slice(first), ...groups.slice(0, first)];
   const retry = savedHeld ? (ledger.getPollWatermark(RETRY_KEY) ?? "") : "";
   const tail = savedHeld ? (ledger.getPollWatermark(TAIL_KEY) ?? "") : "";
-  const [retryAccount, retryInvite] = retry.split("\n");
+  const [retryAccount, retryInvite, , retryHeld] = retry.split("\n");
   const retryIndex = retryAccount
     ? accounts.findIndex((group) => accountKey(group.account) === retryAccount)
     : -1;
@@ -332,6 +332,7 @@ export async function sweepLinkedInInvitations(input: {
   let tailCutOff = "";
   /** A failed list or individual read must not let a later cut-off displace the held invite. */
   let heldUnread = false;
+  let reserveRetry = false;
   const budgetExhausted = (
     at: number,
     stage: "list" | "invite",
@@ -343,7 +344,8 @@ export async function sweepLinkedInInvitations(input: {
     // until a run gets to read that invite, none makes a call ahead of it.
     const resumed = at === 0 && resumedSince !== null;
     const held =
-      resumed && reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "");
+      resumed &&
+      (reserveRetry || (reached?.invitationId === resumeInvite && (lookedAhead || resumeHeld !== "")));
     // Cut off before its list, a resumed pass has moved nowhere: its position stays whole.
     cutOff = reached
       ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
@@ -401,10 +403,23 @@ export async function sweepLinkedInInvitations(input: {
     // The watermark this pass may still set, carried by a cut-off.
     const listDown = listFailed.has(accountKey(account));
     const holding = !retryLater && at === 0 && resumedSince !== null && resumeHeld !== "";
-    if (listDown && holding) heldUnread = true;
     const retryId = retryIndex === 0 ? retryInvite : tail;
     const retryFrom =
       holding && retryId ? items.findIndex((item) => item.invite.invitationId === retryId) : -1;
+    // A failed read can leave too little for even one more invite on every run.
+    // Give that reservation to the blocked invite once, without advancing the hold.
+    if (holding && listDown) heldUnread = true;
+    else if (
+      retryFrom > 0 &&
+      retryIndex === 0 &&
+      retryHeld &&
+      !changed.has(resumeInvite) &&
+      !items[0]!.optedOut
+    ) {
+      heldUnread = true;
+      unread = true;
+      reserveRetry = true;
+    }
     const passSince = (): string => (listDown || unread ? "" : startedAt);
     // Grows while it is walked: a withdrawal to poll last is appended.
     const queue = [...items];
@@ -425,7 +440,7 @@ export async function sweepLinkedInInvitations(input: {
             queue.push({ ...item, polledLast: true });
             continue;
           }
-          if (item.polledLast) {
+          if (item.polledLast && !reserveRetry) {
             if (heldUnread) {
               invitesCut = true;
               tailCutOff = id;
@@ -435,6 +450,7 @@ export async function sweepLinkedInInvitations(input: {
           budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
           break sweep;
         }
+        reserveRetry = false;
         const outcome = await withdrawOptOut(account, item, ahead);
         if (outcome === "running" && ahead) queue.push({ ...item, polledLast: true });
         continue;
@@ -453,10 +469,12 @@ export async function sweepLinkedInInvitations(input: {
         budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
         break sweep;
       }
+      reserveRetry = false;
       if ((await resolveInvite(item, invitation)) === "unknown") {
         unread = true;
         if (holding && id === resumeInvite) {
           heldUnread = true;
+          reserveRetry = !callsFit(3);
           // A persistent hold must not hide an acceptance from before the cursor.
           for (const prior of earlier) {
             const answer = changed.get(prior.invite.invitationId!);
