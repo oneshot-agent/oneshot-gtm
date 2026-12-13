@@ -1851,6 +1851,7 @@ async function personAtDomain(
   let returned = rows.length;
   const coverageKeys = rows.map((row) => rowKey(row) ?? JSON.stringify(row));
   let lastResult = probe.result;
+  let lastLimit = DOMAIN_PROBE_LIMIT;
   if (rows.length >= DOMAIN_PROBE_LIMIT && !spent(costUsd)) {
     assertActive();
     const rest = await safePeopleSearch(
@@ -1868,6 +1869,7 @@ async function personAtDomain(
     if (rest.result.status === "error")
       return { person: null, named: 0, costUsd, failed: true, held: wasHeld(rest) };
     lastResult = rest.result;
+    lastLimit = DOMAIN_SEARCH_LIMIT - DOMAIN_PROBE_LIMIT;
     const more = (rest.result.results ?? []) as PersonResult[];
     returned = rows.length + more.length;
     coverageKeys.push(...more.map((row) => rowKey(row) ?? JSON.stringify(row)));
@@ -1885,10 +1887,7 @@ async function personAtDomain(
   const titled = wantedTitleMatch(rows, wanted);
   if (titled) return { person: titled, named, costUsd, failed: false };
   const exhausted =
-    new Set(coverageKeys).size === returned &&
-    (lastResult as { truncated?: boolean }).truncated === false &&
-    typeof lastResult.total_found === "number" &&
-    lastResult.total_found <= returned;
+    new Set(coverageKeys).size === returned && domainReadExhausted(lastResult, lastLimit, returned);
   if (wanted.length > 0 && !exhausted && !spent(costUsd)) {
     const more = await titledPersonAtDomain(
       domain,
@@ -1904,6 +1903,20 @@ async function personAtDomain(
   const operating = rows.filter((r) => isOperatingTitle(r.title));
   const row = pickNamedPersonRow(operating);
   return { person: row ? domainPerson(row) : null, named, costUsd, failed: false };
+}
+
+// The live response has no `truncated` and counts only the page in `total_found`, so a short
+// last page ends the read, though a timed-out search is short too (the sweep that covered it
+// found no one in 222 of 223 live calls). Either field still wins when it says more exist.
+function domainReadExhausted(
+  last: { results?: unknown[]; total_found?: unknown; truncated?: unknown },
+  limit: number,
+  returned: number,
+): boolean {
+  if (last.truncated === true) return false;
+  if (typeof last.total_found === "number" && last.total_found > returned) return false;
+  if ((last.results ?? []).length < limit) return true;
+  return last.truncated === false && typeof last.total_found === "number";
 }
 
 /**
