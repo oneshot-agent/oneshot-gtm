@@ -40,7 +40,8 @@ export const LINKEDIN_INVITE_SWEEP_BUDGET_MS = LINKEDIN_INVITE_SWEEP_DEADLINE_MS
  * Where a run's budget cut off, newline-separated: the account, the invite it
  * had reached and the watermark that account's pass will set (empty: none).
  * The next run starts there, so no account or invite starves. A fourth "1":
- * the run got no further than it began after withdrawals ahead of that invite.
+ * a run got no further than it began after withdrawals ahead of that invite,
+ * kept until a run reads it.
  */
 const RESUME_KEY = "linkedin.invitations.resume";
 /** "1" after pending sends ran out of budget: the next run sweeps the invitations first. */
@@ -268,8 +269,9 @@ export async function sweepLinkedInInvitations(input: {
     invitesCut = true;
     const key = accountKey(accounts[at]!.account);
     // A call that outlived its limit can still spend the unread invite's time:
-    // the next run then makes no call ahead of it, so it cannot happen twice running.
-    const held = lookedAhead && reached?.invitationId === resumeInvite;
+    // until a run reads that invite, none makes a call ahead of it.
+    const sameInvite = at === 0 && resumedSince !== null && reached?.invitationId === resumeInvite;
+    const held = sameInvite && (lookedAhead || resumeHeld !== "");
     cutOff = reached
       ? [key, reached.invitationId, reached.since, ...(held ? ["1"] : [])].join("\n")
       : key;

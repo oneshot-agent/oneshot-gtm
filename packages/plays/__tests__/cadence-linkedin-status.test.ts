@@ -1168,12 +1168,18 @@ describe("unattended status sweep", () => {
   /**
    * One run of the sweep on its production budget, returning its calls. Every
    * call takes its full worker limit (`listMs` for the list, `waitMs` for a
-   * look at a job), the list is a full page, and a withdrawal for anyone in
-   * `running` never finishes.
+   * look at a job, `replyMs` for a pending reply's), the list is a full page
+   * unless `list` answers otherwise, and a withdrawal for anyone in `running`
+   * never finishes.
    */
   function sweepAtWorkerLimits(
     running: number[],
-    { listMs = LINKEDIN_WORKER_READ_TIMEOUT_MS, waitMs = LINKEDIN_WORKER_TIMEOUT_MS } = {},
+    {
+      listMs = LINKEDIN_WORKER_READ_TIMEOUT_MS,
+      waitMs = LINKEDIN_WORKER_TIMEOUT_MS,
+      replyMs = waitMs,
+      list = fullPage,
+    }: { listMs?: number; waitMs?: number; replyMs?: number; list?: () => unknown } = {},
   ) {
     let t = 0;
     const slow = <T>(answer: () => T): T => {
@@ -1183,7 +1189,7 @@ describe("unattended status sweep", () => {
     const li = caller({
       invitations: () => {
         t += listMs;
-        return fullPage();
+        return list();
       },
       invitation: (o) =>
         slow(() => ({ invitation_id: o.invitationId, status: "pending", accepted_at: null })),
@@ -1193,8 +1199,8 @@ describe("unattended status sweep", () => {
             ? { status: "pending", request_id: `job-${String(o.invitationId)}` }
             : { status: "withdrawn" },
         ),
-      wait: () => {
-        t += waitMs;
+      wait: (o) => {
+        t += String(o.requestId).startsWith("req-") ? replyMs : waitMs;
         throw Object.assign(new Error("Job timed out"), { name: "JobTimeoutError" });
       },
     });
@@ -1326,6 +1332,47 @@ describe("unattended status sweep", () => {
       expect(resumeInvite()).toBe(`inv-${fourth}`);
       // Held there once: this run makes no call ahead of the unread invite.
       expect(await sweep()).toEqual([
+        ["invitations", undefined],
+        ["invitation", `inv-${fourth}`],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", `job-inv-${prospectId}`],
+      ]);
+      expect(resumeInvite()).toBe("");
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+  });
+
+  it("a position held after a look ahead stays held through a run pending sends cut short", async () => {
+    inviteSent({ daysAgo: 2 });
+    anotherInvite("sam-roe", 2);
+    anotherInvite("kim-park", 2);
+    const fourth = anotherInvite("ana-lima", 2);
+    const sweep = sweepAtWorkerLimits([prospectId], {
+      listMs: 30_000,
+      waitMs: 90_000,
+      replyMs: 40_000,
+    });
+    const held = () =>
+      (ledger.getPollWatermark("linkedin.invitations.resume") ?? "").split("\n")[3] ?? "";
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await sweep();
+      expect(resumeInvite()).toBe(`inv-${fourth}`);
+      optOut(prospectId);
+      for (const key of ["k-a", "k-b", "k-c"]) pendingReply(key);
+      // Invitations first: the look ahead outlives its limit and ends the run where it began.
+      expect((await sweep()).slice(0, 3)).toEqual([
+        ["invitations", undefined],
+        ["withdraw", `inv-${prospectId}`],
+        ["wait", `job-inv-${prospectId}`],
+      ]);
+      expect([resumeInvite(), held()]).toEqual([`inv-${fourth}`, "1"]);
+      // Pending sends first: they and the list leave 120 s, short of the invite's three calls.
+      expect((await sweep()).map((c) => c[0])).toEqual(["wait", "wait", "wait", "invitations"]);
+      expect([resumeInvite(), held()]).toEqual([`inv-${fourth}`, "1"]);
+      // Still held: the unread invite is read before anything ahead of it.
+      expect((await sweep()).slice(0, 4)).toEqual([
         ["invitations", undefined],
         ["invitation", `inv-${fourth}`],
         ["withdraw", `inv-${prospectId}`],
