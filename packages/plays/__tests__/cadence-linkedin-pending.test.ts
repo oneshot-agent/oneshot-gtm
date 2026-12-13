@@ -652,12 +652,15 @@ describe("an invitations-first run whose pending stage records an invite", () =>
     expect(inviteStatuses()).toEqual(["sent", "withdrawn"]);
   });
 
-  it("keeps the listed acceptance when the same account's invite is recorded late", async () => {
+  it.each([0, 140_000])("keeps the listed acceptance after a %i ms late recovery", async (ms) => {
     await optedOutPendingInvite();
     recordedInvite({ optedOut: false });
     const acceptedAt = "2026-10-01T09:00:00Z";
+    let elapsed = 0;
     const out = await sweepLinkedInInvitations({
-      linkedIn: inviteWentOut(undefined, {
+      clock: () => elapsed,
+      deadlineMs: 200_000,
+      linkedIn: inviteWentOut(() => (elapsed += ms), {
         invitations: () => ({
           invitations: [{ invitation_id: "inv-1", status: "accepted", accepted_at: acceptedAt }],
         }),
@@ -1207,10 +1210,11 @@ it.each([false, true])(
   async (pending) => {
     acceptedInvite();
     if (pending) _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
-    const before = Date.now();
+    let dispatchedAt: string | null = null;
     await sendMessage(
       caller({
         message: async () => {
+          dispatchedAt = ledger.linkedInSendAttempts.dispatchStartedAt(MESSAGE_KEY());
           await new Promise((resolve) => setTimeout(resolve, 1100));
           return pending ? accepted() : { status: "sent", conversation_id: "conv-new" };
         },
@@ -1222,7 +1226,7 @@ it.each([false, true])(
     const timestamp = pending
       ? ledger.linkedInPending.get(MESSAGE_KEY())!.createdAt
       : messageEvents()[0]!.created_at;
-    expect(Date.parse(timestamp.replace(" ", "T") + "Z")).toBeLessThanOrEqual(before);
+    expect(timestamp).toBe(dispatchedAt);
     if (pending) {
       await sendMessage(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
       expect(messageEvents()[0]!.created_at).toBe(timestamp);
