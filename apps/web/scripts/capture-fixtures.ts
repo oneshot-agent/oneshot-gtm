@@ -710,7 +710,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  await install(next);
+  try {
+    await install(next);
+  } catch (err) {
+    // install() moves any previous set back itself; only the new tree is left.
+    await rm(next, { recursive: true, force: true });
+    console.error(`${(err as Error).message}\nCould not install the new fixtures.`);
+    process.exit(1);
+  }
 
   console.log(`${documents} documents, ${(bytes / 1024).toFixed(0)} KB, in ${OUT}`);
 }
@@ -749,7 +756,7 @@ export function phoneLeaks(text: string): string[] {
     /\+\d{1,3}[ .-]?\(\d{1,4}\)[ .-]?\d{2,4}(?:[ .-]?\d{2,4}){1,3}(?!\d)/g,
     /\+\d{1,3}[ .-]\(?\d{1,4}\)?(?:[ .-]\d{2,4}){2,4}(?!\d)/g,
     /\+\d{10,15}(?!\d)/g,
-    /(?<![\d+])(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\d)/g,
+    /(?<![\d+])(?:\(\d{3}\)[ .-]?\d{3}[ .-]?|\d{3}[ .-]\d{3}[ .-])\d{4}(?!\d)/g,
   ];
   const read: Array<[number, number]> = [];
   const leaks = new Set<string>();

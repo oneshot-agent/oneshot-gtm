@@ -339,6 +339,8 @@ describe("phone guard", () => {
     expect(phoneLeaks('"+43 1 555 0142"')).toEqual(["+43 1 555 0142"]);
     expect(phoneLeaks('"+4155550142"')).toEqual(["+4155550142"]);
     expect(phoneLeaks('"(415)555-1234"')).toEqual(["(415)555-1234"]);
+    expect(phoneLeaks('{"detail":"(415)5551234"}')).toEqual(["(415)5551234"]);
+    expect(phoneLeaks('{"detail":"(415)5550142","id":4155551234}')).toEqual([]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-1234"}')).toEqual(["+1(415)555-1234"]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-0142","id":14155551234}')).toEqual([]);
     expect(phoneLeaks('{"note":"call back on 4155551234 after 3"}')).toEqual(["4155551234"]);
