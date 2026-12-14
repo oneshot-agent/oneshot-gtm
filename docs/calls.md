@@ -117,7 +117,9 @@ WHERE provider = 'oneshot' AND (
 );
 ```
 
-If OneShot cannot find a start by its key, keep the hold and check the original wallet's call history and receipts before retrying. A missing result alone cannot prove the call never started. Resolve a hold manually only after confirming the outcome and recording any charge in the original workspace. See [payment recovery](sending.md). If an urgent rollback cannot wait, keep the OneShot recovery process running against its original ledger and wallet.
+If OneShot cannot find a start by its key, keep the hold and check the original wallet's call history and receipts before retrying. A missing result alone cannot prove the call never started. Resolve a hold manually only after confirming the outcome and recording any charge in the original workspace. See [payment recovery](sending.md). A wallet change blocks new bridged calls while the original wallet has outstanding work. To delete a recording after a wallet change, reconnect the original wallet in that workspace and restart the server. GTM clears local transcript data immediately and keeps deletion queued until the correct wallet can confirm it.
+
+Only one server and scheduler may own the ledger during recovery. Never run a legacy scheduler against a ledger with OneShot calls. For an urgent rollback, keep the OneShot-capable process on the original ledger until it finishes. Restore the legacy build only with an isolated, compatible pre-upgrade backup and leave its scheduler off until you reconcile intervening activity.
 
 ## Recording consent
 

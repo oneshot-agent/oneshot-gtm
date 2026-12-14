@@ -25,6 +25,7 @@ import {
   doNotContactOf,
   getLedger,
   getSharedDb,
+  listPaymentHolds,
   loadConfig,
   logEvent,
   memberPhoneKey,
@@ -100,6 +101,15 @@ async function callingDb(bridge: CallBridge) {
   }
 }
 type CallingDb = Awaited<ReturnType<typeof callingDb>>;
+
+const ORIGINAL_WALLET =
+  "Reconnect the original OneShot wallet to finish its calls, charges and recordings.";
+
+// A different wallet's 404 must never mark a live call gone or finish a deletion.
+async function requireCallWallet(bridge: CallBridge, call: BridgedCall) {
+  if (call.bridgeWallet && call.bridgeWallet !== (await bridge.wallet()).toLowerCase())
+    throw new CallBridgeRequestError(ORIGINAL_WALLET, 409);
+}
 
 /** A verification belongs to the member on this OneShot wallet. */
 function memberPhoneView(email: string | null, shared: CallingDb): MemberPhoneView {
@@ -378,12 +388,22 @@ export async function startBridgedCall(input: {
   const bridge = bridgeFor(input);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
   const shared = await callingDb(bridge);
+  const ledger = getLedger();
+  const identity = ledger.ledgerIdentity();
+  if (
+    ledger.hasPendingCallsFromOtherWallet(shared.wallet) ||
+    listPaymentHolds().some(
+      (h) =>
+        h.method === "bridgeCall" && h.ledger_identity === identity && h.wallet !== shared.wallet,
+    )
+  ) {
+    throw new CallBridgeRequestError(ORIGINAL_WALLET, 409);
+  }
   const memberKey = memberPhoneKey(input.member);
   const verified = shared.memberPhone(memberKey);
   const memberPhone = verified?.status === "verified" ? verified.phone : null;
   if (!memberPhone || !verified?.caller_id)
     throw new CallBridgeRequestError("verify your phone in Setup → Calls before calling", 409);
-  const ledger = getLedger();
   const prospect = ledger.getProspectById(input.prospectId);
   if (!prospect) throw new CallBridgeRequestError("prospect not found", 404);
   if (
@@ -430,6 +450,7 @@ export async function startBridgedCall(input: {
     const refusal = dialRefusal(input.prospectId, number, checkedAt);
     if (refusal) throw new CallBridgeRequestError(refusal, 409);
     return await placeBridgedCall(input, {
+      bridgeWallet: shared.wallet,
       calls: callsOf(loadConfig()),
       bridge,
       number,
@@ -497,6 +518,7 @@ async function placeBridgedCall(
   ctx: {
     calls: ReturnType<typeof callsOf>;
     bridge: CallBridge;
+    bridgeWallet: string;
     zone: string | undefined;
     number: string;
     memberPhone: string;
@@ -519,6 +541,7 @@ async function placeBridgedCall(
     );
   const row = {
     bridgeStartKey,
+    bridgeWallet: ctx.bridgeWallet,
     prospectId: input.prospectId,
     playName: input.playName?.trim() || null,
     startedAt: now.toISOString(),
@@ -682,6 +705,7 @@ export async function hangUpBridgedCall(
     throw new CallBridgeRequestError("OneShot call not found", 404);
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  await requireCallWallet(bridge, call);
   try {
     await bridge.hangUp(call.callId);
   } catch (err) {
@@ -720,6 +744,8 @@ export async function refreshBridgedCall(
   }
   const bridge = bridgeFor(opts);
   if (!bridge) return call.view;
+  if (!TERMINAL.has(call.view.status ?? "") || call.discardPending || hasTranscriptWork(call.view))
+    await requireCallWallet(bridge, call);
   const now = opts.now ?? new Date();
   if (!TERMINAL.has(call.view.status ?? "")) {
     try {
@@ -952,6 +978,7 @@ async function applyRecord(
   if (call.view.transcriptStatus !== "none" || call.discardPending) return call.view;
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  await requireCallWallet(bridge, call);
   let state: BridgeCallState;
   try {
     state = await bridge.status(call.callId);
@@ -1044,6 +1071,7 @@ async function applyRecordingPaused(
     return call.view;
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  await requireCallWallet(bridge, call);
   try {
     await bridge.setRecordingPaused(call.callId, paused);
   } catch (err) {
@@ -1082,6 +1110,7 @@ export async function discardBridgedRecording(
   ledger.markRecordingDiscard(callId);
   const bridge = bridgeFor(opts);
   if (!bridge) return ledger.getCall(callId)!;
+  await requireCallWallet(bridge, call);
   // A failed hang-up is retried by every later read while the call is live.
   if (!TERMINAL.has(call.view.status ?? "")) await bridge.hangUp(call.callId).catch(() => {});
   await inFlight.get(callId);

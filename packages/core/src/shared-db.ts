@@ -225,7 +225,7 @@ export function normalizeAllowedHost(input: string): string | null {
 export class WalletPhones {
   constructor(
     private readonly db: Database,
-    private readonly wallet: string,
+    readonly wallet: string,
     readonly activeMember: (email: string) => Member | null,
   ) {}
 

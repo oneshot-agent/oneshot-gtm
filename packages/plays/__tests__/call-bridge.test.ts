@@ -576,6 +576,63 @@ describe("a prospect who declined recording", () => {
     return id;
   }
 
+  it("keeps a discard pending across wallet rotation and never sends it to the new wallet", async () => {
+    const original = fakeBridge();
+    const id = await recorded(original);
+    const other = fakeBridge({ wallet: async () => "new-wallet" });
+    expect(ledger.getBridgedCall(id)?.bridgeWallet).toBe("test-wallet");
+    expect(ledger.getCall(id)).not.toHaveProperty("bridgeWallet");
+    await expect(
+      discardBridgedRecording(id, { bridge: other, now: IN_WINDOW }),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/original OneShot wallet/),
+    });
+    expect(ledger.getCall(id)).toMatchObject({ transcript: null, discard: "pending" });
+    await sweepBridgedCalls({ bridge: other, now: IN_WINDOW });
+    expect(other.deleteRecording).not.toHaveBeenCalled();
+    await expect(
+      startBridgedCall({
+        prospectId: ledger.getCall(id)!.prospectId,
+        member: null,
+        now: IN_WINDOW,
+        bridge: other,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/original OneShot wallet/),
+    });
+    await sweepBridgedCalls({ bridge: original, now: IN_WINDOW });
+    expect(original.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(ledger.getCall(id)?.discard).toBe("done");
+  });
+
+  it("prevents a wallet change from bypassing unresolved charges in this ledger", async () => {
+    const db = getSharedDb();
+    const token = crypto.randomUUID();
+    const key = crypto.randomUUID();
+    db.claimPayment(key, "old-wallet", "bridgeCall", token, {
+      workspace: "acme",
+      ledgerIdentity: ledger.ledgerIdentity(),
+      amountUsd: 1,
+    });
+    try {
+      await expect(
+        startBridgedCall({
+          prospectId: prospect(),
+          member: null,
+          now: IN_WINDOW,
+          bridge: fakeBridge(),
+        }),
+      ).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringMatching(/original OneShot wallet/),
+      });
+    } finally {
+      db.resolvePayment(key, token, "test cleanup");
+    }
+  });
+
   it("deletes the provider's transcripts and recording and keeps none of it", async () => {
     const bridge = fakeBridge();
     const id = await recorded(bridge);
