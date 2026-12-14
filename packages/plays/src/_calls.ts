@@ -485,6 +485,11 @@ export async function callBriefFor(input: {
         : (stored.offerKey ?? null) === offerKeyOf(sequenceOffer(prospect, step)))
     )
       return stored.brief;
+    // The demo serves what was saved, stale or not, and never writes a new one.
+    if (process.env["ONESHOT_GTM_DEMO"] === "1") {
+      if (!input.regenerate && stored?.kind === "call" && stored.brief) return stored.brief;
+      throw new Error("No saved call brief in this demo.");
+    }
     const preview = await previewCadenceStep({ prospectId: input.prospectId, playName: step });
     if ("waiting" in preview || "skipped" in preview) throw new Error(preview.message);
     if (preview.payload.kind !== "call") throw new Error("the next step is no longer a call");
@@ -516,6 +521,11 @@ export async function callBriefFor(input: {
         : cached.offerKey === offerKey)
     )
       return cached.brief;
+  }
+  if (process.env["ONESHOT_GTM_DEMO"] === "1") {
+    const saved = input.regenerate ? null : ledger.getCallBrief(input.prospectId);
+    if (saved && saved.playName === playName) return saved.brief;
+    throw new Error("No saved call brief in this demo.");
   }
   const brief = await buildCallBrief(request, prepared);
   ledger.saveCallBrief({ prospectId: input.prospectId, playName, brief, offerKey });
@@ -822,6 +832,7 @@ export function listCalls(
     enabled: calls.enabled,
     dialMode: calls.bridge && callBridgeFromEnv() ? ("bridge" as const) : ("tel" as const),
     window: calls.window,
+    ...(process.env["ONESHOT_GTM_DEMO"] === "1" ? { readOnly: true } : {}),
   };
   if (!calls.enabled) return { ...base, due: [], list: [] };
   const ledger = getLedger();

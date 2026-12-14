@@ -1,0 +1,384 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  CallListResponse,
+  CallListRow,
+  CallRecordView,
+  OnboardingStatus,
+  PersonView,
+  ProspectTimelineEvent,
+} from "@oneshot-gtm/shared-types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEMO_CALLS, demoCallStartedAt } from "../../cli/src/demo/calls.ts";
+import { buildDemoDataset } from "../../cli/src/demo/dataset.ts";
+import {
+  captureBody,
+  guard,
+  NO_FIXTURE,
+  phoneLeaks,
+  readSeedAnchor,
+  servesSeed,
+} from "../scripts/capture-fixtures.ts";
+
+// The site capture builds the demo's call fixtures from the seed's own data:
+// what a reused demo home picked up since (numbers, notes, briefs, sent text)
+// never reaches the public tree.
+
+// One LinkedIn touch the seed "sent", so a matching sent text has something to match.
+const SEEDED_NOTE = "Saw the platform role. Happy to compare notes on job tracing.";
+vi.mock("../../cli/src/demo/dataset.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../cli/src/demo/dataset.ts")>();
+  return {
+    ...actual,
+    buildDemoDataset: (anchor: Date) => {
+      const data = actual.buildDemoDataset(anchor);
+      data.sequenceEvents.push({
+        prospectId: 4,
+        playName: "job-change",
+        stepIndex: 2,
+        channel: "linkedin",
+        status: "sent",
+        metadataJson: JSON.stringify({ note: SEEDED_NOTE }),
+        receiptId: 1,
+        createdAt: "2026-08-14 10:00:00",
+      });
+      return data;
+    },
+  };
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const ANCHOR = new Date("2026-08-17T09:00:00.000Z");
+const DEMO = { home: "/home/founder/demo", anchor: ANCHOR };
+const seeded = (id: number) => DEMO_CALLS.find((c) => c.prospectId === id)!;
+const SAM = seeded(2); // a brief, no logged call
+const JORDAN = seeded(4); // a logged voicemail
+
+function row(prospectId: number, phone: string, extra: Partial<CallListRow> = {}): CallListRow {
+  return {
+    prospectId,
+    name: `Person ${prospectId}`,
+    title: "CTO",
+    company: "Somewhere",
+    roleGroup: "engineering",
+    staff: 40,
+    phone,
+    queueId: 99,
+    local: { zones: ["America/Los_Angeles"], localTime: "10:00", inWindow: true, opensAt: null },
+    playName: null,
+    currentStep: null,
+    enrolledAt: null,
+    section: "list",
+    reason: "in cadence: show-hn",
+    lastTouchAt: "2026-12-01T00:00:00Z",
+    lastCall: { outcome: "interested", at: "2026-12-01T00:00:00.000Z" },
+    ...extra,
+  } as CallListRow;
+}
+
+/** The demo server, by path; anything else is a test bug. */
+function serve(routes: Record<string, unknown>) {
+  const fetch = vi.fn(async (input: string | URL) => {
+    const path = String(input).replace(/^http:\/\/127\.0\.0\.1:\d+\/api/, "");
+    if (!(path in routes)) throw new Error(`unexpected fetch ${path}`);
+    return Response.json(routes[path]);
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+/** Jordan's seeded call as every call view publishes it. */
+function jordanCall(): CallRecordView {
+  return {
+    id: DEMO_CALLS.filter((c) => c.call).indexOf(JORDAN) + 1,
+    prospectId: JORDAN.prospectId,
+    playName: JORDAN.playName,
+    member: null,
+    startedAt: demoCallStartedAt(ANCHOR, JORDAN.call!),
+    durationSec: JORDAN.call!.durationSec,
+    outcome: JORDAN.call!.outcome,
+    note: JORDAN.call!.note,
+    provider: "tel",
+    transcriptStatus: "none",
+    transcript: null,
+    suggestion: null,
+  };
+}
+
+/** An email step on a person's timeline. */
+const email = (at: string): ProspectTimelineEvent => ({
+  at,
+  kind: "sequence",
+  label: "email step 1",
+  detail: "Acme Data + background job traces",
+  playName: "job-change",
+  channel: "email",
+});
+
+/** A LinkedIn touch the cadence sheet lists as sent. */
+const sent = (stepIndex: number, text: string) => ({
+  stepIndex,
+  label: "connection request",
+  text,
+  sentAt: "2026-08-14T10:00:00.000Z",
+});
+
+describe("call fixtures from the seed", () => {
+  it("keeps seeded people on their seeded numbers and takes every call fact from the seed", async () => {
+    serve({
+      "/calls": {
+        enabled: true,
+        dialMode: "bridge",
+        window: { start: "09:00", end: "17:00", weekdays: true },
+        due: [row(77, "+15127771234", { section: "due", playName: "show-hn" })],
+        list: [
+          row(SAM.prospectId, SAM.phone, { playName: "show-hn", currentStep: 2 }),
+          row(JORDAN.prospectId, JORDAN.phone),
+          // A seeded person on a number the seed did not give them.
+          row(9, "+15127771234"),
+          // Someone the seed never called.
+          row(88, "+14155550150"),
+        ],
+      } satisfies CallListResponse,
+    });
+    const body = (await captureBody("/calls", DEMO)) as CallListResponse;
+    expect(body).toMatchObject({ dialMode: "tel", readOnly: true, due: [] });
+    expect(body.list.map((r) => r.prospectId)).toEqual([SAM.prospectId, JORDAN.prospectId]);
+    const [sam, jordan] = body.list;
+    // Display fields from the live row; the play, step and last call are the seed's.
+    expect(sam).toMatchObject({
+      name: "Person 2",
+      staff: 40,
+      reason: "in cadence: show-hn",
+      phone: SAM.phone,
+      playName: null,
+      currentStep: null,
+      queueId: null,
+      lastCall: null,
+    });
+    expect(jordan!.lastCall).toEqual({
+      outcome: "voicemail",
+      at: demoCallStartedAt(ANCHOR, JORDAN.call!),
+    });
+    // Jordan's last touch is the seeded call, newer than any email the seed sent.
+    expect(jordan!.lastTouchAt).toBe(`${demoCallStartedAt(ANCHOR, JORDAN.call!).slice(0, 19)}Z`);
+    // Sam has no call: the last touch is a seeded email send, never the live value.
+    expect(sam!.lastTouchAt).not.toBe("2026-12-01T00:00:00Z");
+    expect(Date.parse(sam!.lastTouchAt!)).toBeLessThan(ANCHOR.getTime());
+  });
+
+  it("writes a brief from the seed without asking the server", async () => {
+    const fetch = serve({});
+    expect(await captureBody(`/calls/brief?prospectId=${SAM.prospectId}`, DEMO)).toEqual({
+      brief: SAM.brief,
+    });
+    expect(
+      await captureBody(`/calls/brief?prospectId=${SAM.prospectId}&playName=show-hn`, DEMO),
+    ).toEqual({ brief: SAM.brief });
+    expect(
+      await captureBody(`/calls/brief?prospectId=${SAM.prospectId}&playName=job-change`, DEMO),
+    ).toBe(NO_FIXTURE);
+    expect(await captureBody("/calls/brief?prospectId=88", DEMO)).toBe(NO_FIXTURE);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("writes a call history from the seed without asking the server", async () => {
+    const fetch = serve({});
+    expect(await captureBody(`/prospects/${JORDAN.prospectId}/calls`, DEMO)).toEqual({
+      calls: [jordanCall()],
+    });
+    expect(await captureBody(`/prospects/${SAM.prospectId}/calls`, DEMO)).toEqual({ calls: [] });
+    expect(await captureBody("/prospects/88/calls", DEMO)).toEqual({ calls: [] });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("swaps a person's live call entries for the seeded ones, in time order", async () => {
+    const live: ProspectTimelineEvent = {
+      at: "2026-08-16T09:00:00.000Z",
+      kind: "call",
+      label: "call · interested",
+      detail: null,
+      playName: "other-play",
+      channel: "call",
+      call: { id: 41, outcome: "interested", durationSec: 60, note: "Real call", member: null },
+    };
+    const bare: ProspectTimelineEvent = { ...live, kind: "channel", call: undefined };
+    const newer = email("2026-08-16T12:00:00.000Z");
+    const older = email("2026-08-13T09:00:00.000Z");
+    serve({
+      [`/person?prospect=${JORDAN.prospectId}`]: {
+        prospect: { id: JORDAN.prospectId },
+        touches: [newer, live, bare, older],
+      },
+      "/person?queue=5": { prospect: null, touches: [live, older] },
+      "/queue/5": { prospect: { id: JORDAN.prospectId }, timeline: [bare, older] },
+    });
+    const person = (await captureBody(`/person?prospect=${JORDAN.prospectId}`, DEMO)) as PersonView;
+    const call = jordanCall();
+    expect(person.touches).toEqual([
+      newer,
+      {
+        at: call.startedAt,
+        kind: "call",
+        label: "call · left voicemail",
+        detail: null,
+        playName: "job-change",
+        channel: "call",
+        call: { id: call.id, outcome: "voicemail", durationSec: 34, note: call.note, member: null },
+      },
+      older,
+    ]);
+    expect(await captureBody("/person?queue=5", DEMO)).toMatchObject({ touches: [older] });
+    // The drawer's timeline never lists calls, so none is added there.
+    expect(await captureBody("/queue/5", DEMO)).toMatchObject({ timeline: [older] });
+  });
+});
+
+describe("other seed-built fixtures", () => {
+  it("answers onboarding from the seed's config, never the live one", async () => {
+    const fetch = serve({});
+    const body = (await captureBody("/onboarding", DEMO)) as OnboardingStatus;
+    expect(body).toMatchObject({
+      demo: true,
+      autoOpen: false,
+      aiVerified: false,
+      verifiedAt: null,
+      missing: ["Verified AI connection"],
+      nextStep: 3,
+      provider: "openrouter",
+      context: { founderName: "Mira Vance", productDomain: "tracepoint.dev" },
+      credentials: { openrouter: true, openai: false, anthropic: false, proxy: false },
+    });
+    expect(body.model).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("publishes only the LinkedIn touches the seed sent, with no live invite or upcoming steps", async () => {
+    serve({
+      "/cadences/4/sequence?play=job-change": {
+        linkedInSent: [sent(2, SEEDED_NOTE), sent(3, "A message sent from this home")],
+        invite: { sentOn: "2026-08-01", expiresOn: "2026-08-22" },
+        upcoming: [
+          {
+            stepIndex: 4,
+            label: "LinkedIn message",
+            channel: "linkedin",
+            isBreakup: false,
+            dayOffset: 3,
+            awaitsAcceptance: true,
+            text: "A preview written in this home",
+          },
+        ],
+      },
+      "/cadences/2/sequence?play=show-hn": {
+        linkedInSent: [sent(2, SEEDED_NOTE)],
+        invite: null,
+        upcoming: [],
+      },
+    });
+    expect(await captureBody("/cadences/4/sequence?play=job-change", DEMO)).toEqual({
+      linkedInSent: [sent(2, SEEDED_NOTE)],
+      invite: null,
+      upcoming: [],
+    });
+    // The same words for another person are not the seed's.
+    expect(await captureBody("/cadences/2/sequence?play=show-hn", DEMO)).toEqual({
+      linkedInSent: [],
+      invite: null,
+      upcoming: [],
+    });
+  });
+
+  it("publishes no draft history, since the seed writes none", async () => {
+    const fetch = serve({});
+    expect(await captureBody("/queue/12/drafts", DEMO)).toEqual({ versions: [] });
+    expect(await captureBody("/cadences/4/drafts?play=show-hn", DEMO)).toEqual({ versions: [] });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reads the seed anchor from the demo home's marker", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "capture-anchor-"));
+    try {
+      expect(await readSeedAnchor(dir)).toBeNull();
+      writeFileSync(
+        join(dir, ".demo-home"),
+        `seeded by oneshot-gtm demo seed\nanchor=${ANCHOR.toISOString()}\n`,
+      );
+      expect(await readSeedAnchor(dir)).toEqual(ANCHOR);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+it("captures only from a server whose ledger holds the named home's seed, to the millisecond", async () => {
+  const triggers = buildDemoDataset(ANCHOR).triggers.map((t) => ({
+    name: t.name,
+    lastPolledAt: t.lastPolledAt,
+  }));
+  serve({ "/triggers": { triggers } });
+  expect(await servesSeed(ANCHOR)).toBe(true);
+  // Seeded the same day, a second later: not the home being served.
+  expect(await servesSeed(new Date(ANCHOR.getTime() + 1000))).toBe(false);
+  expect(await servesSeed(new Date("2026-09-01T09:00:00.000Z"))).toBe(false);
+});
+
+describe("phone guard", () => {
+  it("allows the fiction range and flags any other number, however it is written", () => {
+    expect(phoneLeaks(JSON.stringify(DEMO_CALLS))).toEqual([]);
+    expect(phoneLeaks('"+1 (415) 555-0142" "415-555-0199" "415.555.0100"')).toEqual([]);
+    expect(phoneLeaks('"(415)555-0142" "(415) 555-0142"')).toEqual([]);
+    expect(phoneLeaks('"+14155551234"')).toEqual(["+14155551234"]);
+    expect(phoneLeaks('"+1 415 555 0200"')).toEqual(["+1 415 555 0200"]);
+    // With a +, the 555-01xx digits pass only as +1 and ten digits.
+    expect(phoneLeaks('"+43 1 555 0142"')).toEqual(["+43 1 555 0142"]);
+    expect(phoneLeaks('"+4155550142"')).toEqual(["+4155550142"]);
+    expect(phoneLeaks('"(415)555-1234"')).toEqual(["(415)555-1234"]);
+    expect(phoneLeaks('{"detail":"(415)5551234"}')).toEqual(["(415)5551234"]);
+    expect(phoneLeaks('{"detail":"Berlin office +49 30 12345678"}')).toEqual(["+49 30 12345678"]);
+    expect(phoneLeaks('{"detail":"+44 20 7946 0958."}')).toEqual(["+44 20 7946 0958"]);
+    // Split across lines, as a pasted signature would be.
+    expect(phoneLeaks(JSON.stringify({ detail: "Tel:\n415\n555\n1234" }))).toEqual([
+      "415\n555\n1234",
+    ]);
+    expect(phoneLeaks(JSON.stringify({ detail: "+1 415\n555 0142" }))).toEqual([]);
+    // Doubled separators, as hand-typed numbers often have.
+    expect(phoneLeaks('{"detail":"+1 (512)  777-1234"}')).toEqual(["+1 (512)  777-1234"]);
+    expect(phoneLeaks('{"detail":"(512)  777  1234"}')).toEqual(["(512)  777  1234"]);
+    expect(phoneLeaks('{"detail":"+1 (415)  555-0142"}')).toEqual([]);
+    expect(phoneLeaks('{"detail":"(415)5550142","id":4155551234}')).toEqual([]);
+    expect(phoneLeaks('{"detail":"ring +1(415)555-1234"}')).toEqual(["+1(415)555-1234"]);
+    expect(phoneLeaks('{"detail":"ring +1(415)555-0142","id":14155551234}')).toEqual([]);
+    expect(phoneLeaks('{"note":"call back on 4155551234 after 3"}')).toEqual(["4155551234"]);
+    expect(phoneLeaks('{"phone":"14155551234"}')).toEqual(["14155551234"]);
+    expect(phoneLeaks('{"detail":"left a message\\n4155551234"}')).toEqual(["4155551234"]);
+    expect(phoneLeaks('{"phone":"4155550142","id":4155551234}')).toEqual([]);
+    expect(phoneLeaks('{"hash":"ab4155551234cd","key":"x_4155551234"}')).toEqual([]);
+    expect(phoneLeaks('"(512) 777-1234"')).toEqual(["(512) 777-1234"]);
+    expect(phoneLeaks('"+44 20 7946 0958"')).toEqual(["+44 20 7946 0958"]);
+    expect(phoneLeaks('"+442079460958"')).toEqual(["+442079460958"]);
+    // Ids, prices and timestamps are not numbers to call.
+    expect(
+      phoneLeaks('{"id":12345678901,"at":"2026-08-17T09:00:00.000Z","usd":"997.73","n":"+12"}'),
+    ).toEqual([]);
+  });
+
+  it("refuses a captured tree that holds a real number", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = mkdtempSync(join(tmpdir(), "capture-guard-"));
+    try {
+      writeFileSync(join(dir, "calls.json"), JSON.stringify({ list: [{ phone: SAM.phone }] }));
+      expect(await guard(dir)).toBe(true);
+      writeFileSync(join(dir, "person.json"), JSON.stringify({ note: "call me on +15127771234" }));
+      expect(await guard(dir)).toBe(false);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("+15127771234"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

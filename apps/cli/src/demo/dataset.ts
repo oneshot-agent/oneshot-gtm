@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { DEMO_CALLS, demoCallStartedAt } from "./calls.ts";
 import { buildLinkedInDemo } from "./linkedin.ts";
 import {
   cadenceGoalId,
@@ -7,6 +8,7 @@ import {
   type PersonResearchDossier,
 } from "@oneshot-gtm/core";
 import { lintEmail } from "@oneshot-gtm/plays";
+import type { CallOutcome } from "@oneshot-gtm/shared-types";
 
 /**
  * The demo install, as pure data: `seed.ts` writes it. Deterministic: every
@@ -1344,6 +1346,20 @@ export interface DemoDataset {
     painQuotesJson: string;
     createdAt: string;
   }>;
+  /** The Calls page's people (calls.ts): their numbers, saved briefs and logged calls. */
+  calls: {
+    phones: Array<{ prospectId: number; phone: string }>;
+    briefs: Array<{ prospectId: number; playName: string; briefJson: string; briefAt: string }>;
+    logged: Array<{
+      prospectId: number;
+      playName: string;
+      startedAt: string;
+      durationSec: number | null;
+      outcome: CallOutcome;
+      note: string;
+      phone: string;
+    }>;
+  };
   fixtures: {
     "inbox.json": unknown;
     "linkedin-replies.json": ReturnType<typeof buildLinkedInDemo>;
@@ -1592,6 +1608,7 @@ export function buildDemoDataset(anchor: Date): DemoDataset {
     inboxDrafts: buildInboxDrafts(anchor),
     inboxSent: buildInboxSent(anchor),
     interviews: buildInterviews(anchor),
+    calls: buildCalls(anchor, prospects),
     fixtures: {
       "inbox.json": buildInboxFixture(anchor),
       "linkedin-replies.json": buildLinkedInDemo(anchor, prospects),
@@ -1604,6 +1621,36 @@ export function buildDemoDataset(anchor: Date): DemoDataset {
       "research-person.json": buildResearchPersonFixture(queue),
     },
   };
+}
+
+/**
+ * The call data in calls.ts, checked against the cast: an id that no longer
+ * names the same person would put a number and a brief on someone else.
+ */
+function buildCalls(anchor: Date, prospects: DemoProspectRow[]): DemoDataset["calls"] {
+  const calls: DemoDataset["calls"] = { phones: [], briefs: [], logged: [] };
+  for (const c of DEMO_CALLS) {
+    if (prospects[c.prospectId - 1]?.email !== c.email)
+      throw new Error(`demo call data: prospect #${c.prospectId} is not ${c.email}`);
+    calls.phones.push({ prospectId: c.prospectId, phone: c.phone });
+    calls.briefs.push({
+      prospectId: c.prospectId,
+      playName: c.playName,
+      briefJson: JSON.stringify(c.brief),
+      briefAt: isoAt(anchor, 1, 7, jitter(c.prospectId)),
+    });
+    if (c.call)
+      calls.logged.push({
+        prospectId: c.prospectId,
+        playName: c.playName,
+        startedAt: demoCallStartedAt(anchor, c.call),
+        durationSec: c.call.durationSec,
+        outcome: c.call.outcome,
+        note: c.call.note,
+        phone: c.phone,
+      });
+  }
+  return calls;
 }
 
 // Learning proposals (#813): one of each kind waiting for review, plus one
@@ -1857,6 +1904,14 @@ function buildConfig(): Record<string, unknown> {
       "https://tracepoint.dev/docs/pricing",
     ].join("\n"),
     mobileSignature: false,
+    // The Calls page lists the people calls.ts gives a number. No bridge: a
+    // demo never rings anyone, and Call is a plain tel: link that the
+    // read-only dashboard disables.
+    calls: {
+      enabled: true,
+      window: { start: "09:00", end: "17:00", weekdays: true },
+      bridge: null,
+    },
     slackWebhookUrl: null,
     clientId: "demo-00000000-0000-4000-8000-000000000000",
   };

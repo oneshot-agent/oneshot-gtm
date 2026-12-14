@@ -106,6 +106,8 @@ export interface CallListResponse {
   list: CallListRow[];
   /** A role or size filter stopped at its read limit before the candidates ran out: the list may miss later matches. */
   listScanCapped?: boolean;
+  /** A demo install: Call never dials, whichever build of the dashboard reads this. */
+  readOnly?: boolean;
 }
 
 export const CALL_FINDINGS = [
