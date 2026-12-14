@@ -921,8 +921,11 @@ function phonesIn(value: string): string[] {
   const trunk = new RegExp(TRUNK_PREFIXED);
   for (let m = trunk.exec(rest); m; m = trunk.exec(rest)) {
     const zero = m.index + m[0].indexOf("0");
-    const spans = m.groups?.["extension"] ? read : skipped;
-    const within = spans.find(([s, e]) => zero >= s && zero < e) ?? joined(zero, trunk.lastIndex);
+    // An extension marks a number, whatever date or clock time its digits resemble.
+    const extension = m.groups?.["extension"];
+    const within =
+      (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e) ??
+      (extension ? undefined : joined(zero, trunk.lastIndex));
     if (within) trunk.lastIndex = within[1];
     else leaks.push(m[0]);
   }
