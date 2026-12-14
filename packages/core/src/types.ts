@@ -942,23 +942,15 @@ export interface CallsConfig {
   /** The recipient's local hours for a call; default 09:00–17:00 on weekdays. */
   window?: { start: string; end: string; weekdays?: boolean };
   /**
-   * Call rings the member's verified phone, then the prospect. On whenever the Twilio keys are in the workspace's `.env`;
-   * absent = these defaults, `null` = `tel:` links only. Holds no secret and
-   * no phone: phones are per member, in the shared database.
+   * OneShot rings the member's verified phone, then the prospect. Null
+   * leaves only phone links. Verification is per wallet and member.
    */
   bridge?: {
-    provider: "twilio";
-    /**
-     * Default "ask": recorded only once the member presses Record. "always":
-     * from the prospect's answer. false: never. The legacy true reads as "ask".
-     */
+    provider: "oneshot";
+    /** "ask" (default) waits for consent. Legacy true also reads as "ask". */
     record?: "ask" | "always" | boolean;
-    /**
-     * The provider's transcription service. Unset = the install's own,
-     * found or created on the first transcript and kept in the shared
-     * database.
-     */
-    transcriptionServiceSid?: string;
+    /** Whole minutes from the member's answer. Defaults to 10. */
+    maxMinutes?: number;
   } | null;
 }
 

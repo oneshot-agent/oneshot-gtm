@@ -32,8 +32,8 @@ describe("callsOf", () => {
       enabled: false,
       cadenceStep: null,
       window: { start: "09:00", end: "17:00", weekdays: true },
-      // Absent = the defaults: the keys decide whether it can dial.
-      bridge: { provider: "twilio", record: "ask", transcriptionServiceSid: null },
+      // A wallet and verified number are checked when dialing.
+      bridge: { provider: "oneshot", record: "ask", maxMinutes: 10 },
     });
   });
 
@@ -63,8 +63,14 @@ describe("callsOf", () => {
       enabled: true,
       cadenceStep: { position: 3, delayDays: 2, holdDays: DEFAULT_CALL_HOLD_DAYS },
       window: { start: "10:00", end: "16:30", weekdays: false },
-      bridge: { provider: "twilio", record: false, transcriptionServiceSid: "GA1" },
+      bridge: { provider: "oneshot", record: false, maxMinutes: 10 },
     });
+  });
+
+  it("accepts a OneShot call limit of one to sixty whole minutes", () => {
+    const limit = (maxMinutes: unknown) =>
+      callsOf({ calls: { bridge: { provider: "oneshot", maxMinutes } } }).bridge?.maxMinutes;
+    expect([1, 60, 0, 61, 2.5, "12"].map(limit)).toEqual([1, 60, 10, 10, 10, 10]);
   });
 
   it("drops what it cannot use", () => {
