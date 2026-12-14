@@ -784,8 +784,8 @@ export function phoneLeaks(text: string): string[] {
 function phonesIn(value: string): string[] {
   const patterns = [
     // Any + number: 10 to 15 digits, whatever groups or separators split them.
-    /\+\d(?:[\s.()-]{0,2}\d){9,14}(?!\d)/g,
-    /(?<![\d+])(?:\(\d{3}\)[\s.-]?\d{3}[\s.-]?|\d{3}[\s.-]\d{3}[\s.-])\d{4}(?!\d)/g,
+    /\+\d(?:[\s.()-]{0,4}\d){9,14}(?!\d)/g,
+    /(?<![\d+])(?:\(\d{3}\)[\s.-]{0,3}\d{3}[\s.-]{0,3}|\d{3}[\s.-]{1,3}\d{3}[\s.-]{1,3})\d{4}(?!\d)/g,
     // Bare: a run inside a hash or id has letters or digits beside it.
     /(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g,
   ];

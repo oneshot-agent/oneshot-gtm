@@ -347,6 +347,10 @@ describe("phone guard", () => {
       "415\n555\n1234",
     ]);
     expect(phoneLeaks(JSON.stringify({ detail: "+1 415\n555 0142" }))).toEqual([]);
+    // Doubled separators, as hand-typed numbers often have.
+    expect(phoneLeaks('{"detail":"+1 (512)  777-1234"}')).toEqual(["+1 (512)  777-1234"]);
+    expect(phoneLeaks('{"detail":"(512)  777  1234"}')).toEqual(["(512)  777  1234"]);
+    expect(phoneLeaks('{"detail":"+1 (415)  555-0142"}')).toEqual([]);
     expect(phoneLeaks('{"detail":"(415)5550142","id":4155551234}')).toEqual([]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-1234"}')).toEqual(["+1(415)555-1234"]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-0142","id":14155551234}')).toEqual([]);
