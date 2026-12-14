@@ -35,7 +35,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { MembersView } from "@oneshot-gtm/shared-types";
+import type { CallsMeResponse, MembersView } from "@oneshot-gtm/shared-types";
 import { fixturePath } from "../src/api/fixturePath.ts";
 import { DEMO_QUEUE_LIMIT } from "../src/lib/queue-helpers.ts";
 
@@ -308,6 +308,15 @@ function scrubText(text: string, demoHome: string): string {
 export const NO_FIXTURE = Symbol("no fixture");
 
 export async function captureBody(url: string, demoHome: string): Promise<unknown> {
+  // Call rows survive a reseed and can hold notes and transcripts from real
+  // calls, and the member's phone is real; the demo publishes neither.
+  if (/^\/prospects\/\d+\/calls$/.test(url)) return { calls: [] };
+  if (url === "/calls/me")
+    return {
+      bridgeReady: false,
+      phone: { phone: null, status: "none", validationCode: null, verifiedAt: null, error: null },
+      record: "ask",
+    } satisfies CallsMeResponse;
   // A reused demo home can retain real members and allowed hosts after reseeding.
   if (url === "/members" || url === "/me") {
     const currentMember = {

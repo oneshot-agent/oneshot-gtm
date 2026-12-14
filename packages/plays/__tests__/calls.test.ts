@@ -1301,6 +1301,16 @@ describe("demo briefs", () => {
     expect(prompts).toHaveLength(0);
   });
 
+  it("serves a saved brief whose context has since changed", async () => {
+    vi.stubEnv("ONESHOT_GTM_DEMO", "1");
+    callsOn();
+    const id = ledger.upsertProspect({ name: "Dana", email: "dana@acme.test" });
+    const stale = { ...JSON.parse(BRIEF_JSON), contextKey: "an-earlier-context" };
+    ledger.saveCallBrief({ prospectId: id, playName: null, brief: stale });
+    expect(await callBriefFor({ prospectId: id })).toEqual(stale);
+    expect(prompts).toHaveLength(0);
+  });
+
   it("does not generate a missing cadence call preview", async () => {
     vi.stubEnv("ONESHOT_GTM_DEMO", "1");
     callsOn();

@@ -39,10 +39,11 @@ export class DemoSeedError extends Error {}
  */
 const SEEDED_TABLES = [
   // Keyed by queue and prospect ids a re-seed reuses: left behind, an old draft
-  // or call would be captured under a new seeded person.
+  // or call brief would be captured under a new seeded person. Call rows stay:
+  // a bridged call's provider work (hang-up, recording deletion) is found only
+  // through its row, and capture never publishes them.
   "draft_versions",
   "call_briefs",
-  "calls",
   "learning_proposals",
   "learning_guidance",
   "learning_state",
@@ -108,12 +109,6 @@ export function seedDemoHome(opts: { home?: string; anchor?: Date; force?: boole
     );
   }
 
-  const pending = pendingRecordingDeletes(join(home, "ledger.sqlite"));
-  if (pending > 0)
-    throw new DemoSeedError(
-      `${pending} call recording(s) in ${home} are still waiting to be deleted at the provider; re-seed once that finishes.`,
-    );
-
   const data = buildDemoDataset(anchor);
 
   mkdirSync(home, { recursive: true });
@@ -147,27 +142,6 @@ export function seedDemoHome(opts: { home?: string; anchor?: Date; force?: boole
 }
 
 /**
- * A recording still waiting to be deleted at the provider is found only through
- * its call row, so a re-seed that dropped the row would strand the deletion.
- * Checked before anything in the home is written.
- */
-function pendingRecordingDeletes(dbPath: string): number {
-  if (!existsSync(dbPath)) return 0;
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    const row = db
-      .query<{ n: number }, []>("SELECT COUNT(*) n FROM calls WHERE discard_recording = 1")
-      .get();
-    return row?.n ?? 0;
-  } catch {
-    // A ledger from before calls, or before recordings, has nothing pending.
-    return 0;
-  } finally {
-    db.close();
-  }
-}
-
-/**
  * Open the ledger once through `Ledger` so `migrate()` builds the real schema,
  * then write rows with raw SQL: required because `datetime('now')` column
  * DEFAULTs can't be backdated through any public method. A re-seed truncates
@@ -188,12 +162,10 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
       db.prepare(`DELETE FROM ${table}`).run();
     }
     // Reset AUTOINCREMENT counters so a re-seed reproduces the same row ids:
-    // receipt #5 has to stay receipt #5 across takes. Call ids keep counting,
-    // so a late provider update for a dropped call can never land on a new one.
-    const renumbered = SEEDED_TABLES.filter((t) => t !== "calls");
+    // receipt #5 has to stay receipt #5 across takes.
     db.prepare(
-      `DELETE FROM sqlite_sequence WHERE name IN (${renumbered.map(() => "?").join(", ")})`,
-    ).run(...renumbered);
+      `DELETE FROM sqlite_sequence WHERE name IN (${SEEDED_TABLES.map(() => "?").join(", ")})`,
+    ).run(...SEEDED_TABLES);
 
     // `title` is its own column and not only a dossier field: the cadence and
     // queue views read `prospects.title`, so omitting it here rendered every

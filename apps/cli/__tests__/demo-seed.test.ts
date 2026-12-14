@@ -309,7 +309,7 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     expect(Number(n[0]?.["n"])).toBe(first.counts["prospects"]);
   });
 
-  it("re-seeding drops drafts and calls an earlier seed's ids would inherit", () => {
+  it("re-seeding drops drafts and call briefs an earlier seed's ids would inherit, keeps call rows", () => {
     seedDemoHome({ home, anchor: ANCHOR });
     const tables = ["draft_versions", "call_briefs", "calls"];
     const counts = (): number[] => {
@@ -330,26 +330,7 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     expect(counts()).toEqual([1, 1, 1]);
 
     seedDemoHome({ home, anchor: ANCHOR });
-    expect(counts()).toEqual([0, 0, 0]);
-  });
-
-  it("refuses to re-seed while a call recording waits to be deleted, and never reuses call ids", () => {
-    seedDemoHome({ home, anchor: ANCHOR });
-    const db = new Database(join(home, "ledger.sqlite"));
-    db.exec(`INSERT INTO calls (prospect_id, started_at, provider, discard_recording)
-      VALUES (1, '2026-08-01T00:00:00.000Z', 'twilio', 1)`);
-    const marker = readFileSync(join(home, DEMO_MARKER), "utf8");
-    expect(() => seedDemoHome({ home, anchor: new Date("2026-09-01T09:00:00.000Z") })).toThrow(
-      "waiting to be deleted",
-    );
-    expect(rows(db, "SELECT COUNT(*) n FROM calls")[0]?.["n"]).toBe(1);
-    expect(readFileSync(join(home, DEMO_MARKER), "utf8")).toBe(marker);
-
-    db.exec("UPDATE calls SET discard_recording = 2");
-    seedDemoHome({ home, anchor: ANCHOR });
-    db.exec("INSERT INTO calls (prospect_id, started_at) VALUES (1, '2026-08-02T00:00:00.000Z')");
-    expect(rows(db, "SELECT id FROM calls")).toEqual([{ id: 2 }]);
-    db.close();
+    expect(counts()).toEqual([0, 0, 1]);
   });
 
   it("refuses to seed into the real install", () => {
