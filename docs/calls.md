@@ -102,6 +102,23 @@ bun scripts/export-legacy-calls.ts /path/to/ledger.sqlite /private/path/legacy-c
 
 This read-only export includes past bridged call references and locally saved transcripts. Store it privately. Download any audio you want to retain directly from Twilio. To delete historical recordings and transcripts, use the previous GTM version before upgrading. OneShot cannot manage another provider's media. Remove the old provider credentials from the workspace once you're done, and verify your phone again with OneShot.
 
+### Before changing wallets or rolling back
+
+Stop placing calls. Keep the OneShot-capable server, scheduler, Calls setting and original wallet active until every workspace finishes its calls, transcript processing, deletions and payments. A replacement wallet cannot manage those recordings. An older Twilio build cannot recover a OneShot start. Keep access to the original wallet for later deletion requests on any retained recordings.
+
+Check each workspace with `oneshot-gtm --workspace NAME payments list --json`. Investigate any `bridgeCall` holds. Both counts below must also reach zero in the workspace ledger.
+
+```sql
+SELECT count(*) FROM bridge_starts;
+SELECT count(*) FROM calls
+WHERE provider = 'oneshot' AND (
+  coalesce(status, '') NOT IN ('ended', 'failed')
+  OR transcript_status = 'pending' OR discard_recording = 1
+);
+```
+
+If OneShot cannot find a start by its key, keep the hold and check the original wallet's call history and receipts before retrying. A missing result alone cannot prove the call never started. Resolve a hold manually only after confirming the outcome and recording any charge in the original workspace. See [payment recovery](sending.md). If an urgent rollback cannot wait, keep the OneShot recovery process running against its original ledger and wallet.
+
 ## Recording consent
 
 Some states and countries require everyone on a call to agree to it being recorded. `record` decides when recording starts:
