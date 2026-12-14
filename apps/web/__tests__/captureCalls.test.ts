@@ -543,6 +543,22 @@ describe("phone guard", () => {
     expect(phoneLeaks(JSON.stringify({ detail: "Tel:\n020 7123\n4567" }))).toEqual([
       "020 7123\n4567",
     ]);
+    // Any separator normalizePhone reads, in runs of any length: an indented second line.
+    expect(phoneLeaks('"030/12345678" "030 / 1234 5678"')).toEqual([
+      "030/12345678",
+      "030 / 1234 5678",
+    ]);
+    expect(phoneLeaks(JSON.stringify({ detail: "Tel: 020\n    7123 4567" }))).toEqual([
+      "020\n    7123 4567",
+    ]);
+    // An attached extension is not part of the number, and hides none of it.
+    expect(phoneLeaks('"020 7123 4567x12" "02071234567X12"')).toEqual([
+      "020 7123 4567",
+      "02071234567",
+    ]);
+    expect(phoneLeaks('"020 7123 4567ext. 12" "020 7123 4567 extension 12"')).toEqual([
+      "020 7123 4567",
+    ]);
     // After a fictional number, which stays allowed and hides nothing.
     expect(phoneLeaks('"415 555 0142 or 020 7123 4567"')).toEqual(["020 7123 4567"]);
     expect(phoneLeaks('"415 555 0142 020 7123 4567"')).toEqual(["020 7123 4567"]);
@@ -563,6 +579,20 @@ describe("phone guard", () => {
     expect(
       phoneLeaks('{"id":"req_demo_0000012345","hash":"ab0207123456cd","n":2071234567}'),
     ).toEqual([]);
+    // Letters after the digits make an id unless they spell an extension and its digits.
+    expect(phoneLeaks('"02071234567x" "02071234567xyz" "0207123456x12ab"')).toEqual([]);
+    // Dates that lead with the day or month, alone, with a clock time and as a range.
+    expect(phoneLeaks('"01.05.2026 09:30" "05/01/2026 9:30" "1-5-2026 09:30"')).toEqual([]);
+    expect(phoneLeaks('"01/05/2026 - 02/05/2026" "2026/01/05 2026/01/06"')).toEqual([]);
+    // A date beside a number hides none of it, and a number in pairs is not a date.
+    expect(phoneLeaks('"01.05.2026 020 7123 4567" "030/12345678 01.05.2026"')).toEqual([
+      "020 7123 4567",
+      "030/12345678",
+    ]);
+    expect(phoneLeaks('"01.23.45.67.89" "01.05.2026.09"')).toEqual([
+      "01.23.45.67.89",
+      "01.05.2026.09",
+    ]);
   });
 
   it("refuses a captured tree that holds a real number", async () => {
@@ -577,6 +607,19 @@ describe("phone guard", () => {
       writeFileSync(join(dir, "person.json"), JSON.stringify({ note: "ring 020 7123 4567" }));
       expect(await guard(dir)).toBe(false);
       expect(error).toHaveBeenCalledWith(expect.stringContaining("020 7123 4567"));
+      // Each alone in the tree: a slash, an indented second line, an attached extension.
+      for (const [written, reported] of [
+        ["030/12345678", "030/12345678"],
+        ["020\n    7123 4567", "020\n    7123 4567"],
+        ["0161 496 0123x12", "0161 496 0123"],
+      ] as const) {
+        writeFileSync(join(dir, "person.json"), JSON.stringify({ note: `ring ${written}` }));
+        expect(await guard(dir)).toBe(false);
+        expect(error).toHaveBeenLastCalledWith(expect.stringContaining(`number: ${reported}`));
+      }
+      // A day-first date and a clock time are no number: the tree is clean again.
+      writeFileSync(join(dir, "person.json"), JSON.stringify({ note: "met 01.05.2026 09:30" }));
+      expect(await guard(dir)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

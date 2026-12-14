@@ -795,7 +795,7 @@ async function install(next: string): Promise<void> {
  * Phone numbers in `text` outside the range set aside for fiction: +1, an area
  * code, 555-0100 to 555-0199. Compact E.164, `+` international with spaces or
  * dashes, and US-style (415) 555-0142 / (415)555-0142 / 415-555-0142 / 415.555.0142.
- * Also national numbers with a trunk prefix: 020 7123 4567.
+ * Also national numbers with a trunk prefix: 020 7123 4567, 030/12345678.
  */
 export function phoneLeaks(text: string): string[] {
   // Phones are JSON strings: read each one decoded, so escapes and newlines
@@ -811,9 +811,19 @@ export function phoneLeaks(text: string): string[] {
   return [...leaks];
 }
 
-// A national number with a trunk prefix (UK 020 7123 4567). Not after a digit
-// and a dash or dot, where the 0 starts a date's month or day.
-const TRUNK_PREFIXED = /(?<![\w+])(?<!\d[-.])\(?0(?:[\s.()-]{0,3}\d){9,10}(?!\w)/g;
+// A national number with a trunk prefix (020 7123 4567, 030/12345678), split by
+// any run of normalizePhone's separators. Not after a digit and a date separator
+// (a month or day). Letters may follow only as an extension: x12, ext. 12.
+const TRUNK_PREFIXED =
+  /(?<![\w+])(?<!\d[-./])\(?0(?:[\s./()-]*\d){9,10}(?:(?!\w)|(?=(?:x|ext\.?|extension)\s*\d{1,6}(?!\w)))/gi;
+
+const DAY_OR_MONTH = "(?:0?[1-9]|[12]\\d|3[01])";
+// 01.05.2026 or 5/1/2026, whose digits are no number's. Only standing alone:
+// inside a longer run of digit groups it is part of a number written in pairs.
+const DAY_FIRST_DATE = new RegExp(
+  `(?<!\\d[-./]?)${DAY_OR_MONTH}([-./])${DAY_OR_MONTH}\\1(?:19|20)\\d{2}(?![-./]?\\d)`,
+  "g",
+);
 
 /** Numbers in one string outside the fiction range; widest pattern first. */
 function phonesIn(value: string): string[] {
@@ -850,6 +860,7 @@ function phonesIn(value: string): string[] {
   let rest = value;
   for (const [s, e, fiction] of read)
     if (!fiction) rest = rest.slice(0, s) + "#".repeat(e - s) + rest.slice(e);
+  rest = rest.replace(DAY_FIRST_DATE, (date) => "#".repeat(date.length));
   const trunk = new RegExp(TRUNK_PREFIXED);
   for (let m = trunk.exec(rest); m; m = trunk.exec(rest)) {
     const at = m.index;
