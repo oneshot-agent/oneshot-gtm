@@ -19,6 +19,7 @@ dist-demo/
 # Captured demo API responses (apps/web/scripts/capture-fixtures.ts). Vendored
 # into oneshotgtm-site, regenerated from a seeded install, never committed here.
 apps/web/fixtures/
+apps/web/fixtures.partial-*
 dist-electron/
 build/
 out/

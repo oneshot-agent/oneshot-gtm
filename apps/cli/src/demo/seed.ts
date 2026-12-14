@@ -157,14 +157,26 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
   try {
     db.exec("BEGIN");
 
+    // A recording still waiting to be deleted at the provider is found only
+    // through its call row; dropping the row would strand the deletion.
+    const pending = db
+      .query<{ n: number }, []>("SELECT COUNT(*) n FROM calls WHERE discard_recording = 1")
+      .get();
+    if (pending && pending.n > 0)
+      throw new Error(
+        `${pending.n} call recording(s) are still waiting to be deleted at the provider; re-seed once that finishes.`,
+      );
+
     for (const table of SEEDED_TABLES) {
       db.prepare(`DELETE FROM ${table}`).run();
     }
     // Reset AUTOINCREMENT counters so a re-seed reproduces the same row ids:
-    // receipt #5 has to stay receipt #5 across takes.
+    // receipt #5 has to stay receipt #5 across takes. Call ids keep counting,
+    // so a late provider update for a dropped call can never land on a new one.
+    const renumbered = SEEDED_TABLES.filter((t) => t !== "calls");
     db.prepare(
-      `DELETE FROM sqlite_sequence WHERE name IN (${SEEDED_TABLES.map(() => "?").join(", ")})`,
-    ).run(...SEEDED_TABLES);
+      `DELETE FROM sqlite_sequence WHERE name IN (${renumbered.map(() => "?").join(", ")})`,
+    ).run(...renumbered);
 
     // `title` is its own column and not only a dossier field: the cadence and
     // queue views read `prospects.title`, so omitting it here rendered every

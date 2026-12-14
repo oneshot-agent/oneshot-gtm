@@ -32,7 +32,7 @@
  * thing that goes stale the day an endpoint gains a field.
  */
 
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { MembersView } from "@oneshot-gtm/shared-types";
@@ -369,10 +369,9 @@ async function main(): Promise<void> {
 
   const demoHome = current.home;
 
-  // Capture into a sibling and swap it in only once the walk and the guard pass,
-  // so a failed capture leaves the last verified set for the build to copy.
-  const next = `${OUT}.partial`;
-  await rm(next, { recursive: true, force: true });
+  // Capture into a sibling of this run's own and swap it in only once the walk
+  // and the guard pass, so a failed capture leaves the last verified set.
+  const next = await mkdtemp(`${OUT}.partial-`);
 
   const queue = [...SEEDS];
   const seen = new Set<string>();
@@ -414,10 +413,32 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  await rm(OUT, { recursive: true, force: true });
-  await rename(next, OUT);
+  await install(next);
 
   console.log(`${documents} documents, ${(bytes / 1024).toFixed(0)} KB, in ${OUT}`);
+}
+
+/**
+ * Put a verified tree at OUT. The previous set is moved aside, not deleted,
+ * until the new one is in place, and is moved back if that fails.
+ */
+async function install(next: string): Promise<void> {
+  const previous = `${next}.previous`;
+  const hadPrevious = await rename(OUT, previous).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return false;
+      throw err;
+    },
+  );
+  try {
+    await rename(next, OUT);
+  } catch (err) {
+    if (hadPrevious) await rename(previous, OUT);
+    await rm(next, { recursive: true, force: true });
+    throw err;
+  }
+  if (hadPrevious) await rm(previous, { recursive: true, force: true });
 }
 
 /**
