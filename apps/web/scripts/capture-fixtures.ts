@@ -864,6 +864,9 @@ function phonesIn(value: string): string[] {
   const gap = new RegExp(SEPARATORS, "y");
   const followingDate = new RegExp(DATE_RUN, "y");
   const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
+  // A two-digit year makes a date only after a clock time and with no digit
+  // group after it: 01.42.10.11.25 is a number written in pairs.
+  const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?!${SEPARATORS}\\d)`, "y");
   // A clock time or an amount keeps its digits when a date or a number follows
   // it across any run the trunk pattern would bridge. The date needs no left
   // boundary of its own there: 09:00/2026-12-14.
@@ -877,7 +880,11 @@ function phonesIn(value: string): string[] {
     followingPhone.lastIndex = open;
     const day = followingDate.exec(value);
     if (day && onCalendar(day[0])) dates.push(span(day));
-    else if (!dateStarts.has(next) && !followingPhone.test(value)) continue;
+    else if (!dateStarts.has(next) && !followingPhone.test(value)) {
+      shortDate.lastIndex = next;
+      const short = token[1]?.includes(":") ? shortDate.exec(value) : null;
+      if (!short || !onCalendar(short[0])) continue;
+    }
     prefixes.push([token.index, open]);
   }
   const joined = (start: number, end: number) =>
