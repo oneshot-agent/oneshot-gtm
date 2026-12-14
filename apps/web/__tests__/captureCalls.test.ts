@@ -11,6 +11,7 @@ import type {
 } from "@oneshot-gtm/shared-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEMO_CALLS, demoCallStartedAt } from "../../cli/src/demo/calls.ts";
+import { buildDemoDataset } from "../../cli/src/demo/dataset.ts";
 import {
   captureBody,
   guard,
@@ -315,16 +316,15 @@ describe("other seed-built fixtures", () => {
   });
 });
 
-it("captures only from a server whose ledger holds the named home's seed", async () => {
-  const first = DEMO_CALLS.find((c) => c.call)!;
-  const at = demoCallStartedAt(ANCHOR, first.call!);
-  serve({
-    [`/prospects/${first.prospectId}/calls`]: {
-      calls: [{ startedAt: at, note: first.call!.note }],
-    },
-  });
+it("captures only from a server whose ledger holds the named home's seed, to the millisecond", async () => {
+  const triggers = buildDemoDataset(ANCHOR).triggers.map((t) => ({
+    name: t.name,
+    lastPolledAt: t.lastPolledAt,
+  }));
+  serve({ "/triggers": { triggers } });
   expect(await servesSeed(ANCHOR)).toBe(true);
-  // Seeded at another moment: the home named is not the one being served.
+  // Seeded the same day, a second later: not the home being served.
+  expect(await servesSeed(new Date(ANCHOR.getTime() + 1000))).toBe(false);
   expect(await servesSeed(new Date("2026-09-01T09:00:00.000Z"))).toBe(false);
 });
 
@@ -340,6 +340,8 @@ describe("phone guard", () => {
     expect(phoneLeaks('"+4155550142"')).toEqual(["+4155550142"]);
     expect(phoneLeaks('"(415)555-1234"')).toEqual(["(415)555-1234"]);
     expect(phoneLeaks('{"detail":"(415)5551234"}')).toEqual(["(415)5551234"]);
+    expect(phoneLeaks('{"detail":"Berlin office +49 30 12345678"}')).toEqual(["+49 30 12345678"]);
+    expect(phoneLeaks('{"detail":"+44 20 7946 0958."}')).toEqual(["+44 20 7946 0958"]);
     expect(phoneLeaks('{"detail":"(415)5550142","id":4155551234}')).toEqual([]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-1234"}')).toEqual(["+1(415)555-1234"]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-0142","id":14155551234}')).toEqual([]);

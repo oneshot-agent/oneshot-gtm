@@ -386,13 +386,16 @@ function seededCalls(prospectId: number, anchor: Date): CallRecordView[] {
 
 /** Whether the server's ledger holds the seed built from `anchor`: its first logged call, to the second. */
 export async function servesSeed(anchor: Date): Promise<boolean> {
-  const first = LOGGED[0];
-  if (!first) return true;
-  const res = await fetch(`${API}/prospects/${first.prospectId}/calls`).catch(() => null);
+  // Trigger poll times are the anchor to the millisecond: two homes seeded the
+  // same day still differ here, where call times only carry the day.
+  const res = await fetch(`${API}/triggers`).catch(() => null);
   if (!res?.ok) return false;
-  const { calls } = (await res.json()) as { calls: CallRecordView[] };
-  const want = seededCalls(first.prospectId, anchor)[0];
-  return calls.some((c) => c.startedAt === want?.startedAt && c.note === want.note);
+  const { triggers } = (await res.json()) as {
+    triggers: Array<{ name: string; lastPolledAt: string | null }>;
+  };
+  const live = new Map(triggers.map((t) => [t.name, t.lastPolledAt]));
+  const seeded = seedData(anchor).triggers;
+  return seeded.length > 0 && seeded.every((t) => live.get(t.name) === t.lastPolledAt);
 }
 
 /** A person's timeline with every live call entry swapped for the seeded calls. */
@@ -701,6 +704,8 @@ async function main(): Promise<void> {
       JSON.stringify({ capturedAt: new Date().toISOString(), documents }, null, 2),
     );
 
+    // The same seed from start to end: a reseed mid-walk would mix two.
+    if (!(await servesSeed(anchor))) throw new Error("the demo home was reseeded during capture");
     if (!(await guard(next))) throw new Error("the captured tree failed the leak guard");
   } catch (err) {
     await rm(next, { recursive: true, force: true });
@@ -753,9 +758,8 @@ async function install(next: string): Promise<void> {
 export function phoneLeaks(text: string): string[] {
   // Widest first: a number already read in full is not read again in part.
   const patterns = [
-    /\+\d{1,3}[ .-]?\(\d{1,4}\)[ .-]?\d{2,4}(?:[ .-]?\d{2,4}){1,3}(?!\d)/g,
-    /\+\d{1,3}[ .-]\(?\d{1,4}\)?(?:[ .-]\d{2,4}){2,4}(?!\d)/g,
-    /\+\d{10,15}(?!\d)/g,
+    // Any + number: 10 to 15 digits, whatever groups or separators split them.
+    /\+\d(?:[ .()-]{0,2}\d){9,14}(?!\d)/g,
     /(?<![\d+])(?:\(\d{3}\)[ .-]?\d{3}[ .-]?|\d{3}[ .-]\d{3}[ .-])\d{4}(?!\d)/g,
   ];
   const read: Array<[number, number]> = [];
