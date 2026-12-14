@@ -342,6 +342,11 @@ describe("phone guard", () => {
     expect(phoneLeaks('{"detail":"(415)5551234"}')).toEqual(["(415)5551234"]);
     expect(phoneLeaks('{"detail":"Berlin office +49 30 12345678"}')).toEqual(["+49 30 12345678"]);
     expect(phoneLeaks('{"detail":"+44 20 7946 0958."}')).toEqual(["+44 20 7946 0958"]);
+    // Split across lines, as a pasted signature would be.
+    expect(phoneLeaks(JSON.stringify({ detail: "Tel:\n415\n555\n1234" }))).toEqual([
+      "415\n555\n1234",
+    ]);
+    expect(phoneLeaks(JSON.stringify({ detail: "+1 415\n555 0142" }))).toEqual([]);
     expect(phoneLeaks('{"detail":"(415)5550142","id":4155551234}')).toEqual([]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-1234"}')).toEqual(["+1(415)555-1234"]);
     expect(phoneLeaks('{"detail":"ring +1(415)555-0142","id":14155551234}')).toEqual([]);

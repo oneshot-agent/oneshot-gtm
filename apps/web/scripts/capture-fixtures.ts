@@ -708,7 +708,7 @@ async function main(): Promise<void> {
     if (!(await servesSeed(anchor))) throw new Error("the demo home was reseeded during capture");
     if (!(await guard(next))) throw new Error("the captured tree failed the leak guard");
   } catch (err) {
-    await rm(next, { recursive: true, force: true });
+    await rm(next, { recursive: true, force: true }).catch(() => {});
     console.error(
       `${(err as Error).message}\nNothing replaced; the previous fixtures are unchanged.`,
     );
@@ -719,7 +719,7 @@ async function main(): Promise<void> {
     await install(next);
   } catch (err) {
     // install() moves any previous set back itself; only the new tree is left.
-    await rm(next, { recursive: true, force: true });
+    await rm(next, { recursive: true, force: true }).catch(() => {});
     console.error(`${(err as Error).message}\nCould not install the new fixtures.`);
     process.exit(1);
   }
@@ -743,11 +743,22 @@ async function install(next: string): Promise<void> {
   try {
     await rename(next, OUT);
   } catch (err) {
-    if (hadPrevious) await rename(previous, OUT);
-    await rm(next, { recursive: true, force: true });
+    if (hadPrevious) {
+      try {
+        await rename(previous, OUT);
+      } catch (restoreErr) {
+        throw new Error(
+          `Installing failed (${(err as Error).message}) and the previous fixtures could not be moved back (${(restoreErr as Error).message}). They are in ${previous}: move that directory to ${OUT}.`,
+          { cause: restoreErr },
+        );
+      }
+    }
     throw err;
   }
-  if (hadPrevious) await rm(previous, { recursive: true, force: true });
+  if (hadPrevious)
+    await rm(previous, { recursive: true, force: true }).catch((err: Error) =>
+      console.warn(`Installed, but ${previous} is left over: ${err.message}`),
+    );
 }
 
 /**
@@ -756,45 +767,49 @@ async function install(next: string): Promise<void> {
  * dashes, and US-style (415) 555-0142 / (415)555-0142 / 415-555-0142 / 415.555.0142.
  */
 export function phoneLeaks(text: string): string[] {
-  // Widest first: a number already read in full is not read again in part.
+  // Phones are JSON strings: read each one decoded, so escapes and newlines
+  // are text, and numeric values (ids, counts) are never read as phones.
+  const leaks = new Set<string>();
+  for (const str of text.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    let value = str[0];
+    try {
+      value = String(JSON.parse(str[0]));
+    } catch {}
+    for (const phone of phonesIn(value)) leaks.add(phone);
+  }
+  return [...leaks];
+}
+
+/** Numbers in one string outside the fiction range; widest pattern first. */
+function phonesIn(value: string): string[] {
   const patterns = [
     // Any + number: 10 to 15 digits, whatever groups or separators split them.
-    /\+\d(?:[ .()-]{0,2}\d){9,14}(?!\d)/g,
-    /(?<![\d+])(?:\(\d{3}\)[ .-]?\d{3}[ .-]?|\d{3}[ .-]\d{3}[ .-])\d{4}(?!\d)/g,
+    /\+\d(?:[\s.()-]{0,2}\d){9,14}(?!\d)/g,
+    /(?<![\d+])(?:\(\d{3}\)[\s.-]?\d{3}[\s.-]?|\d{3}[\s.-]\d{3}[\s.-])\d{4}(?!\d)/g,
+    // Bare: a run inside a hash or id has letters or digits beside it.
+    /(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g,
   ];
   const read: Array<[number, number]> = [];
-  const leaks = new Set<string>();
+  const leaks: string[] = [];
   for (const pattern of patterns) {
-    for (const m of text.matchAll(pattern)) {
+    for (const m of value.matchAll(pattern)) {
       const [start, end] = [m.index, m.index + m[0].length];
       if (read.some(([s, e]) => start >= s && end <= e)) continue;
       read.push([start, end]);
       const digits = m[0].replace(/\D/g, "");
       // With a +, only +1 and ten digits is a US number: +43 1 555 0142 is Vienna.
-      const national = !m[0].startsWith("+")
-        ? digits
-        : digits.length === 11 && digits.startsWith("1")
-          ? digits.slice(1)
-          : null;
+      const plus = m[0].startsWith("+");
+      const national =
+        digits.length === 10 && !plus
+          ? digits
+          : digits.length === 11 && digits.startsWith("1")
+            ? digits.slice(1)
+            : null;
       const fiction = national !== null && /^[2-9]\d{2}55501\d{2}$/.test(national);
-      if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.add(m[0]);
+      if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.push(m[0]);
     }
   }
-  // A bare US number inside a string ("call 4155550142"). Numeric JSON values
-  // (ids, counts) are not strings, and a run inside a hash or id has letters
-  // or digits beside it, so neither is read as a phone.
-  for (const str of text.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
-    // Decoded, so an escape before a number ("\n4155550142") is not read as a letter.
-    let value = str[0];
-    try {
-      value = String(JSON.parse(str[0]));
-    } catch {}
-    for (const m of value.matchAll(/(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g)) {
-      const national = m[0].length === 11 ? m[0].slice(1) : m[0];
-      if (!/^[2-9]\d{2}55501\d{2}$/.test(national)) leaks.add(m[0]);
-    }
-  }
-  return [...leaks];
+  return leaks;
 }
 
 /**
