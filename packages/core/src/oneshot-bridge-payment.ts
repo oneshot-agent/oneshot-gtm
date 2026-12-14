@@ -44,15 +44,26 @@ export async function startPaidBridge(options: BridgeCallOptions): Promise<Bridg
   if (!reservation.granted) throw new BridgeRefusal(reservation.reason);
   try {
     const agent = await getAgent();
+    const ledger = getLedger();
     return await withPaymentSpendReservation(reservation.id, () =>
       withPaymentLiability(cap, () =>
-        withPaymentOperation(key, () =>
-          agent.bridgeCall({
-            ...options,
-            maxCost: cap,
-            totalTimeoutMs: 60_000,
-            decisionContext: { playName: "calls", callType: "voice.bridge" },
-          }),
+        withPaymentOperation(
+          key,
+          () =>
+            agent.bridgeCall({
+              ...options,
+              idempotencyKey: key,
+              maxCost: cap,
+              totalTimeoutMs: 60_000,
+              decisionContext: { playName: "calls", callType: "voice.bridge" },
+            }),
+          // Serialize the admission-to-hold handoff with recovery, never a network request.
+          (claim) =>
+            ledger.inTransaction(() => {
+              if (!ledger.untrackedBridgeStart(key))
+                throw new BridgeRefusal("Call reservation expired before dialing");
+              return claim();
+            }),
         ),
       ),
     );
@@ -112,12 +123,15 @@ export function accountBridgeCharge(call: BridgeCallResult): void {
 export async function recoverPendingBridgeStarts(): Promise<void> {
   const ledger = getLedger();
   const before = Date.now() - 120_000;
-  const stale = ledger.pendingBridgeStarts(new Date(before).toISOString());
-  const holds = bridgeHolds();
-  for (const attempt of stale) {
-    if (attempt.tracked || !holds.some((h) => h.idempotency_key === attempt.key))
-      ledger.finishBridgeStart(attempt.key);
-  }
+  const beforeIso = new Date(before).toISOString();
+  const holds = ledger.inTransaction(() => {
+    const current = bridgeHolds();
+    for (const attempt of ledger.pendingBridgeStarts(beforeIso)) {
+      if (attempt.tracked || !current.some((h) => h.idempotency_key === attempt.key))
+        ledger.finishBridgeStart(attempt.key);
+    }
+    return current;
+  });
   if (!holds.length) return;
   const agent = await getAgent();
   const due = holds
@@ -142,7 +156,8 @@ export async function recoverPendingBridgeStarts(): Promise<void> {
       if (!id) continue;
       const call = await agent.getBridgeCall(id);
       if (call.id !== id) continue;
-      if (key && stale.some((a) => a.key === key && !a.tracked)) {
+      // Status reads may have raced the original caller recording the call.
+      if (key && ledger.untrackedBridgeStart(key, beforeIso)) {
         // A crash between admission and the local call insert must never connect a prospect.
         if (call.status !== "ended") {
           await agent.hangupBridgeCall(id);

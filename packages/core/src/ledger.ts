@@ -165,6 +165,7 @@ import {
   reserveBridgeStart as callsReserveBridgeStart,
   finishBridgeStart as callsFinishBridgeStart,
   pendingBridgeStarts as callsPendingBridgeStarts,
+  untrackedBridgeStart as callsUntrackedBridgeStart,
   claimRecording as callsClaimRecording,
   updateUnclaimedCall as callsUpdateUnclaimedCall,
   deferDiscard as callsDeferDiscard,
@@ -2074,6 +2075,10 @@ export class Ledger {
 
   finishBridgeStart(key: string): void {
     callsFinishBridgeStart(this.db, key);
+  }
+
+  untrackedBridgeStart(key: string, beforeIso?: string): boolean {
+    return callsUntrackedBridgeStart(this.db, key, beforeIso);
   }
 
   pendingBridgeStarts(beforeIso: string) {

@@ -187,9 +187,14 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
-const operation = new AsyncLocalStorage<string>();
-export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
-  return operation.run(key, run);
+type ClaimGuard = (claim: () => boolean) => boolean;
+const operation = new AsyncLocalStorage<{ key: string; guard?: ClaimGuard }>();
+export function withPaymentOperation<T>(
+  key: string,
+  run: () => Promise<T>,
+  guard?: ClaimGuard,
+): Promise<T> {
+  return operation.run({ key, guard }, run);
 }
 const spendReservation = new AsyncLocalStorage<
   { id: number; ledgerIdentity: string } | undefined
@@ -307,11 +312,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
       if (typeof prop !== "string" || !guarded.has(prop)) return value.bind(target);
       return async (...args: unknown[]) => {
         // A replacement domain quote must not bypass an unresolved purchase.
-        const input = operation.getStore()
-          ? { operation: operation.getStore() }
-          : prop === "buyDomain"
-            ? [args[0]]
-            : args;
+        const op = operation.getStore();
+        const input = op?.key ? { operation: op.key } : prop === "buyDomain" ? [args[0]] : args;
         const key = createHash("sha256")
           .update(JSON.stringify([wallet.toLowerCase(), prop, canonical(input)]))
           .digest("hex");
@@ -325,8 +327,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         const reservation = spendReservation.getStore();
         const optionsAt = prop === "tool" ? 1 : prop === "buyDomain" ? 2 : 0;
         const options = plainObject(args[optionsAt]);
-        if (
-          !db.claimPayment(
+        const claim = () =>
+          db.claimPayment(
             key,
             wallet.toLowerCase(),
             prop,
@@ -340,9 +342,11 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
                   reservationId:
                     reservation?.ledgerIdentity === ledgerIdentity ? reservation?.id : undefined,
                 },
-            auditOrigin(options),
-          )
-        ) {
+            prop === "bridgeCall"
+              ? { ...auditOrigin(options), idempotencyKey: text(options?.["idempotencyKey"]) }
+              : auditOrigin(options),
+          );
+        if (!(op?.guard ? op.guard(claim) : claim())) {
           const hold = db.paymentHolds().find((h) => h.key === key);
           throw new PaymentHeldError(key, hold?.settlement_id ?? undefined, {
             requestId: hold?.request_id ?? undefined,

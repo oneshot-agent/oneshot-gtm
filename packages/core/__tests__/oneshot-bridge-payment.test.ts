@@ -24,9 +24,13 @@ const remote = {
   deleteBridgeRecordings: vi.fn(),
 };
 const recover = vi.fn();
+const agentReady = vi.fn();
 vi.mock("../src/oneshot.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/oneshot.ts")>()),
-  getAgent: async () => protectPayments(remote, remote.address),
+  getAgent: async () => {
+    await agentReady();
+    return protectPayments(remote, remote.address);
+  },
   oneshotStatusReads: async () => ({ wallet: remote.address, recover }),
 }));
 const ledger = getLedger();
@@ -77,6 +81,81 @@ describe("OneShot bridge billing", () => {
     ledger.finishBridgeStart(k);
     expect(ledger.reserveBridgeStart(start)).not.toBe(k);
   });
+  it("refuses a stalled start when recovery retired its reservation and a new caller owns it", async () => {
+    const key = ledger.reserveBridgeStart(start)!;
+    const gate = Promise.withResolvers<void>();
+    agentReady.mockReturnValueOnce(gate.promise);
+    const pending = startPaidBridge(opts(key)).catch((error: unknown) => error);
+    await recoverPendingBridgeStarts();
+    const replacement = ledger.reserveBridgeStart(start);
+    gate.resolve();
+    const failure = await pending;
+    expect(replacement).toBeTruthy();
+    expect(failure).toBeInstanceOf(Error);
+    expect(isBridgeStartUncertain(failure)).toBe(false);
+    expect(remote.bridgeCall).not.toHaveBeenCalled();
+    expect(listPaymentHolds()).toHaveLength(0);
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+    expect(ledger.pendingBridgeStarts("9999")).toEqual([{ key: replacement, tracked: 0 }]);
+  });
+
+  it("protects the start before any SDK callback, including when no reply arrives", async () => {
+    const key = ledger.reserveBridgeStart(start)!;
+    const dispatched = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<never>();
+    remote.bridgeCall.mockImplementationOnce(() => {
+      dispatched.resolve();
+      return gate.promise;
+    });
+    const pending = startPaidBridge(opts(key)).catch((error: unknown) => error);
+    await dispatched.promise;
+    expect(listPaymentHolds()).toMatchObject([{ idempotency_key: key, request_id: null }]);
+    await recoverPendingBridgeStarts();
+    expect(ledger.reserveBridgeStart(start)).toBeNull();
+    gate.reject(new Error("lost reply"));
+    expect(isBridgeStartUncertain(await pending)).toBe(true);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180_000);
+    recover.mockResolvedValueOnce(null);
+    await recoverPendingBridgeStarts();
+    expect(listPaymentHolds()).toMatchObject([{ idempotency_key: key, request_id: null }]);
+    expect(ledger.reserveBridgeStart(start)).toBeNull();
+    expect(remote.bridgeCall).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["holding", "ended"])(
+    "leaves a %s call tracked during a status read alone",
+    async (status) => {
+      const prospectId = ledger.upsertProspect({
+        name: "Tracked",
+        email: `tracked-${status}@example.org`,
+      });
+      const input = { ...start, prospectId, member: `tracked-${status}@example.org` };
+      const key = ledger.reserveBridgeStart(input)!;
+      const id = `br-tracked-${status}`;
+      remote.bridgeCall.mockResolvedValueOnce({ ...call, id, request_id: id });
+      await startPaidBridge(opts(key));
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180_000);
+      remote.getBridgeCall.mockImplementationOnce(async () => {
+        ledger.insertCall({
+          prospectId,
+          member: input.member,
+          provider: "oneshot",
+          bridgeStartKey: key,
+          callRef: id,
+          startedAt: input.nowIso,
+          status: "ringing_founder",
+        });
+        // The row exists, but finishBridgeStart has not yet run.
+        return { id, status, recording: { mode: "always", status: "ready" } };
+      });
+      await recoverPendingBridgeStarts();
+      expect(remote.getBridgeCall).toHaveBeenCalledWith(id);
+      expect(ledger.pendingBridgeStarts("9999")).toEqual([{ key, tracked: 1 }]);
+      expect(remote.hangupBridgeCall).not.toHaveBeenCalled();
+      expect(remote.deleteBridgeRecordings).not.toHaveBeenCalled();
+    },
+  );
+
   it("holds the quote until settlement, then counts only the actual charge once", async () => {
     const before = dailySpendStatus().spentUsd;
     const k = ledger.reserveBridgeStart(start)!;

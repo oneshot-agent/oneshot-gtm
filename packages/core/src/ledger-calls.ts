@@ -187,6 +187,15 @@ export function finishBridgeStart(db: Database, key: string): void {
   db.prepare("DELETE FROM bridge_starts WHERE key = ?").run(key);
 }
 
+/** A tracked call or a retired key can never be treated as an orphan. */
+export function untrackedBridgeStart(db: Database, key: string, beforeIso?: string): boolean {
+  return !!db
+    .query(`
+    SELECT 1 FROM bridge_starts b WHERE b.key = ? AND (? IS NULL OR b.started_at <= ?)
+      AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.bridge_start_key = b.key AND c.call_ref IS NOT NULL)`)
+    .get(key, beforeIso ?? null, beforeIso ?? null);
+}
+
 export function pendingBridgeStarts(db: Database, beforeIso: string) {
   return db
     .query<{ key: string; tracked: number }, [string]>(`
