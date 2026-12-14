@@ -400,6 +400,9 @@ async function seededCallList(body: CallListResponse): Promise<CallListResponse>
 }
 
 export async function captureBody(url: string, demoHome: string): Promise<unknown> {
+  // The seed writes no draft versions: any here were written in this home.
+  if (/^\/queue\/\d+\/drafts$/.test(url) || /^\/cadences\/\d+\/drafts\?/.test(url))
+    return { versions: [] };
   // The member's phone is real; the demo publishes none.
   if (url === "/calls/me")
     return {
@@ -587,6 +590,15 @@ export function phoneLeaks(text: string): string[] {
       const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
       const fiction = national.length === 10 && /^[2-9]\d{2}55501\d{2}$/.test(national);
       if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.add(m[0]);
+    }
+  }
+  // A bare US number inside a string ("call 4155550142"). Numeric JSON values
+  // (ids, counts) are not strings, and a run inside a hash or id has letters
+  // or digits beside it, so neither is read as a phone.
+  for (const str of text.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    for (const m of str[0].matchAll(/(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g)) {
+      const national = m[0].length === 11 ? m[0].slice(1) : m[0];
+      if (!/^[2-9]\d{2}55501\d{2}$/.test(national)) leaks.add(m[0]);
     }
   }
   return [...leaks];

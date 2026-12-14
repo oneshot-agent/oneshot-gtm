@@ -195,6 +195,10 @@ describe("phone guard", () => {
     expect(phoneLeaks('"+1 (415) 555-0142" "415-555-0199" "415.555.0100"')).toEqual([]);
     expect(phoneLeaks('"+14155551234"')).toEqual(["+14155551234"]);
     expect(phoneLeaks('"+1 415 555 0200"')).toEqual(["+1 415 555 0200"]);
+    expect(phoneLeaks('{"note":"call back on 4155551234 after 3"}')).toEqual(["4155551234"]);
+    expect(phoneLeaks('{"phone":"14155551234"}')).toEqual(["14155551234"]);
+    expect(phoneLeaks('{"phone":"4155550142","id":4155551234}')).toEqual([]);
+    expect(phoneLeaks('{"hash":"ab4155551234cd","key":"x_4155551234"}')).toEqual([]);
     expect(phoneLeaks('"(512) 777-1234"')).toEqual(["(512) 777-1234"]);
     expect(phoneLeaks('"+44 20 7946 0958"')).toEqual(["+44 20 7946 0958"]);
     expect(phoneLeaks('"+442079460958"')).toEqual(["+442079460958"]);
@@ -217,4 +221,14 @@ describe("phone guard", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("publishes no draft history, since the seed writes none", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  expect(await captureBody("/queue/12/drafts", "/home/founder/demo")).toEqual({ versions: [] });
+  expect(await captureBody("/cadences/4/drafts?play=show-hn", "/home/founder/demo")).toEqual({
+    versions: [],
+  });
+  expect(fetch).not.toHaveBeenCalled();
 });

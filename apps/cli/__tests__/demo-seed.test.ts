@@ -310,7 +310,7 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     expect(Number(n[0]?.["n"])).toBe(first.counts["prospects"]);
   });
 
-  it("re-seeding drops drafts, briefs and logged calls an earlier seed's ids would inherit, keeps bridged calls", () => {
+  it("re-seeding replaces drafts, briefs and its own calls, and keeps every other call row", () => {
     const seeded = seedDemoHome({ home, anchor: ANCHOR });
     const count = (sql: string): number => {
       const db = open(home);
@@ -323,7 +323,7 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
       INSERT INTO draft_versions (play_name, prospect_key, step_index, queue_id, prospect_id, subject, body, outcome)
         VALUES ('show-hn', 'prospect:1', 0, 1, 1, 'Old subject', 'Old body', 'open');
       INSERT INTO call_briefs (prospect_id, brief_json, brief_at) VALUES (1, '{}', '2026-08-01T00:00:00.000Z');
-      INSERT INTO calls (prospect_id, started_at, note) VALUES (1, '2026-08-01T00:00:00.000Z', 'logged by hand');
+      INSERT INTO calls (prospect_id, started_at, note, client_key) VALUES (1, '2026-08-01T00:00:00.000Z', 'logged by hand', 'retry-1');
       INSERT INTO calls (prospect_id, started_at, provider, call_ref, bridged)
         VALUES (1, '2026-08-01T00:00:00.000Z', 'bridge', 'CA-kept', 1);
     `);
@@ -333,14 +333,16 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     seedDemoHome({ home, anchor: ANCHOR });
     expect(count("SELECT COUNT(*) n FROM draft_versions")).toBe(0);
     expect(count("SELECT COUNT(*) n FROM call_briefs")).toBe(seeded.counts["call_briefs"]);
-    expect(count("SELECT COUNT(*) n FROM calls WHERE note = 'logged by hand'")).toBe(0);
-    // The bridged row stays for its provider work; the seed's own calls are not stacked.
+    // A logged call keeps its retry key and a bridged one its provider work.
+    expect(count("SELECT COUNT(*) n FROM calls WHERE client_key = 'retry-1'")).toBe(1);
     expect(count("SELECT COUNT(*) n FROM calls WHERE call_ref = 'CA-kept'")).toBe(1);
-    expect(count("SELECT COUNT(*) n FROM calls WHERE call_ref IS NULL")).toBe(
+    // The seed's own calls are replaced, not stacked, and never reuse a kept id.
+    expect(count("SELECT COUNT(*) n FROM calls WHERE client_key LIKE 'demo-seed:%'")).toBe(
       seeded.counts["calls"],
     );
-    // New rows never reuse a kept row's id.
-    expect(count("SELECT MIN(id) n FROM calls WHERE call_ref IS NULL")).toBeGreaterThan(maxCallId);
+    expect(
+      count("SELECT MIN(id) n FROM calls WHERE client_key LIKE 'demo-seed:%'"),
+    ).toBeGreaterThan(maxCallId);
   });
 
   it("seeds the Calls page from calls.ts: fiction-range numbers, saved briefs, logged calls, calls on", () => {

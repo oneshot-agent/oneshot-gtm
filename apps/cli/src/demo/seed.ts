@@ -41,9 +41,8 @@ export class DemoSeedError extends Error {}
 const SEEDED_TABLES = [
   // Keyed by queue and prospect ids a re-seed reuses: left behind, an old draft
   // or call brief would be captured under a new seeded person. `calls` is not
-  // here: a bridged call's provider work (hang-up, recording deletion) is found
-  // only through its row, so writeLedger clears only plain logged calls, and
-  // capture publishes only the calls calls.ts seeds.
+  // here: writeLedger clears only the seed's own calls, and capture publishes
+  // only the calls calls.ts seeds.
   "draft_versions",
   "call_briefs",
   "learning_proposals",
@@ -168,12 +167,10 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
     db.prepare(
       `DELETE FROM sqlite_sequence WHERE name IN (${SEEDED_TABLES.map(() => "?").join(", ")})`,
     ).run(...SEEDED_TABLES);
-    // Logged tel: calls have no provider work behind them, so the seed's own
-    // (and any logged by hand since) go. A bridged call keeps its row, and the
-    // calls sequence is left alone so a new row never reuses a kept one's id.
-    db.prepare(
-      "DELETE FROM calls WHERE provider = 'tel' AND call_ref IS NULL AND bridged = 0",
-    ).run();
+    // Only the seed's own calls go. Any other row stays: a bridged call's
+    // provider work, and a logged call's retry key, are found only through it.
+    // The calls sequence is left alone so a new row never reuses a kept id.
+    db.prepare("DELETE FROM calls WHERE client_key LIKE 'demo-seed:%'").run();
 
     // `title` is its own column and not only a dossier field: the cadence and
     // queue views read `prospects.title`, so omitting it here rendered every
@@ -210,8 +207,8 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
     counts["call_briefs"] = data.calls.briefs.length;
     const insertCall = db.prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
-                          note, phone, provider, transcript_status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'tel', 'none', ?)`,
+                          note, phone, provider, transcript_status, created_at, client_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'tel', 'none', ?, ?)`,
     );
     for (const c of data.calls.logged)
       insertCall.run(
@@ -224,6 +221,7 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
         c.note,
         c.phone,
         c.startedAt,
+        `demo-seed:${c.prospectId}`,
       );
     counts["calls"] = data.calls.logged.length;
 
