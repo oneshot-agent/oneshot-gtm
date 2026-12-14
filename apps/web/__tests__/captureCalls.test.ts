@@ -641,6 +641,12 @@ describe("phone guard", () => {
     ["49,00 020 7123 4567", ["020 7123 4567"]],
     ["Phone 1:01-23-04-2026x12", ["01-23-04-2026"]],
     ["Phone 1:01-23-04-2026 ext 12", ["01-23-04-2026"]],
+    ["$0.004 2026-12-14", []],
+    ["$49.004 2026-12-14", []],
+    ["0,004 2026-12-14", []],
+    ["$5,000 2026-12-14", []],
+    ["$0.004 2026-02-30", ["0.004 2026-02"]],
+    ["$0.004 020 7123 4567", ["020 7123 4567"]],
   ] as const)("checks phone boundaries in a captured note: %s", async (note, expected) => {
     const text = JSON.stringify({ note });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
