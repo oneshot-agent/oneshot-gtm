@@ -93,6 +93,9 @@ const refusals: Record<string, string> = {
   hangup_pending: "OneShot is still ending the call.",
   bridge_ended: "The call has ended.",
   recording_off: "Recording was disabled for this call.",
+  request_not_started: "OneShot could not start the call. Nobody was dialed.",
+  outbound_guard_unavailable: "OneShot could not check calling permissions. Try again later.",
+  caller_ids_unsupported: "Phone verification is unavailable on this OneShot account.",
 };
 
 function failure(error: unknown, operation: "read" | "write" | "start"): CallBridgeError {

@@ -200,7 +200,13 @@ export async function verifyMemberPhone(
     shared.setMemberPhone({ member, phone, status: "verifying", validationCode, callerId }, token);
   } catch (err) {
     shared.setMemberPhone(
-      { member, phone, status: "failed", error: (err as Error).message },
+      {
+        member,
+        phone,
+        status: "failed",
+        callerId: own?.caller_id ?? null,
+        error: (err as Error).message,
+      },
       token,
     );
     if (err instanceof CallBridgeRequestError) throw err;
@@ -253,7 +259,10 @@ export async function checkMemberPhone(
         member,
         phone: row.phone,
         status: "failed",
-        error: "the code was not entered in time; press Verify again",
+        callerId: row.caller_id,
+        error: listed
+          ? "Verification timed out. Remove this phone and verify again."
+          : "the code was not entered in time; press Verify again",
       },
       token,
     );

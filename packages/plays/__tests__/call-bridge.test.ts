@@ -1163,6 +1163,12 @@ describe("member phones", () => {
     bridge.verified.add(MEMBER);
     const now = new Date(Date.now() + VERIFY_TIMEOUT_MS + 1000);
     expect((await checkMemberPhone(null, { bridge, now })).status).toBe("failed");
+    await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
+      status: 409,
+    });
+    await removeMemberPhone(null, { bridge });
+    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER, "caller-1");
+    expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verifying");
   });
 
   it("never claims or revokes a caller ID already used elsewhere", async () => {
