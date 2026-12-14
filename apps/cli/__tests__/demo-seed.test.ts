@@ -1,7 +1,7 @@
 import { personResearchRows } from "../../web/src/lib/queueCase.ts";
 import { fitReasonFor } from "../../web/src/lib/queueRationale.ts";
 import { paidCacheKey } from "@oneshot-gtm/core";
-import { lintEmail } from "@oneshot-gtm/plays";
+import { callBriefFlags, lintEmail } from "@oneshot-gtm/plays";
 import { Database } from "bun:sqlite";
 import {
   existsSync,
@@ -18,6 +18,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { scrubInheritedSecrets } from "../src/commands/demo.ts";
+import { DEMO_CALLS, demoCallStartedAt, isFictionPhone } from "../src/demo/calls.ts";
 import {
   canonicalize,
   DEMO_MARKER,
@@ -309,12 +310,11 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     expect(Number(n[0]?.["n"])).toBe(first.counts["prospects"]);
   });
 
-  it("re-seeding drops drafts and call briefs an earlier seed's ids would inherit, keeps call rows", () => {
-    seedDemoHome({ home, anchor: ANCHOR });
-    const tables = ["draft_versions", "call_briefs", "calls"];
-    const counts = (): number[] => {
+  it("re-seeding drops drafts, briefs and logged calls an earlier seed's ids would inherit, keeps bridged calls", () => {
+    const seeded = seedDemoHome({ home, anchor: ANCHOR });
+    const count = (sql: string): number => {
       const db = open(home);
-      const n = tables.map((t) => Number(rows(db, `SELECT COUNT(*) n FROM ${t}`)[0]?.["n"]));
+      const n = Number(rows(db, sql)[0]?.["n"]);
       db.close();
       return n;
     };
@@ -323,14 +323,78 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
       INSERT INTO draft_versions (play_name, prospect_key, step_index, queue_id, prospect_id, subject, body, outcome)
         VALUES ('show-hn', 'prospect:1', 0, 1, 1, 'Old subject', 'Old body', 'open');
       INSERT INTO call_briefs (prospect_id, brief_json, brief_at) VALUES (1, '{}', '2026-08-01T00:00:00.000Z');
-      INSERT INTO calls (prospect_id, started_at) VALUES (1, '2026-08-01T00:00:00.000Z');
+      INSERT INTO calls (prospect_id, started_at, note) VALUES (1, '2026-08-01T00:00:00.000Z', 'logged by hand');
+      INSERT INTO calls (prospect_id, started_at, provider, call_ref, bridged)
+        VALUES (1, '2026-08-01T00:00:00.000Z', 'bridge', 'CA-kept', 1);
     `);
     db.close();
-
-    expect(counts()).toEqual([1, 1, 1]);
+    const maxCallId = count("SELECT MAX(id) n FROM calls");
 
     seedDemoHome({ home, anchor: ANCHOR });
-    expect(counts()).toEqual([0, 0, 1]);
+    expect(count("SELECT COUNT(*) n FROM draft_versions")).toBe(0);
+    expect(count("SELECT COUNT(*) n FROM call_briefs")).toBe(seeded.counts["call_briefs"]);
+    expect(count("SELECT COUNT(*) n FROM calls WHERE note = 'logged by hand'")).toBe(0);
+    // The bridged row stays for its provider work; the seed's own calls are not stacked.
+    expect(count("SELECT COUNT(*) n FROM calls WHERE call_ref = 'CA-kept'")).toBe(1);
+    expect(count("SELECT COUNT(*) n FROM calls WHERE call_ref IS NULL")).toBe(
+      seeded.counts["calls"],
+    );
+    // New rows never reuse a kept row's id.
+    expect(count("SELECT MIN(id) n FROM calls WHERE call_ref IS NULL")).toBeGreaterThan(maxCallId);
+  });
+
+  it("seeds the Calls page from calls.ts: fiction-range numbers, saved briefs, logged calls, calls on", () => {
+    const { counts } = seedDemoHome({ home, anchor: ANCHOR });
+    const cfg = JSON.parse(readFileSync(join(home, "config.json"), "utf8")) as {
+      calls: { enabled: boolean; bridge: unknown };
+    };
+    expect(cfg.calls).toMatchObject({ enabled: true, bridge: null });
+
+    const db = open(home);
+    const phones = rows(
+      db,
+      "SELECT id, email, phone FROM prospects WHERE phone IS NOT NULL ORDER BY id",
+    );
+    const briefs = rows(
+      db,
+      "SELECT prospect_id, play_name, brief_json FROM call_briefs ORDER BY prospect_id",
+    );
+    const calls = rows(db, "SELECT * FROM calls ORDER BY prospect_id");
+    db.close();
+
+    expect(phones).toEqual(
+      DEMO_CALLS.map((c) => ({ id: c.prospectId, email: c.email, phone: c.phone })),
+    );
+    for (const c of DEMO_CALLS) expect(isFictionPhone(c.phone), c.phone).toBe(true);
+    expect(new Set(DEMO_CALLS.map((c) => c.phone)).size).toBe(DEMO_CALLS.length);
+    expect(briefs).toEqual(
+      DEMO_CALLS.map((c) => ({
+        prospect_id: c.prospectId,
+        play_name: c.playName,
+        brief_json: JSON.stringify(c.brief),
+      })),
+    );
+    const logged = DEMO_CALLS.filter((c) => c.call);
+    expect(counts["calls"]).toBe(logged.length);
+    expect(calls).toEqual(
+      logged.map((c) =>
+        expect.objectContaining({
+          prospect_id: c.prospectId,
+          play_name: c.playName,
+          outcome: c.call!.outcome,
+          note: c.call!.note,
+          phone: c.phone,
+          provider: "tel",
+          call_ref: null,
+          bridged: 0,
+          started_at: demoCallStartedAt(ANCHOR, c.call!),
+        }),
+      ),
+    );
+  });
+
+  it("writes call briefs whose text earns no lint flag", () => {
+    for (const c of DEMO_CALLS) expect(callBriefFlags(c.brief), c.email).toEqual([]);
   });
 
   it("refuses to seed into the real install", () => {

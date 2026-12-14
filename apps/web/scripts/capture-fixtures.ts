@@ -30,12 +30,28 @@
  * that still looks like a home directory. The guard is the part that matters:
  * scrubbing is a list someone has to keep current, and a list is exactly the
  * thing that goes stale the day an endpoint gains a field.
+ *
+ * Calls are published from the seed's own call data (apps/cli/src/demo/
+ * calls.ts) and nothing else. A reseed keeps bridged call rows, and a reused
+ * home can hold numbers, notes and briefs from real calls, so the Calls list,
+ * each call history, each brief and the call entries of a person's timeline
+ * are cut to what matches that data. /me, /members and /calls/me are fictional
+ * constants. The guard also refuses any phone number outside the 555-0100 to
+ * 555-0199 range set aside for fiction, whatever endpoint it came from.
  */
 
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CallsMeResponse, MembersView } from "@oneshot-gtm/shared-types";
+import type {
+  CallListResponse,
+  CallRecordView,
+  CallsMeResponse,
+  MembersView,
+  PersonView,
+  ProspectTimelineEvent,
+} from "@oneshot-gtm/shared-types";
+import { DEMO_CALLS } from "../../cli/src/demo/calls.ts";
 import { fixturePath } from "../src/api/fixturePath.ts";
 import { DEMO_QUEUE_LIMIT } from "../src/lib/queue-helpers.ts";
 
@@ -307,10 +323,84 @@ function scrubText(text: string, demoHome: string): string {
 /** Returned for a URL the demo has nothing saved for; no file is written. */
 export const NO_FIXTURE = Symbol("no fixture");
 
+// call provenance
+
+const SEEDED = new Map(DEMO_CALLS.map((c) => [c.prospectId, c]));
+
+/** A call the seed logged: same person, outcome and note, a plain tel: log with nothing recorded. */
+function isSeededCall(
+  prospectId: number,
+  call: Pick<CallRecordView, "outcome" | "note"> & Partial<CallRecordView>,
+): boolean {
+  const seeded = SEEDED.get(prospectId)?.call;
+  return (
+    seeded != null &&
+    call.outcome === seeded.outcome &&
+    call.note === seeded.note &&
+    (call.provider === undefined || call.provider === "tel") &&
+    (call.transcript ?? null) === null &&
+    (call.suggestion ?? null) === null
+  );
+}
+
+/** Timeline entries with no call in them, and the seeded calls. */
+function seededTouches(
+  prospectId: number | null | undefined,
+  touches: ProspectTimelineEvent[],
+): ProspectTimelineEvent[] {
+  return touches.filter((t) => {
+    if (t.kind === "call")
+      return prospectId != null && t.call != null && isSeededCall(prospectId, t.call);
+    // The seed writes no call steps or call channel events: any is from elsewhere.
+    return t.channel !== "call";
+  });
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+}
+
+function sortKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeys);
+  if (v && typeof v === "object")
+    return Object.fromEntries(
+      Object.entries(v)
+        .toSorted(([a], [b]) => a.localeCompare(b))
+        .map(([k, x]) => [k, sortKeys(x)]),
+    );
+  return v;
+}
+
+async function getApi(url: string): Promise<unknown> {
+  const res = await fetch(API + url);
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  return res.json();
+}
+
+/**
+ * The Calls page cut to the seeded people on their seeded numbers. A row
+ * whose person also has calls the seed did not write is dropped too: its
+ * last call, last touch and rank would be read from them.
+ */
+async function seededCallList(body: CallListResponse): Promise<CallListResponse> {
+  const keep = async (rows: CallListResponse["due"]) => {
+    const out: CallListResponse["due"] = [];
+    for (const row of rows) {
+      if (SEEDED.get(row.prospectId)?.phone !== row.phone) continue;
+      const { calls } = (await getApi(`/prospects/${row.prospectId}/calls`)) as {
+        calls: CallRecordView[];
+      };
+      if (calls.every((c) => isSeededCall(row.prospectId, c))) out.push(row);
+      else
+        console.warn(`skipping call row #${row.prospectId}: it has calls the seed did not write`);
+    }
+    return out;
+  };
+  return { ...body, due: await keep(body.due), list: await keep(body.list) };
+}
+
 export async function captureBody(url: string, demoHome: string): Promise<unknown> {
-  // Call rows survive a reseed and can hold notes and transcripts from real
-  // calls, and the member's phone is real; the demo publishes neither.
-  if (/^\/prospects\/\d+\/calls$/.test(url)) return { calls: [] };
+  // The member's phone is real; the demo publishes none.
   if (url === "/calls/me")
     return {
       bridgeReady: false,
@@ -351,7 +441,32 @@ export async function captureBody(url: string, demoHome: string): Promise<unknow
   }
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   const body: unknown = JSON.parse(scrubText(await res.text(), demoHome));
-  return url === "/workspace" ? scrubWorkspace(body) : body;
+  if (url === "/workspace") return scrubWorkspace(body);
+  if (url === "/calls") return seededCallList(body as CallListResponse);
+  if (brief) {
+    // Only the brief the seed saved, word for word: anything else was written here.
+    const seeded = SEEDED.get(Number(brief.get("prospectId")))?.brief;
+    if (seeded && sameJson((body as { brief?: unknown }).brief, seeded)) return body;
+    console.warn(`skipping ${url}: not the seeded brief`);
+    return NO_FIXTURE;
+  }
+  const history = /^\/prospects\/(\d+)\/calls$/.exec(url);
+  if (history) {
+    const id = Number(history[1]);
+    const { calls } = body as { calls: CallRecordView[] };
+    return { calls: calls.filter((c) => isSeededCall(id, c)) };
+  }
+  if (url.startsWith("/person?")) {
+    const person = body as PersonView;
+    return { ...person, touches: seededTouches(person.prospect?.id, person.touches) };
+  }
+  // The detail drawer's timeline carries no calls, only their bare channel events.
+  if (/^\/queue\/\d+$/.test(url)) {
+    const detail = body as { prospect?: { id: number } | null; timeline?: ProspectTimelineEvent[] };
+    if (detail.timeline)
+      return { ...detail, timeline: seededTouches(detail.prospect?.id, detail.timeline) };
+  }
+  return body;
 }
 
 // the walk
@@ -412,7 +527,7 @@ async function main(): Promise<void> {
       JSON.stringify({ capturedAt: new Date().toISOString(), documents }, null, 2),
     );
 
-    if (!(await guard(next))) throw new Error("the captured tree failed the home-path guard");
+    if (!(await guard(next))) throw new Error("the captured tree failed the leak guard");
   } catch (err) {
     await rm(next, { recursive: true, force: true });
     console.error(
@@ -450,13 +565,42 @@ async function install(next: string): Promise<void> {
 }
 
 /**
- * Re-read everything and refuse to ship a home directory.
+ * Phone numbers in `text` outside the range set aside for fiction: +1, an area
+ * code, 555-0100 to 555-0199. Compact E.164, `+` international with spaces or
+ * dashes, and US-style (415) 555-0142 / 415-555-0142 / 415.555.0142.
+ */
+export function phoneLeaks(text: string): string[] {
+  // Widest first: a number already read in full is not read again in part.
+  const patterns = [
+    /\+\d{1,3}[ .-]\(?\d{1,4}\)?(?:[ .-]\d{2,4}){2,4}(?!\d)/g,
+    /\+\d{10,15}(?!\d)/g,
+    /(?<![\d+])\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)/g,
+  ];
+  const read: Array<[number, number]> = [];
+  const leaks = new Set<string>();
+  for (const pattern of patterns) {
+    for (const m of text.matchAll(pattern)) {
+      const [start, end] = [m.index, m.index + m[0].length];
+      if (read.some(([s, e]) => start >= s && end <= e)) continue;
+      read.push([start, end]);
+      const digits = m[0].replace(/\D/g, "");
+      const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+      const fiction = national.length === 10 && /^[2-9]\d{2}55501\d{2}$/.test(national);
+      if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.add(m[0]);
+    }
+  }
+  return [...leaks];
+}
+
+/**
+ * Re-read everything and refuse to ship a home directory or a real phone
+ * number.
  *
  * Deliberately not a check on the scrubbing that just ran. It is a check on
  * the tree, which is what actually gets published, and it will keep working
  * when an endpoint starts returning a path that nothing above knows about.
  */
-async function guard(dir: string): Promise<boolean> {
+export async function guard(dir: string): Promise<boolean> {
   const forbidden: Array<[string, RegExp]> = [
     ["an absolute macOS path", /\/Users\//],
     ["an absolute Linux home", /\/home\/(?!founder\b)[A-Za-z0-9._-]+/],
@@ -485,6 +629,11 @@ async function guard(dir: string): Promise<boolean> {
         console.error(`LEAK  ${file.slice(dir.length + 1)} contains ${what}: ${hit[0]}`);
         failed = true;
       }
+    }
+    // A backstop for the call filters: a number from anywhere but the seed.
+    for (const phone of phoneLeaks(text)) {
+      console.error(`LEAK  ${file.slice(dir.length + 1)} contains a phone number: ${phone}`);
+      failed = true;
     }
   }
 

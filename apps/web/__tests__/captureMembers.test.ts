@@ -51,10 +51,9 @@ it("skips a listed call with no saved brief and still fails on any other error",
   );
 });
 
-it("publishes no stored call history and no member phone", async () => {
+it("publishes no member phone", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  expect(await captureBody("/prospects/7/calls", "/home/founder/demo")).toEqual({ calls: [] });
   expect(await captureBody("/calls/me", "/home/founder/demo")).toMatchObject({
     bridgeReady: false,
     phone: { phone: null, status: "none" },

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   backfillDecisionProvenance,
+  callReplyIntent,
   canonicalPath,
   Ledger,
   workspaceNameForHome,
@@ -39,9 +40,10 @@ export class DemoSeedError extends Error {}
  */
 const SEEDED_TABLES = [
   // Keyed by queue and prospect ids a re-seed reuses: left behind, an old draft
-  // or call brief would be captured under a new seeded person. Call rows stay:
-  // a bridged call's provider work (hang-up, recording deletion) is found only
-  // through its row, and capture never publishes them.
+  // or call brief would be captured under a new seeded person. `calls` is not
+  // here: a bridged call's provider work (hang-up, recording deletion) is found
+  // only through its row, so writeLedger clears only plain logged calls, and
+  // capture publishes only the calls calls.ts seeds.
   "draft_versions",
   "call_briefs",
   "learning_proposals",
@@ -166,6 +168,12 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
     db.prepare(
       `DELETE FROM sqlite_sequence WHERE name IN (${SEEDED_TABLES.map(() => "?").join(", ")})`,
     ).run(...SEEDED_TABLES);
+    // Logged tel: calls have no provider work behind them, so the seed's own
+    // (and any logged by hand since) go. A bridged call keeps its row, and the
+    // calls sequence is left alone so a new row never reuses a kept one's id.
+    db.prepare(
+      "DELETE FROM calls WHERE provider = 'tel' AND call_ref IS NULL AND bridged = 0",
+    ).run();
 
     // `title` is its own column and not only a dossier field: the cadence and
     // queue views read `prospects.title`, so omitting it here rendered every
@@ -189,6 +197,35 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
       );
     }
     counts["prospects"] = data.prospects.length;
+
+    // The Calls page's people (demo/calls.ts): a number on the prospect row,
+    // where phoneForCall reads it first, a saved brief and any logged call.
+    const setPhone = db.prepare("UPDATE prospects SET phone = ? WHERE id = ?");
+    for (const p of data.calls.phones) setPhone.run(p.phone, p.prospectId);
+    const insertBrief = db.prepare(
+      "INSERT INTO call_briefs (prospect_id, play_name, brief_json, brief_at) VALUES (?, ?, ?, ?)",
+    );
+    for (const b of data.calls.briefs)
+      insertBrief.run(b.prospectId, b.playName, b.briefJson, b.briefAt);
+    counts["call_briefs"] = data.calls.briefs.length;
+    const insertCall = db.prepare(
+      `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
+                          note, phone, provider, transcript_status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'tel', 'none', ?)`,
+    );
+    for (const c of data.calls.logged)
+      insertCall.run(
+        c.prospectId,
+        c.playName,
+        c.startedAt,
+        c.durationSec,
+        c.outcome,
+        callReplyIntent(c.outcome),
+        c.note,
+        c.phone,
+        c.startedAt,
+      );
+    counts["calls"] = data.calls.logged.length;
 
     const insertReceipt = db.prepare(
       `INSERT INTO receipts (id, play_name, call_type, cost_usd, signed_receipt, oneshot_request_id, sender_identity, memo, decision_context, value_tag, value_tagged_at, goal_id, created_at)
