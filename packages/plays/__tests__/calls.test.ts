@@ -401,11 +401,10 @@ describe("listCalls", () => {
     callsOn(3);
     try {
       // Never the developer's own keys.
-      vi.stubEnv("TWILIO_ACCOUNT_SID", "");
+      vi.stubEnv("AGENT_PRIVATE_KEY", "");
+      vi.stubEnv("CDP_API_KEY_ID", "");
       expect(listCalls().dialMode).toBe("tel");
-      vi.stubEnv("TWILIO_ACCOUNT_SID", "AC1");
-      vi.stubEnv("TWILIO_API_KEY_SID", "SK1");
-      vi.stubEnv("TWILIO_API_KEY_SECRET", "secret");
+      vi.stubEnv("AGENT_PRIVATE_KEY", "mock");
       expect(listCalls().dialMode).toBe("bridge");
       callsOn(3, { bridge: null });
       expect(listCalls().dialMode).toBe("tel");

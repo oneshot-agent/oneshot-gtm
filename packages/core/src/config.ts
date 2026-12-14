@@ -454,11 +454,11 @@ export interface ResolvedCalls {
   enabled: boolean;
   cadenceStep: { position: number; delayDays: number; holdDays: number } | null;
   window: { start: string; end: string; weekdays: boolean };
-  /** Null only for `bridge: null`; whether it can dial depends on the keys (`twilioKeysFromEnv`). */
+  /** Null for manual dialing. OneShot requires a wallet and a verified phone. */
   bridge: {
-    provider: "twilio";
+    provider: "oneshot";
     record: CallRecordMode;
-    transcriptionServiceSid: string | null;
+    maxMinutes: number;
   } | null;
 }
 
@@ -469,7 +469,7 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
  * turns it on. A call step needs a whole position of 2 or more and a whole
  * delay of 0 to `MAX_CALL_STEP_DAYS`, else it reads as none; `holdDays` must
  * be a whole number of 1 to that, else the default. A window needs two HH:MM times
- * with the start first, else the default. A bridge needs both numbers.
+ * with the start first, else the default. Unknown bridge providers stay off.
  */
 export function callsOf(cfg: { calls?: unknown }): ResolvedCalls {
   const raw =
@@ -518,15 +518,22 @@ export function callsOf(cfg: { calls?: unknown }): ResolvedCalls {
     raw["bridge"] && typeof raw["bridge"] === "object"
       ? (raw["bridge"] as Record<string, unknown>)
       : null;
-  const serviceSid = b?.["transcriptionServiceSid"];
+  // Legacy settings carry over. The former provider's identity and
+  // transcription settings cannot be used with a OneShot wallet.
+  const maxMinutes = b?.["maxMinutes"];
   const bridge =
-    raw["bridge"] === null || (b && b["provider"] !== "twilio")
+    raw["bridge"] !== undefined && b?.["provider"] !== "twilio" && b?.["provider"] !== "oneshot"
       ? null
       : {
-          provider: "twilio" as const,
+          provider: "oneshot" as const,
           record: callRecordModeOf(b?.["record"]),
-          transcriptionServiceSid:
-            typeof serviceSid === "string" && serviceSid.trim() ? serviceSid.trim() : null,
+          maxMinutes:
+            typeof maxMinutes === "number" &&
+            Number.isInteger(maxMinutes) &&
+            maxMinutes >= 1 &&
+            maxMinutes <= 60
+              ? maxMinutes
+              : 10,
         };
   return { enabled: raw["enabled"] === true, cadenceStep, window, bridge };
 }
@@ -654,7 +661,13 @@ function readConfigOrDefault(): OneShotConfig {
   if (!existsSync(CONFIG_PATH)) return { ...DEFAULTS };
   try {
     const raw = readFileSync(CONFIG_PATH, "utf8");
-    return withCurrentDefaultModel({ ...DEFAULTS, ...JSON.parse(raw) });
+    const stored = JSON.parse(raw);
+    const cfg = withCurrentDefaultModel({ ...DEFAULTS, ...stored });
+    // Preserve the call window and recording preference across the upgrade.
+    // The next ordinary save drops obsolete carrier configuration.
+    if (stored?.calls?.bridge?.provider === "twilio" && cfg.calls)
+      cfg.calls = { ...cfg.calls, bridge: callsOf(cfg).bridge };
+    return cfg;
   } catch {
     return { ...DEFAULTS };
   }
@@ -767,11 +780,6 @@ export const ENV_ONLY_SECRET_KEYS = [
   "X_ACCESS_TOKEN",
   "X_ACCESS_SECRET",
   "TWITTERAPI_IO_KEY",
-  // Bridged calls (call-bridge.ts): a provider API key, never the account's auth token.
-  "TWILIO_ACCOUNT_SID",
-  "TWILIO_API_KEY_SID",
-  "TWILIO_API_KEY_SECRET",
-  "TWILIO_RING_FROM",
 ] as const;
 export type EnvOnlySecretKey = (typeof ENV_ONLY_SECRET_KEYS)[number];
 

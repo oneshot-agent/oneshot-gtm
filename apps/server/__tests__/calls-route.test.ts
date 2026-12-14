@@ -50,7 +50,7 @@ afterEach(() => ledger.close());
 describe("GET /api/calls", () => {
   it("answers enabled:false with empty lists when calls are off", async () => {
     cfg = {};
-    const res = listCallsRoute(new Request("http://localhost/api/calls"));
+    const res = await listCallsRoute(new Request("http://localhost/api/calls"));
     expect(await res.json()).toEqual({
       enabled: false,
       dialMode: "tel",
@@ -62,7 +62,7 @@ describe("GET /api/calls", () => {
 
   it("lists people with a number", async () => {
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: "+15126531187" });
-    const body = await listCallsRoute(new Request("http://localhost/api/calls")).json();
+    const body = await (await listCallsRoute(new Request("http://localhost/api/calls"))).json();
     expect(body.list.map((r: { prospectId: number }) => r.prospectId)).toEqual([id]);
   });
 
@@ -75,9 +75,9 @@ describe("GET /api/calls", () => {
     });
     ledger.upsertProspect({ name: "Lee", email: "l@b.test", title: "CEO", phone: "+15126531188" });
     const ids = async (qs: string) =>
-      (await listCallsRoute(new Request(`http://localhost/api/calls?${qs}`)).json()).list.map(
-        (r: { prospectId: number }) => r.prospectId,
-      );
+      (
+        await (await listCallsRoute(new Request(`http://localhost/api/calls?${qs}`))).json()
+      ).list.map((r: { prospectId: number }) => r.prospectId);
     expect(await ids("role=operations")).toEqual([coo]);
     expect(await ids("role=operations&size=staff:1-50")).toEqual([]);
     expect(await ids("size=unknown")).toHaveLength(2);
@@ -85,7 +85,7 @@ describe("GET /api/calls", () => {
       ["role=boss", "unknown role filter: boss"],
       ["size=huge", "unknown size filter: huge"],
     ]) {
-      const res = listCallsRoute(new Request(`http://localhost/api/calls?${qs}`));
+      const res = await listCallsRoute(new Request(`http://localhost/api/calls?${qs}`));
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error });
     }
@@ -235,8 +235,8 @@ describe("cadence routes on a call step", () => {
 
 describe("mergeCalls", () => {
   const bridge = {
-    provider: "twilio" as const,
-    transcriptionServiceSid: "GA1",
+    provider: "oneshot" as const,
+    maxMinutes: 15,
   };
 
   it("keeps the stored object, including a bridge, when untouched or partly changed", () => {
@@ -261,19 +261,28 @@ describe("mergeCalls", () => {
       enabled: true,
       cadenceStep: null,
     });
-    // record is the one bridge key the form sets; the rest is kept.
+    // A change to one bridge setting retains the other.
+    expect(
+      mergeCalls({ maxMinutes: 60 }, { ...current, bridge: { ...bridge, record: false } }),
+    ).toEqual({
+      enabled: false,
+      bridge: { provider: "oneshot", maxMinutes: 60, record: false },
+    });
+    expect(() => mergeCalls({ maxMinutes: 5 }, { enabled: true, bridge: null })).toThrow(
+      SetupValidationError,
+    );
     expect(mergeCalls({ record: false }, current)).toEqual({
       enabled: false,
       bridge: { ...bridge, record: false },
     });
     expect(mergeCalls({ record: "always" }, { enabled: true })).toEqual({
       enabled: true,
-      bridge: { provider: "twilio", record: "always" },
+      bridge: { provider: "oneshot", record: "always" },
     });
     // The legacy true is read the safe way: ask first.
     expect(mergeCalls({ record: true }, { enabled: true })).toEqual({
       enabled: true,
-      bridge: { provider: "twilio", record: "ask" },
+      bridge: { provider: "oneshot", record: "ask" },
     });
     expect(() => mergeCalls({ record: true }, { enabled: true, bridge: null })).toThrow(
       SetupValidationError,
@@ -290,6 +299,10 @@ describe("mergeCalls", () => {
     [{ window: { start: "17:00", end: "09:00" } }],
     [{ window: { start: "9am", end: "5pm" } }],
     [{ record: "no" }],
+    [{ maxMinutes: 0 }],
+    [{ maxMinutes: 2.5 }],
+    [{ maxMinutes: 61 }],
+    [{ maxMinutes: "5" }],
   ])("refuses %j", (incoming) => {
     expect(() => mergeCalls(incoming as never, undefined)).toThrow(SetupValidationError);
   });

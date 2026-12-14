@@ -19,15 +19,13 @@ export const callsMeKey = ["calls-me"];
 
 /**
  * The signed-in member's own phone: Call rings it first, and the prospect
- * sees it as the caller ID. Kept per member across the install, so it is
- * verified once for every workspace. It sits inside the Calls section's
+ * sees it as the caller ID. Verified once per member and wallet. It sits inside the Calls section's
  * form, so its buttons never submit it and Enter in the number verifies.
  */
 export function YourPhone() {
   const qc = useQueryClient();
   const me = useQuery({ queryKey: callsMeKey, queryFn: api.callsMe, retry: false });
   const [draft, setDraft] = useState("");
-  const [editing, setEditing] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
 
@@ -38,38 +36,38 @@ export function YourPhone() {
   };
   const verify = useMutation({
     mutationFn: (phone: string) => api.verifyPhone(phone),
+    // A provider refusal can still leave a failed reservation to clear.
+    onError: () => void qc.invalidateQueries({ queryKey: callsMeKey }),
     onSuccess: (phone) => {
       setTimedOut(false);
-      setEditing(false);
       setPhone(phone);
     },
   });
   const remove = useMutation({
     mutationFn: () => api.removePhone(),
-    onSuccess: () => {
-      setPhone({
-        phone: null,
-        status: "none",
-        validationCode: null,
-        verifiedAt: null,
-        error: null,
-      });
+    onSuccess: (phone) => {
+      if (phone) setPhone(phone);
+      setTimedOut(false);
+      setInputError(null);
+      setDraft("");
+      verify.reset();
+      void qc.invalidateQueries({ queryKey: callsMeKey });
       void qc.invalidateQueries({ queryKey: ["calls"] });
     },
   });
 
-  const screen = me.data ? yourPhoneScreen(me.data, { editing, timedOut }) : null;
+  const screen = me.data ? yourPhoneScreen(me.data, { timedOut }) : null;
 
   // While the phone rings, check until the code is typed or two minutes pass.
   useEffect(() => {
-    if (screen !== "verifying") return;
+    if (screen !== "verifying" || remove.isPending) return;
     return pollVerification(api.checkPhone, {
       onPhone: setPhone,
       onTimeout: () => setTimedOut(true),
     });
     // setPhone only writes the cache; re-binding it would restart the clock.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen]);
+  }, [screen, remove.isPending]);
 
   if (!me.data || !screen)
     return (
@@ -107,15 +105,8 @@ export function YourPhone() {
       onRetry={() => {
         const again = me.data?.phone.phone;
         if (again) verify.mutate(again);
-        else setEditing(true);
       }}
-      onChange={() => {
-        setDraft(me.data?.phone.phone ?? "");
-        setEditing(true);
-      }}
-      onCancel={() => setEditing(false)}
       onRemove={() => remove.mutate()}
-      canCancel={editing && me.data.phone.status === "verified"}
     />
   );
 }
@@ -129,12 +120,9 @@ export function YourPhoneView({
   inputError,
   busy,
   removeError,
-  canCancel,
   onDraft,
   onVerify,
   onRetry,
-  onChange,
-  onCancel,
   onRemove,
 }: {
   screen: YourPhoneScreen;
@@ -144,22 +132,31 @@ export function YourPhoneView({
   inputError: string | null;
   busy: boolean;
   removeError: string | null;
-  canCancel: boolean;
   onDraft: (value: string) => void;
   onVerify: () => void;
   onRetry: () => void;
-  onChange: () => void;
-  onCancel: () => void;
   onRemove: () => void;
 }) {
   const mask = useMask();
   const spinner = busy && <Loader2 size={11} className="animate-spin" />;
+  const removeNumber = (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      disabled={busy}
+      onClick={onRemove}
+      title="Remove this caller ID from OneShot before verifying another"
+      {...readOnly}
+    >
+      Remove number
+    </Button>
+  );
   let body: React.ReactNode;
   if (screen === "no_keys") {
     body = (
       <p className="text-[12px] text-ink-faint">
-        Ringing your phone from the dashboard needs the call keys. Until they're added, Call opens
-        your phone app.
+        Call opens your phone app. Connect a OneShot wallet to verify your number.
       </p>
     );
   } else if (screen === "enter") {
@@ -171,7 +168,7 @@ export function YourPhoneView({
             type="tel"
             autoComplete="tel"
             inputMode="tel"
-            placeholder="Your mobile, e.g. +1 512 555 0100"
+            placeholder="+1 512 555 0100"
             aria-label="Your mobile number"
             aria-invalid={inputError ? true : undefined}
             value={draft}
@@ -187,11 +184,6 @@ export function YourPhoneView({
           <Button type="button" size="sm" disabled={busy} onClick={onVerify} {...readOnly}>
             {spinner} Verify
           </Button>
-          {canCancel && (
-            <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-          )}
         </div>
         {inputError ? (
           <span className="font-mono text-[11.5px] text-[color:var(--ink-blocked-2)]">
@@ -199,7 +191,7 @@ export function YourPhoneView({
           </span>
         ) : (
           <span className="text-[12px] text-ink-faint">
-            We ring it once with a code to check it's yours.
+            OneShot will call you once. Enter the code shown here on your phone.
           </span>
         )}
       </div>
@@ -216,9 +208,9 @@ export function YourPhoneView({
         >
           {phone.validationCode ?? "······"}
         </div>
-        <div className="flex items-center gap-2 text-[12px] text-ink-faint">
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-faint">
           <Loader2 size={11} className="animate-spin" /> Waiting for the code on{" "}
-          {mask("phone", phone.phone)}…
+          {mask("phone", phone.phone)}…{removeNumber}
         </div>
       </div>
     );
@@ -228,28 +220,11 @@ export function YourPhoneView({
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-mono text-[13px] text-ink-cream">{mask("phone", phone.phone)}</span>
           <span className="text-[12px] text-[color:var(--ink-receipt-2)]">Verified</span>
-          <Button type="button" size="sm" variant="ghost" onClick={onChange} {...readOnly}>
-            Change
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={onRemove}
-            {...readOnly}
-          >
-            {spinner} Remove
-          </Button>
+          {removeNumber}
         </div>
         <span className="text-[12px] text-ink-faint">
-          Call rings this phone first, and the person you call sees this number.
+          OneShot rings you first. The person you call sees this number.
         </span>
-        {removeError && (
-          <span className="font-mono text-[11.5px] text-[color:var(--ink-blocked-2)]">
-            couldn't remove it · {removeError}
-          </span>
-        )}
       </div>
     );
   } else {
@@ -263,9 +238,7 @@ export function YourPhoneView({
           <Button type="button" size="sm" disabled={busy} onClick={onRetry} {...readOnly}>
             {spinner} Try again
           </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={onChange}>
-            Use another number
-          </Button>
+          {removeNumber}
         </div>
       </div>
     );
@@ -273,8 +246,15 @@ export function YourPhoneView({
   return (
     <YourPhoneFrame>
       {body}
+      {removeError && (
+        <span className="font-mono text-[11.5px] text-[color:var(--ink-blocked-2)]">
+          Couldn't remove the number · {removeError}
+        </span>
+      )}
       {screen !== "no_keys" && (
-        <span className="text-[11.5px] text-ink-faint">Yours alone. Used in every workspace.</span>
+        <span className="text-[11.5px] text-ink-faint">
+          Shared across your workspaces that use this OneShot wallet.
+        </span>
       )}
     </YourPhoneFrame>
   );

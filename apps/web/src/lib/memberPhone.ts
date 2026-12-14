@@ -2,7 +2,7 @@ import type { CallsMeResponse, MemberPhoneView } from "@oneshot-gtm/shared-types
 
 /**
  * Setup → Calls → "Your phone": each signed-in member verifies their own
- * mobile once. Verify asks the server to ring it with a 6-digit code; the
+ * mobile once per OneShot wallet. Verify asks the server to ring it with a 6-digit code; the
  * page then checks every few seconds until the member typed it in, or gives
  * up after two minutes.
  */
@@ -15,10 +15,9 @@ export type YourPhoneScreen = "no_keys" | "enter" | "verifying" | "verified" | "
 
 export function yourPhoneScreen(
   me: Pick<CallsMeResponse, "bridgeReady" | "phone">,
-  opts: { editing: boolean; timedOut: boolean },
+  opts: { timedOut: boolean },
 ): YourPhoneScreen {
   if (!me.bridgeReady) return "no_keys";
-  if (opts.editing) return "enter";
   const status = me.phone.status;
   if (status === "verified") return "verified";
   if (status === "verifying") return opts.timedOut ? "failed" : "verifying";

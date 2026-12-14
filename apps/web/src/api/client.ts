@@ -213,13 +213,13 @@ export interface CallsSettingsView {
   cadenceStep: { position: number; delayDays: number; holdDays?: number } | null;
   window: { start: string; end: string; weekdays?: boolean };
   /**
-   * Phase 2: Call rings the member's own phone (verified per member, see
+   * OneShot rings the member's own phone (verified per wallet and member, see
    * `api.callsMe`). Null = tel: links only.
    */
   bridge: {
-    provider: "twilio";
+    provider: "oneshot";
     record?: "ask" | "always" | boolean;
-    transcriptionServiceSid?: string;
+    maxMinutes?: number;
   } | null;
 }
 
@@ -611,7 +611,7 @@ export const api = {
   callsMe: () => getJson<CallsMeResponse>("/calls/me"),
   verifyPhone: (phone: string) => postJson<MemberPhoneView>("/calls/me/phone", { phone }),
   checkPhone: () => postJson<MemberPhoneView>("/calls/me/phone/check", {}),
-  removePhone: () => deleteJson<unknown>("/calls/me/phone"),
+  removePhone: () => deleteJson<MemberPhoneView>("/calls/me/phone"),
   startCall: (req: StartCallRequest) => postJson<CallRecordView>("/calls/start", req),
   call: (id: number) => getJson<CallRecordView>(`/calls/${id}`),
   /**

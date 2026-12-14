@@ -55,13 +55,17 @@ function metricFilters(url: URL): ProspectMetricFilter | { error: string } {
   return { ...(role ? { role } : {}), ...(size ? { size } : {}) } as ProspectMetricFilter;
 }
 
-export function listCallsRoute(req: Request): Response {
+export async function listCallsRoute(req: Request): Promise<Response> {
   const filter = metricFilters(new URL(req.url));
   if ("error" in filter) return jsonResponse({ error: filter.error }, 400, req);
   try {
     const out = listCalls(new Date(), filter);
     const member = currentMember(req);
-    const bridged = out.dialMode === "bridge" && member != null && memberCanBridge(member.email);
+    // A wallet outage leaves manual dialing available. Setup still reports the error.
+    const bridged =
+      out.dialMode === "bridge" &&
+      member != null &&
+      (await memberCanBridge(member.email).catch(() => false));
     return jsonResponse({ ...out, dialMode: bridged ? "bridge" : "tel" }, 200, req);
   } catch (err) {
     return jsonResponse({ error: (err as Error).message ?? "calls failed" }, 500, req);
@@ -237,10 +241,14 @@ function bridgeError(req: Request, err: unknown, fallback: string): Response {
   return jsonResponse({ error: (err as Error).message ?? fallback }, 500, req);
 }
 
-export function callsMeRoute(req: Request): Response {
+export async function callsMeRoute(req: Request): Promise<Response> {
   const member = memberOf(req);
   if (member instanceof Response) return member;
-  return jsonResponse(callsMe(member.email), 200, req);
+  try {
+    return jsonResponse(await callsMe(member.email), 200, req);
+  } catch (err) {
+    return bridgeError(req, err, "checking the caller ID failed");
+  }
 }
 
 export async function verifyPhoneRoute(req: Request): Promise<Response> {

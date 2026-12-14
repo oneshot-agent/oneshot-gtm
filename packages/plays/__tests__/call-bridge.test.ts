@@ -2,18 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../core/src/ledger.ts";
 import {
   CallBridgeError,
-  TwilioBridge,
   callsOf,
-  mapBridgeStatus,
   getSharedDb,
   type BridgeCallState,
-  type BridgeRecording,
   type BridgeTranscript,
   type CallBridge,
 } from "@oneshot-gtm/core";
 
 // Bridged calls on a real in-memory ledger with a fake CallBridge (no
-// provider request at all; the Twilio wire format is covered in core's
+// provider request at all; the OneShot wire format is covered in core's
 // call-bridge.test.ts) and the model mocked.
 
 let ledger: Ledger;
@@ -68,6 +65,7 @@ const {
   settleBridgedCallWork,
   discardBridgedRecording,
   startBridgedRecording,
+  setBridgedRecordingPaused,
   assertCallActor,
   VERIFY_TIMEOUT_MS,
 } = bridgeMod;
@@ -79,17 +77,12 @@ const PROSPECT = "+15126531187"; // Austin: America/Chicago
 /** Wednesday 10:00 in Chicago. */
 const IN_WINDOW = new Date("2026-11-18T16:00:00Z");
 
-interface Fake
-  extends
-    CallBridge,
-    Pick<
-      TwilioBridge,
-      "ensureService" | "transcribe" | "transcript" | "transcriptsFor" | "deleteTranscript"
-    > {
+// OneShot's caller IDs for the test wallet, independent of GTM's local phone records.
+const listedCallerIds = new Map<string, string>();
+
+interface Fake extends CallBridge {
   state: BridgeCallState;
-  rec: BridgeRecording | null;
   tx: BridgeTranscript;
-  verified: Set<string>;
 }
 
 function st(
@@ -104,6 +97,7 @@ function st(
     prospectAnswered,
     answered: answered ?? "unknown",
     answerPending: answered == null,
+    record: callsOf(cfg).bridge?.record ?? false,
   };
 }
 
@@ -129,46 +123,39 @@ function bridged(id: number): number {
 }
 
 function fakeBridge(over: Partial<Fake> = {}): Fake {
-  const implementation = new TwilioBridge(
-    { accountSid: "AC1", apiKeySid: "SK1", apiKeySecret: "test" },
-    { transcriptionServiceSid: callsOf(cfg).bridge?.transcriptionServiceSid },
-  );
   const fake: Fake = {
-    transcriber: implementation.transcriber,
     state: st("ringing_founder", null, false, null),
-    rec: null,
     tx: { status: "pending" },
-    verified: new Set(),
-    verifyCallerId: vi.fn(async () => ({ validationCode: "654321" })),
-    isVerified: vi.fn(async (phone: string) => fake.verified.has(phone)),
+    verifyCallerId: vi.fn(async () => ({ validationCode: "654321", callerId: "caller-1" })),
+    isVerified: vi.fn(async (phone: string, id?: string) => {
+      const current = listedCallerIds.get(phone);
+      return current !== undefined && (id === undefined || current === id);
+    }),
     start: vi.fn(async () => ({ callId: "CA1" })),
     connect: vi.fn(async () => {}),
-    startRecording: vi.fn(async () => {}),
+    wallet: async () => "test-wallet",
     setRecordingPaused: vi.fn(async () => {}),
-    removeCallerId: vi.fn(async (phone: string) => {
-      fake.verified.delete(phone);
+    removeCallerId: vi.fn(async (phone: string, id: string) => {
+      if (listedCallerIds.get(phone) === id) listedCallerIds.delete(phone);
     }),
-    deleteRecording: vi.fn(async () => {}),
-    transcriptsFor: vi.fn(async () => ["GT1"]),
-    deleteTranscript: vi.fn(async () => {}),
+    deleteRecording: vi.fn(async () => true),
     status: vi.fn(async () => fake.state),
     hangUp: vi.fn(async () => {}),
-    recording: vi.fn(async () => fake.rec),
-    ensureService: vi.fn(async () => "GAnew"),
-    transcribe: vi.fn(async () => ({ transcriptId: "GT1" })),
     transcript: vi.fn(async () => fake.tx),
     ...over,
   };
-  implementation.ensureService = (...args) => fake.ensureService(...args);
-  implementation.transcribe = (...args) => fake.transcribe(...args);
-  implementation.transcript = (...args) => fake.transcript(...args);
-  implementation.transcriptsFor = (...args) => fake.transcriptsFor(...args);
-  implementation.deleteTranscript = (...args) => fake.deleteTranscript(...args);
   return fake;
 }
 
 function verifyOwner(phone = MEMBER) {
-  getSharedDb().setMemberPhone({ member: "", phone, status: "verified", verifiedAt: "t" });
+  listedCallerIds.set(phone, "bound-id");
+  getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
+    member: "",
+    phone,
+    status: "verified",
+    verifiedAt: "t",
+    callerId: "bound-id",
+  });
 }
 
 function prospect(extra: Record<string, unknown> = {}): number {
@@ -191,15 +178,16 @@ beforeEach(() => {
   cfg = {
     calls: {
       enabled: true,
-      bridge: { provider: "twilio", record: "always", transcriptionServiceSid: "GAcfg" },
+      bridge: { provider: "oneshot", record: "always" },
     },
   };
+  listedCallerIds.clear();
   responses.length = 0;
   prompts.length = 0;
   timeouts.length = 0;
   events.length = 0;
-  getSharedDb().deleteMemberPhone("");
-  getSharedDb().deleteMemberPhone("mia@example.com");
+  getSharedDb().forCallingWallet("test-wallet").deleteMemberPhone("");
+  getSharedDb().forCallingWallet("test-wallet").deleteMemberPhone("mia@example.com");
 });
 afterEach(async () => {
   await settleBridgedCallWork();
@@ -221,9 +209,11 @@ describe("startBridgedCall", () => {
     cfg = { calls: { enabled: true, bridge: null } };
     expect(await start()).toEqual([409, "bridged calls are off for this workspace"]);
     cfg = { calls: { enabled: true } };
-    expect((await start({ bridge: null }))?.[1]).toMatch(/provider credentials/);
+    expect((await start({ bridge: null }))?.[1]).toMatch(/OneShot wallet/);
     expect((await start())?.[1]).toMatch(/verify your phone/);
-    getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verifying" });
+    getSharedDb()
+      .forCallingWallet("test-wallet")
+      .setMemberPhone({ member: "", phone: MEMBER, status: "verifying" });
     expect((await start())?.[1]).toMatch(/verify your phone/);
     verifyOwner();
     expect(await start({ prospectId: 999 })).toEqual([404, "prospect not found"]);
@@ -245,11 +235,62 @@ describe("startBridgedCall", () => {
     expect(await start()).toEqual([409, "contact with this person is not allowed"]);
 
     expect(bridge.start).not.toHaveBeenCalled();
-    expect(ledger.listCallsForProspect(id).filter((c) => c.provider === "bridge")).toEqual([]);
+    expect(ledger.listCallsForProspect(id).filter((c) => c.provider === "oneshot")).toEqual([]);
+  });
+
+  it("rejects a caller ID replaced outside GTM before requesting a paid bridge", async () => {
+    verifyOwner();
+    const bridge = fakeBridge();
+    listedCallerIds.set(MEMBER, "replacement-id");
+    listedCallerIds.set(PROSPECT, "bound-id");
+    await expect(
+      startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge }),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/caller ID changed/) });
+    expect(bridge.isVerified).toHaveBeenCalledWith(MEMBER, "bound-id");
+    expect(bridge.start).not.toHaveBeenCalled();
+    expect(listedCallerIds.get(MEMBER)).toBe("replacement-id");
+    expect((await callsMe(null, { bridge })).phone.status).toBe("none");
+  });
+
+  it("does not spend when the prospect opts out during caller ID verification", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const bridge = fakeBridge({
+      isVerified: vi.fn(async () => {
+        recordCall(prospectId, { outcome: "do_not_contact" });
+        return true;
+      }),
+    });
+    await expect(
+      startBridgedCall({ prospectId, member: null, now: IN_WINDOW, bridge }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(bridge.start).not.toHaveBeenCalled();
+  });
+
+  it("keeps historical provider references local", async () => {
+    const bridge = fakeBridge();
+    const id = ledger.insertCall({
+      prospectId: prospect(),
+      startedAt: IN_WINDOW.toISOString(),
+      provider: "bridge",
+      callRef: "legacy-id",
+      status: "ended",
+      transcriptStatus: "none",
+    });
+    expect((await refreshBridgedCall(id, { bridge })).provider).toBe("bridge");
+    await expect(discardBridgedRecording(id, { bridge })).rejects.toMatchObject({ status: 404 });
+    expect(bridge.status).not.toHaveBeenCalled();
+    expect(bridge.deleteRecording).not.toHaveBeenCalled();
   });
 
   it("rings the member, dials the prospect and writes the call with its member", async () => {
-    getSharedDb().setMemberPhone({ member: "mia@example.com", phone: MEMBER, status: "verified" });
+    listedCallerIds.set(MEMBER, "bound-id");
+    getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
+      member: "mia@example.com",
+      phone: MEMBER,
+      status: "verified",
+      callerId: "bound-id",
+    });
     const id = prospect();
     const bridge = fakeBridge();
     const call = await startBridgedCall({
@@ -259,12 +300,20 @@ describe("startBridgedCall", () => {
       now: IN_WINDOW,
       bridge,
     });
-    expect(bridge.start).toHaveBeenCalledWith({ memberPhone: MEMBER, sayName: "Dana at Acme" });
+    expect(bridge.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memberPhone: MEMBER,
+        prospectPhone: PROSPECT,
+        record: "always",
+        maxMinutes: 10,
+        idempotencyKey: expect.any(String),
+      }),
+    );
     expect(call).toMatchObject({
       prospectId: id,
       playName: "renewals",
       member: "mia@example.com",
-      provider: "bridge",
+      provider: "oneshot",
       status: "ringing_founder",
       transcriptStatus: "pending",
       outcome: null,
@@ -280,23 +329,23 @@ describe("startBridgedCall", () => {
   it("does not record when record is off, and writes nothing when the provider refuses", async () => {
     verifyOwner();
     const id = prospect();
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: false } } };
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: false } } };
     const bridge = fakeBridge();
     const call = await startBridgedCall({ prospectId: id, member: null, now: IN_WINDOW, bridge });
     expect(call.transcriptStatus).toBe("none");
     bridge.state = st("ringing_prospect", null, false);
     await refreshBridgedCall(call.id, { bridge, now: IN_WINDOW });
-    expect(vi.mocked(bridge.connect).mock.calls[0]![1].record).toBe(false);
+    expect(vi.mocked(bridge.start).mock.calls[0]![0].record).toBe(false);
 
     endLiveCalls();
     const refusing = fakeBridge({
       start: async () => {
-        throw new CallBridgeError("Twilio: The number is unverified", 400, "provider_error");
+        throw new CallBridgeError("OneShot: The number is unverified", 400, "provider_error");
       },
     });
     await expect(
       startBridgedCall({ prospectId: id, member: null, now: IN_WINDOW, bridge: refusing }),
-    ).rejects.toMatchObject({ status: 502, message: "Twilio: The number is unverified" });
+    ).rejects.toMatchObject({ status: 502, message: "OneShot: The number is unverified" });
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
   });
 });
@@ -324,11 +373,7 @@ describe("the hold before the prospect is dialled", () => {
     ]);
     expect([a.status, b.status]).toEqual(["ringing_prospect", "ringing_prospect"]);
     expect(bridge.connect).toHaveBeenCalledTimes(1);
-    expect(bridge.connect).toHaveBeenCalledWith("CA1", {
-      memberPhone: MEMBER,
-      prospectPhone: PROSPECT,
-      record: true,
-    });
+    expect(bridge.connect).toHaveBeenCalledWith("CA1");
     bridge.state = st("connected", 5, true);
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
     expect(bridge.connect).toHaveBeenCalledTimes(1);
@@ -367,38 +412,47 @@ describe("the hold before the prospect is dialled", () => {
     const closed = new Date("2026-11-18T23:30:00Z");
     expect(await refreshBridgedCall(other.id, { bridge, now: closed })).toMatchObject({
       status: "failed",
-      statusReason: "their call hours closed while your phone rang, so nobody was dialled",
+      statusReason: "their call hours closed, so nobody was dialled",
     });
     expect(bridge.connect).not.toHaveBeenCalled();
     expect(bridge.hangUp).toHaveBeenCalledTimes(2);
   });
 
-  it("dials on an undecided detection too", async () => {
+  it("waits for a confirmed human on the caller leg", async () => {
     const bridge = fakeBridge();
     const id = await held(bridge);
-    bridge.state = st("ringing_prospect", null, false, "unknown");
+    bridge.state = st("ringing_founder", null, false, "unknown");
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
-    expect(bridge.connect).toHaveBeenCalledTimes(1);
+    expect(bridge.connect).not.toHaveBeenCalled();
   });
 
   it("hangs up a voicemail or fax without dialling anyone", async () => {
-    for (const machine of ["machine_start", "fax"]) {
-      const bridge = fakeBridge();
-      const id = await held(bridge);
-      bridge.state = mapBridgeStatus(
-        { sid: "CA1", status: "in-progress", answered_by: machine },
-        null,
-      );
-      expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
-        status: "failed",
-        statusReason: "it went to your voicemail, so nobody was dialled",
-        transcriptStatus: "none",
-      });
-      expect(bridge.connect).not.toHaveBeenCalled();
-      expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
-      ledger.close();
-      ledger = new Ledger(":memory:");
-    }
+    const bridge = fakeBridge();
+    const id = await held(bridge);
+    bridge.state = st("ringing_founder", null, false, "machine");
+    expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
+      status: "failed",
+      statusReason: "it went to your voicemail, so nobody was dialled",
+      transcriptStatus: "none",
+    });
+    expect(bridge.connect).not.toHaveBeenCalled();
+    expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+  });
+
+  it("queues deletion of member-only audio if the prospect never answers", async () => {
+    const bridge = fakeBridge();
+    const id = bridged(await held(bridge));
+    bridge.state = st("ended", null, false, "human");
+    vi.mocked(bridge.deleteRecording).mockResolvedValueOnce(false);
+    expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
+      transcriptStatus: "none",
+      discard: "pending",
+    });
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(bridge.transcript).not.toHaveBeenCalled();
+    await sweepBridgedCalls({ bridge, now: new Date(IN_WINDOW.getTime() + 120000) });
+    expect(ledger.getCall(id)?.discard).toBe("done");
   });
 
   it("says so when the hold ran out with nobody dialled, or the member never answered", async () => {
@@ -426,14 +480,14 @@ describe("the hold before the prospect is dialled", () => {
   it("fails the call when dialling is refused, and waits when its outcome is unknown", async () => {
     const refusing = fakeBridge({
       connect: async () => {
-        throw new CallBridgeError("Twilio: Call is not in-progress", 400);
+        throw new CallBridgeError("OneShot: Call is not in-progress", 400);
       },
     });
     const id = await held(refusing);
     refusing.state = st("ringing_prospect", null, false, "human");
     expect(await refreshBridgedCall(id, { bridge: refusing, now: IN_WINDOW })).toMatchObject({
       status: "failed",
-      statusReason: "could not dial them: Twilio: Call is not in-progress",
+      statusReason: "could not dial them: OneShot: Call is not in-progress",
     });
     expect(refusing.hangUp).toHaveBeenCalled();
 
@@ -468,10 +522,13 @@ describe("a start whose outcome is unclear", () => {
     await expect(
       startBridgedCall({ prospectId: id, member: null, now: IN_WINDOW, bridge }),
     ).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/may still ring/) });
+    await expect(
+      startBridgedCall({ prospectId: id, member: null, now: IN_WINDOW, bridge }),
+    ).rejects.toMatchObject({ status: 409 });
     expect(bridge.start).toHaveBeenCalledTimes(1);
     expect(ledger.listCallsForProspect(id)).toEqual([
       expect.objectContaining({
-        provider: "bridge",
+        provider: "oneshot",
         status: "failed",
         statusReason: expect.stringMatching(/check it before calling again/),
       }),
@@ -491,6 +548,8 @@ describe("a start whose outcome is unclear", () => {
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
     expect(events.find(([n]) => n === "call.untracked")).toBeUndefined();
 
+    // The failed database write keeps its durable claim until reconciliation.
+    ledger.finishBridgeStart(vi.mocked(bridge.start).mock.calls[0]![0].idempotencyKey);
     vi.mocked(bridge.hangUp).mockRejectedValueOnce(new Error("down"));
     spy.mockImplementationOnce(() => {
       throw new Error("database is locked");
@@ -509,13 +568,70 @@ describe("a prospect who declined recording", () => {
       (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
     );
     bridge.state = st("ended", 61, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 61 };
+
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(JSON.stringify({ outcome: "interested", note: "n", commitments: [] }));
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
     expect(ledger.getCall(id)?.transcriptStatus).toBe("ready");
     return id;
   }
+
+  it("keeps a discard pending across wallet rotation and never sends it to the new wallet", async () => {
+    const original = fakeBridge();
+    const id = await recorded(original);
+    const other = fakeBridge({ wallet: async () => "new-wallet" });
+    expect(ledger.getBridgedCall(id)?.bridgeWallet).toBe("test-wallet");
+    expect(ledger.getCall(id)).not.toHaveProperty("bridgeWallet");
+    await expect(
+      discardBridgedRecording(id, { bridge: other, now: IN_WINDOW }),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/original OneShot wallet/),
+    });
+    expect(ledger.getCall(id)).toMatchObject({ transcript: null, discard: "pending" });
+    await sweepBridgedCalls({ bridge: other, now: IN_WINDOW });
+    expect(other.deleteRecording).not.toHaveBeenCalled();
+    await expect(
+      startBridgedCall({
+        prospectId: ledger.getCall(id)!.prospectId,
+        member: null,
+        now: IN_WINDOW,
+        bridge: other,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/original OneShot wallet/),
+    });
+    await sweepBridgedCalls({ bridge: original, now: IN_WINDOW });
+    expect(original.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(ledger.getCall(id)?.discard).toBe("done");
+  });
+
+  it("prevents a wallet change from bypassing unresolved charges in this ledger", async () => {
+    const db = getSharedDb();
+    const token = crypto.randomUUID();
+    const key = crypto.randomUUID();
+    db.claimPayment(key, "old-wallet", "bridgeCall", token, {
+      workspace: "acme",
+      ledgerIdentity: ledger.ledgerIdentity(),
+      amountUsd: 1,
+    });
+    try {
+      await expect(
+        startBridgedCall({
+          prospectId: prospect(),
+          member: null,
+          now: IN_WINDOW,
+          bridge: fakeBridge(),
+        }),
+      ).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringMatching(/original OneShot wallet/),
+      });
+    } finally {
+      db.resolvePayment(key, token, "test cleanup");
+    }
+  });
 
   it("deletes the provider's transcripts and recording and keeps none of it", async () => {
     const bridge = fakeBridge();
@@ -531,9 +647,7 @@ describe("a prospect who declined recording", () => {
       suggestion: null,
     });
     expect(out).not.toHaveProperty("commitments");
-    expect(bridge.transcriptsFor).toHaveBeenCalledWith("RE1");
-    expect(bridge.deleteTranscript).toHaveBeenCalledWith("GT1");
-    expect(bridge.deleteRecording).toHaveBeenCalledWith("RE1");
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
     expect(ledger.getBridgedCall(id)).toMatchObject({
       discardPending: false,
       recordingId: null,
@@ -554,15 +668,16 @@ describe("a prospect who declined recording", () => {
     vi.mocked(bridge.hangUp).mockImplementationOnce(async () => {
       bridge.state = st("ended", 8, true);
     });
-    bridge.rec = { recordingId: "RE1", status: "processing", durationSec: null };
+    vi.mocked(bridge.deleteRecording).mockResolvedValueOnce(false);
     await discardBridgedRecording(id, { bridge, now: IN_WINDOW });
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
-    expect(bridge.deleteRecording).not.toHaveBeenCalled();
+    expect(bridge.deleteRecording).toHaveBeenCalledOnce();
     expect(ledger.getBridgedCall(id)?.discardPending).toBe(true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 8 };
-    expect((await sweepBridgedCalls({ bridge, now: IN_WINDOW })).checked).toBe(1);
-    expect(bridge.deleteRecording).toHaveBeenCalledWith("RE1");
-    expect(bridge.transcribe).not.toHaveBeenCalled();
+    expect(
+      (await sweepBridgedCalls({ bridge, now: new Date(IN_WINDOW.getTime() + 60000) })).checked,
+    ).toBe(1);
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(bridge.transcript).not.toHaveBeenCalled();
     expect(ledger.getBridgedCall(id)?.discardPending).toBe(false);
   });
 
@@ -574,7 +689,7 @@ describe("a prospect who declined recording", () => {
     );
     bridge.state = st("connected", 5, true);
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
-    vi.mocked(bridge.hangUp).mockRejectedValue(new CallBridgeError("Twilio: down", 503));
+    vi.mocked(bridge.hangUp).mockRejectedValue(new CallBridgeError("OneShot: down", 503));
     const out = await discardBridgedRecording(id, { bridge, now: IN_WINDOW });
     expect(out.outcome).toBeNull();
     expect(ledger.getBridgedCall(id)?.discardPending).toBe(true);
@@ -586,31 +701,30 @@ describe("a prospect who declined recording", () => {
     });
     await sweepBridgedCalls({ bridge, now: IN_WINDOW });
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 9 };
+
     await sweepBridgedCalls({ bridge, now: IN_WINDOW });
-    expect(bridge.deleteRecording).toHaveBeenCalledWith("RE1");
-    expect(bridge.transcribe).not.toHaveBeenCalled();
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(bridge.transcript).not.toHaveBeenCalled();
   });
 
-  it("never asks for a transcript once declined while the service was looked up", async () => {
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "always" } } };
-    getSharedDb().setInstallSetting("calls.transcriptionServiceSid", "null");
+  it("drops a transcript returned after a concurrent discard", async () => {
     verifyOwner();
-    let id = 0;
-    const bridge = fakeBridge({
-      ensureService: vi.fn(async () => {
-        ledger.markRecordingDiscard(id);
-        return "GAnew";
-      }),
-    });
-    id = bridged(
+    const bridge = fakeBridge();
+    const id = bridged(
       (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
     );
     bridge.state = st("ended", 30, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
+    vi.mocked(bridge.transcript).mockImplementationOnce(async () => {
+      ledger.markRecordingDiscard(id);
+      return { status: "ready", lines: LINES };
+    });
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
-    expect(bridge.ensureService).toHaveBeenCalled();
-    expect(bridge.transcribe).not.toHaveBeenCalled();
+    expect(ledger.getCall(id)).toMatchObject({
+      transcript: null,
+      suggestion: null,
+      discard: "pending",
+    });
+    expect(prompts).toEqual([]);
   });
 
   it("is still deleted after the sweep's lookback has passed", async () => {
@@ -618,7 +732,7 @@ describe("a prospect who declined recording", () => {
     const id = ledger.insertCall({
       prospectId: prospect(),
       startedAt: new Date(IN_WINDOW.getTime() - 5 * 24 * 3600_000).toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CAold",
       status: "ended",
       transcriptStatus: "pending",
@@ -626,7 +740,7 @@ describe("a prospect who declined recording", () => {
     ledger.updateBridgedCall(id, { recordingId: "REold" });
     ledger.markRecordingDiscard(id);
     expect((await sweepBridgedCalls({ bridge, now: IN_WINDOW })).checked).toBe(1);
-    expect(bridge.deleteRecording).toHaveBeenCalledWith("REold");
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CAold");
     expect(ledger.getBridgedCall(id)?.discardPending).toBe(false);
   });
 });
@@ -636,7 +750,7 @@ describe("recording only once the prospect agreed (ask)", () => {
     cfg = {
       calls: {
         enabled: true,
-        bridge: { provider: "twilio", record: "ask", transcriptionServiceSid: "GAcfg" },
+        bridge: { provider: "oneshot", record: "ask" },
       },
     };
     verifyOwner();
@@ -652,7 +766,7 @@ describe("recording only once the prospect agreed (ask)", () => {
     expect(call.transcriptStatus).toBe("none");
     bridge.state = st("ringing_prospect", null, false, "human");
     await refreshBridgedCall(call.id, { bridge, now: IN_WINDOW });
-    expect(vi.mocked(bridge.connect).mock.calls[0]![1].record).toBe(false);
+    expect(vi.mocked(bridge.start).mock.calls[0]![0].record).toBe("ask");
     return call.id;
   }
 
@@ -669,11 +783,11 @@ describe("recording only once the prospect agreed (ask)", () => {
       startBridgedRecording(id, { bridge }),
     ]);
     expect([a.transcriptStatus, b.transcriptStatus]).toEqual(["pending", "pending"]);
-    expect(bridge.startRecording).toHaveBeenCalledTimes(1);
-    expect(bridge.startRecording).toHaveBeenCalledWith("CA1");
+    expect(bridge.setRecordingPaused).toHaveBeenCalledTimes(1);
+    expect(bridge.setRecordingPaused).toHaveBeenCalledWith("CA1", false);
 
     bridge.state = st("ended", 40, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
+
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(JSON.stringify({ outcome: "interested", note: "n", commitments: [] }));
     expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
@@ -683,27 +797,52 @@ describe("recording only once the prospect agreed (ask)", () => {
     expect(timeouts).toEqual([60_000]);
   });
 
+  it("applies Stop after an in-flight first Record, so capture stays stopped", async () => {
+    const bridge = fakeBridge();
+    const id = await connected(bridge);
+    bridge.state = st("connected", 5, true);
+    await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const applied: boolean[] = [];
+    vi.mocked(bridge.setRecordingPaused).mockImplementation(async (_callId, paused) => {
+      if (!paused) {
+        first.resolve();
+        await release.promise;
+      }
+      applied.push(paused);
+    });
+    const record = startBridgedRecording(id, { bridge });
+    await first.promise;
+    const stop = setBridgedRecordingPaused(id, true, { bridge });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release.resolve();
+    await Promise.all([record, stop]);
+    expect(applied).toEqual([false, true]);
+    expect(ledger.getCall(id)?.recordingPaused).toBe(true);
+  });
+
   it("keeps a call nobody recorded at no transcript", async () => {
     const bridge = fakeBridge();
     const id = await connected(bridge);
     bridge.state = st("ended", 40, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
+
     expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
       transcriptStatus: "none",
     });
-    expect(bridge.recording).not.toHaveBeenCalled();
+    expect(bridge.transcript).not.toHaveBeenCalled();
   });
 
-  it("goes back to unrecorded when Twilio refuses, stays pending when it is unsure", async () => {
+  it("goes back to unrecorded when OneShot refuses, stays pending when it is unsure", async () => {
     const bridge = fakeBridge();
     const id = await connected(bridge);
     bridge.state = st("connected", 5, true);
-    vi.mocked(bridge.startRecording).mockRejectedValueOnce(
-      new CallBridgeError("Twilio: Call is not in-progress", 400, "provider_error"),
+    vi.mocked(bridge.setRecordingPaused).mockRejectedValueOnce(
+      new CallBridgeError("OneShot: Call is not in-progress", 400, "provider_error"),
     );
     await expect(startBridgedRecording(id, { bridge })).rejects.toMatchObject({ status: 502 });
     expect(ledger.getCall(id)?.transcriptStatus).toBe("none");
-    vi.mocked(bridge.startRecording).mockRejectedValueOnce(
+    vi.mocked(bridge.setRecordingPaused).mockRejectedValueOnce(
       new CallBridgeError("timed out", 0, "provider_error", true),
     );
     await expect(startBridgedRecording(id, { bridge })).rejects.toMatchObject({
@@ -716,10 +855,10 @@ describe("recording only once the prospect agreed (ask)", () => {
   it("refuses with recording off, and for a call that is not bridged", async () => {
     const bridge = fakeBridge();
     const id = await connected(bridge);
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: false } } };
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: false } } };
     await expect(startBridgedRecording(id, { bridge })).rejects.toMatchObject({ status: 409 });
     await expect(startBridgedRecording(9999, { bridge })).rejects.toMatchObject({ status: 404 });
-    expect(bridge.startRecording).not.toHaveBeenCalled();
+    expect(bridge.setRecordingPaused).not.toHaveBeenCalled();
   });
 });
 
@@ -742,24 +881,16 @@ describe("following a bridged call", () => {
       durationSec: 12,
       transcriptStatus: "pending",
     });
-    expect(bridge.recording).not.toHaveBeenCalled();
+    expect(bridge.transcript).not.toHaveBeenCalled();
 
     bridge.state = st("ended", 61, true);
-    bridge.rec = { recordingId: "RE1", status: "processing", durationSec: null };
+
     expect(await refreshBridgedCall(id, { bridge, now: later, wait: true })).toMatchObject({
       status: "ended",
       durationSec: 61,
       transcriptStatus: "pending",
     });
-    expect(bridge.transcribe).not.toHaveBeenCalled();
-
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 61 };
-    await refreshBridgedCall(id, { bridge, now: later, wait: true });
-    // The configured service: none is created.
-    expect(bridge.transcribe).toHaveBeenCalledWith({ recordingId: "RE1", serviceSid: "GAcfg" });
-    expect(bridge.ensureService).not.toHaveBeenCalled();
-    expect(ledger.getBridgedCall(id)).toMatchObject({ recordingId: "RE1", transcriptId: "GT1" });
-
+    expect(bridge.transcript).toHaveBeenCalledWith("CA1");
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(
       JSON.stringify({
@@ -790,39 +921,27 @@ describe("following a bridged call", () => {
 
     // The member confirms it: the bridged call keeps its own number and member.
     const logged = recordCall(done.prospectId, { outcome: "interested", callId: id }, later, "x@y");
-    expect(logged).toMatchObject({ id, outcome: "interested", member: null, provider: "bridge" });
+    expect(logged).toMatchObject({ id, outcome: "interested", member: null, provider: "oneshot" });
   });
 
-  it("replaces a kept transcription service Twilio no longer has", async () => {
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "always" } } };
-    getSharedDb().setInstallSetting(
-      "calls.transcriptionServiceSid",
-      JSON.stringify({ accountSid: "AC1", sid: "GAgone" }),
-    );
-    const bridge = fakeBridge({
-      transcribe: vi.fn(async ({ serviceSid }: { serviceSid: string }) => {
-        if (serviceSid === "GAgone") throw new CallBridgeError("Twilio: not found", 404, "gone");
-        return { transcriptId: "GT1" };
-      }),
-    });
+  it("respects OneShot deletion without writing a late transcript", async () => {
+    const bridge = fakeBridge();
     const id = await placed(bridge);
     bridge.state = st("ended", 30, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
-    await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
-    expect(bridge.ensureService).toHaveBeenCalledTimes(1);
-    expect(bridge.transcribe).toHaveBeenLastCalledWith({
-      recordingId: "RE1",
-      serviceSid: "GAnew",
+    bridge.tx = { status: "deleted" };
+    expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
+      transcript: null,
+      discard: "done",
+      transcriptStatus: "none",
     });
-    expect(ledger.getBridgedCall(id)?.transcriptId).toBe("GT1");
-    expect(getSharedDb().installSetting("calls.transcriptionServiceSid")).toContain("GAnew");
+    expect(prompts).toEqual([]);
   });
 
   it("returns at once without wait, the work finishing in the background", async () => {
     const bridge = fakeBridge();
     const id = await placed(bridge);
     bridge.state = st("ended", 30, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 30 };
+
     bridge.tx = { status: "ready", lines: LINES };
     responses.push("not json");
     const first = await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
@@ -841,41 +960,28 @@ describe("following a bridged call", () => {
     expect(
       await refreshBridgedCall(unanswered, { bridge, now: IN_WINDOW, wait: true }),
     ).toMatchObject({ status: "ended", transcriptStatus: "none" });
-    expect(bridge.recording).not.toHaveBeenCalled();
+    expect(bridge.transcript).not.toHaveBeenCalled();
 
     const other = prospect({ email: "b@acme.test", phone: "+15126531188", name: "Bo" });
     const id = bridged(
       (await startBridgedCall({ prospectId: other, member: null, now: IN_WINDOW, bridge })).id,
     );
     bridge.state = st("ended", 40, true);
-    bridge.rec = { recordingId: "RE2", status: "completed", durationSec: 40 };
+
     bridge.tx = { status: "failed" };
     expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
       transcriptStatus: "failed",
     });
   });
 
-  it("gives up on a recording that never appears, and on one too short to transcribe", async () => {
+  it("records the platform's no-transcript result without inventing a transcript", async () => {
     const bridge = fakeBridge();
     const id = await placed(bridge);
     bridge.state = st("ended", 20, true);
+    bridge.tx = { status: "none" };
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true });
-    expect(ledger.getCall(id)?.transcriptStatus).toBe("pending");
-    await refreshBridgedCall(id, {
-      bridge,
-      now: new Date(IN_WINDOW.getTime() + 20 * 60_000),
-      wait: true,
-    });
-    expect(ledger.getCall(id)?.transcriptStatus).toBe("none");
-
-    const other = prospect({ email: "b@acme.test", phone: "+15126531188", name: "Bo" });
-    const short = bridged(
-      (await startBridgedCall({ prospectId: other, member: null, now: IN_WINDOW, bridge })).id,
-    );
-    bridge.rec = { recordingId: "RE3", status: "completed", durationSec: 1 };
-    await refreshBridgedCall(short, { bridge, now: IN_WINDOW, wait: true });
-    expect(ledger.getCall(short)?.transcriptStatus).toBe("none");
-    expect(bridge.transcribe).not.toHaveBeenCalled();
+    expect(ledger.getCall(id)).toMatchObject({ transcriptStatus: "none", transcript: null });
+    expect(prompts).toEqual([]);
   });
 
   it("marks a call the provider no longer has failed, and hangs up through the bridge", async () => {
@@ -904,13 +1010,13 @@ describe("sweepBridgedCalls", () => {
     const stale = ledger.insertCall({
       prospectId: prospect({ email: "old@acme.test", name: "Old" }),
       startedAt: new Date(IN_WINDOW.getTime() - 7 * 3600_000).toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CAold",
       status: "ended",
       transcriptStatus: "pending",
     });
     bridge.state = st("ended", 61, true);
-    bridge.rec = { recordingId: "RE1", status: "completed", durationSec: 61 };
+
     bridge.tx = { status: "ready", lines: LINES };
     responses.push(
       JSON.stringify({ outcome: "meeting_booked", note: "Tue 10am.", commitments: [] }),
@@ -925,6 +1031,37 @@ describe("sweepBridgedCalls", () => {
     expect(ledger.getCall(stale)?.transcriptStatus).toBe("failed");
     // Done: the next sweep has nothing left.
     expect(await sweepBridgedCalls({ bridge, now })).toEqual({ checked: 0, gaveUp: 0 });
+  });
+
+  it("still deletes member-only audio when a delayed sweep expires the transcript first", async () => {
+    verifyOwner();
+    const bridge = fakeBridge();
+    const id = bridged(
+      (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
+    );
+    bridge.state = st("ended", null, false);
+    vi.mocked(bridge.deleteRecording).mockResolvedValueOnce(false);
+    const now = new Date(IN_WINDOW.getTime() + 7 * 3600_000);
+    expect(await sweepBridgedCalls({ bridge, now })).toEqual({ checked: 1, gaveUp: 1 });
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(ledger.getBridgedCall(id)?.discardPending).toBe(true);
+    await sweepBridgedCalls({ bridge, now: new Date(now.getTime() + 60_000) });
+    expect(bridge.deleteRecording).toHaveBeenCalledTimes(2);
+    expect(ledger.getBridgedCall(id)?.discardPending).toBe(false);
+    expect(bridge.transcript).not.toHaveBeenCalled();
+  });
+
+  it("preserves audio when the delayed status confirms the prospect answered", async () => {
+    verifyOwner();
+    const bridge = fakeBridge();
+    const id = bridged(
+      (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
+    );
+    bridge.state = st("ended", 45, true);
+    const now = new Date(IN_WINDOW.getTime() + 7 * 3600_000);
+    expect(await sweepBridgedCalls({ bridge, now })).toEqual({ checked: 1, gaveUp: 1 });
+    expect(ledger.getCall(id)?.transcriptStatus).toBe("failed");
+    expect(bridge.deleteRecording).not.toHaveBeenCalled();
   });
 
   it("idles with calls off or no keys", async () => {
@@ -1041,49 +1178,55 @@ describe("the suggested outcome", () => {
 });
 
 describe("member phones", () => {
-  it("refuses a number another active member holds, whether or not Twilio lists it", async () => {
-    getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verified" });
+  it("refuses a number another active member holds, whether or not OneShot lists it", async () => {
+    getSharedDb().addMember({ email: "mia@example.com", role: "member" });
+    getSharedDb()
+      .forCallingWallet("test-wallet")
+      .setMemberPhone({ member: "", phone: MEMBER, status: "verified", callerId: "caller-1" });
     const bridge = fakeBridge();
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     await expect(verifyMemberPhone("mia@example.com", MEMBER, { bridge })).rejects.toMatchObject({
       status: 409,
       message: "that number is another member's phone",
     });
-    expect(callsMe("mia@example.com", { bridge }).phone.status).toBe("none");
+    expect((await callsMe("mia@example.com", { bridge })).phone.status).toBe("none");
     // A removed member's old phone holds nothing.
     getSharedDb().addMember({ email: "gone@example.com", role: "member" });
     getSharedDb().removeMember("gone@example.com");
-    getSharedDb().setMemberPhone({
+    getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
       member: "gone@example.com",
       phone: "+14155550199",
       status: "verified",
     });
-    bridge.verified.add("+14155550199");
     expect((await verifyMemberPhone("mia@example.com", "+14155550199", { bridge })).status).toBe(
       "verifying",
     );
-    getSharedDb().deleteMemberPhone("gone@example.com");
+    getSharedDb().forCallingWallet("test-wallet").deleteMemberPhone("gone@example.com");
   });
 
-  it("keeps the phone when Twilio cannot remove it, and needs the keys to remove it", async () => {
-    getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verified" });
+  it("keeps the phone when OneShot cannot remove it, and needs the keys to remove it", async () => {
+    getSharedDb()
+      .forCallingWallet("test-wallet")
+      .setMemberPhone({ member: "", phone: MEMBER, status: "verified", callerId: "caller-1" });
     const failing = fakeBridge({
       removeCallerId: async () => {
-        throw new CallBridgeError("Twilio: down", 503);
+        throw new CallBridgeError("OneShot: down", 503);
       },
     });
     await expect(removeMemberPhone(null, { bridge: failing })).rejects.toMatchObject({
       status: 502,
     });
     await expect(removeMemberPhone(null, { bridge: null })).rejects.toMatchObject({ status: 409 });
-    expect(callsMe(null, { bridge: failing }).phone.phone).toBe(MEMBER);
+    expect((await callsMe(null, { bridge: failing })).phone.phone).toBe(MEMBER);
   });
 
-  it("keeps a phone stored while Twilio was removing the old one", async () => {
-    getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verified" });
+  it("keeps a phone stored while OneShot was removing the old one", async () => {
+    getSharedDb()
+      .forCallingWallet("test-wallet")
+      .setMemberPhone({ member: "", phone: MEMBER, status: "verified", callerId: "caller-1" });
     const bridge = fakeBridge({
       removeCallerId: vi.fn(async () => {
-        getSharedDb().setMemberPhone({
+        getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
           member: "",
           phone: "+14155550122",
           status: "verifying",
@@ -1098,6 +1241,7 @@ describe("member phones", () => {
   });
 
   it("verifies a new phone with a code, then flips to verified once listed", async () => {
+    getSharedDb().addMember({ email: "mia@example.com", role: "member" });
     const bridge = fakeBridge();
     const view = await verifyMemberPhone("Mia@Example.com", "(415) 555-0111", { bridge });
     expect(bridge.verifyCallerId).toHaveBeenCalledWith(MEMBER);
@@ -1108,37 +1252,63 @@ describe("member phones", () => {
       verifiedAt: null,
       error: null,
     });
-    expect(callsMe("mia@example.com", { bridge })).toMatchObject({
+    expect(await callsMe("mia@example.com", { bridge })).toMatchObject({
       bridgeReady: true,
       record: "always",
       phone: { status: "verifying" },
     });
-    expect(memberCanBridge("mia@example.com", { bridge })).toBe(false);
+    expect(await memberCanBridge("mia@example.com", { bridge })).toBe(false);
     expect((await checkMemberPhone("mia@example.com", { bridge })).status).toBe("verifying");
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     const done = await checkMemberPhone("mia@example.com", { bridge });
     expect(done).toMatchObject({ status: "verified", validationCode: null });
     expect(done.verifiedAt).toBeTruthy();
-    expect(memberCanBridge("mia@example.com", { bridge })).toBe(true);
+    expect(await memberCanBridge("mia@example.com", { bridge })).toBe(true);
     // Members do not share phones: the local owner has none.
-    expect(callsMe(null, { bridge }).phone.status).toBe("none");
+    expect((await callsMe(null, { bridge })).phone.status).toBe("none");
     expect((await removeMemberPhone("mia@example.com", { bridge })).status).toBe("none");
-    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER);
-    expect(callsMe("mia@example.com", { bridge }).phone.phone).toBeNull();
+    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER, "caller-1");
+    expect((await callsMe("mia@example.com", { bridge })).phone.phone).toBeNull();
   });
 
-  it("needs this member's own code for a number the account already lists", async () => {
+  it("retains a verified number until explicitly removed", async () => {
     const bridge = fakeBridge();
-    // Left on the account by someone who has since moved to another phone.
-    bridge.verified.add(MEMBER);
-    expect(await verifyMemberPhone(null, MEMBER, { bridge })).toMatchObject({
-      status: "verifying",
-      validationCode: "654321",
+    verifyOwner();
+    await expect(verifyMemberPhone(null, PROSPECT, { bridge })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/Remove this number/),
     });
-    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER);
-    expect(bridge.verifyCallerId).toHaveBeenCalledWith(MEMBER);
-    // Their code typed: Verify again (or the check) sees it listed and marks it verified.
-    bridge.verified.add(MEMBER);
+    expect((await callsMe(null, { bridge })).phone.phone).toBe(MEMBER);
+    expect(bridge.removeCallerId).not.toHaveBeenCalled();
+  });
+
+  it("will not verify a stale challenge even if the account later lists the number", async () => {
+    const bridge = fakeBridge();
+    await verifyMemberPhone(null, MEMBER, { bridge });
+    listedCallerIds.set(MEMBER, "caller-1");
+    const now = new Date(Date.now() + VERIFY_TIMEOUT_MS + 1000);
+    expect((await checkMemberPhone(null, { bridge, now })).status).toBe("failed");
+    await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
+      status: 409,
+    });
+    await removeMemberPhone(null, { bridge });
+    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER, "caller-1");
+    expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verifying");
+  });
+
+  it("never claims or revokes a caller ID already used elsewhere", async () => {
+    const bridge = fakeBridge();
+    listedCallerIds.set(MEMBER, "caller-1");
+    await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/already verified/),
+    });
+    expect(bridge.verifyCallerId).not.toHaveBeenCalled();
+    await removeMemberPhone(null, { bridge });
+    expect(bridge.removeCallerId).not.toHaveBeenCalled();
+    listedCallerIds.delete(MEMBER);
+    await verifyMemberPhone(null, MEMBER, { bridge });
+    listedCallerIds.set(MEMBER, "caller-1");
     expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verified");
     expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verified");
     expect(bridge.verifyCallerId).toHaveBeenCalledTimes(1);
@@ -1147,15 +1317,15 @@ describe("member phones", () => {
   it("stores a provider refusal as failed, times out an unfinished code, and refuses bad input", async () => {
     const refusing = fakeBridge({
       verifyCallerId: async () => {
-        throw new CallBridgeError("Twilio: The phone number is invalid", 400, "provider_error");
+        throw new CallBridgeError("OneShot: The phone number is invalid", 400, "provider_error");
       },
     });
     await expect(verifyMemberPhone(null, MEMBER, { bridge: refusing })).rejects.toMatchObject({
       status: 502,
     });
-    expect(callsMe(null, { bridge: refusing }).phone).toMatchObject({
+    expect((await callsMe(null, { bridge: refusing })).phone).toMatchObject({
       status: "failed",
-      error: "Twilio: The phone number is invalid",
+      error: "OneShot: The phone number is invalid",
     });
 
     const bridge = fakeBridge();
@@ -1171,11 +1341,11 @@ describe("member phones", () => {
     });
     await expect(verifyMemberPhone(null, MEMBER, { bridge: null })).rejects.toMatchObject({
       status: 409,
-      message: expect.stringMatching(/provider credentials/),
+      message: expect.stringMatching(/OneShot wallet/),
     });
     await removeMemberPhone(null, { bridge });
     await expect(checkMemberPhone(null, { bridge })).rejects.toMatchObject({ status: 409 });
-    expect(callsMe(null, { bridge: null }).bridgeReady).toBe(false);
+    expect((await callsMe(null, { bridge: null })).bridgeReady).toBe(false);
   });
 });
 
@@ -1190,7 +1360,7 @@ describe("the next email knows about the call", () => {
     const bridged = ledger.insertCall({
       prospectId: id,
       startedAt: "2026-11-17T10:00:00Z",
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       status: "ended",
     });
@@ -1235,7 +1405,7 @@ describe("calls a teammate made, in the next email", () => {
         ledger.insertCall({
           prospectId: id,
           startedAt: at,
-          provider: "bridge",
+          provider: "oneshot",
           callRef: `CA${at}`,
           status: "ended",
           member,
@@ -1291,16 +1461,17 @@ describe("the mode and the gates as they are when the prospect is dialled", () =
     const bridge = fakeBridge();
     const id = await held(bridge);
     expect(ledger.getCall(id)?.transcriptStatus).toBe("pending");
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "ask" } } };
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "ask" } } };
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
-    expect(vi.mocked(bridge.connect).mock.calls[0]![1].record).toBe(false);
+    expect(bridge.connect).not.toHaveBeenCalled();
+    expect(bridge.hangUp).toHaveBeenCalled();
     expect(ledger.getCall(id)).toMatchObject({ transcriptStatus: "none" });
     expect(ledger.getCall(id)).not.toHaveProperty("recordedFrom");
 
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "always" } } };
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "always" } } };
     const other = await held(bridge);
     await refreshBridgedCall(other, { bridge, now: IN_WINDOW });
-    expect(vi.mocked(bridge.connect).mock.calls[1]![1].record).toBe(true);
+    expect(bridge.connect).toHaveBeenCalledOnce();
     expect(ledger.getCall(other)).toMatchObject({
       transcriptStatus: "pending",
       recordedFrom: "answer",
@@ -1312,7 +1483,7 @@ describe("the mode and the gates as they are when the prospect is dialled", () =
       status: "failed",
       statusReason: "bridged calls were turned off, so nobody was dialled",
     });
-    expect(bridge.connect).toHaveBeenCalledTimes(2);
+    expect(bridge.connect).toHaveBeenCalledOnce();
   });
 
   it("judges the call window by the clock after the provider answered", async () => {
@@ -1322,7 +1493,7 @@ describe("the mode and the gates as they are when the prospect is dialled", () =
       const bridge = fakeBridge();
       const id = await held(bridge);
       vi.mocked(bridge.status).mockImplementationOnce(async () => {
-        // 17:30 in Chicago by the time Twilio answers.
+        // 17:30 in Chicago by the time OneShot answers.
         vi.setSystemTime(new Date("2026-11-18T23:30:00Z"));
         return st("ringing_prospect", null, false, "human");
       });
@@ -1334,16 +1505,16 @@ describe("the mode and the gates as they are when the prospect is dialled", () =
   });
 
   it("checks recording is still on after reading the call, and leaves Record free", async () => {
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "ask" } } };
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "ask" } } };
     const bridge = fakeBridge();
     const id = await held(bridge);
     await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
     vi.mocked(bridge.status).mockImplementationOnce(async () => {
-      cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: false } } };
+      cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: false } } };
       return st("connected", 5, true);
     });
     await expect(startBridgedRecording(id, { bridge })).rejects.toMatchObject({ status: 409 });
-    expect(bridge.startRecording).not.toHaveBeenCalled();
+    expect(bridge.setRecordingPaused).not.toHaveBeenCalled();
     expect(ledger.getCall(id)?.transcriptStatus).toBe("none");
   });
 });
@@ -1353,7 +1524,7 @@ describe("who may act on a bridged call", () => {
     const id = ledger.insertCall({
       prospectId: prospect(),
       startedAt: IN_WINDOW.toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       member: "jo@example.com",
       status: "connected",
@@ -1375,7 +1546,7 @@ describe("who may act on a bridged call", () => {
     const local = ledger.insertCall({
       prospectId: prospect({ email: "b@acme.test", phone: "+15126531188", name: "Bo" }),
       startedAt: IN_WINDOW.toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA2",
       status: "connected",
     });
@@ -1396,8 +1567,8 @@ describe("declined recordings that are slow or failing to delete", () => {
     const id = ledger.insertCall({
       prospectId: prospect({ email: `p${Math.random()}@acme.test`, name: "P" }),
       startedAt: over.startedAt ?? IN_WINDOW.toISOString(),
-      provider: "bridge",
-      callRef: "CA1",
+      provider: "oneshot",
+      callRef: over.recordingId ?? "CA1",
       status: "ended",
       transcriptStatus: "pending",
     });
@@ -1411,23 +1582,14 @@ describe("declined recordings that are slow or failing to delete", () => {
     return id;
   }
 
-  it("keeps looking for a recording that was asked for, then gives up after a week", async () => {
-    const bridge = fakeBridge();
+  it("keeps deletion pending while OneShot is processing, even after a week", async () => {
+    const bridge = fakeBridge({ deleteRecording: vi.fn(async () => false) });
     const asked = declinedCall({ recordedFrom: true });
-    const never = declinedCall();
-    const later = new Date(IN_WINDOW.getTime() + 60 * 60_000);
-    await sweepBridgedCalls({ bridge, now: later });
-    expect(ledger.getBridgedCall(never)?.discardPending).toBe(false);
-    expect(ledger.getBridgedCall(asked)?.discardPending).toBe(true);
-    bridge.rec = { recordingId: "RElate", status: "completed", durationSec: 30 };
-    await sweepBridgedCalls({ bridge, now: new Date(later.getTime() + 2 * 3600_000) });
-    expect(bridge.deleteRecording).toHaveBeenCalledWith("RElate");
-    expect(ledger.getBridgedCall(asked)?.discardPending).toBe(false);
-
-    const quiet = declinedCall({ recordedFrom: true });
-    bridge.rec = null;
     await sweepBridgedCalls({ bridge, now: new Date(IN_WINDOW.getTime() + 8 * 24 * 3600_000) });
-    expect(ledger.getBridgedCall(quiet)?.discardPending).toBe(false);
+    expect(ledger.getBridgedCall(asked)?.discardPending).toBe(true);
+    vi.mocked(bridge.deleteRecording).mockResolvedValue(true);
+    await sweepBridgedCalls({ bridge, now: new Date(IN_WINDOW.getTime() + 9 * 24 * 3600_000) });
+    expect(ledger.getCall(asked)?.discard).toBe("done");
   });
 
   it("puts a deletion that failed behind the others, and still deletes with Calls off", async () => {
@@ -1439,7 +1601,8 @@ describe("declined recordings that are slow or failing to delete", () => {
     const sixth = declinedCall({ startedAt: old(0), recordingId: "REok" });
     const bridge = fakeBridge({
       deleteRecording: vi.fn(async (sid: string) => {
-        if (sid !== "REok") throw new CallBridgeError("Twilio: down", 503);
+        if (sid !== "REok") throw new CallBridgeError("OneShot: down", 503);
+        return true;
       }),
     });
     await sweepBridgedCalls({ bridge, now: IN_WINDOW });
@@ -1455,7 +1618,7 @@ describe("declined recordings that are slow or failing to delete", () => {
 });
 
 describe("two members verifying one number at once", () => {
-  it("holds the number for the first before Twilio is asked", async () => {
+  it("holds the number for the first before OneShot is asked", async () => {
     getSharedDb().addMember({ email: "mia@example.com", role: "member" });
     try {
       let second: unknown = null;
@@ -1469,7 +1632,7 @@ describe("two members verifying one number at once", () => {
       });
       expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verifying");
       expect(second).toMatchObject({ status: 409 });
-      expect(callsMe("mia@example.com", { bridge }).phone.status).toBe("none");
+      expect((await callsMe("mia@example.com", { bridge })).phone.status).toBe("none");
     } finally {
       getSharedDb().removeMember("mia@example.com");
     }
@@ -1483,7 +1646,7 @@ describe("an abandoned verification", () => {
     try {
       const started = new Date("2026-11-18T19:41:00Z");
       vi.setSystemTime(started);
-      getSharedDb().setMemberPhone({
+      getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
         member: "",
         phone: MEMBER,
         status: "verifying",
@@ -1498,7 +1661,7 @@ describe("an abandoned verification", () => {
       vi.setSystemTime(new Date(started.getTime() + VERIFY_TIMEOUT_MS + 1000));
       const mine = await verifyMemberPhone("mia@example.com", MEMBER, { bridge: fakeBridge() });
       expect(mine.status).toBe("verifying");
-      expect(getSharedDb().memberPhone("")).toMatchObject({
+      expect(getSharedDb().forCallingWallet("test-wallet").memberPhone("")).toMatchObject({
         status: "failed",
         validation_code: null,
         error: "the code was not entered in time; press Verify again",
@@ -1513,18 +1676,22 @@ describe("an abandoned verification", () => {
 describe("only the challenge Verify started proves a phone", () => {
   it("never takes a bare reservation, or a row changed meanwhile, as verified", async () => {
     const bridge = fakeBridge();
-    // A reservation left by a Verify that never reached Twilio.
-    getSharedDb().reserveMemberPhone("", MEMBER);
-    bridge.verified.add(MEMBER);
+    // A reservation left by a Verify that never reached OneShot.
+    getSharedDb().forCallingWallet("test-wallet").reserveMemberPhone("", MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     expect((await checkMemberPhone(null, { bridge })).status).toBe("verifying");
+    await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
+      status: 409,
+    });
+    listedCallerIds.delete(MEMBER);
     const again = await verifyMemberPhone(null, MEMBER, { bridge });
     expect(again).toMatchObject({ status: "verifying", validationCode: "654321" });
-    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER);
+    expect(bridge.removeCallerId).not.toHaveBeenCalled();
 
-    // The member switched numbers while the check was asking Twilio.
+    // The member switched numbers while the check was asking OneShot.
     const racing = fakeBridge({
       isVerified: vi.fn(async () => {
-        getSharedDb().setMemberPhone({
+        getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
           member: "",
           phone: "+14155550122",
           status: "verifying",
@@ -1541,10 +1708,12 @@ describe("only the challenge Verify started proves a phone", () => {
 });
 
 describe("a failed phone needs a fresh Verify", () => {
-  it("stays failed even once Twilio lists the number", async () => {
+  it("stays failed even once OneShot lists the number", async () => {
     const bridge = fakeBridge();
-    getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "failed", error: "x" });
-    bridge.verified.add(MEMBER);
+    getSharedDb()
+      .forCallingWallet("test-wallet")
+      .setMemberPhone({ member: "", phone: MEMBER, status: "failed", error: "x" });
+    listedCallerIds.set(MEMBER, "caller-1");
     expect((await checkMemberPhone(null, { bridge })).status).toBe("failed");
   });
 });

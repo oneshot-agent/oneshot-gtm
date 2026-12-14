@@ -12,7 +12,7 @@ import {
   saveSecrets,
   secretsPath,
   isSlackWebhookUrl,
-  twilioKeysFromEnv,
+  oneshotEnvReady,
   type OneShotConfig,
 } from "@oneshot-gtm/core";
 import { listLlmModels } from "@oneshot-gtm/doctor";
@@ -537,14 +537,14 @@ function whole(
 
 const RECORD_TEXT: Record<string, string> = {
   ask: "recorded only once you press Record, after they agree",
-  always: "recorded from their answer (only where one party's consent is enough)",
+  always: "recorded from your answer (get permission before dialing)",
   false: "not recorded (no transcript, no suggested outcome)",
 };
 
 /**
  * Show or set the dialler (`calls`); off by default. Subcommands: `on|off`,
  * `step <position> [delay] [hold]` (position counts the first email as 1),
- * `step off`, `window <HH:MM-HH:MM> [weekdays|every-day]`, `record ask|always|off`.
+ * `step off`, `window <HH:MM-HH:MM> [weekdays|every-day]`, `record ask|always|off`, `minutes <1-60>`.
  * Anything but whole numbers is refused rather than saved.
  */
 export async function configCalls(action?: string, args: string[] = []): Promise<void> {
@@ -566,15 +566,15 @@ export async function configCalls(action?: string, args: string[] = []): Promise
     note(
       !calls.bridge
         ? "bridged calls off: Call opens a tel: link"
-        : !twilioKeysFromEnv()
-          ? "Call opens a tel: link (add TWILIO_ACCOUNT_SID, TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET to .env to ring your phone)"
+        : !oneshotEnvReady()
+          ? "Call opens a tel: link until you connect a OneShot wallet and verify your phone in Setup → Calls."
           : !calls.enabled
             ? `bridged calls set up but inactive while calls are off; ${RECORD_TEXT[String(calls.bridge.record)]}`
-            : `bridged calls: Call rings a verified member's own phone, others get a tel: link; ${RECORD_TEXT[String(calls.bridge.record)]}`,
+            : `OneShot rings each verified member's phone. Others get a tel: link. Calls last up to ${calls.bridge.maxMinutes} minutes and are ${RECORD_TEXT[String(calls.bridge.record)]}`,
     );
     note(
       c.dim(
-        "set with: oneshot-gtm config calls <on|off> | step <position> [delay] [hold] | step off | window <09:00-17:00> [weekdays|every-day] | record <ask|always|off>",
+        "set with: oneshot-gtm config calls <on|off> | step <position> [delay] [hold] | step off | window <09:00-17:00> [weekdays|every-day] | record <ask|always|off> | minutes <1-60>",
       ),
     );
     return;
@@ -633,25 +633,32 @@ export async function configCalls(action?: string, args: string[] = []): Promise
     return;
   }
 
+  if (action === "minutes") {
+    const bridge = callsOf(cfg).bridge;
+    if (!bridge) throw new Error("bridged calls are off for this workspace");
+    const maxMinutes = whole(args[0], 1, "minutes", undefined, 60);
+    saveConfig({ ...cfg, calls: { ...current, bridge: { ...bridge, maxMinutes } } });
+    ok(`OneShot calls end after ${maxMinutes} minute${maxMinutes === 1 ? "" : "s"}`);
+    return;
+  }
+
   if (action === "record") {
     const value = args[0];
     if (value !== "ask" && value !== "always" && value !== "off")
       throw new Error(`invalid record '${value ?? ""}' — pass ask, always or off`);
     // The bridge as callsOf reads it: an unknown provider is off, and stays off.
-    if (callsOf(cfg).bridge === null)
-      throw new Error(
-        "bridged calls are off for this workspace (calls.bridge is null or not twilio)",
-      );
+    const bridge = callsOf(cfg).bridge;
+    if (!bridge) throw new Error("bridged calls are off for this workspace");
     const record = value === "off" ? false : value;
     saveConfig({
       ...cfg,
-      calls: { ...current, bridge: { ...current.bridge, provider: "twilio", record } },
+      calls: { ...current, bridge: { ...bridge, record } },
     });
     ok(`bridged calls are ${RECORD_TEXT[String(record)]}`);
     return;
   }
 
-  throw new Error(`unknown action '${action}' — pass on, off, step, window or record`);
+  throw new Error(`unknown action '${action}' — pass on, off, step, window, record or minutes`);
 }
 
 const X_TRIGGER = "x-reposters";

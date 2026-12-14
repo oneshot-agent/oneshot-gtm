@@ -162,6 +162,12 @@ import {
   clearProspectPhone as callsClearProspectPhone,
   callPhone as callsCallPhone,
   claimBridge as callsClaimBridge,
+  reserveBridgeStart as callsReserveBridgeStart,
+  finishBridgeStart as callsFinishBridgeStart,
+  claimBridgeCleanup as callsClaimBridgeCleanup,
+  hasPendingCallsFromOtherWallet as callsHasPendingCallsFromOtherWallet,
+  pendingBridgeStarts as callsPendingBridgeStarts,
+  untrackedBridgeStart as callsUntrackedBridgeStart,
   claimRecording as callsClaimRecording,
   updateUnclaimedCall as callsUpdateUnclaimedCall,
   deferDiscard as callsDeferDiscard,
@@ -1495,6 +1501,10 @@ export class Ledger {
     return this.receipts.hasSettledPaymentReceipt(claimToken, requestId);
   }
 
+  reviseBridgeCharge(input: Parameters<ReceiptStore["reviseBridgeCharge"]>[0]): void {
+    this.receipts.reviseBridgeCharge(input);
+  }
+
   recordReconciledPayment(input: Parameters<ReceiptStore["recordReconciledPayment"]>[0]): number {
     return this.receipts.recordReconciledPayment(input);
   }
@@ -2059,6 +2069,30 @@ export class Ledger {
     channel?: "email" | "linkedin" | "call";
   }): boolean {
     return cadMarkLatestStepReplied(this.db, input);
+  }
+
+  reserveBridgeStart(input: Parameters<typeof callsReserveBridgeStart>[1]): string | null {
+    return callsReserveBridgeStart(this.db, input);
+  }
+
+  finishBridgeStart(key: string, cleanupCallRef?: string): void {
+    callsFinishBridgeStart(this.db, key, cleanupCallRef);
+  }
+
+  untrackedBridgeStart(key: string): boolean {
+    return callsUntrackedBridgeStart(this.db, key);
+  }
+
+  claimBridgeCleanup(key: string, callRef: string, beforeIso: string): boolean {
+    return callsClaimBridgeCleanup(this.db, key, callRef, beforeIso);
+  }
+
+  hasPendingCallsFromOtherWallet(wallet: string): boolean {
+    return callsHasPendingCallsFromOtherWallet(this.db, wallet);
+  }
+
+  pendingBridgeStarts(beforeIso: string) {
+    return callsPendingBridgeStarts(this.db, beforeIso);
   }
 
   /** @see ledger-calls.ts#insertCall */

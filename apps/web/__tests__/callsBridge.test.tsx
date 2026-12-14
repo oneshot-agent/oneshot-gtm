@@ -478,26 +478,22 @@ describe("Your phone", () => {
         inputError={inputError}
         busy={false}
         removeError={null}
-        canCancel={false}
         onDraft={() => {}}
         onVerify={() => {}}
         onRetry={() => {}}
-        onChange={() => {}}
-        onCancel={() => {}}
         onRemove={() => {}}
       />,
     );
 
   it("picks the screen from the server's state", () => {
-    const idle = { editing: false, timedOut: false };
+    const idle = { timedOut: false };
     expect(yourPhoneScreen(me({ bridgeReady: false }), idle)).toBe("no_keys");
     expect(yourPhoneScreen(me(), idle)).toBe("enter");
     const verifying = me({ phone: phone({ status: "verifying", validationCode: "123456" }) });
     expect(yourPhoneScreen(verifying, idle)).toBe("verifying");
-    expect(yourPhoneScreen(verifying, { editing: false, timedOut: true })).toBe("failed");
+    expect(yourPhoneScreen(verifying, { timedOut: true })).toBe("failed");
     const verified = me({ phone: phone({ status: "verified", phone: "+15125550100" }) });
     expect(yourPhoneScreen(verified, idle)).toBe("verified");
-    expect(yourPhoneScreen(verified, { editing: true, timedOut: false })).toBe("enter");
     expect(yourPhoneScreen(me({ phone: phone({ status: "failed" }) }), idle)).toBe("failed");
   });
 
@@ -549,9 +545,9 @@ describe("Your phone", () => {
     expect(slow).toHaveBeenCalledTimes(40);
   });
 
-  it("without the call keys, says Call opens the phone app meanwhile", () => {
+  it("without a wallet, says Call opens the phone app meanwhile", () => {
     const html = view("no_keys");
-    expect(html).toContain("needs the call keys");
+    expect(html).toContain("Connect a OneShot wallet");
     expect(html).toContain("Call opens your phone app");
     expect(html).not.toContain("Verify");
   });
@@ -560,7 +556,7 @@ describe("Your phone", () => {
     const html = view("enter");
     expect(html).toContain('type="tel"');
     expect(html).toMatch(/<button[^>]*type="button"[^>]*> Verify<\/button>/);
-    expect(html).toContain("Used in every workspace");
+    expect(html).toContain("workspaces that use this OneShot wallet");
   });
 
   it("shows the code big while the phone rings", () => {
@@ -569,16 +565,17 @@ describe("Your phone", () => {
       phone({ status: "verifying", phone: "+15125550100", validationCode: "482913" }),
     );
     expect(html).toContain("Your phone is ringing. Answer and type this code.");
+    expect(html).toContain("Remove number");
     expect(html).toMatch(/text-\[32px\][^>]*>482913</);
   });
 
-  it("shows the verified number with Change and Remove", () => {
+  it("requires explicit removal before replacing the verified number", () => {
     const html = view("verified", phone({ status: "verified", phone: "+15125550100" }));
     expect(html).toContain("+15125550100");
     expect(html).toContain("Verified");
-    expect(html).toContain("Change");
-    expect(html).toContain("Remove");
-    expect(html).toContain("Used in every workspace");
+    expect(html).not.toContain("Change");
+    expect(html).toContain("Remove number");
+    expect(html).toContain("workspaces that use this OneShot wallet");
   });
 
   it("shows the plain error and Try again when it failed", () => {
@@ -589,9 +586,9 @@ describe("Your phone", () => {
     const refused = view(
       "failed",
       phone({ status: "failed", phone: "+15125550100" }),
-      "Twilio: The phone number is invalid",
+      "OneShot could not verify this phone number.",
     );
-    expect(refused).toContain("Twilio: The phone number is invalid");
+    expect(refused).toContain("OneShot could not verify this phone number.");
     expect(refused).not.toContain("within two minutes");
   });
 
@@ -606,7 +603,7 @@ describe("Your phone", () => {
           enabled: true,
           cadenceStep: null,
           window: { start: "09:00", end: "17:00", weekdays: true },
-          bridge: { provider: "twilio", record: true },
+          bridge: { provider: "oneshot", record: true },
         }}
         onDirtyChange={() => {}}
       />,

@@ -43,7 +43,7 @@ export function isPaymentExecutionUncertain(err: unknown): boolean {
 }
 /**
  * What a failed paid call left behind. `refused`: OneShot answered before
- * running or charging it. `failed`: OneShot ran it and reports the job failed,
+ * running it, with any payment returned. `failed`: OneShot ran it and reports the job failed,
  * so a settled charge comes back as credit. `held`: the outcome is unknown.
  */
 export type PaidCallFailure =
@@ -77,7 +77,7 @@ function replyBody(text: unknown): Record<string, unknown> | null {
 const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 /** Reads OneShot's reply to a failed paid call; only a missing or unreadable answer holds. */
-export function classifyPaidCallFailure(err: unknown): PaidCallFailure {
+export function classifyPaidCallFailure(err: unknown, method?: string): PaidCallFailure {
   const execution = uncertainExecution(err);
   if (isSettlementAmbiguous(err)) return { kind: "held", execution: execution ?? {} };
   if (!execution) return { kind: "definite" };
@@ -91,6 +91,25 @@ export function classifyPaidCallFailure(err: unknown): PaidCallFailure {
   const requestId = text(body?.["request_id"]);
   if (body?.["status"] === "failed" && requestId)
     return { kind: "failed", status, code, requestId, receiptId: text(body["receipt_id"]) };
+  if (method === "bridgeCall") {
+    // A same-key bridge may still be admitted, even if a duplicate request was refused.
+    if (code === "request_in_flight") return { kind: "held", execution };
+    // These are explicit quote refusals or a guaranteed non-admission. Generic
+    // service_unavailable also occurs on ambiguous errors, so match the route's reply.
+    if (
+      !requestId &&
+      !execution.requestId &&
+      ((status === 501 && code === "caller_ids_unsupported") ||
+        (status === 503 &&
+          (code === "outbound_guard_unavailable" ||
+            code === "controls_unavailable" ||
+            code === "payer_proof_unavailable" ||
+            code === "request_not_started" ||
+            (code === "service_unavailable" &&
+              body?.["message"] === "Bridged calls are not available on this deployment."))))
+    )
+      return { kind: "refused", status, code };
+  }
   if (code && refusalCodes.has(code)) return { kind: "refused", status, code };
   if (body && !code && refusalText.test(text(body["message"]) ?? ""))
     return { kind: "refused", status, code: "refused_before_payment" };
@@ -168,9 +187,14 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
-const operation = new AsyncLocalStorage<string>();
-export function withPaymentOperation<T>(key: string, run: () => Promise<T>): Promise<T> {
-  return operation.run(key, run);
+type ClaimGuard = (claim: () => boolean) => boolean;
+const operation = new AsyncLocalStorage<{ key: string; guard?: ClaimGuard }>();
+export function withPaymentOperation<T>(
+  key: string,
+  run: () => Promise<T>,
+  guard?: ClaimGuard,
+): Promise<T> {
+  return operation.run({ key, guard }, run);
 }
 const spendReservation = new AsyncLocalStorage<
   { id: number; ledgerIdentity: string } | undefined
@@ -237,6 +261,7 @@ export async function withPaymentLiability<T>(
 const guarded = new Set([
   "email",
   "voice",
+  "bridgeCall",
   "sms",
   "browser",
   "build",
@@ -287,11 +312,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
       if (typeof prop !== "string" || !guarded.has(prop)) return value.bind(target);
       return async (...args: unknown[]) => {
         // A replacement domain quote must not bypass an unresolved purchase.
-        const input = operation.getStore()
-          ? { operation: operation.getStore() }
-          : prop === "buyDomain"
-            ? [args[0]]
-            : args;
+        const op = operation.getStore();
+        const input = op?.key ? { operation: op.key } : prop === "buyDomain" ? [args[0]] : args;
         const key = createHash("sha256")
           .update(JSON.stringify([wallet.toLowerCase(), prop, canonical(input)]))
           .digest("hex");
@@ -305,8 +327,8 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         const reservation = spendReservation.getStore();
         const optionsAt = prop === "tool" ? 1 : prop === "buyDomain" ? 2 : 0;
         const options = plainObject(args[optionsAt]);
-        if (
-          !db.claimPayment(
+        const claim = () =>
+          db.claimPayment(
             key,
             wallet.toLowerCase(),
             prop,
@@ -320,9 +342,11 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
                   reservationId:
                     reservation?.ledgerIdentity === ledgerIdentity ? reservation?.id : undefined,
                 },
-            auditOrigin(options),
-          )
-        ) {
+            prop === "bridgeCall"
+              ? { ...auditOrigin(options), idempotencyKey: text(options?.["idempotencyKey"]) }
+              : auditOrigin(options),
+          );
+        if (!(op?.guard ? op.guard(claim) : claim())) {
           const hold = db.paymentHolds().find((h) => h.key === key);
           throw new PaymentHeldError(key, hold?.settlement_id ?? undefined, {
             requestId: hold?.request_id ?? undefined,
@@ -357,7 +381,7 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
         try {
           out = await value.apply(target, args);
         } catch (err) {
-          const failure = classifyPaidCallFailure(err);
+          const failure = classifyPaidCallFailure(err, prop);
           if (failure.kind === "held") {
             const settlementId = (err as { settlementId?: string }).settlementId;
             db.holdPayment(key, claimToken, { settlementId, ...failure.execution });
@@ -370,7 +394,9 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
             const note =
               failure.kind === "failed"
                 ? `OneShot reported request ${failure.requestId}${failure.receiptId ? ` (receipt ${failure.receiptId})` : ""} failed (${failure.code ?? "no code"}, HTTP ${failure.status}); a settled charge comes back as credit`
-                : `OneShot refused the call before payment (${failure.code}, HTTP ${failure.status})`;
+                : failure.code === "request_not_started"
+                  ? `OneShot confirmed the bridge did not start (${failure.code}, HTTP ${failure.status}); a settled charge comes back as credit`
+                  : `OneShot refused the call before payment (${failure.code}, HTTP ${failure.status})`;
             let resolved = false;
             try {
               resolved = db.resolvePayment(key, claimToken, note);
@@ -392,7 +418,9 @@ export function protectPayments<T extends object>(agent: T, wallet: string): T {
             }
             if (resolved)
               logEvent(
-                failure.kind === "failed" ? "payment.refund_pending" : "payment.refused",
+                failure.kind === "failed" || failure.code === "request_not_started"
+                  ? "payment.refund_pending"
+                  : "payment.refused",
                 failure.kind === "failed"
                   ? {
                       key,

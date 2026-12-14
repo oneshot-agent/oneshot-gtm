@@ -117,6 +117,46 @@ describe("runLedgerMigrations", () => {
     });
   });
 
+  it("keeps a v64 admission and fences late adoption after cleanup restarts", () => {
+    withRaw((db) => {
+      runLedgerMigrations(
+        db,
+        LEDGER_MIGRATIONS.filter((m) => m.version <= 64),
+      );
+      db.exec(
+        "INSERT INTO bridge_starts(key, prospect_id, member, started_at) VALUES ('old', 1, '', '2026-01-01')",
+      );
+    });
+    const ledger = new Ledger(dbPath);
+    const prospectId = ledger.upsertProspect({ name: "One", email: "old@a.test" });
+    expect(prospectId).toBe(1);
+    expect(ledger.untrackedBridgeStart("old")).toBe(true);
+    expect(ledger.claimBridgeCleanup("old", "br", "2025")).toBe(false);
+    expect(ledger.claimBridgeCleanup("old", "br", "2027")).toBe(true);
+    ledger.close();
+    const reopened = new Ledger(dbPath);
+    try {
+      const row = {
+        prospectId,
+        startedAt: "2026-01-01",
+        provider: "oneshot" as const,
+        bridgeStartKey: "old",
+        callRef: "br",
+      };
+      expect(reopened.untrackedBridgeStart("old")).toBe(false);
+      expect(() => reopened.insertCall(row)).toThrow(/reservation/);
+      reopened.finishBridgeStart("old");
+      reopened.finishBridgeStart("old", "different");
+      expect(reopened.claimBridgeCleanup("old", "different", "2027")).toBe(false);
+      expect(reopened.claimBridgeCleanup("old", "br", "2027")).toBe(true);
+      reopened.finishBridgeStart("old", "br");
+      expect(reopened.pendingBridgeStarts("9999")).toEqual([]);
+      expect(() => reopened.insertCall(row)).toThrow(/reservation/);
+    } finally {
+      reopened.close();
+    }
+  });
+
   it("does not re-run migrations on a ledger that is up to date", () => {
     new Ledger(dbPath).close();
     withRaw((db) => db.exec("ALTER TABLE prospects DROP COLUMN angle_json"));

@@ -714,7 +714,7 @@ export interface SetupRequest {
    * The dialler. `undefined` = leave unchanged. Each key present replaces the
    * stored one (`cadenceStep: null` = the Calls page only); a key left out is
    * kept. `record` sets how bridged calls are recorded (`calls.bridge.record`;
-   * true reads as "ask"); the rest of the bridge is never edited here.
+   * true reads as "ask"). `maxMinutes` sets the OneShot call duration cap.
    * Positions count the first email as 1 (2 or more); times are HH:MM with
    * the start first. Anything else is a 400.
    */
@@ -723,6 +723,7 @@ export interface SetupRequest {
     cadenceStep?: { position: number; delayDays: number; holdDays?: number } | null;
     window?: { start: string; end: string; weekdays?: boolean };
     record?: CallRecordMode | true;
+    maxMinutes?: number;
   };
   /** When true, signature appends a literal "Sent from my iPhone" line. */
   mobileSignature?: boolean;

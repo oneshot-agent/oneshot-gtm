@@ -193,6 +193,31 @@ describe("bootstrapClientId", () => {
   });
 });
 
+describe("caller settings migration", () => {
+  const configFile = () => join(configDir(), "config.json");
+  afterEach(() => rmSync(configFile(), { force: true }));
+
+  it("preserves user choices and drops the former provider's service reference", () => {
+    mkdirSync(configDir(), { recursive: true });
+    const window = { start: "09:30", end: "16:00", weekdays: false };
+    writeFileSync(
+      configFile(),
+      JSON.stringify({
+        calls: {
+          enabled: true,
+          window,
+          bridge: { provider: "twilio", transcriptionServiceSid: "GA1", record: false },
+        },
+      }),
+    );
+    expect(loadConfig().calls).toEqual({
+      enabled: true,
+      window,
+      bridge: { provider: "oneshot", record: false, maxMinutes: 10 },
+    });
+  });
+});
+
 describe("retired default model", () => {
   const configFile = () => join(configDir(), "config.json");
   afterEach(() => rmSync(configFile(), { force: true }));

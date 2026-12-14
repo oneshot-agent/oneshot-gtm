@@ -162,12 +162,14 @@ export class LastOwnerError extends Error {
 /** The stored form of a member email: trimmed and lowercased. Null when it cannot be one. */
 export type MemberPhoneStatus = "verifying" | "verified" | "failed";
 
-/** A `member_phones` row. */
+/** A `calling_phones` row. */
 export interface MemberPhoneRow {
+  wallet: string;
   member: string;
   phone: string;
   status: MemberPhoneStatus;
   validation_code: string | null;
+  caller_id: string | null;
   verified_at: string | null;
   error: string | null;
   updated_at: string;
@@ -175,17 +177,18 @@ export interface MemberPhoneRow {
   write_token: string | null;
 }
 
-/** One write to a member's phone row (`SharedDb.setMemberPhone`). */
+/** One write to a member's phone row (`WalletPhones.setMemberPhone`). */
 export interface MemberPhoneWrite {
   member: string;
   phone: string;
   status: MemberPhoneStatus;
   validationCode?: string | null;
+  callerId?: string | null;
   verifiedAt?: string | null;
   error?: string | null;
 }
 
-/** The `member_phones` key for a request's member: the email, '' for the unlisted local owner. */
+/** The `calling_phones` member key for a request's member: the email, '' for the unlisted local owner. */
 export function memberPhoneKey(email: string | null | undefined): string {
   return email ? (normalizeMemberEmail(email) ?? email.trim().toLowerCase()) : "";
 }
@@ -218,6 +221,192 @@ export function normalizeAllowedHost(input: string): string | null {
   return host === "localhost" || host === "127.0.0.1" ? null : host;
 }
 
+/** Caller ID ownership and verification within one OneShot wallet. */
+export class WalletPhones {
+  constructor(
+    private readonly db: Database,
+    readonly wallet: string,
+    readonly activeMember: (email: string) => Member | null,
+  ) {}
+
+  /** A member's phone for bridged calls, or null. `member` is `memberPhoneKey`'s. */
+  memberPhone(member: string): MemberPhoneRow | null {
+    return (
+      this.db
+        .query<MemberPhoneRow, [string, string]>(
+          "SELECT * FROM calling_phones WHERE wallet = ? AND member = ?",
+        )
+        .get(this.wallet, member) ?? null
+    );
+  }
+
+  /**
+   * Write a member's phone and its verification state; the fields left out
+   * are cleared, and the row gets a new `write_token`. With `ifToken`, only
+   * while the row is still the write that token names (else null). A number
+   * verified here is no one else's verified number any more.
+   */
+  setMemberPhone(input: MemberPhoneWrite): MemberPhoneRow;
+  setMemberPhone(input: MemberPhoneWrite, ifToken: string): MemberPhoneRow | null;
+  setMemberPhone(input: MemberPhoneWrite, ifToken?: string): MemberPhoneRow | null {
+    const now = new Date().toISOString();
+    const values = [
+      input.phone,
+      input.status,
+      input.validationCode ?? null,
+      input.callerId ?? null,
+      input.verifiedAt ?? null,
+      input.error ?? null,
+      now,
+      randomUUID(),
+    ];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const wrote =
+        ifToken === undefined
+          ? this.db.run(
+              `INSERT INTO calling_phones(phone, status, validation_code, caller_id, verified_at, error, updated_at,
+                                         write_token, wallet, member)
+               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(wallet, member) DO UPDATE SET phone = excluded.phone, status = excluded.status,
+                 validation_code = excluded.validation_code, caller_id = excluded.caller_id, verified_at = excluded.verified_at,
+                 error = excluded.error, updated_at = excluded.updated_at,
+                 write_token = excluded.write_token`,
+              [...values, this.wallet, input.member],
+            ).changes > 0
+          : this.db.run(
+              `UPDATE calling_phones SET phone = ?, status = ?, validation_code = ?, caller_id = ?, verified_at = ?,
+                      error = ?, updated_at = ?, write_token = ?
+                WHERE wallet = ? AND member = ? AND write_token = ?`,
+              [...values, this.wallet, input.member, ifToken],
+            ).changes > 0;
+      if (wrote && input.status === "verified")
+        this.db.run(
+          `UPDATE calling_phones SET status = 'failed', verified_at = NULL, updated_at = ?,
+                  error = 'another member verified this number', write_token = ?
+            WHERE wallet = ? AND phone = ? AND member <> ? AND status = 'verified'`,
+          [now, randomUUID(), this.wallet, input.phone, input.member],
+        );
+      const row = wrote ? this.memberPhone(input.member) : null;
+      this.db.exec("COMMIT");
+      return row;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
+   * Hold `phone` for `member` as being verified, unless another active
+   * member (or the unlisted local owner, '') holds it. Checked and written
+   * under one write lock, so two workspaces never both claim one number
+   * while the provider is asked. Return this reservation's own write token.
+   * A verification last touched before `staleBefore` holds nothing.
+   */
+  reserveMemberPhone(
+    member: string,
+    phone: string,
+    staleBefore = "",
+    expected?: Pick<MemberPhoneRow, "write_token"> | null,
+  ):
+    | { kind: "reserved"; token: string }
+    | { kind: "inactive" }
+    | { kind: "changed" }
+    | { kind: "held" } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (member !== "" && !this.activeMember(member)) {
+        this.db.exec("ROLLBACK");
+        return { kind: "inactive" };
+      }
+      // A retry can only replace the exact challenge the member saw.
+      if (
+        expected !== undefined &&
+        this.memberPhone(member)?.write_token !== expected?.write_token
+      ) {
+        this.db.exec("ROLLBACK");
+        return { kind: "changed" };
+      }
+      const held = this.db
+        .query<{ one: number }, [string, string, string, string]>(
+          `SELECT 1 AS one FROM calling_phones
+            WHERE wallet = ? AND phone = ? AND member <> ? AND status <> 'failed'
+              AND NOT (status = 'verifying' AND updated_at < ?)
+              AND (member = '' OR member IN (SELECT email FROM members WHERE removed_at IS NULL))
+            LIMIT 1`,
+        )
+        .get(this.wallet, phone, member, staleBefore);
+      if (held) {
+        this.db.exec("ROLLBACK");
+        return { kind: "held" };
+      }
+      const token = randomUUID();
+      const now = new Date().toISOString();
+      this.db.run(
+        `UPDATE calling_phones SET status = 'failed', validation_code = NULL, updated_at = ?,
+                error = 'the code was not entered in time; press Verify again', write_token = ?
+          WHERE wallet = ? AND phone = ? AND member <> ? AND status = 'verifying' AND updated_at < ?`,
+        [now, randomUUID(), this.wallet, phone, member, staleBefore],
+      );
+      // A removed member's leftover claim on it holds nothing any more.
+      this.db.run(
+        `UPDATE calling_phones SET status = 'failed', verified_at = NULL, updated_at = ?,
+                error = 'the member was removed; verify the phone again', write_token = ?
+          WHERE wallet = ? AND phone = ? AND member <> ? AND status <> 'failed'`,
+        [now, randomUUID(), this.wallet, phone, member],
+      );
+      this.db.run(
+        `INSERT INTO calling_phones(wallet, member, phone, status, validation_code, verified_at, error,
+                                   updated_at, write_token)
+         VALUES(?, ?, ?, 'verifying', NULL, NULL, NULL, ?, ?)
+         ON CONFLICT(wallet, member) DO UPDATE SET phone = excluded.phone, status = 'verifying',
+           validation_code = NULL,
+           caller_id = CASE WHEN calling_phones.phone = excluded.phone THEN calling_phones.caller_id END,
+           verified_at = NULL, error = NULL, updated_at = excluded.updated_at,
+           write_token = excluded.write_token`,
+        [this.wallet, member, phone, now, token],
+      );
+      this.db.exec("COMMIT");
+      return { kind: "reserved", token };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** The members (keys) whose phone is `phone`, verified or being verified. */
+  memberPhoneHolders(phone: string): string[] {
+    return this.db
+      .query<{ member: string }, [string, string]>(
+        "SELECT member FROM calling_phones WHERE wallet = ? AND phone = ? AND status <> 'failed'",
+      )
+      .all(this.wallet, phone)
+      .map((r) => r.member);
+  }
+
+  /**
+   * Forget a member's phone. With `expected`, only the write read before
+   * (its `write_token`): one stored since is kept. False when nothing was
+   * deleted.
+   */
+  deleteMemberPhone(member: string, expected?: Pick<MemberPhoneRow, "write_token">): boolean {
+    if (!expected)
+      return (
+        this.db.run("DELETE FROM calling_phones WHERE wallet = ? AND member = ?", [
+          this.wallet,
+          member,
+        ]).changes === 1
+      );
+    if (!expected.write_token) return false;
+    return (
+      this.db.run(
+        "DELETE FROM calling_phones WHERE wallet = ? AND member = ? AND write_token = ?",
+        [this.wallet, member, expected.write_token],
+      ).changes === 1
+    );
+  }
+}
+
 export class SharedDb {
   private db: Database;
   private importedFrom = new Set<string>();
@@ -244,11 +433,11 @@ export class SharedDb {
       amountUsd: number;
       reservationId?: number;
     },
-    origin?: { playName?: string; callType?: string },
+    origin?: { playName?: string; callType?: string; idempotencyKey?: string },
   ): boolean {
     return (
       this.db.run(
-        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity,play_name,call_type) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity,play_name,call_type,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         [
           key,
           wallet,
@@ -260,6 +449,7 @@ export class SharedDb {
           spend?.ledgerIdentity ?? null,
           origin?.playName ?? null,
           origin?.callType ?? null,
+          origin?.idempotencyKey ?? null,
         ],
       ).changes === 1
     );
@@ -459,26 +649,20 @@ export class SharedDb {
         host     TEXT PRIMARY KEY,
         added_at TEXT NOT NULL
       );
-      -- Each member's own phone for bridged calls (call-bridge.ts): it rings
-      -- first and is the caller ID the prospect sees. Keyed by the member's
-      -- email, '' for the unlisted local owner. status: verifying (the
-      -- provider is calling it with validation_code), verified, failed.
-      CREATE TABLE IF NOT EXISTS member_phones (
-        member          TEXT PRIMARY KEY,
+      -- A previous installation's member_phones rows prove nothing about
+      -- a OneShot caller ID. Start empty and leave the old table untouched.
+      CREATE TABLE IF NOT EXISTS calling_phones (
+        wallet          TEXT NOT NULL,
+        member          TEXT NOT NULL,
         phone           TEXT NOT NULL,
         status          TEXT NOT NULL,
         validation_code TEXT,
+        caller_id       TEXT,
         verified_at     TEXT,
         error           TEXT,
         updated_at      TEXT NOT NULL,
-        write_token     TEXT
-      );
-      -- Install-wide values every workspace shares (the call bridge's
-      -- transcription service: the provider subaccount is install-wide).
-      CREATE TABLE IF NOT EXISTS install_settings (
-        key        TEXT PRIMARY KEY,
-        value      TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        write_token     TEXT NOT NULL,
+        PRIMARY KEY(wallet, member)
       );
     `);
     // Shared files created before reservations existed. Every workspace's
@@ -518,12 +702,6 @@ export class SharedDb {
           randomUUID(),
           hold.key,
         ]);
-      // A phone row's write: a later check or delete acts only on the row it read.
-      const phoneCols = this.db
-        .query<{ name: string }, []>("PRAGMA table_info(member_phones)")
-        .all();
-      if (!phoneCols.some((c) => c.name === "write_token"))
-        this.db.exec("ALTER TABLE member_phones ADD COLUMN write_token TEXT");
       const cols = this.db.query("PRAGMA table_info(contact_touches)").all() as Array<{
         name: string;
       }>;
@@ -1575,7 +1753,7 @@ export class SharedDb {
       // Their phone is no longer proven: a member added back verifies it again.
       if (removed)
         this.db.run(
-          `UPDATE member_phones SET status = 'failed', validation_code = NULL, verified_at = NULL,
+          `UPDATE calling_phones SET status = 'failed', validation_code = NULL, verified_at = NULL,
                   error = 'the member was removed; verify the phone again', updated_at = ?,
                   write_token = ?
             WHERE member = ? AND status <> 'failed'`,
@@ -1668,164 +1846,11 @@ export class SharedDb {
     );
   }
 
-  /** A member's phone for bridged calls, or null. `member` is `memberPhoneKey`'s. */
-  memberPhone(member: string): MemberPhoneRow | null {
-    return (
-      this.db
-        .query<MemberPhoneRow, [string]>("SELECT * FROM member_phones WHERE member = ?")
-        .get(member) ?? null
-    );
-  }
-
-  /**
-   * Write a member's phone and its verification state; the fields left out
-   * are cleared, and the row gets a new `write_token`. With `ifToken`, only
-   * while the row is still the write that token names (else null). A number
-   * verified here is no one else's verified number any more.
-   */
-  setMemberPhone(input: MemberPhoneWrite): MemberPhoneRow;
-  setMemberPhone(input: MemberPhoneWrite, ifToken: string): MemberPhoneRow | null;
-  setMemberPhone(input: MemberPhoneWrite, ifToken?: string): MemberPhoneRow | null {
-    const now = new Date().toISOString();
-    const values = [
-      input.phone,
-      input.status,
-      input.validationCode ?? null,
-      input.verifiedAt ?? null,
-      input.error ?? null,
-      now,
-      randomUUID(),
-    ];
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const wrote =
-        ifToken === undefined
-          ? this.db.run(
-              `INSERT INTO member_phones(phone, status, validation_code, verified_at, error, updated_at,
-                                         write_token, member)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(member) DO UPDATE SET phone = excluded.phone, status = excluded.status,
-                 validation_code = excluded.validation_code, verified_at = excluded.verified_at,
-                 error = excluded.error, updated_at = excluded.updated_at,
-                 write_token = excluded.write_token`,
-              [...values, input.member],
-            ).changes > 0
-          : this.db.run(
-              `UPDATE member_phones SET phone = ?, status = ?, validation_code = ?, verified_at = ?,
-                      error = ?, updated_at = ?, write_token = ?
-                WHERE member = ? AND write_token = ?`,
-              [...values, input.member, ifToken],
-            ).changes > 0;
-      if (wrote && input.status === "verified")
-        this.db.run(
-          `UPDATE member_phones SET status = 'failed', verified_at = NULL, updated_at = ?,
-                  error = 'another member verified this number', write_token = ?
-            WHERE phone = ? AND member <> ? AND status = 'verified'`,
-          [now, randomUUID(), input.phone, input.member],
-        );
-      this.db.exec("COMMIT");
-      return wrote ? this.memberPhone(input.member) : null;
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-
-  /**
-   * Hold `phone` for `member` as being verified, unless another active
-   * member (or the unlisted local owner, '') holds it. Checked and written
-   * under one write lock, so two workspaces never both claim one number
-   * while the provider is asked. False when someone else holds it. A
-   * verification last touched before `staleBefore` holds nothing.
-   */
-  reserveMemberPhone(member: string, phone: string, staleBefore = ""): boolean {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const held = this.db
-        .query<{ one: number }, [string, string, string]>(
-          `SELECT 1 AS one FROM member_phones
-            WHERE phone = ? AND member <> ? AND status <> 'failed'
-              AND NOT (status = 'verifying' AND updated_at < ?)
-              AND (member = '' OR member IN (SELECT email FROM members WHERE removed_at IS NULL))
-            LIMIT 1`,
-        )
-        .get(phone, member, staleBefore);
-      if (held) {
-        this.db.exec("ROLLBACK");
-        return false;
-      }
-      const now = new Date().toISOString();
-      this.db.run(
-        `UPDATE member_phones SET status = 'failed', validation_code = NULL, updated_at = ?,
-                error = 'the code was not entered in time; press Verify again', write_token = ?
-          WHERE phone = ? AND member <> ? AND status = 'verifying' AND updated_at < ?`,
-        [now, randomUUID(), phone, member, staleBefore],
-      );
-      // A removed member's leftover claim on it holds nothing any more.
-      this.db.run(
-        `UPDATE member_phones SET status = 'failed', verified_at = NULL, updated_at = ?,
-                error = 'the member was removed; verify the phone again', write_token = ?
-          WHERE phone = ? AND member <> ? AND status <> 'failed'`,
-        [now, randomUUID(), phone, member],
-      );
-      this.db.run(
-        `INSERT INTO member_phones(member, phone, status, validation_code, verified_at, error,
-                                   updated_at, write_token)
-         VALUES(?, ?, 'verifying', NULL, NULL, NULL, ?, ?)
-         ON CONFLICT(member) DO UPDATE SET phone = excluded.phone, status = 'verifying',
-           validation_code = NULL, verified_at = NULL, error = NULL, updated_at = excluded.updated_at,
-           write_token = excluded.write_token`,
-        [member, phone, now, randomUUID()],
-      );
-      this.db.exec("COMMIT");
-      return true;
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-
-  /** The members (keys) whose phone is `phone`, verified or being verified. */
-  memberPhoneHolders(phone: string): string[] {
-    return this.db
-      .query<{ member: string }, [string]>(
-        "SELECT member FROM member_phones WHERE phone = ? AND status <> 'failed'",
-      )
-      .all(phone)
-      .map((r) => r.member);
-  }
-
-  /**
-   * Forget a member's phone. With `expected`, only the write read before
-   * (its `write_token`): one stored since is kept. False when nothing was
-   * deleted.
-   */
-  deleteMemberPhone(member: string, expected?: Pick<MemberPhoneRow, "write_token">): boolean {
-    if (!expected)
-      return this.db.run("DELETE FROM member_phones WHERE member = ?", [member]).changes === 1;
-    if (!expected.write_token) return false;
-    return (
-      this.db.run("DELETE FROM member_phones WHERE member = ? AND write_token = ?", [
-        member,
-        expected.write_token,
-      ]).changes === 1
-    );
-  }
-
-  installSetting(key: string): string | null {
-    return (
-      this.db
-        .query<{ value: string }, [string]>("SELECT value FROM install_settings WHERE key = ?")
-        .get(key)?.value ?? null
-    );
-  }
-
-  setInstallSetting(key: string, value: string): void {
-    this.db.run(
-      `INSERT INTO install_settings(key, value, updated_at) VALUES(?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      [key, value, new Date().toISOString()],
-    );
+  /** Verification belongs to the wallet holding the OneShot caller ID. */
+  forCallingWallet(wallet: string): WalletPhones {
+    const owner = wallet.trim().toLowerCase();
+    if (!owner) throw new Error("A OneShot wallet is required to manage phone verification");
+    return new WalletPhones(this.db, owner, (email) => this.activeMember(email));
   }
 
   close(): void {

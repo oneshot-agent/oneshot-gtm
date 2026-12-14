@@ -18,12 +18,14 @@ import {
 import {
   CallBridgeError,
   callBridgeFromEnv,
+  recoverPendingBridgeStarts,
   callsOf,
   defaultPhoneCountry,
   doNotContactMatch,
   doNotContactOf,
   getLedger,
   getSharedDb,
+  listPaymentHolds,
   loadConfig,
   logEvent,
   memberPhoneKey,
@@ -36,13 +38,10 @@ import {
   type TranscriptLine,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
-import { firstNameFrom } from "./_lib.ts";
 import { phoneForCall } from "./_cadence.ts";
 
 /** A verification nobody finished within this is marked failed on the next check. */
 export const VERIFY_TIMEOUT_MS = 10 * 60_000;
-/** How long after a call ends a recording may take to appear before it counts as none. */
-const RECORDING_WAIT_MS = 15 * 60_000;
 /** A transcript still pending this long after the call started is given up on. */
 export const TRANSCRIPT_GIVE_UP_MS = 6 * 3600_000;
 /** How far back the sweep looks for calls with work left, and how many it takes per run. */
@@ -50,10 +49,6 @@ const SWEEP_LOOKBACK_MS = 2 * 24 * 3600_000;
 const SWEEP_LIMIT = 20;
 /** A deletion that failed is tried again after this. */
 const DISCARD_RETRY_MS = 15 * 60_000;
-/** How long a declined recording that was asked for is looked for before none counts as none. */
-const DISCARD_LOOKUP_MS = 7 * 24 * 3600_000;
-/** The provider does not transcribe a recording shorter than this. */
-const MIN_RECORDING_SEC = 2;
 /** Limit each paid pass and total spend per analysis. */
 const MAX_PASSES = 8;
 const MAX_TRANSCRIPT_CHARS = 16_000;
@@ -66,8 +61,7 @@ const VOICEMAIL = "it went to your voicemail, so nobody was dialled";
 const ENDED_BEFORE_DIAL = "the call ended before they were dialled";
 const START_UNCERTAIN =
   "The call provider did not confirm the call in time, so your phone may still ring; check it before calling again";
-const KEYS_MISSING =
-  "bridged calls need provider credentials; add the call provider's keys to this workspace's .env (see docs/calls.md)";
+const KEYS_MISSING = "Connect a OneShot wallet in Setup before verifying your phone or calling.";
 
 /** A request the bridge refuses; the route answers with its status and message. */
 export class CallBridgeRequestError extends Error {
@@ -99,9 +93,27 @@ const NO_PHONE: MemberPhoneView = {
   error: null,
 };
 
-/** A member's phone as the dashboard shows it. `email` null = the unlisted local owner. */
-export function memberPhoneView(email: string | null): MemberPhoneView {
-  const row = getSharedDb().memberPhone(memberPhoneKey(email));
+async function callingDb(bridge: CallBridge) {
+  try {
+    return getSharedDb().forCallingWallet(await bridge.wallet());
+  } catch (error) {
+    throw providerError(error);
+  }
+}
+type CallingDb = Awaited<ReturnType<typeof callingDb>>;
+
+const ORIGINAL_WALLET =
+  "Reconnect the original OneShot wallet to finish its calls, charges and recordings.";
+
+// A different wallet's 404 must never mark a live call gone or finish a deletion.
+async function requireCallWallet(bridge: CallBridge, call: BridgedCall) {
+  if (call.bridgeWallet && call.bridgeWallet !== (await bridge.wallet()).toLowerCase())
+    throw new CallBridgeRequestError(ORIGINAL_WALLET, 409);
+}
+
+/** A verification belongs to the member on this OneShot wallet. */
+function memberPhoneView(email: string | null, shared: CallingDb): MemberPhoneView {
+  const row = shared.memberPhone(memberPhoneKey(email));
   if (!row) return { ...NO_PHONE };
   return {
     phone: row.phone,
@@ -112,41 +124,32 @@ export function memberPhoneView(email: string | null): MemberPhoneView {
   };
 }
 
-/** The member's verified phone, E.164, or null. */
-function verifiedPhone(email: string | null): string | null {
-  const row = getSharedDb().memberPhone(memberPhoneKey(email));
-  return row?.status === "verified" ? row.phone : null;
-}
-
 /** GET /api/calls/me: whether this member's Call button can ring their phone. */
-export function callsMe(
+export async function callsMe(
   email: string | null,
   opts: { bridge?: CallBridge | null } = {},
-): CallsMeResponse {
+): Promise<CallsMeResponse> {
   const calls = callsOf(loadConfig());
+  const bridge = bridgeFor(opts);
   return {
-    bridgeReady: calls.bridge != null && bridgeFor(opts) != null,
-    phone: memberPhoneView(email),
+    bridgeReady: calls.bridge != null && bridge != null,
+    phone: bridge ? memberPhoneView(email, await callingDb(bridge)) : { ...NO_PHONE },
     record: calls.bridge?.record ?? false,
   };
 }
 
 /** True when this member's Call rings their phone: the keys are set and their phone is verified. */
-export function memberCanBridge(
+export async function memberCanBridge(
   email: string | null,
   opts: { bridge?: CallBridge | null } = {},
-): boolean {
-  const me = callsMe(email, opts);
+): Promise<boolean> {
+  const me = await callsMe(email, opts);
   return me.bridgeReady && me.phone.status === "verified";
 }
 
 /**
- * Start verifying a member's phone as a caller ID: the provider rings it and
- * the view carries the code to type. Caller IDs belong to the whole account,
- * so one it lists already proves nothing about this member: it is removed
- * and verified again with a fresh code. Only this member's own code, typed
- * on a call to the phone, marks it verified. A provider refusal is stored as
- * a failed verification (and thrown, 502).
+ * Require a challenge created for this member on this wallet. A caller ID
+ * verified elsewhere must never be silently revoked or assigned to a member.
  */
 export async function verifyMemberPhone(
   email: string | null,
@@ -164,41 +167,70 @@ export async function verifyMemberPhone(
     throw new CallBridgeRequestError("bridged calls are off for this workspace", 409);
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
-  const shared = getSharedDb();
+  const shared = await callingDb(bridge);
   const member = memberPhoneKey(email);
   const own = shared.memberPhone(member);
-  if (own?.phone === phone && own.status === "verified") return memberPhoneView(email);
+  if (own && own.phone !== phone)
+    throw new CallBridgeRequestError("Remove this number before verifying another.", 409);
+  if (own?.status === "verified") return memberPhoneView(email, shared);
   // A caller ID verified for one member must never be claimable by another
   // without a code: reserved before the provider is asked.
   // A verification abandoned past its window holds the number for nobody.
   const staleBefore = new Date(Date.now() - VERIFY_TIMEOUT_MS).toISOString();
-  if (!shared.reserveMemberPhone(member, phone, staleBefore))
+  const reservation = shared.reserveMemberPhone(member, phone, staleBefore, own);
+  if (reservation.kind === "inactive")
+    throw new CallBridgeRequestError("Your membership is no longer active.", 403);
+  if (reservation.kind === "held")
     throw new CallBridgeRequestError("that number is another member's phone", 409);
-  // Every write below lands only on this reservation: never on a row written since.
-  const token = shared.memberPhone(member)?.write_token ?? "";
+  if (reservation.kind === "changed")
+    throw new CallBridgeRequestError("Your phone changed. Check it before verifying again.", 409);
+  const { token } = reservation;
   try {
-    const listed = await bridge.isVerified(phone);
-    // This member's own code was typed for a challenge Verify started (it
-    // has a code); a bare reservation proves nothing.
-    if (listed && own?.phone === phone && own.status === "verifying" && own.validation_code) {
+    if (
+      own?.status === "verifying" &&
+      own.updated_at >= staleBefore &&
+      own.validation_code &&
+      own.caller_id &&
+      (await bridge.isVerified(phone, own.caller_id))
+    ) {
       shared.setMemberPhone(
-        { member, phone, status: "verified", verifiedAt: new Date().toISOString() },
+        {
+          member,
+          phone,
+          status: "verified",
+          verifiedAt: new Date().toISOString(),
+          callerId: own.caller_id,
+        },
         token,
       );
-      return memberPhoneView(email);
+      return memberPhoneView(email, shared);
     }
-    if (listed) await bridge.removeCallerId(phone);
-    const { validationCode } = await bridge.verifyCallerId(phone);
-    shared.setMemberPhone({ member, phone, status: "verifying", validationCode }, token);
+    if (await bridge.isVerified(phone))
+      throw new CallBridgeRequestError(
+        "This caller ID is already verified in OneShot. Remove it there before verifying it here, or use another number.",
+        409,
+      );
+    // A removal or replacement during the provider lookup cancels this challenge.
+    if (shared.memberPhone(member)?.write_token !== token)
+      throw new CallBridgeRequestError("Your phone changed. Check it before verifying again.", 409);
+    const { validationCode, callerId } = await bridge.verifyCallerId(phone);
+    shared.setMemberPhone({ member, phone, status: "verifying", validationCode, callerId }, token);
   } catch (err) {
     shared.setMemberPhone(
-      { member, phone, status: "failed", error: (err as Error).message },
+      {
+        member,
+        phone,
+        status: "failed",
+        callerId: own?.caller_id ?? null,
+        error: (err as Error).message,
+      },
       token,
     );
+    if (err instanceof CallBridgeRequestError) throw err;
     throw providerError(err);
   }
   logEvent("call.phone_verify_started", { member_set: email != null });
-  return memberPhoneView(email);
+  return memberPhoneView(email, shared);
 }
 
 /**
@@ -209,48 +241,53 @@ export async function checkMemberPhone(
   email: string | null,
   opts: { bridge?: CallBridge | null; now?: Date } = {},
 ): Promise<MemberPhoneView> {
-  const shared = getSharedDb();
+  const bridge = bridgeFor(opts);
+  if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  const shared = await callingDb(bridge);
   const member = memberPhoneKey(email);
   const row = shared.memberPhone(member);
   if (!row) throw new CallBridgeRequestError("no phone to check; add yours first", 409);
-  if (row.status === "verified") return memberPhoneView(email);
-  const bridge = bridgeFor(opts);
-  if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  if (row.status === "verified") return memberPhoneView(email, shared);
   const now = opts.now ?? new Date();
   let listed: boolean;
   try {
-    listed = await bridge.isVerified(row.phone);
+    listed = !!row.caller_id && (await bridge.isVerified(row.phone, row.caller_id));
   } catch (err) {
     throw providerError(err);
   }
   // Only the challenge Verify started (verifying, with a code), and only if
   // the row is still the one read before the provider was asked.
   const token = row.write_token ?? "";
-  if (listed && row.status === "verifying" && row.validation_code) {
+  const expired = now.getTime() - Date.parse(row.updated_at) > VERIFY_TIMEOUT_MS;
+  if (!expired && listed && row.status === "verifying" && row.validation_code) {
     shared.setMemberPhone(
-      { member, phone: row.phone, status: "verified", verifiedAt: now.toISOString() },
+      {
+        member,
+        phone: row.phone,
+        status: "verified",
+        verifiedAt: now.toISOString(),
+        callerId: row.caller_id,
+      },
       token,
     );
-  } else if (
-    !listed &&
-    row.status === "verifying" &&
-    now.getTime() - Date.parse(row.updated_at) > VERIFY_TIMEOUT_MS
-  ) {
+  } else if (row.status === "verifying" && expired) {
     shared.setMemberPhone(
       {
         member,
         phone: row.phone,
         status: "failed",
-        error: "the code was not entered in time; press Verify again",
+        callerId: row.caller_id,
+        error: listed
+          ? "Verification timed out. Remove this phone and verify again."
+          : "the code was not entered in time; press Verify again",
       },
       token,
     );
   }
-  return memberPhoneView(email);
+  return memberPhoneView(email, shared);
 }
 
-function heldByAnother(member: string, phone: string): boolean {
-  const shared = getSharedDb();
+function heldByAnother(shared: CallingDb, member: string, phone: string): boolean {
   return shared
     .memberPhoneHolders(phone)
     .some((m) => m !== member && (m === "" || shared.activeMember(m) != null));
@@ -265,30 +302,21 @@ export async function removeMemberPhone(
   email: string | null,
   opts: { bridge?: CallBridge | null } = {},
 ): Promise<MemberPhoneView> {
-  const shared = getSharedDb();
+  const bridge = bridgeFor(opts);
+  if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  const shared = await callingDb(bridge);
   const member = memberPhoneKey(email);
   const row = shared.memberPhone(member);
   if (!row) return { ...NO_PHONE };
-  if (!heldByAnother(member, row.phone)) {
-    const bridge = bridgeFor(opts);
-    if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  if (row.caller_id && !heldByAnother(shared, member, row.phone)) {
     try {
-      await bridge.removeCallerId(row.phone);
+      await bridge.removeCallerId(row.phone, row.caller_id);
     } catch (err) {
       throw providerError(err);
     }
   }
-  if (!shared.deleteMemberPhone(member, row)) return memberPhoneView(email);
+  if (!shared.deleteMemberPhone(member, row)) return memberPhoneView(email, shared);
   return { ...NO_PHONE };
-}
-
-/** What the member hears when they pick up: "Calling Dana at Acme". */
-function sayNameOf(name: string | null, company: string | null): string | null {
-  const first = firstNameFrom(name);
-  const who = first ?? (name?.trim() || null);
-  const at = company?.trim() || null;
-  if (who && at) return `${who} at ${at}`;
-  return who ?? at;
 }
 
 function companyBlocked(cfg: OneShotConfig, prospectId: number, email: string | null): boolean {
@@ -331,8 +359,10 @@ function dialRefusal(prospectId: number, phone: string, now: Date): string | nul
     companyBlocked(cfg, prospectId, prospect.email ?? null)
   )
     return "contact with them is no longer allowed, so nobody was dialled";
+  if (phoneForCall(prospectId, cfg).phone !== phone)
+    return "their phone number changed, so nobody was dialled";
   if (!phoneLocalTime(phone, calls.window, now).inWindow)
-    return "their call hours closed while your phone rang, so nobody was dialled";
+    return "their call hours closed, so nobody was dialled";
   return null;
 }
 
@@ -357,10 +387,23 @@ export async function startBridgedCall(input: {
     throw new CallBridgeRequestError("bridged calls are off for this workspace", 409);
   const bridge = bridgeFor(input);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
-  const memberPhone = verifiedPhone(input.member);
-  if (!memberPhone)
-    throw new CallBridgeRequestError("verify your phone in Setup → Calls before calling", 409);
+  const shared = await callingDb(bridge);
   const ledger = getLedger();
+  const identity = ledger.ledgerIdentity();
+  if (
+    ledger.hasPendingCallsFromOtherWallet(shared.wallet) ||
+    listPaymentHolds().some(
+      (h) =>
+        h.method === "bridgeCall" && h.ledger_identity === identity && h.wallet !== shared.wallet,
+    )
+  ) {
+    throw new CallBridgeRequestError(ORIGINAL_WALLET, 409);
+  }
+  const memberKey = memberPhoneKey(input.member);
+  const verified = shared.memberPhone(memberKey);
+  const memberPhone = verified?.status === "verified" ? verified.phone : null;
+  if (!memberPhone || !verified?.caller_id)
+    throw new CallBridgeRequestError("verify your phone in Setup → Calls before calling", 409);
   const prospect = ledger.getProspectById(input.prospectId);
   if (!prospect) throw new CallBridgeRequestError("prospect not found", 404);
   if (
@@ -387,7 +430,34 @@ export async function startBridgedCall(input: {
     throw new CallBridgeRequestError("a call is already being placed; wait a moment", 409);
   for (const k of startKeys) starting.add(k);
   try {
-    return await placeBridgedCall(input, { calls, bridge, prospect, number, memberPhone, now });
+    // The same number may have been removed or verified by a different
+    // app on this wallet since the member entered their verification code.
+    const stillVerified = await bridge
+      .isVerified(memberPhone, verified.caller_id)
+      .catch((err: unknown) => {
+        throw providerError(err);
+      });
+    if (!stillVerified || shared.memberPhone(memberKey)?.write_token !== verified.write_token) {
+      if (!stillVerified) shared.deleteMemberPhone(memberKey, verified);
+      throw new CallBridgeRequestError(
+        "Your caller ID changed. Verify your phone again in Setup → Calls.",
+        409,
+      );
+    }
+    // Caller ID verification and live-call reconciliation involved network reads.
+    // Re-check the recipient and current limits before authorizing a paid call.
+    const checkedAt = input.now ?? new Date();
+    const refusal = dialRefusal(input.prospectId, number, checkedAt);
+    if (refusal) throw new CallBridgeRequestError(refusal, 409);
+    return await placeBridgedCall(input, {
+      bridgeWallet: shared.wallet,
+      calls: callsOf(loadConfig()),
+      bridge,
+      number,
+      memberPhone,
+      now: checkedAt,
+      zone: local.zones.length === 1 ? local.zones[0] : undefined,
+    });
   } finally {
     for (const k of startKeys) starting.delete(k);
   }
@@ -396,7 +466,7 @@ export async function startBridgedCall(input: {
 /** Starts waiting on the provider, by `p:<prospect>` and `m:<member key>`. */
 const starting = new Set<string>();
 
-/** A live call older than this is stale (Twilio's default call limit is four hours). */
+/** A live call older than this is stale. */
 export const LIVE_CALL_MAX_MS = 4 * 3600_000;
 
 function memberKeyOf(member: string | null): string {
@@ -448,22 +518,35 @@ async function placeBridgedCall(
   ctx: {
     calls: ReturnType<typeof callsOf>;
     bridge: CallBridge;
-    prospect: { name?: string | null; company?: string | null };
+    bridgeWallet: string;
+    zone: string | undefined;
     number: string;
     memberPhone: string;
     now: Date;
   },
 ): Promise<CallRecordView> {
-  const { calls, bridge, prospect, number, memberPhone, now } = ctx;
+  const { calls, bridge, number, memberPhone, now, zone } = ctx;
   const ledger = getLedger();
   if (!calls.bridge)
     throw new CallBridgeRequestError("bridged calls are off for this workspace", 409);
+  const bridgeStartKey = ledger.reserveBridgeStart({
+    prospectId: input.prospectId,
+    member: input.member,
+    nowIso: now.toISOString(),
+  });
+  if (!bridgeStartKey)
+    throw new CallBridgeRequestError(
+      "A previous call is still being confirmed. Check it before calling again.",
+      409,
+    );
   const row = {
+    bridgeStartKey,
+    bridgeWallet: ctx.bridgeWallet,
     prospectId: input.prospectId,
     playName: input.playName?.trim() || null,
     startedAt: now.toISOString(),
     phone: number,
-    provider: "bridge" as const,
+    provider: "oneshot" as const,
     member: input.member,
     memberPhone,
     // "ask" records nothing until the member presses Record.
@@ -473,7 +556,11 @@ async function placeBridgedCall(
   try {
     ({ callId } = await bridge.start({
       memberPhone,
-      sayName: sayNameOf(prospect.name ?? null, prospect.company ?? null),
+      prospectPhone: number,
+      record: calls.bridge.record,
+      maxMinutes: calls.bridge.maxMinutes,
+      idempotencyKey: bridgeStartKey,
+      ...(zone ? { recipientTimezone: zone } : {}),
     }));
   } catch (err) {
     // Never retried: a second try could ring the member twice.
@@ -486,6 +573,7 @@ async function placeBridgedCall(
       });
       throw new CallBridgeRequestError(START_UNCERTAIN, 502);
     }
+    ledger.finishBridgeStart(bridgeStartKey);
     throw providerError(err);
   }
   let id: number;
@@ -504,6 +592,7 @@ async function placeBridgedCall(
       );
     throw err;
   }
+  ledger.finishBridgeStart(bridgeStartKey);
   logEvent("call.started", {
     prospect_id: input.prospectId,
     record: String(calls.bridge.record),
@@ -523,7 +612,7 @@ export function assertCallActor(
   action: "hangup" | "record" | "discard",
 ): void {
   const call = getLedger().getCall(callId);
-  if (!call || call.provider === "tel")
+  if (!call || call.provider !== "oneshot")
     throw new CallBridgeRequestError("bridged call not found", 404);
   const placedBy = call.member == null ? null : memberPhoneKey(call.member);
   const own = placedBy === (actor.email == null ? null : memberPhoneKey(actor.email));
@@ -612,9 +701,11 @@ export async function hangUpBridgedCall(
   opts: { bridge?: CallBridge | null } = {},
 ): Promise<CallRecordView> {
   const call = getLedger().getBridgedCall(callId);
-  if (!call) throw new CallBridgeRequestError("bridged call not found", 404);
+  if (!call || call.view.provider !== "oneshot")
+    throw new CallBridgeRequestError("OneShot call not found", 404);
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  await requireCallWallet(bridge, call);
   try {
     await bridge.hangUp(call.callId);
   } catch (err) {
@@ -646,13 +737,15 @@ export async function refreshBridgedCall(
 ): Promise<CallRecordView> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId);
-  if (!call) {
+  if (!call || call.view.provider !== "oneshot") {
     const view = ledger.getCall(callId);
     if (!view) throw new CallBridgeRequestError("call not found", 404);
     return view;
   }
   const bridge = bridgeFor(opts);
   if (!bridge) return call.view;
+  if (!TERMINAL.has(call.view.status ?? "") || call.discardPending || hasTranscriptWork(call.view))
+    await requireCallWallet(bridge, call);
   const now = opts.now ?? new Date();
   if (!TERMINAL.has(call.view.status ?? "")) {
     try {
@@ -671,15 +764,13 @@ export async function refreshBridgedCall(
       // Read after the status request: the window may have closed while it ran.
       if (!call.bridgedAt) await holdStep(call, state, bridge, opts.now ?? new Date());
       else
-        ledger.updateBridgedCall(callId, {
-          status: state.status,
-          ...(state.durationSec != null ? { durationSec: state.durationSec } : {}),
-          // The prospect never answered: nothing was recorded.
-          ...(TERMINAL.has(state.status) &&
-          !state.prospectAnswered &&
-          call.view.transcriptStatus === "pending"
-            ? { transcriptStatus: "none" as const }
-            : {}),
+        ledger.inTransaction(() => {
+          ledger.updateBridgedCall(callId, {
+            status: state.status,
+            ...(state.reason ? { statusReason: state.reason } : {}),
+            ...(state.durationSec != null ? { durationSec: state.durationSec } : {}),
+          });
+          if (TERMINAL.has(state.status) && !state.prospectAnswered) discardMemberOnly(callId);
         });
     } catch (err) {
       // A call the provider no longer has will never move again.
@@ -703,9 +794,23 @@ export async function refreshBridgedCall(
   return ledger.getCall(callId)!;
 }
 
+// In always mode the member's leg can be recorded before the prospect
+// answers. Queue cleanup with the terminal write so a crash cannot strand it.
+function discardMemberOnly(id: number) {
+  const ledger = getLedger();
+  const view = ledger.getCall(id);
+  if (
+    view &&
+    TERMINAL.has(view.status ?? "") &&
+    !view.connectedAt &&
+    // The sweep may have given up on the transcript before it learned nobody answered.
+    (view.transcriptStatus === "pending" || view.transcriptStatus === "failed")
+  )
+    ledger.markRecordingDiscard(id);
+}
+
 /**
- * The member's leg before anyone else is dialled: a human (or an undecided
- * detection) gets the prospect dialled, a voicemail or fax gets hung up.
+ * Wait for OneShot to confirm a human on the member's leg before dialling.
  * `claimBridge` lets exactly one of two overlapping polls act on it.
  */
 async function holdStep(
@@ -718,17 +823,22 @@ async function holdStep(
   const id = call.view.id;
   // Both only while no poll has claimed the call: a claimed one is that poll's to write.
   if (TERMINAL.has(state.status)) {
-    ledger.updateUnclaimedCall(id, {
-      status: state.status,
-      statusReason:
-        state.status === "failed"
-          ? "your phone did not pick up (busy, declined or unanswered)"
-          : ENDED_BEFORE_DIAL,
-      transcriptStatus: "none",
+    ledger.inTransaction(() => {
+      if (ledger.getBridgedCall(id)?.bridgedAt) return;
+      ledger.updateUnclaimedCall(id, {
+        status: state.status,
+        statusReason:
+          state.answered === "machine"
+            ? VOICEMAIL
+            : state.status === "failed"
+              ? "your phone did not pick up (busy, declined or unanswered)"
+              : ENDED_BEFORE_DIAL,
+      });
+      discardMemberOnly(id);
     });
     return;
   }
-  if (state.answerPending) {
+  if (state.answerPending || state.answered === "unknown") {
     ledger.updateUnclaimedCall(id, { status: "ringing_founder" });
     return;
   }
@@ -736,20 +846,25 @@ async function holdStep(
   if (!ledger.claimBridge(id, now.toISOString())) return;
   const fail = async (reason: string) => {
     await bridge.hangUp(call.callId).catch(() => {});
-    ledger.updateBridgedCall(id, {
-      status: "failed",
-      statusReason: reason,
-      transcriptStatus: "none",
-      recordingFrom: null,
-      recordingRequestedAt: null,
+    ledger.inTransaction(() => {
+      ledger.updateBridgedCall(id, {
+        status: "failed",
+        statusReason: reason,
+        recordingFrom: null,
+        recordingRequestedAt: null,
+      });
+      discardMemberOnly(id);
     });
   };
   if (state.answered === "machine") return fail(VOICEMAIL);
   if (!call.memberPhone || !call.phone) return fail("the call is missing a number");
   const refusal = dialRefusal(call.view.prospectId, call.phone, now);
   if (refusal) return fail(refusal);
-  // The mode as it is now, not when the call was placed; a declined one never records.
-  const record = callsOf(loadConfig()).bridge?.record === "always" && !call.discardPending;
+  // OneShot fixes the mode when the bridge is admitted. Never connect on
+  // stale recording permission if it changed while the member was ringing.
+  if (state.record !== callsOf(loadConfig()).bridge?.record)
+    return fail("Recording settings changed. Restart the call to apply them.");
+  const record = state.record === "always";
   ledger.updateBridgedCall(
     id,
     record
@@ -761,11 +876,7 @@ async function holdStep(
       : { transcriptStatus: "none" },
   );
   try {
-    await bridge.connect(call.callId, {
-      memberPhone: call.memberPhone,
-      prospectPhone: call.phone,
-      record,
-    });
+    await bridge.connect(call.callId);
   } catch (err) {
     // Unknown outcome: the next read sees the prospect's leg, or the hold running out.
     if (!(err instanceof CallBridgeError && err.uncertain))
@@ -785,7 +896,7 @@ function startAdvance(callId: number, bridge: CallBridge, now: Date): Promise<vo
   const work = (
     getLedger().getBridgedCall(callId)?.discardPending
       ? advanceDiscard(callId, bridge, now)
-      : advanceTranscript(callId, bridge, now)
+      : advanceTranscript(callId, bridge)
   )
     .catch((err) =>
       logEvent(
@@ -799,45 +910,22 @@ function startAdvance(callId: number, bridge: CallBridge, now: Date): Promise<vo
   return work;
 }
 
-/**
- * One step after the call: find the recording (none once the call is well
- * over without one, or one too short to transcribe), ask for its
- * transcript, read the transcript once complete, then write the suggested
- * outcome. A failed transcript is marked failed.
- */
-async function advanceTranscript(callId: number, bridge: CallBridge, now: Date): Promise<void> {
+/** OneShot publishes a complete transcript on the bridge itself. */
+async function advanceTranscript(callId: number, bridge: CallBridge): Promise<void> {
   const ledger = getLedger();
   let call: BridgedCall = ledger.getBridgedCall(callId)!;
-  if (call.view.transcriptStatus === "pending" && !call.recordingId) {
-    const rec = await bridge.recording(call.callId);
-    const endedAt =
-      Date.parse(call.view.startedAt) + (call.view.durationSec ?? 0) * 1000 + RECORDING_WAIT_MS;
-    if (!rec) {
-      if (now.getTime() > endedAt) ledger.updateBridgedCall(callId, { transcriptStatus: "none" });
+  if (call.view.transcriptStatus === "pending") {
+    const t = await bridge.transcript(call.callId);
+    if (t.status === "pending") return;
+    if (t.status === "deleted" || t.status === "deleting") {
+      ledger.markRecordingDiscard(callId);
+      if (t.status === "deleted") ledger.finishRecordingDiscard(callId);
       return;
     }
-    if (rec.status === "absent" || rec.status === "deleted") {
-      ledger.updateBridgedCall(callId, { transcriptStatus: "none" });
+    if (t.status !== "ready") {
+      ledger.updateBridgedCall(callId, { transcriptStatus: t.status });
       return;
     }
-    if (rec.status !== "completed") return;
-    if (rec.durationSec != null && rec.durationSec < MIN_RECORDING_SEC) {
-      ledger.updateBridgedCall(callId, { recordingId: rec.recordingId, transcriptStatus: "none" });
-      return;
-    }
-    ledger.updateBridgedCall(callId, { recordingId: rec.recordingId });
-    call = ledger.getBridgedCall(callId)!;
-  }
-  if (call.view.transcriptStatus === "pending" && call.recordingId && !call.transcriptId) {
-    const transcriptId = await requestTranscript(callId, call.recordingId, bridge);
-    if (!transcriptId) return;
-    ledger.updateBridgedCall(callId, { transcriptId });
-    call = ledger.getBridgedCall(callId)!;
-  }
-  if (call.view.transcriptStatus === "pending" && call.transcriptId) {
-    const t = await bridge.transcriber.get(call.transcriptId);
-    if (t.status === "failed") ledger.updateBridgedCall(callId, { transcriptStatus: "failed" });
-    if (t.status !== "ready") return;
     ledger.updateBridgedCall(callId, { transcript: t.lines ?? [], transcriptStatus: "ready" });
     call = ledger.getBridgedCall(callId)!;
   }
@@ -860,18 +948,6 @@ async function advanceTranscript(callId: number, bridge: CallBridge, now: Date):
   }
 }
 
-async function requestTranscript(
-  callId: number,
-  recordingId: string,
-  bridge: CallBridge,
-): Promise<string | null> {
-  const result = await bridge.transcriber.start(recordingId, () => {
-    const now = getLedger().getBridgedCall(callId);
-    return !!now && !now.discardPending && now.view.transcriptStatus === "pending";
-  });
-  return result?.transcriptId ?? null;
-}
-
 /**
  * The prospect agreed to recording (the "ask" mode): record the connected
  * call from now, both sides on their own channel. Pressing it twice records
@@ -882,18 +958,27 @@ export async function startBridgedRecording(
   callId: number,
   opts: { bridge?: CallBridge | null } = {},
 ): Promise<CallRecordView> {
+  return queueRecordingOp(callId, () => applyRecord(callId, opts));
+}
+
+async function applyRecord(
+  callId: number,
+  opts: { bridge?: CallBridge | null },
+): Promise<CallRecordView> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId);
-  if (!call) throw new CallBridgeRequestError("bridged call not found", 404);
+  if (!call || call.view.provider !== "oneshot")
+    throw new CallBridgeRequestError("OneShot call not found", 404);
   if (!callsOf(loadConfig()).bridge?.record)
     throw new CallBridgeRequestError("recording is off for this workspace", 409);
   // Recorded already: Record resumes the same recording, queued behind any
   // Stop still on its way, so the last press wins (a no-op when recording).
   if (call.view.transcriptStatus === "pending" && !call.discardPending)
-    return setBridgedRecordingPaused(callId, false, opts);
+    return applyRecordingPaused(callId, false, opts);
   if (call.view.transcriptStatus !== "none" || call.discardPending) return call.view;
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  await requireCallWallet(bridge, call);
   let state: BridgeCallState;
   try {
     state = await bridge.status(call.callId);
@@ -905,19 +990,26 @@ export async function startBridgedRecording(
   // Again after the status request: recording may have been turned off while it ran.
   if (!callsOf(loadConfig()).bridge?.record)
     throw new CallBridgeRequestError("recording is off for this workspace", 409);
+  // This read can be the first to observe the connection. A queued Stop must see it too.
+  ledger.updateBridgedCall(callId, { status: "connected" });
+  if (ledger.getCall(callId)?.status !== "connected")
+    throw new CallBridgeRequestError("Record works only while you are connected to them", 409);
   if (!ledger.claimRecording(callId, new Date().toISOString())) return ledger.getCall(callId)!;
   try {
-    await bridge.startRecording(call.callId);
+    await bridge.setRecordingPaused(call.callId, false);
   } catch (err) {
     // Unknown outcome: the transcript step finds a recording, or gives up on none.
-    if (err instanceof CallBridgeError && err.uncertain)
+    if (err instanceof CallBridgeError && err.uncertain) {
+      recordingUnsure.add(callId);
       throw new CallBridgeRequestError(
         "The call provider did not confirm the recording started; it may be recording",
         502,
       );
+    }
     ledger.releaseRecording(callId);
     throw providerError(err);
   }
+  recordingUnsure.delete(callId);
   logEvent("call.recording_started", { call_id: callId });
   return ledger.getCall(callId)!;
 }
@@ -933,11 +1025,20 @@ export async function setBridgedRecordingPaused(
   paused: boolean,
   opts: { bridge?: CallBridge | null } = {},
 ): Promise<CallRecordView> {
-  // One stop or resume per call at a time, in the order pressed: a slow
-  // Stop must never land after a Record and mark the call stopped.
+  return queueRecordingOp(callId, () => applyRecordingPaused(callId, paused, opts));
+}
+
+// Include the first Record's status read and unpause so Stop cannot overtake either.
+function queueRecordingOp(
+  callId: number,
+  operation: () => Promise<CallRecordView>,
+): Promise<CallRecordView> {
   const prev = recordingOps.get(callId) ?? Promise.resolve();
-  const run = prev.catch(() => undefined).then(() => applyRecordingPaused(callId, paused, opts));
-  const tail = run.catch(() => undefined);
+  const run = prev.then(operation);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
   recordingOps.set(callId, tail);
   void tail.then(() => {
     if (recordingOps.get(callId) === tail) recordingOps.delete(callId);
@@ -945,8 +1046,8 @@ export async function setBridgedRecordingPaused(
   return run;
 }
 
-/** Stop/resume requests per call, chained so they reach the provider and the ledger in order. */
-const recordingOps = new Map<number, Promise<unknown>>();
+/** Record and Stop requests reach the provider and ledger in the order pressed. */
+const recordingOps = new Map<number, Promise<void>>();
 /** Calls whose last stop/resume the provider may or may not have applied: the next press is sent. */
 const recordingUnsure = new Set<number>();
 
@@ -957,7 +1058,8 @@ async function applyRecordingPaused(
 ): Promise<CallRecordView> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId);
-  if (!call) throw new CallBridgeRequestError("bridged call not found", 404);
+  if (!call || call.view.provider !== "oneshot")
+    throw new CallBridgeRequestError("OneShot call not found", 404);
   if (call.view.transcriptStatus !== "pending" || call.discardPending)
     throw new CallBridgeRequestError("nothing is being recorded on this call", 409);
   if (call.view.status !== "connected")
@@ -969,11 +1071,14 @@ async function applyRecordingPaused(
     return call.view;
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
+  await requireCallWallet(bridge, call);
   try {
     await bridge.setRecordingPaused(call.callId, paused);
   } catch (err) {
     if (err instanceof CallBridgeError && err.uncertain) {
       recordingUnsure.add(callId);
+      // An uncertain resume may already have restarted capture.
+      if (!paused) ledger.updateBridgedCall(callId, { recordingPaused: false });
       throw new CallBridgeRequestError(
         `The call provider did not confirm the recording ${paused ? "stopped" : "started again"}; press it again`,
         502,
@@ -1000,10 +1105,12 @@ export async function discardBridgedRecording(
 ): Promise<CallRecordView> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId);
-  if (!call) throw new CallBridgeRequestError("bridged call not found", 404);
+  if (!call || call.view.provider !== "oneshot")
+    throw new CallBridgeRequestError("OneShot call not found", 404);
   ledger.markRecordingDiscard(callId);
   const bridge = bridgeFor(opts);
   if (!bridge) return ledger.getCall(callId)!;
+  await requireCallWallet(bridge, call);
   // A failed hang-up is retried by every later read while the call is live.
   if (!TERMINAL.has(call.view.status ?? "")) await bridge.hangUp(call.callId).catch(() => {});
   await inFlight.get(callId);
@@ -1024,30 +1131,12 @@ async function advanceDiscard(callId: number, bridge: CallBridge, now: Date): Pr
 async function discardStep(callId: number, bridge: CallBridge, now: Date): Promise<void> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId)!;
-  const rec = call.recordingId
-    ? { recordingId: call.recordingId, status: "completed" }
-    : await bridge.recording(call.callId);
-  if (!rec) {
-    const ended = Date.parse(call.view.startedAt) + (call.view.durationSec ?? 0) * 1000;
-    if (now.getTime() <= ended + RECORDING_WAIT_MS) return;
-    // A recording that was asked for may surface late: keep looking, hourly, for a week.
-    if (call.view.recordedFrom && now.getTime() <= ended + DISCARD_LOOKUP_MS) {
-      ledger.deferDiscard(callId, new Date(now.getTime() + 3600_000).toISOString());
-      return;
-    }
-    ledger.finishRecordingDiscard(callId);
+  // OneShot owns all recording and transcript copies, including those
+  // that are still processing. Only mark deletion done after confirmation.
+  if (!(await bridge.deleteRecording(call.callId))) {
+    ledger.deferDiscard(callId, new Date(now.getTime() + 60_000).toISOString());
     return;
   }
-  const transcripts = new Set(await bridge.transcriber.list(rec.recordingId));
-  if (call.transcriptId) transcripts.add(call.transcriptId);
-  for (const transcriptId of transcripts) await bridge.transcriber.delete(transcriptId);
-  // Only a completed recording can be deleted: a processing one waits for the next read.
-  if (rec.status === "absent" || rec.status === "deleted") {
-    ledger.finishRecordingDiscard(callId);
-    return;
-  }
-  if (rec.status !== "completed") return;
-  await bridge.deleteRecording(rec.recordingId);
   ledger.finishRecordingDiscard(callId);
   logEvent("call.recording_discarded", { call_id: callId });
 }
@@ -1056,10 +1145,11 @@ async function discardStep(callId: number, bridge: CallBridge, now: Date): Promi
 export async function sweepBridgedCalls(
   opts: { bridge?: CallBridge | null; now?: Date } = {},
 ): Promise<{ checked: number; gaveUp: number }> {
-  // The keys are enough: with Calls or the bridge off, declined recordings
-  // are still deleted (they must not stay on the provider) and nothing else moves.
+  // Even with Calls off, finish settlement and remove discarded recordings.
   const bridge = bridgeFor(opts);
   if (!bridge) return { checked: 0, gaveUp: 0 };
+  if (opts.bridge === undefined)
+    await recoverPendingBridgeStarts().catch(() => logEvent("call.recovery_pending", {}, "warn"));
   const calls = callsOf(loadConfig());
   const working = calls.enabled && calls.bridge != null;
   const now = opts.now ?? new Date();

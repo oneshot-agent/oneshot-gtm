@@ -137,8 +137,8 @@ export interface CallRecordView {
   durationSec: number | null;
   outcome: CallOutcome | null;
   note: string | null;
-  /** New calls use tel or bridge; legacy rows retain their carrier value. */
-  provider: "tel" | "bridge" | "twilio";
+  /** New calls are manual or OneShot. Older rows retain their original provider. */
+  provider: "tel" | "oneshot" | "bridge" | "twilio";
   /** Phase 2: the bridged call's live state. */
   status?: "ringing_founder" | "ringing_prospect" | "connected" | "ended" | "failed";
   /** Why a bridged call failed or ended early, in plain words ("it went to your voicemail"). */
@@ -227,14 +227,14 @@ export interface LiveCallsResponse {
 /**
  * A member's own phone for bridged calls. It rings first, and the prospect
  * sees it as the caller ID, so a callback reaches the person who called.
- * Kept install-wide (shared database), so every workspace uses it.
+ * Shared across this member's workspaces on the same OneShot wallet.
  */
 export interface MemberPhoneView {
   /** E.164; null when none is set. */
   phone: string | null;
   /** "verifying": the provider is ringing the phone with `validationCode` to type. */
   status: "none" | "verifying" | "verified" | "failed";
-  /** While verifying: the 6-digit code the member types when the phone rings. */
+  /** While verifying: the code the member types when the phone rings. */
   validationCode: string | null;
   verifiedAt: string | null;
   /** Why the last verification failed, in plain words. */
@@ -243,7 +243,7 @@ export interface MemberPhoneView {
 
 /** GET /api/calls/me: what this member's Call button can do. */
 export interface CallsMeResponse {
-  /** The provider keys are in the workspace's `.env`. */
+  /** The workspace has an enabled bridge and a OneShot wallet. */
   bridgeReady: boolean;
   phone: MemberPhoneView;
   /** How bridged calls are recorded (calls.bridge.record, default "ask"). */
@@ -259,4 +259,9 @@ export interface VerifyPhoneRequest {
 export interface StartCallRequest {
   prospectId: number;
   playName?: string;
+}
+
+/** OneShot quote ceiling for both legs, at 5 and 10 cents per started minute. */
+export function estimateBridgeCost(maxMinutes: number): number {
+  return (15 * maxMinutes) / 100;
 }

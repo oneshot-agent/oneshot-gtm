@@ -98,7 +98,33 @@ export class ReceiptStore {
       .get(claimToken, requestId ?? null);
   }
 
+  /** A late carrier report can change an already settled bridge, in either direction. */
+  reviseBridgeCharge(input: {
+    requestId: string;
+    receiptId: string;
+    costUsd: number;
+    note: string;
+    claimToken?: string;
+  }): void {
+    this.db
+      .prepare(`UPDATE receipts SET cost_usd = ?, memo = ?
+      WHERE oneshot_request_id = ? AND play_name = 'calls' AND call_type = 'voice.bridge'
+        AND payment_claim_token IS NOT NULL AND (? IS NULL OR payment_claim_token = ?)
+        AND json_valid(signed_receipt) AND json_extract(signed_receipt, '$.receipt_id') = ?
+        AND cost_usd <> ?`)
+      .run(
+        input.costUsd,
+        input.note,
+        input.requestId,
+        input.claimToken ?? null,
+        input.claimToken ?? null,
+        input.receiptId,
+        input.costUsd,
+      );
+  }
+
   recordReconciledPayment(input: {
+    receiptId?: string | null;
     claimToken: string;
     requestId: string;
     costUsd: number;
@@ -153,6 +179,9 @@ export class ReceiptStore {
             costUsd: input.costUsd,
             oneshotRequestId: input.requestId,
             memo: input.note,
+            signedReceipt: input.receiptId
+              ? { receipt_id: input.receiptId, request_id: input.requestId }
+              : undefined,
           });
         this.db
           .prepare(`UPDATE receipts SET payment_claim_token = ?,

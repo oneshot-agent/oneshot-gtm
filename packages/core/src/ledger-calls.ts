@@ -72,6 +72,7 @@ interface CallRow {
   provider: CallRecordView["provider"];
   bridged: number;
   call_ref: string | null;
+  bridge_wallet: string | null;
   client_key: string | null;
   recording_ref: string | null;
   transcript_status: string;
@@ -158,6 +159,84 @@ function toView(row: CallRow): CallRecordView {
   };
 }
 
+/** The live check and reservation are one statement. Another dashboard can finish
+ * an admission between our last status read and this write. */
+export function reserveBridgeStart(
+  db: Database,
+  input: {
+    prospectId: number;
+    member: string | null;
+    nowIso: string;
+  },
+): string | null {
+  const key = crypto.randomUUID();
+  const member = input.member?.trim().toLowerCase() ?? "";
+  const since = new Date(Date.parse(input.nowIso) - 4 * 3_600_000).toISOString();
+  const claim = db
+    .prepare(`
+    INSERT OR IGNORE INTO bridge_starts(key, prospect_id, member, started_at)
+    SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+      SELECT 1 FROM calls WHERE provider = 'oneshot' AND started_at >= ?
+        AND COALESCE(status, '') NOT IN ('ended','failed')
+        AND (prospect_id = ? OR LOWER(TRIM(COALESCE(member,''))) = ?)
+    )`)
+    .run(key, input.prospectId, member, input.nowIso, since, input.prospectId, member);
+  return claim.changes ? key : null;
+}
+
+/** Once cleanup wins, only its acknowledgement can retire the reservation. */
+export function finishBridgeStart(db: Database, key: string, cleanupCallRef?: string): void {
+  db.prepare("DELETE FROM bridge_starts WHERE key = ? AND cleanup_call_ref IS ?").run(
+    key,
+    cleanupCallRef ?? null,
+  );
+}
+
+export function untrackedBridgeStart(db: Database, key: string): boolean {
+  return !!db
+    .query(`
+    SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.cleanup_call_ref IS NULL
+      AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.bridge_start_key = b.key AND c.call_ref IS NOT NULL)`)
+    .get(key);
+}
+
+/** Competes with insertCall in one SQLite write. Retries can resume only the same orphan. */
+export function claimBridgeCleanup(
+  db: Database,
+  key: string,
+  callRef: string,
+  beforeIso: string,
+): boolean {
+  return (
+    db
+      .prepare(`
+    UPDATE bridge_starts SET cleanup_call_ref = ?
+    WHERE key = ? AND started_at <= ? AND (cleanup_call_ref IS NULL OR cleanup_call_ref = ?)
+      AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.bridge_start_key = bridge_starts.key
+        AND c.call_ref IS NOT NULL)`)
+      .run(callRef, key, beforeIso, callRef).changes === 1
+  );
+}
+
+export function hasPendingCallsFromOtherWallet(db: Database, wallet: string): boolean {
+  return !!db
+    .query(`
+    SELECT 1 FROM calls WHERE provider = 'oneshot' AND bridge_wallet <> ?
+      AND (COALESCE(status, '') NOT IN ('ended', 'failed')
+        OR transcript_status = 'pending' OR discard_recording = 1)
+    LIMIT 1`)
+    .get(wallet.toLowerCase());
+}
+
+export function pendingBridgeStarts(db: Database, beforeIso: string) {
+  return db
+    .query<{ key: string; tracked: number }, [string]>(`
+    SELECT b.key, EXISTS(SELECT 1 FROM calls c WHERE c.bridge_start_key = b.key
+      AND c.call_ref IS NOT NULL) AS tracked
+    FROM bridge_starts b WHERE b.started_at <= ?`)
+    .all(beforeIso);
+}
+
 /** Write one call. Returns its id. */
 export function insertCall(
   db: Database,
@@ -169,7 +248,9 @@ export function insertCall(
     outcome?: CallOutcome | null;
     note?: string | null;
     phone?: string | null;
-    provider?: "tel" | "bridge";
+    provider?: "tel" | "bridge" | "oneshot";
+    bridgeStartKey?: string;
+    bridgeWallet?: string;
     callRef?: string | null;
     /** The member who placed or logged it (email); null for the unlisted local owner. */
     member?: string | null;
@@ -189,8 +270,12 @@ export function insertCall(
     .prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
-                          member_phone, status_reason, commitments_json, client_key, bridged)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? IS NULL OR EXISTS (
+         SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.prospect_id = ? AND b.member = ?
+           AND b.cleanup_call_ref IS NULL
+       )`,
     )
     .run(
       input.prospectId,
@@ -210,8 +295,16 @@ export function insertCall(
       input.statusReason ?? null,
       input.commitments ? JSON.stringify(input.commitments) : null,
       input.clientKey ?? null,
-      input.provider === "bridge" ? 1 : 0,
+      input.provider === "bridge" || input.provider === "oneshot" ? 1 : 0,
+      input.bridgeStartKey ?? null,
+      input.bridgeWallet?.toLowerCase() ?? null,
+      // Backfilled rows have no admission. A live start must still own its reservation.
+      input.bridgeStartKey ?? null,
+      input.bridgeStartKey ?? null,
+      input.prospectId,
+      input.member?.trim().toLowerCase() ?? "",
     );
+  if (!result.changes) throw new Error("Bridge start no longer owns its reservation");
   return Number(result.lastInsertRowid);
 }
 
@@ -313,6 +406,7 @@ export function setCallOutcome(
 export interface BridgedCall {
   view: CallRecordView;
   callId: string;
+  bridgeWallet: string | null;
   recordingId: string | null;
   transcriptId: string | null;
   /** The number dialled, E.164. */
@@ -328,6 +422,7 @@ function toBridged(row: CallRow): BridgedCall | null {
   return {
     view: toView(row),
     callId: row.call_ref,
+    bridgeWallet: row.bridge_wallet,
     recordingId: row.recording_ref,
     transcriptId: row.transcript_ref,
     phone: row.phone,
@@ -495,8 +590,11 @@ export function updateUnclaimedCall(
 /** Claim a held call for dialling the prospect: true for exactly one caller. */
 export function claimBridge(db: Database, id: number, atIso: string): boolean {
   return (
-    db.prepare("UPDATE calls SET bridged_at = ? WHERE id = ? AND bridged_at IS NULL").run(atIso, id)
-      .changes === 1
+    db
+      .prepare(
+        "UPDATE calls SET bridged_at = ? WHERE id = ? AND bridged_at IS NULL AND discard_recording = 0 AND COALESCE(status, '') NOT IN ('ended', 'failed')",
+      )
+      .run(atIso, id).changes === 1
   );
 }
 
@@ -526,7 +624,7 @@ export function claimRecording(db: Database, id: number, atIso: string): boolean
   );
 }
 
-/** A Record press Twilio refused for certain: nothing records, so Record can be pressed again. */
+/** A Record press the provider refused for certain: nothing records, so Record can be pressed again. */
 export function releaseRecording(db: Database, id: number): void {
   db.prepare(
     `UPDATE calls SET transcript_status = 'none', recording_from = NULL, recording_requested_at = NULL
@@ -577,7 +675,7 @@ export function listBridgedCallsToAdvance(
   const recent = db
     .query(
       `SELECT * FROM calls
-        WHERE bridged = 1 AND call_ref IS NOT NULL AND started_at >= ?
+        WHERE bridged = 1 AND provider = 'oneshot' AND call_ref IS NOT NULL AND started_at >= ?
           AND (${work})
         ORDER BY started_at ASC, id ASC LIMIT ?`,
     )
@@ -586,7 +684,7 @@ export function listBridgedCallsToAdvance(
   const oldDiscards = db
     .query(
       `SELECT * FROM calls
-        WHERE bridged = 1 AND call_ref IS NOT NULL AND started_at < ?
+        WHERE bridged = 1 AND provider = 'oneshot' AND call_ref IS NOT NULL AND started_at < ?
           AND ${discardDue}
         ORDER BY COALESCE(discard_next_at, started_at) ASC, id ASC LIMIT ?`,
     )
