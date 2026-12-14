@@ -1414,6 +1414,14 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 65,
+    name: "bridge-cleanup-and-wallet",
+    up: (db) => {
+      addColumnIfMissing(db, "bridge_starts", "cleanup_call_ref", "TEXT");
+      addColumnIfMissing(db, "calls", "bridge_wallet", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

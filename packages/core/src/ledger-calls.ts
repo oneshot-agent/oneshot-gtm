@@ -72,6 +72,7 @@ interface CallRow {
   provider: CallRecordView["provider"];
   bridged: number;
   call_ref: string | null;
+  bridge_wallet: string | null;
   client_key: string | null;
   recording_ref: string | null;
   transcript_status: string;
@@ -183,17 +184,48 @@ export function reserveBridgeStart(
   return claim.changes ? key : null;
 }
 
-export function finishBridgeStart(db: Database, key: string): void {
-  db.prepare("DELETE FROM bridge_starts WHERE key = ?").run(key);
+/** Once cleanup wins, only its acknowledgement can retire the reservation. */
+export function finishBridgeStart(db: Database, key: string, cleanupCallRef?: string): void {
+  db.prepare("DELETE FROM bridge_starts WHERE key = ? AND cleanup_call_ref IS ?").run(
+    key,
+    cleanupCallRef ?? null,
+  );
 }
 
-/** A tracked call or a retired key can never be treated as an orphan. */
-export function untrackedBridgeStart(db: Database, key: string, beforeIso?: string): boolean {
+export function untrackedBridgeStart(db: Database, key: string): boolean {
   return !!db
     .query(`
-    SELECT 1 FROM bridge_starts b WHERE b.key = ? AND (? IS NULL OR b.started_at <= ?)
+    SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.cleanup_call_ref IS NULL
       AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.bridge_start_key = b.key AND c.call_ref IS NOT NULL)`)
-    .get(key, beforeIso ?? null, beforeIso ?? null);
+    .get(key);
+}
+
+/** Competes with insertCall in one SQLite write. Retries can resume only the same orphan. */
+export function claimBridgeCleanup(
+  db: Database,
+  key: string,
+  callRef: string,
+  beforeIso: string,
+): boolean {
+  return (
+    db
+      .prepare(`
+    UPDATE bridge_starts SET cleanup_call_ref = ?
+    WHERE key = ? AND started_at <= ? AND (cleanup_call_ref IS NULL OR cleanup_call_ref = ?)
+      AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.bridge_start_key = bridge_starts.key
+        AND c.call_ref IS NOT NULL)`)
+      .run(callRef, key, beforeIso, callRef).changes === 1
+  );
+}
+
+export function hasPendingCallsFromOtherWallet(db: Database, wallet: string): boolean {
+  return !!db
+    .query(`
+    SELECT 1 FROM calls WHERE provider = 'oneshot' AND bridge_wallet <> ?
+      AND (COALESCE(status, '') NOT IN ('ended', 'failed')
+        OR transcript_status = 'pending' OR discard_recording = 1)
+    LIMIT 1`)
+    .get(wallet.toLowerCase());
 }
 
 export function pendingBridgeStarts(db: Database, beforeIso: string) {
@@ -218,6 +250,7 @@ export function insertCall(
     phone?: string | null;
     provider?: "tel" | "bridge" | "oneshot";
     bridgeStartKey?: string;
+    bridgeWallet?: string;
     callRef?: string | null;
     /** The member who placed or logged it (email); null for the unlisted local owner. */
     member?: string | null;
@@ -237,8 +270,12 @@ export function insertCall(
     .prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
-                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? IS NULL OR EXISTS (
+         SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.prospect_id = ? AND b.member = ?
+           AND b.cleanup_call_ref IS NULL
+       )`,
     )
     .run(
       input.prospectId,
@@ -260,7 +297,14 @@ export function insertCall(
       input.clientKey ?? null,
       input.provider === "bridge" || input.provider === "oneshot" ? 1 : 0,
       input.bridgeStartKey ?? null,
+      input.bridgeWallet?.toLowerCase() ?? null,
+      // Backfilled rows have no admission. A live start must still own its reservation.
+      input.bridgeStartKey ?? null,
+      input.bridgeStartKey ?? null,
+      input.prospectId,
+      input.member?.trim().toLowerCase() ?? "",
     );
+  if (!result.changes) throw new Error("Bridge start no longer owns its reservation");
   return Number(result.lastInsertRowid);
 }
 
@@ -362,6 +406,7 @@ export function setCallOutcome(
 export interface BridgedCall {
   view: CallRecordView;
   callId: string;
+  bridgeWallet: string | null;
   recordingId: string | null;
   transcriptId: string | null;
   /** The number dialled, E.164. */
@@ -377,6 +422,7 @@ function toBridged(row: CallRow): BridgedCall | null {
   return {
     view: toView(row),
     callId: row.call_ref,
+    bridgeWallet: row.bridge_wallet,
     recordingId: row.recording_ref,
     transcriptId: row.transcript_ref,
     phone: row.phone,

@@ -156,6 +156,54 @@ describe("OneShot bridge billing", () => {
     },
   );
 
+  it.each(["holding", "ended"])(
+    "prevents late adoption during %s orphan cleanup",
+    async (status) => {
+      const prospectId = ledger.upsertProspect({
+        name: "Late",
+        email: `late-${status}@example.org`,
+      });
+      const key = ledger.reserveBridgeStart({ ...start, prospectId })!;
+      const id = `br-late-${status}`;
+      remote.bridgeCall.mockResolvedValueOnce({ ...call, id, request_id: id });
+      await startPaidBridge(opts(key));
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180_000);
+      remote.getBridgeCall.mockResolvedValueOnce({
+        id,
+        status,
+        recording: { mode: "always", status: "ready" },
+      });
+      const sent = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const control = status === "ended" ? remote.deleteBridgeRecordings : remote.hangupBridgeCall;
+      control.mockImplementationOnce(async () => {
+        sent.resolve();
+        await gate.promise;
+        return { id, recording: { status: "deleting" } };
+      });
+      const cleanup = recoverPendingBridgeStarts();
+      await sent.promise;
+      try {
+        expect(() =>
+          ledger.insertCall({
+            prospectId,
+            member,
+            provider: "oneshot",
+            bridgeStartKey: key,
+            callRef: id,
+            startedAt: start.nowIso,
+            status: "ringing_founder",
+          }),
+        ).toThrow(/reservation/);
+        expect(ledger.reserveBridgeStart({ ...start, prospectId })).toBeNull();
+      } finally {
+        gate.resolve();
+        await cleanup;
+        ledger.finishBridgeStart(key, id);
+      }
+    },
+  );
+
   it("holds the quote until settlement, then counts only the actual charge once", async () => {
     const before = dailySpendStatus().spentUsd;
     const k = ledger.reserveBridgeStart(start)!;

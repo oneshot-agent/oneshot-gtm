@@ -172,6 +172,38 @@ describe("ledger calls", () => {
   });
   afterEach(() => ledger.close());
 
+  it("only lets the owner adopt a live bridge and keeps its wallet out of the call view", () => {
+    const prospectId = ledger.upsertProspect({ name: "One", email: "one@a.test" });
+    const other = ledger.upsertProspect({ name: "Two", email: "two@a.test" });
+    const nowIso = "2026-01-01T00:00:00.000Z";
+    const member = "Owner@a.test";
+    const key = ledger.reserveBridgeStart({ prospectId, member, nowIso })!;
+    const row = {
+      prospectId,
+      member: member.toLowerCase(),
+      startedAt: nowIso,
+      provider: "oneshot" as const,
+      bridgeStartKey: key,
+      bridgeWallet: "0xABC",
+      callRef: "bridge-1",
+      status: "connected" as const,
+    };
+    expect(() => ledger.insertCall({ ...row, member: null })).toThrow(/reservation/);
+    expect(() => ledger.insertCall({ ...row, prospectId: other })).toThrow(/reservation/);
+    const id = ledger.insertCall(row);
+    expect(ledger.claimBridgeCleanup(key, row.callRef, nowIso)).toBe(false);
+    expect(ledger.getBridgedCall(id)?.bridgeWallet).toBe("0xabc");
+    expect(ledger.getCall(id)).not.toHaveProperty("bridgeWallet");
+    expect(ledger.hasPendingCallsFromOtherWallet("0xABC")).toBe(false);
+    expect(ledger.hasPendingCallsFromOtherWallet("0xdef")).toBe(true);
+    ledger.updateBridgedCall(id, { status: "ended", transcriptStatus: "pending" });
+    expect(ledger.hasPendingCallsFromOtherWallet("0xdef")).toBe(true);
+    ledger.markRecordingDiscard(id);
+    expect(ledger.hasPendingCallsFromOtherWallet("0xdef")).toBe(true);
+    ledger.finishRecordingDiscard(id);
+    expect(ledger.hasPendingCallsFromOtherWallet("0xdef")).toBe(false);
+  });
+
   it("phoneForCall reads the prospect's phone, then the queue row's payload phone", () => {
     const own = ledger.upsertProspect({ name: "Own", email: "own@a.test", phone: "+15126531187" });
     expect(ledger.phoneForCall(own).phone).toBe("+15126531187");

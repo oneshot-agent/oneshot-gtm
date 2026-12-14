@@ -164,6 +164,8 @@ import {
   claimBridge as callsClaimBridge,
   reserveBridgeStart as callsReserveBridgeStart,
   finishBridgeStart as callsFinishBridgeStart,
+  claimBridgeCleanup as callsClaimBridgeCleanup,
+  hasPendingCallsFromOtherWallet as callsHasPendingCallsFromOtherWallet,
   pendingBridgeStarts as callsPendingBridgeStarts,
   untrackedBridgeStart as callsUntrackedBridgeStart,
   claimRecording as callsClaimRecording,
@@ -2073,12 +2075,20 @@ export class Ledger {
     return callsReserveBridgeStart(this.db, input);
   }
 
-  finishBridgeStart(key: string): void {
-    callsFinishBridgeStart(this.db, key);
+  finishBridgeStart(key: string, cleanupCallRef?: string): void {
+    callsFinishBridgeStart(this.db, key, cleanupCallRef);
   }
 
-  untrackedBridgeStart(key: string, beforeIso?: string): boolean {
-    return callsUntrackedBridgeStart(this.db, key, beforeIso);
+  untrackedBridgeStart(key: string): boolean {
+    return callsUntrackedBridgeStart(this.db, key);
+  }
+
+  claimBridgeCleanup(key: string, callRef: string, beforeIso: string): boolean {
+    return callsClaimBridgeCleanup(this.db, key, callRef, beforeIso);
+  }
+
+  hasPendingCallsFromOtherWallet(wallet: string): boolean {
+    return callsHasPendingCallsFromOtherWallet(this.db, wallet);
   }
 
   pendingBridgeStarts(beforeIso: string) {

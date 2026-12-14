@@ -156,8 +156,8 @@ export async function recoverPendingBridgeStarts(): Promise<void> {
       if (!id) continue;
       const call = await agent.getBridgeCall(id);
       if (call.id !== id) continue;
-      // Status reads may have raced the original caller recording the call.
-      if (key && ledger.untrackedBridgeStart(key, beforeIso)) {
+      // Fence a late admission before sending any irreversible orphan controls.
+      if (key && ledger.claimBridgeCleanup(key, id, beforeIso)) {
         // A crash between admission and the local call insert must never connect a prospect.
         if (call.status !== "ended") {
           await agent.hangupBridgeCall(id);
@@ -173,7 +173,7 @@ export async function recoverPendingBridgeStarts(): Promise<void> {
           if (discard.id !== id || !["deleting", "deleted"].includes(discard.recording.status))
             continue;
         }
-        ledger.finishBridgeStart(key);
+        ledger.finishBridgeStart(key, id);
       }
       settle(call, hold);
     } catch {
