@@ -311,7 +311,14 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
 
   it("re-seeding drops drafts and calls an earlier seed's ids would inherit", () => {
     seedDemoHome({ home, anchor: ANCHOR });
-    const db = open(home);
+    const tables = ["draft_versions", "call_briefs", "calls"];
+    const counts = (): number[] => {
+      const db = open(home);
+      const n = tables.map((t) => Number(rows(db, `SELECT COUNT(*) n FROM ${t}`)[0]?.["n"]));
+      db.close();
+      return n;
+    };
+    const db = new Database(join(home, "ledger.sqlite"));
     db.exec(`
       INSERT INTO draft_versions (play_name, prospect_key, step_index, queue_id, prospect_id, subject, body, outcome)
         VALUES ('show-hn', 'prospect:1', 0, 1, 1, 'Old subject', 'Old body', 'open');
@@ -320,13 +327,10 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     `);
     db.close();
 
+    expect(counts()).toEqual([1, 1, 1]);
+
     seedDemoHome({ home, anchor: ANCHOR });
-    const after = open(home);
-    const left = ["draft_versions", "call_briefs", "calls"].map((t) =>
-      Number(rows(after, `SELECT COUNT(*) n FROM ${t}`)[0]?.["n"]),
-    );
-    after.close();
-    expect(left).toEqual([0, 0, 0]);
+    expect(counts()).toEqual([0, 0, 0]);
   });
 
   it("refuses to seed into the real install", () => {
