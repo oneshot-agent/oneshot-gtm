@@ -831,7 +831,8 @@ const SHORT_DATE_PAIR = new RegExp(
   `(?<!\\d[-./]?)${dayFirst(1, "\\d{2}")}\\s+${dayFirst(2, "\\d{2}")}(?![-./]?\\d)`,
   "g",
 );
-const CLOCK = /(?<![\d:])\d{1,2}:[0-5]\d(?::[0-5]\d)?(?![\d:])/g;
+const CLOCK_OR_AMOUNT =
+  /(?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|(?<!\d)\d+\.\d{2})\s+(?:-\s+)?/g;
 
 const onDay = (y: number, m: number, d: number): boolean =>
   m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -847,8 +848,22 @@ function onCalendar(dates: string): boolean {
   return true;
 }
 
+const span = (part: RegExpExecArray): [number, number] => [part.index, part.index + part[0].length];
+
 /** Numbers in one string outside the fiction range; widest pattern first. */
 function phonesIn(value: string): string[] {
+  const dates = [...value.matchAll(DATES), ...value.matchAll(SHORT_DATE_PAIR)]
+    .filter((part) => onCalendar(part[0]))
+    .map(span);
+  const dateStarts = new Set(dates.map(([start]) => start));
+  const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
+  const prefixes = [...value.matchAll(CLOCK_OR_AMOUNT)].map(span).filter(([, end]) => {
+    followingPhone.lastIndex = end;
+    return dateStarts.has(end) || followingPhone.test(value);
+  });
+  const joined = (start: number, end: number) =>
+    prefixes.find(([from, to]) => start >= from && start < to && end > to);
+
   const patterns = [
     // Any + number: 10 to 15 digits, whatever groups or separators split them.
     /\+\d(?:[\s.()-]{0,4}\d){9,14}(?!\d)/g,
@@ -860,7 +875,8 @@ function phonesIn(value: string): string[] {
   const leaks: string[] = [];
   for (const pattern of patterns) {
     for (const m of value.matchAll(pattern)) {
-      const [start, end] = [m.index, m.index + m[0].length];
+      const [start, end] = span(m);
+      if (joined(start, end)) continue;
       if (read.some(([s, e]) => start >= s && end <= e)) continue;
       const digits = m[0].replace(/\D/g, "");
       // With a +, only +1 and ten digits is a US number: +43 1 555 0142 is Vienna.
@@ -882,19 +898,12 @@ function phonesIn(value: string): string[] {
   let rest = value;
   for (const [s, e, fiction] of read)
     if (!fiction) rest = rest.slice(0, s) + "#".repeat(e - s) + rest.slice(e);
-  // A date or a clock time is not where a number starts, so its own digits and
-  // a neighbour's make none (09:00 2026-12-14). A number that starts before one
-  // is still read through it: (020) 12-12-2020 keeps its subscriber digits.
-  const skipped = [
-    ...rest.matchAll(CLOCK),
-    ...[...rest.matchAll(DATES), ...rest.matchAll(SHORT_DATE_PAIR)].filter((m) => onCalendar(m[0])),
-  ].map((m): [number, number] => [m.index, m.index + m[0].length]);
-  for (const [s, e] of read) skipped.push([s, e]);
+  const skipped = [...read, ...dates];
   const trunk = new RegExp(TRUNK_PREFIXED);
   for (let m = trunk.exec(rest); m; m = trunk.exec(rest)) {
     const zero = m.index + m[0].indexOf("0");
     const spans = m.groups?.["extension"] ? read : skipped;
-    const within = spans.find(([s, e]) => zero >= s && zero < e);
+    const within = spans.find(([s, e]) => zero >= s && zero < e) ?? joined(zero, trunk.lastIndex);
     if (within) trunk.lastIndex = within[1];
     else leaks.push(m[0]);
   }

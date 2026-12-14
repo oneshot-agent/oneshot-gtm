@@ -615,6 +615,31 @@ describe("phone guard", () => {
     ]);
   });
 
+  it.each([
+    ["Phone 1:01 23 45 67 89", ["01 23 45 67 89"]],
+    ["Phone 42:01 23 45 67 89", ["01 23 45 67 89"]],
+    ["$49.00 2026-12-14", []],
+    ["0.50 2026-12-14", []],
+    ["$49.00 2026-02-30", ["00 2026-02-30"]],
+    ["09:15:30.000 2026-12-14", []],
+    ["09:00 - 2026-12-14", []],
+    ["09:15:30.000 020 7123 4567", ["020 7123 4567"]],
+    ["09:15:30.000 2026-12-14 020 7123 4567", ["020 7123 4567"]],
+  ] as const)("checks phone boundaries in a captured note: %s", async (note, expected) => {
+    const text = JSON.stringify({ note });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = mkdtempSync(join(tmpdir(), "capture-guard-"));
+    try {
+      writeFileSync(join(dir, "person.json"), text);
+      expect(await guard(dir)).toBe(expected.length === 0);
+      for (const phone of expected)
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(`number: ${phone}`));
+      expect(phoneLeaks(text)).toEqual(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a captured tree that holds a real number", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const dir = mkdtempSync(join(tmpdir(), "capture-guard-"));
