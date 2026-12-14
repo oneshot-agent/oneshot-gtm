@@ -169,6 +169,7 @@ export interface MemberPhoneRow {
   phone: string;
   status: MemberPhoneStatus;
   validation_code: string | null;
+  caller_id: string | null;
   verified_at: string | null;
   error: string | null;
   updated_at: string;
@@ -182,6 +183,7 @@ export interface MemberPhoneWrite {
   phone: string;
   status: MemberPhoneStatus;
   validationCode?: string | null;
+  callerId?: string | null;
   verifiedAt?: string | null;
   error?: string | null;
 }
@@ -252,6 +254,7 @@ export class WalletPhones {
       input.phone,
       input.status,
       input.validationCode ?? null,
+      input.callerId ?? null,
       input.verifiedAt ?? null,
       input.error ?? null,
       now,
@@ -262,17 +265,17 @@ export class WalletPhones {
       const wrote =
         ifToken === undefined
           ? this.db.run(
-              `INSERT INTO calling_phones(phone, status, validation_code, verified_at, error, updated_at,
+              `INSERT INTO calling_phones(phone, status, validation_code, caller_id, verified_at, error, updated_at,
                                          write_token, wallet, member)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(wallet, member) DO UPDATE SET phone = excluded.phone, status = excluded.status,
-                 validation_code = excluded.validation_code, verified_at = excluded.verified_at,
+                 validation_code = excluded.validation_code, caller_id = excluded.caller_id, verified_at = excluded.verified_at,
                  error = excluded.error, updated_at = excluded.updated_at,
                  write_token = excluded.write_token`,
               [...values, this.wallet, input.member],
             ).changes > 0
           : this.db.run(
-              `UPDATE calling_phones SET phone = ?, status = ?, validation_code = ?, verified_at = ?,
+              `UPDATE calling_phones SET phone = ?, status = ?, validation_code = ?, caller_id = ?, verified_at = ?,
                       error = ?, updated_at = ?, write_token = ?
                 WHERE wallet = ? AND member = ? AND write_token = ?`,
               [...values, this.wallet, input.member, ifToken],
@@ -334,7 +337,7 @@ export class WalletPhones {
                                    updated_at, write_token)
          VALUES(?, ?, ?, 'verifying', NULL, NULL, NULL, ?, ?)
          ON CONFLICT(wallet, member) DO UPDATE SET phone = excluded.phone, status = 'verifying',
-           validation_code = NULL, verified_at = NULL, error = NULL, updated_at = excluded.updated_at,
+           validation_code = NULL, caller_id = NULL, verified_at = NULL, error = NULL, updated_at = excluded.updated_at,
            write_token = excluded.write_token`,
         [this.wallet, member, phone, now, randomUUID()],
       );
@@ -628,16 +631,12 @@ export class SharedDb {
         phone           TEXT NOT NULL,
         status          TEXT NOT NULL,
         validation_code TEXT,
+        caller_id       TEXT,
         verified_at     TEXT,
         error           TEXT,
         updated_at      TEXT NOT NULL,
         write_token     TEXT NOT NULL,
         PRIMARY KEY(wallet, member)
-      );
-      CREATE TABLE IF NOT EXISTS install_settings (
-        key        TEXT PRIMARY KEY,
-        value      TEXT NOT NULL,
-        updated_at TEXT NOT NULL
       );
     `);
     // Shared files created before reservations existed. Every workspace's
@@ -1826,22 +1825,6 @@ export class SharedDb {
     const owner = wallet.trim().toLowerCase();
     if (!owner) throw new Error("A OneShot wallet is required to manage phone verification");
     return new WalletPhones(this.db, owner, (email) => this.activeMember(email));
-  }
-
-  installSetting(key: string): string | null {
-    return (
-      this.db
-        .query<{ value: string }, [string]>("SELECT value FROM install_settings WHERE key = ?")
-        .get(key)?.value ?? null
-    );
-  }
-
-  setInstallSetting(key: string, value: string): void {
-    this.db.run(
-      `INSERT INTO install_settings(key, value, updated_at) VALUES(?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      [key, value, new Date().toISOString()],
-    );
   }
 
   close(): void {

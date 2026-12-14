@@ -4,7 +4,7 @@ import { configCalls } from "../src/commands/config.ts";
 
 describe("config calls", () => {
   it("switches calls, sets and removes the step, sets the window, and keeps a bridge", async () => {
-    const bridge = { provider: "twilio" as const, transcriptionServiceSid: "GA1" };
+    const bridge = { provider: "oneshot" as const, maxMinutes: 10 };
     saveConfig({ ...loadConfig(), calls: { enabled: false, bridge } });
     await configCalls("on");
     expect(loadConfig().calls).toEqual({ enabled: true, bridge });
@@ -37,6 +37,14 @@ describe("config calls", () => {
     expect(loadConfig().calls?.bridge).toEqual({ ...bridge, record: "always" });
     await configCalls("record", ["ask"]);
     expect(loadConfig().calls?.bridge).toEqual({ ...bridge, record: "ask" });
+    await configCalls("minutes", ["30"]);
+    expect(loadConfig().calls?.bridge).toEqual({
+      provider: "oneshot",
+      record: "ask",
+      maxMinutes: 30,
+    });
+    for (const bad of [[], ["0"], ["1.5"], ["61"]])
+      await expect(configCalls("minutes", bad)).rejects.toThrow(/invalid/);
     await expect(configCalls("record", ["on"])).rejects.toThrow(/invalid record/);
     saveConfig({ ...loadConfig(), calls: { enabled: true, bridge: null } });
     await expect(configCalls("record", ["ask"])).rejects.toThrow(/off for this workspace/);
@@ -63,10 +71,8 @@ describe("config calls", () => {
     expect(loadConfig().calls?.cadenceStep).toEqual({ position: 4, delayDays: 365, holdDays: 365 });
   });
 
-  it("says bridging is inactive while calls are off, and never revives a non-Twilio bridge", async () => {
-    vi.stubEnv("TWILIO_ACCOUNT_SID", "AC1");
-    vi.stubEnv("TWILIO_API_KEY_SID", "SK1");
-    vi.stubEnv("TWILIO_API_KEY_SECRET", "secret");
+  it("says bridging is inactive while calls are off, and never revives a disabled bridge", async () => {
+    vi.stubEnv("AGENT_PRIVATE_KEY", "unused-test-wallet");
     const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
       saveConfig({ ...loadConfig(), calls: { enabled: false } });
@@ -77,12 +83,12 @@ describe("config calls", () => {
       out.mockClear();
       saveConfig({ ...loadConfig(), calls: { enabled: true } });
       await configCalls();
-      expect(text()).toContain("others get a tel: link");
+      expect(text()).toContain("Others get a tel: link");
     } finally {
       out.mockRestore();
       vi.unstubAllEnvs();
     }
-    const other = { provider: "other" } as unknown as { provider: "twilio" };
+    const other = { provider: "other" } as unknown as { provider: "oneshot" };
     saveConfig({ ...loadConfig(), calls: { enabled: true, bridge: other } });
     await expect(configCalls("record", ["always"])).rejects.toThrow(/off for this workspace/);
     expect(loadConfig().calls?.bridge).toEqual(other);

@@ -276,7 +276,8 @@ describe("OneShot caller IDs", () => {
       const a = db.forCallingWallet("0xAbc");
       const b = db.forCallingWallet("0xDef");
       expect(a.memberPhone(member)).toBeNull();
-      const verified = a.setMemberPhone({ member, phone, status: "verified" });
+      const verified = a.setMemberPhone({ member, phone, status: "verified", callerId: "id-a" });
+      expect(verified.caller_id).toBe("id-a");
       expect(db.forCallingWallet("0xabc").memberPhone(member)).toEqual(verified);
       expect(b.memberPhone(member)).toBeNull();
       expect(b.memberPhoneHolders(phone)).toEqual([]);
@@ -293,6 +294,8 @@ describe("OneShot caller IDs", () => {
       expect(a.memberPhone(member)).toEqual(verified);
       expect(b.deleteMemberPhone(member, pending)).toBe(true);
       expect(a.memberPhone(member)).toEqual(verified);
+      expect(a.reserveMemberPhone(member, "+15125550101")).toBe(true);
+      expect(a.memberPhone(member)?.caller_id).toBeNull();
     } finally {
       db.close();
     }

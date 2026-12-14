@@ -45,6 +45,14 @@ describe("CallsSection", () => {
     expect(html).not.toContain('placeholder="not set"');
   });
 
+  it("estimates OneShot's maximum hold and defaults recording to ask", () => {
+    const html = render({ ...off, enabled: true, bridge: { provider: "oneshot" } });
+    expect(html).toContain("OneShot call limit (minutes)");
+    expect(html).toContain("Estimated hold $1.50");
+    expect(html).toContain("Ask first");
+    expect(render(off)).not.toContain("Estimated hold");
+  });
+
   it("shows the step fields when the call step is on", () => {
     const html = render({ ...off, enabled: true, cadenceStep: { position: 2, delayDays: 4 } });
     expect(html).toContain("Step position");
@@ -84,6 +92,23 @@ describe("Calls section request", () => {
       },
     });
     expect(callSectionRequest(values, {})).toEqual({});
+  });
+
+  it("edits recording and duration independently", () => {
+    const values = callSectionValues({
+      ...off,
+      enabled: true,
+      bridge: { provider: "oneshot", record: true },
+    });
+    expect(values).toMatchObject({ record: "ask", maxMinutes: "10" });
+    const limit = callSectionRequest(values, { maxMinutes: "25" });
+    expect(limit.calls?.maxMinutes).toBe(25);
+    expect(limit.calls).not.toHaveProperty("record");
+    expect(callSectionRequest(values, { record: "off" }).calls?.record).toBe(false);
+    for (const maxMinutes of ["0", "61", "3.5", "1e1", ""]) {
+      expect(callSectionErrors({ ...values, maxMinutes }).maxMinutes).toBeTruthy();
+    }
+    expect(callSectionErrors({ ...values, maxMinutes: "60" }).maxMinutes).toBeNull();
   });
 
   it("sends the phone lookup setting top-level, and calls only when a calls field changed", () => {

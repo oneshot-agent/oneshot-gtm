@@ -661,7 +661,13 @@ function readConfigOrDefault(): OneShotConfig {
   if (!existsSync(CONFIG_PATH)) return { ...DEFAULTS };
   try {
     const raw = readFileSync(CONFIG_PATH, "utf8");
-    return withCurrentDefaultModel({ ...DEFAULTS, ...JSON.parse(raw) });
+    const stored = JSON.parse(raw);
+    const cfg = withCurrentDefaultModel({ ...DEFAULTS, ...stored });
+    // Preserve the call window and recording preference across the upgrade.
+    // The next ordinary save drops obsolete carrier configuration.
+    if (stored?.calls?.bridge?.provider === "twilio" && cfg.calls)
+      cfg.calls = { ...cfg.calls, bridge: callsOf(cfg).bridge };
+    return cfg;
   } catch {
     return { ...DEFAULTS };
   }

@@ -64,40 +64,43 @@ Replies and the funnel count a call the way they count an email reply. Do not co
 
 ## Ringing your phone (bridged calls)
 
-Without it, Call opens a `tel:` link. With it, Call rings your own phone; when you pick up, it dials the prospect, and they see your number. The call is recorded (by default only once the prospect agrees and you press **Record**, see [Recording consent](#recording-consent)), transcribed with each side labelled, and a suggested outcome is waiting when you hang up.
+OneShot rings you first. After you answer, the dashboard checks the prospect's eligibility again, then asks OneShot to connect you. The prospect sees your verified number. With no verified phone, **Call** opens a `tel:` link for manual dialing.
 
-**Setup:**
+### Set up your phone
 
-1. Add a Twilio API key to the workspace's `.env`:
+1. Connect the workspace's OneShot wallet. No separate carrier keys, tunnel or webhook are needed.
+2. In **Setup → Calls → Your phone**, enter your mobile number with its country code and choose **Verify**. OneShot calls that phone. Answer and enter the code shown in the dashboard.
+3. Choose a call limit and recording preference. Save the settings.
 
-   ```sh
-   TWILIO_ACCOUNT_SID=AC…      # the account or subaccount
-   TWILIO_API_KEY_SID=SK…
-   TWILIO_API_KEY_SECRET=…
-   TWILIO_RING_FROM=+1…        # optional: a number on that account
-   ```
+Verification belongs to your member identity and OneShot wallet. Workspaces sharing both can use the same verification. A separate wallet needs its own verification. To switch numbers, choose **Remove number** first. Removal applies to this caller ID across workspaces using the same wallet.
 
-   Without `TWILIO_RING_FROM`, your phone is rung from your own number, and some carriers reject that as spoofed (Twilio reports the call as busy within seconds). With it, your phone is rung from that number; the prospect still sees yours.
+### While you call
 
-2. Each member verifies their own phone in **Setup → Calls → Your phone**: type the mobile, press Verify, and type the 6-digit code on the screen when Twilio rings you. Your phone is yours across every workspace on the install; nobody else's Call rings it, and another member cannot add it. Removing it also removes it from Twilio, so using it again needs a new code.
+The live bar follows you between pages. It shows who is on a call and whether the call is being recorded. You can reopen or hang up your own call. Teammates see a read-only status. Only one call per member and one per prospect can be active in the workspace.
 
-No webhook or tunnel is needed, and a Twilio number only for `TWILIO_RING_FROM`: the server asks Twilio for everything and polls. The transcription service is created on the first transcript and shared by every workspace.
+OneShot holds the connection for up to 40 seconds while the dashboard confirms the call. If your phone reaches voicemail, or the prospect has opted out or fallen outside the call window, the prospect is not dialled. If a call's start is uncertain, check its status before trying again.
 
-**On every page:** while a call is live, a bar under the header shows who is on it, with whom, how long it has been connected and whether it is being recorded. Your own call has **Open** and **Hang up**. A teammate's call is shown read-only, so you can see who is on a call. After you hang up, the bar keeps your call until its outcome is logged, showing the transcript as it comes (Transcribing…, then Transcript ready). The bar also keeps your call moving: you can leave the Calls page while your phone rings and the prospect is still dialled once you pick up. While your call is connected, the browser tab's title starts with ● On call.
+After hang-up, the dashboard polls OneShot for a speaker-labelled transcript if the call was recorded. Your configured model proposes an outcome, note and commitments. Only what you confirm feeds later follow-ups. The server continues checking if you close the tab. Transcripts still pending six hours after the call started are marked failed.
 
-**One call at a time:** you can't call someone a teammate is already on a call with, and you can't start a second call while yours is live. A call that only looks live is checked with the call provider first, so a stale one never blocks you.
+### Cost and limits
 
-**While and after the call:** the dial panel shows ringing you, ringing them, connected, then ended, and one line saying whether the call is recorded: ● Recording, Not recording · ask first, or Not recorded · recording is off. The call time is counted from when it connected, so it reads the same on every page and after a reload. The prospect is dialled once the provider's answering-machine detection says a person answered your phone and the open dial panel picks that up. If your phone goes to voicemail, the call is hung up and nobody else is dialled. When detection cannot tell (`unknown`), the prospect is dialled anyway, so now and then a voicemail it missed is connected to them; hang up from the panel if you hear one. Just before dialling, the opt-outs and their call hours are checked again: if they no longer allow the call, it hangs up and says why. If no dial panel or sweep reads the call within about 40 seconds of you answering, it hangs up without dialling anyone. After hangup the recording is transcribed (usually within a few minutes) and your configured model proposes an outcome, a note and any promises made. Nothing is logged until you confirm it. If you close the tab, the server finishes the transcript on its own; one still missing after 6 hours is marked failed. Once you confirm the call, your note and the promises you kept go into the next follow-up email, so it picks up from the call.
+OneShot reserves the maximum duration for both sides. Each started minute costs $0.05 on your side and $0.10 on the prospect's side, counted from each answer. A 10-minute limit reserves $1.50. Unused minutes return as credit. See [OneShot pricing](https://docs.oneshotagent.com/pricing) and [transcript analysis](#reviewing-a-recorded-call) for separate model usage.
 
-**Cost per call (Twilio US list prices, October 2026):** two call legs at $0.014/min each, answering-machine detection on your leg at $0.0075 a call, recording at $0.0025/min, transcription at $0.024/min: about $0.28 for a 5-minute call, plus the [transcript analysis](#reviewing-a-recorded-call).
+| Setting             | Default | Effect                                                                                                  |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `bridge`            | OneShot | `null` in config.json keeps manual dialing only.                                                        |
+| `bridge.maxMinutes` | 10      | End the call after 1–60 whole minutes from your answer. Set with `oneshot-gtm config calls minutes 10`. |
+| `bridge.record`     | `ask`   | Set with `oneshot-gtm config calls record ask\|always\|off`.                                            |
 
-| Setting                          | Default       | What it does                                                             |
-| -------------------------------- | ------------- | ------------------------------------------------------------------------ |
-| `bridge`                         | on            | `null` in `config.json` turns bridged calls off, even with the keys set. |
-| `bridge.record`                  | `ask`         | `oneshot-gtm config calls record ask\|always\|off`. See below.           |
-| `bridge.transcriptionServiceSid` | the install's | Use a Twilio Conversational Intelligence service of your own.            |
+### Moving from Twilio
 
-The dialler uses `CallBridge` for calls and its `CallTranscriber` for transcripts. The current implementation is `TwilioBridge`; service lookup and recovery stay inside it. Call and recording IDs are opaque to the plays and UI. New call rows use provider `bridge` (`tel` for manual calls); migrated rows keep their original provider value. The ledger stores `call_ref`, `recording_ref`, and `transcript_ref`, and selects bridged calls by its `bridged` flag.
+Existing call logs and saved transcripts stay in the workspace. Upgrading does not transfer or delete previous recordings. Before retiring a Twilio account or its keys, let any calls finish and complete pending transcripts and deletions in the previous GTM version. For a private archive, run this from the new GTM checkout for each workspace you want to export.
+
+```sh
+bun scripts/export-legacy-calls.ts /path/to/ledger.sqlite /private/path/legacy-calls.json
+```
+
+This read-only export includes past bridged call references and locally saved transcripts. Store it privately. Download any audio you want to retain directly from Twilio. To delete historical recordings and transcripts, use the previous GTM version before upgrading. OneShot cannot manage another provider's media. Remove the old provider credentials from the workspace once you're done, and verify your phone again with OneShot.
 
 ## Recording consent
 
@@ -107,7 +110,7 @@ Some states and countries require everyone on a call to agree to it being record
 - **`always`**: recording starts when the prospect answers. Use it only where one party's consent is enough. Press **Stop recording** at any time: the call goes on, the part already recorded is kept and transcribed after the call, and **Record** starts it again. To remove what was recorded, press **They didn't agree to recording — delete it** once the call has ended, or **Delete recording** in the call history: the recording, its transcript, the suggestion and the promises read from it are deleted from the provider and the ledger.
 - **`off`**: no recording, transcript or suggestion.
 
-The mode is read when the prospect is dialled; a call keeps what it recorded if the mode changes later. Only the member who placed a call can hang it up or record it; they or an owner can delete its recording from the call history at any time. The provider's copy is deleted in the background, even with Calls off, and a recording that shows up late is looked for for a week.
+The call uses the recording preference in force when it starts. Only the member who placed the call can hang it up or control recording. If a pause is unconfirmed, retry it or hang up. The caller or a workspace owner can discard the recording after the call. GTM clears its transcript, suggestion and extracted commitments, then retries provider deletion in the background even if Calls is switched off. The call log and manual notes remain.
 
 ## Your responsibility
 

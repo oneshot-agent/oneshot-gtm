@@ -3,33 +3,66 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../../packages/core/src/ledger.ts";
-import { getSharedDb } from "@oneshot-gtm/core";
+import { getSharedDb, type BridgeCallState, type CallBridge } from "@oneshot-gtm/core";
 
-// The bridged-call routes end to end over a stubbed global fetch: every
-// Twilio request is answered here, none leaves the process.
+// Drive the real routes, member checks, ledger and call workflow with an in-memory OneShot bridge.
 
 let ledger: Ledger;
 let cfg: Record<string, unknown> = {};
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
-  return { ...actual, getLedger: () => ledger, loadConfig: () => cfg, logEvent: () => {} };
+  return {
+    ...actual,
+    getLedger: () => ledger,
+    loadConfig: () => cfg,
+    logEvent: () => {},
+    callBridgeFromEnv: () => (walletReady ? bridge : null),
+  };
 });
 
 const routes = await import("../src/api/calls.ts");
 const { settleBridgedCallWork } = await import("@oneshot-gtm/plays");
 
-const ACCOUNT = "https://api.twilio.com/2010-04-01/Accounts/AC1";
+const WALLET = "test-wallet";
 const MEMBER = "+14155550111";
 const PROSPECT = "+15126531187";
 
-interface Sent {
-  method: string;
-  url: string;
-  form: Record<string, string>;
+function fakeBridge() {
+  let state: BridgeCallState = {
+    status: "ringing_founder",
+    answered: "human",
+    answerPending: false,
+    prospectAnswered: false,
+    durationSec: null,
+    record: "ask",
+  };
+  return {
+    wallet: vi.fn(async () => WALLET),
+    verifyCallerId: vi.fn(async () => ({ validationCode: "246810", callerId: "caller-1" })),
+    isVerified: vi.fn(async () => false),
+    removeCallerId: vi.fn(async () => {}),
+    start: vi.fn(async () => ({ callId: "CA1" })),
+    connect: vi.fn(async () => {
+      state = { ...state, status: "ringing_prospect" };
+    }),
+    hangUp: vi.fn(async () => {
+      state = { ...state, status: "ended" };
+    }),
+    setRecordingPaused: vi.fn(async () => {}),
+    status: vi.fn(async () => state),
+    transcript: vi.fn(async () => ({ status: "pending" as const })),
+    deleteRecording: vi.fn(async () => true),
+  } satisfies CallBridge;
 }
-let sent: Sent[] = [];
-let answers: Record<string, () => { status?: number; body: unknown }> = {};
+let bridge: ReturnType<typeof fakeBridge>;
+let walletReady = false;
+
+function expectNoActions() {
+  for (const [name, method] of Object.entries(bridge)) {
+    if (name !== "wallet") expect(method, name).not.toHaveBeenCalled();
+  }
+}
 
 function req(path: string, init: { method?: string; body?: unknown; member?: boolean } = {}) {
   return new Request(`http://127.0.0.1${path}`, {
@@ -43,57 +76,31 @@ function req(path: string, init: { method?: string; body?: unknown; member?: boo
   });
 }
 
-function keys(on = true) {
-  if (on) {
-    vi.stubEnv("TWILIO_ACCOUNT_SID", "AC1");
-    vi.stubEnv("TWILIO_API_KEY_SID", "SK1");
-    vi.stubEnv("TWILIO_API_KEY_SECRET", "secret");
-  } else {
-    vi.stubEnv("TWILIO_ACCOUNT_SID", "");
-  }
-}
-
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   cfg = { calls: { enabled: true } };
-  sent = [];
-  answers = {};
-  getSharedDb().deleteMemberPhone("");
+  walletReady = true;
+  bridge = fakeBridge();
+  getSharedDb().forCallingWallet(WALLET).deleteMemberPhone("");
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      sent.push({
-        method,
-        url,
-        form: Object.fromEntries(new URLSearchParams(String(init?.body ?? ""))),
-      });
-      const key = Object.keys(answers)
-        .filter((k) => `${method} ${url}`.startsWith(k))
-        .toSorted((a, b) => b.length - a.length)[0];
-      const out = key
-        ? answers[key]!()
-        : { status: 500, body: { message: `no answer for ${url}` } };
-      // A 204 carries no body, as Twilio's deletes answer.
-      const status = out.status ?? 200;
-      return new Response(status === 204 ? null : JSON.stringify(out.body), { status });
+    vi.fn(async () => {
+      throw new Error("unexpected network request");
     }),
   );
 });
 afterEach(async () => {
   await settleBridgedCallWork();
-  vi.unstubAllEnvs();
+  expect(fetch).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
   ledger.close();
 });
 
 describe("bridged-call routes", () => {
   it("refuse a request that is nobody's", async () => {
-    keys();
     const nobody = { member: false };
     const responses = [
-      routes.callsMeRoute(req("/api/calls/me", nobody)),
+      await routes.callsMeRoute(req("/api/calls/me", nobody)),
       await routes.verifyPhoneRoute(
         req("/x", { ...nobody, method: "POST", body: { phone: MEMBER } }),
       ),
@@ -111,15 +118,14 @@ describe("bridged-call routes", () => {
     expect(responses.map((r) => r.status)).toEqual([
       403, 403, 403, 403, 403, 403, 403, 403, 403, 403,
     ]);
-    expect(sent).toEqual([]);
+    expectNoActions();
   });
 
-  it("direct verify, start, and hang-up to workspace credentials when the keys are missing", async () => {
-    keys(false);
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "ask" } } };
-    const missingKeys =
-      "bridged calls need provider credentials; add the call provider's keys to this workspace's .env (see docs/calls.md)";
-    expect(await routes.callsMeRoute(req("/api/calls/me")).json()).toEqual({
+  it("direct verify, start, and hang-up to OneShot setup when the wallet is missing", async () => {
+    walletReady = false;
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "ask" } } };
+    const missingKeys = "Connect a OneShot wallet in Setup before verifying your phone or calling.";
+    expect(await (await routes.callsMeRoute(req("/api/calls/me"))).json()).toEqual({
       bridgeReady: false,
       record: "ask",
       phone: { phone: null, status: "none", validationCode: null, verifiedAt: null, error: null },
@@ -138,7 +144,7 @@ describe("bridged-call routes", () => {
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       status: "connected",
     });
@@ -147,19 +153,10 @@ describe("bridged-call routes", () => {
     });
     expect(hangUp.status).toBe(409);
     expect((await hangUp.json()).error).toBe(missingKeys);
-    expect(sent).toEqual([]);
+    expectNoActions();
   });
 
   it("verify the member's phone, ring it, dial the prospect, and record once they agree", async () => {
-    keys();
-    let listed = false;
-    answers[`GET ${ACCOUNT}/OutgoingCallerIds.json?PhoneNumber=%2B14155550111`] = () => ({
-      body: { outgoing_caller_ids: listed ? [{ sid: "PN1", phone_number: MEMBER }] : [] },
-    });
-    answers[`POST ${ACCOUNT}/OutgoingCallerIds.json`] = () => ({
-      status: 201,
-      body: { validation_code: "246810", phone_number: MEMBER },
-    });
     expect((await routes.verifyPhoneRoute(req("/x", { method: "POST", body: {} }))).status).toBe(
       400,
     );
@@ -171,15 +168,17 @@ describe("bridged-call routes", () => {
       status: "verifying",
       validationCode: "246810",
     });
-    expect(sent.find((s) => s.method === "POST")?.form).toMatchObject({ PhoneNumber: MEMBER });
-
-    const list = () => routes.listCallsRoute(req("/api/calls")).json();
+    expect(bridge.verifyCallerId).toHaveBeenCalledWith(MEMBER);
+    const list = async () => (await routes.listCallsRoute(req("/api/calls"))).json();
     expect((await list()).dialMode).toBe("tel");
-    listed = true;
+    bridge.isVerified.mockResolvedValue(true);
     expect(
       await (await routes.checkPhoneRoute(req("/x", { method: "POST" }))).json(),
     ).toMatchObject({ status: "verified" });
+    expect(bridge.isVerified).toHaveBeenCalledWith(MEMBER, "caller-1");
     expect((await list()).dialMode).toBe("bridge");
+    bridge.wallet.mockResolvedValueOnce("other-wallet");
+    expect((await list()).dialMode).toBe("tel");
 
     const id = ledger.upsertProspect({
       name: "Dana Smith",
@@ -189,7 +188,6 @@ describe("bridged-call routes", () => {
     });
     // Any hour: the window is every day, all day.
     cfg = { calls: { enabled: true, window: { start: "00:00", end: "23:59", weekdays: false } } };
-    answers[`POST ${ACCOUNT}/Calls.json`] = () => ({ status: 201, body: { sid: "CA1" } });
     const started = await routes.startCallRoute(
       req("/x", { method: "POST", body: { prospectId: id, playName: "renewals" } }),
     );
@@ -199,94 +197,68 @@ describe("bridged-call routes", () => {
       prospectId: id,
       playName: "renewals",
       member: null,
-      provider: "bridge",
+      provider: "oneshot",
       status: "ringing_founder",
       transcriptStatus: "none",
     });
-    const create = sent.find((s) => s.method === "POST" && s.url === `${ACCOUNT}/Calls.json`)!;
-    // The member's leg alone, with machine detection: nobody else is dialled yet.
-    expect(create.form).toEqual({
-      To: MEMBER,
-      From: MEMBER,
-      MachineDetection: "Enable",
-      Twiml: `<Response><Say>Calling Dana at R&amp;D &lt;Labs&gt;</Say><Pause length="40"/></Response>`,
-    });
+    expect(bridge.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memberPhone: MEMBER,
+        prospectPhone: PROSPECT,
+        record: "ask",
+        maxMinutes: 10,
+        idempotencyKey: expect.any(String),
+      }),
+    );
+    expect(bridge.connect).not.toHaveBeenCalled();
 
-    // The dial panel's poll: a person answered, so the held call dials the prospect.
-    answers[`GET ${ACCOUNT}/Calls/CA1.json`] = () => ({
-      body: { sid: "CA1", status: "in-progress", answered_by: "human" },
-    });
-    answers[`GET ${ACCOUNT}/Calls.json?ParentCallSid=CA1`] = () => ({ body: { calls: [] } });
-    answers[`POST ${ACCOUNT}/Calls/CA1.json`] = () => ({
-      body: { sid: "CA1", status: "in-progress" },
-    });
+    // A person answers. The next poll confirms the connection once.
     const polled = await routes.getCallRoute(req(`/api/calls/${call.id}`), { id: String(call.id) });
     expect(await polled.json()).toMatchObject({ id: call.id, status: "ringing_prospect" });
-    const updates = () =>
-      sent.filter((s) => s.url === `${ACCOUNT}/Calls/CA1.json` && s.method === "POST");
-    // Nothing is recorded before the prospect agrees.
-    expect(updates().map((u) => u.form)).toEqual([
-      {
-        Twiml: `<Response><Dial callerId="${MEMBER}" answerOnBridge="true"><Number>${PROSPECT}</Number></Dial></Response>`,
-      },
-    ]);
-    answers[`GET ${ACCOUNT}/Calls.json?ParentCallSid=CA1`] = () => ({
-      body: { calls: [{ sid: "CA2", status: "ringing" }] },
-    });
+    expect(bridge.connect).toHaveBeenCalledWith("CA1");
+    expect(bridge.setRecordingPaused).not.toHaveBeenCalled();
     await routes.getCallRoute(req(`/api/calls/${call.id}`), { id: String(call.id) });
-    expect(updates()).toHaveLength(1);
+    expect(bridge.connect).toHaveBeenCalledTimes(1);
     const record = () =>
       routes.recordCallRoute(req("/x", { method: "POST" }), { id: String(call.id) });
     expect((await record()).status).toBe(409);
-    answers[`GET ${ACCOUNT}/Calls.json?ParentCallSid=CA1`] = () => ({
-      body: {
-        calls: [{ sid: "CA2", status: "in-progress", start_time: new Date().toUTCString() }],
-      },
-    });
-    answers[`POST ${ACCOUNT}/Calls/CA1/Recordings.json`] = () => ({
-      status: 201,
-      body: { sid: "RE1", status: "in-progress" },
+    bridge.status.mockResolvedValueOnce({
+      status: "connected",
+      answered: "human",
+      answerPending: false,
+      durationSec: 1,
+      prospectAnswered: true,
+      record: "ask",
     });
     const recording = await record();
     expect(await recording.json()).toMatchObject({ transcriptStatus: "pending" });
-    expect(sent.filter((s) => s.url.endsWith("/Recordings.json"))).toEqual([
-      expect.objectContaining({ method: "POST", form: { RecordingChannels: "dual" } }),
-    ]);
+    expect(bridge.setRecordingPaused).toHaveBeenCalledWith("CA1", false);
 
     const hung = await routes.hangUpCallRoute(req("/x", { method: "POST" }), {
       id: String(call.id),
     });
     expect(hung.status).toBe(200);
-    expect(updates().at(-1)?.form).toEqual({ Status: "completed" });
-
-    // Removing the phone removes it from Twilio too.
-    answers[`DELETE ${ACCOUNT}/OutgoingCallerIds/PN1.json`] = () => ({ status: 204, body: null });
+    expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
     expect(
       await (await routes.removePhoneRoute(req("/x", { method: "DELETE" }))).json(),
     ).toMatchObject({ status: "none", phone: null });
-    expect(sent.at(-1)).toMatchObject({
-      method: "DELETE",
-      url: `${ACCOUNT}/OutgoingCallerIds/PN1.json`,
-    });
+    expect(bridge.removeCallerId).toHaveBeenCalledWith(MEMBER, "caller-1");
     expect((await list()).dialMode).toBe("tel");
   });
 
   it("answer the provider's refusal as 502 and a bad id as 400", async () => {
-    keys();
-    getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verified" });
+    getSharedDb()
+      .forCallingWallet(WALLET)
+      .setMemberPhone({ member: "", phone: MEMBER, status: "verified", callerId: "caller-1" });
     cfg = { calls: { enabled: true, window: { start: "00:00", end: "23:59", weekdays: false } } };
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
-    answers[`POST ${ACCOUNT}/Calls.json`] = () => ({
-      status: 400,
-      body: { code: 21210, message: "The source phone number provided is not yet verified." },
-    });
+    bridge.isVerified.mockResolvedValue(true);
+    bridge.start.mockRejectedValueOnce(new Error("Verify your phone in Setup → Calls first."));
     const res = await routes.startCallRoute(
       req("/x", { method: "POST", body: { prospectId: id } }),
     );
     expect(res.status).toBe(502);
-    expect((await res.json()).error).toBe(
-      "Call provider: The source phone number provided is not yet verified.",
-    );
+    expect((await res.json()).error).toBe("Verify your phone in Setup → Calls first.");
     expect(ledger.listCallsForProspect(id)).toEqual([]);
     expect((await routes.getCallRoute(req("/x"), { id: "me" })).status).toBe(400);
     expect((await routes.getCallRoute(req("/x"), { id: "999" })).status).toBe(404);
@@ -297,12 +269,11 @@ describe("bridged-call routes", () => {
   });
 
   it("log a bridged call's confirmed promises, and delete its recording on its own", async () => {
-    keys();
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       status: "ended",
       transcriptStatus: "pending",
@@ -318,17 +289,6 @@ describe("bridged-call routes", () => {
     const kept = await (await log({ callId, commitments: [" send terms ", ""] })).json();
     expect(kept.call.commitments).toEqual(["send terms"]);
 
-    answers[`GET ${ACCOUNT}/Calls/CA1.json`] = () => ({
-      body: { sid: "CA1", status: "completed" },
-    });
-    answers["GET https://intelligence.twilio.com/v2/Transcripts?SourceSid=RE1"] = () => ({
-      body: { transcripts: [{ sid: "GT1" }] },
-    });
-    answers["DELETE https://intelligence.twilio.com/v2/Transcripts/GT1"] = () => ({
-      status: 204,
-      body: null,
-    });
-    answers[`DELETE ${ACCOUNT}/Recordings/RE1.json`] = () => ({ status: 204, body: null });
     const discard = (callIdText: string) =>
       routes.discardRecordingRoute(req("/x", { method: "POST" }), { id: callIdText });
     expect((await discard("x")).status).toBe(400);
@@ -342,24 +302,22 @@ describe("bridged-call routes", () => {
       transcript: null,
     });
     expect(out).not.toHaveProperty("commitments");
-    expect(sent.filter((s) => s.method === "DELETE").map((s) => s.url)).toEqual([
-      "https://intelligence.twilio.com/v2/Transcripts/GT1",
-      `${ACCOUNT}/Recordings/RE1.json`,
-    ]);
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(ledger.getBridgedCall(callId)?.discardPending).toBe(false);
   });
 
-  it("acknowledge a declined recording once it is stored, even when Twilio is down", async () => {
-    keys();
+  it("acknowledge a declined recording once it is stored, even when OneShot is down", async () => {
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       status: "ended",
       transcriptStatus: "pending",
     });
     ledger.updateBridgedCall(callId, { recordingId: "RE1" });
+    bridge.deleteRecording.mockRejectedValueOnce(new Error("provider unavailable"));
     const res = await routes.discardRecordingRoute(req("/x", { method: "POST" }), {
       id: String(callId),
     });
@@ -367,13 +325,12 @@ describe("bridged-call routes", () => {
     expect(ledger.getBridgedCall(callId)?.discardPending).toBe(true);
   });
 
-  it("refuse hang-up and Record on another member's call before touching Twilio", async () => {
-    keys();
+  it("refuse hang-up and Record on another member's call before touching OneShot", async () => {
     const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       status: "connected",
       member: "sam@example.com",
@@ -385,18 +342,12 @@ describe("bridged-call routes", () => {
     expect((await hang.json()).error).toMatch(/only the member who placed this call/);
     expect((await post(routes.recordCallRoute)).status).toBe(403);
     expect((await post(routes.stopRecordingRoute)).status).toBe(403);
-    expect(sent).toEqual([]);
+    expectNoActions();
     // The local owner may still delete its recording.
-    answers[`GET ${ACCOUNT}/Calls/CA1.json`] = () => ({
-      body: { sid: "CA1", status: "completed" },
-    });
-    answers[`GET ${ACCOUNT}/Calls.json?ParentCallSid=CA1`] = () => ({ body: { calls: [] } });
-    answers[`GET ${ACCOUNT}/Recordings.json?CallSid=CA1`] = () => ({ body: { recordings: [] } });
     expect((await post(routes.discardRecordingRoute)).status).toBe(200);
   });
 
   it("list live calls for the bar: off when calls are off, a teammate's call as stored", async () => {
-    keys();
     expect((await routes.liveCallsRoute(req("/api/calls/live", { member: false }))).status).toBe(
       403,
     );
@@ -411,7 +362,7 @@ describe("bridged-call routes", () => {
     const callId = ledger.insertCall({
       prospectId: id,
       startedAt: new Date().toISOString(),
-      provider: "bridge",
+      provider: "oneshot",
       callRef: "CA1",
       status: "connected",
       member: "sam@example.com",
@@ -423,8 +374,8 @@ describe("bridged-call routes", () => {
       record: "ask",
       calls: [{ id: callId, prospectName: "Dana", mine: false, status: "connected" }],
     });
-    // Someone else's call is theirs to read from Twilio.
-    expect(sent).toEqual([]);
+    // Someone else's call is theirs to read from OneShot.
+    expectNoActions();
   });
 
   it("log a tel: call with the member who logged it", async () => {

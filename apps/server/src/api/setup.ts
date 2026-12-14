@@ -1033,7 +1033,7 @@ const whole = (v: unknown, min: number, max = Number.MAX_SAFE_INTEGER) =>
 
 /**
  * `calls` merge, like `mergeLinkedIn`: rebuilt from the stored object, so the
- * `bridge` survives a Setup save; `record` is the only bridge key set here,
+ * `bridge` survives a Setup save; only `record` and `maxMinutes` change the bridge,
  * and a bridge off in config.json stays off. `cadenceStep: null` removes the
  * step. A position under 2 (the first email is 1), a delay outside 0 to
  * `MAX_CALL_STEP_DAYS` days or a hold outside 1 to it, or a window not two
@@ -1101,21 +1101,27 @@ export function mergeCalls(
       ...(w.weekdays !== undefined ? { weekdays: w.weekdays } : {}),
     };
   }
-  if (incoming.record !== undefined) {
+  if (incoming.record !== undefined || incoming.maxMinutes !== undefined) {
+    if (!callsOf({ calls: next }).bridge)
+      throw new SetupValidationError("bridged calls are off for this workspace");
+    if (incoming.maxMinutes !== undefined && !whole(incoming.maxMinutes, 1, 60))
+      throw new SetupValidationError("calls.maxMinutes must be a whole number from 1 to 60");
+    const mode = incoming.record;
     if (
-      incoming.record !== "ask" &&
-      incoming.record !== "always" &&
-      incoming.record !== false &&
-      incoming.record !== true
+      mode !== undefined &&
+      mode !== "ask" &&
+      mode !== "always" &&
+      mode !== false &&
+      mode !== true
     )
       throw new SetupValidationError('calls.record must be "ask", "always" or false');
-    if (next.bridge === null)
-      throw new SetupValidationError(
-        "bridged calls are off for this workspace (calls.bridge is null in config.json)",
-      );
-    // The legacy true is the safe reading: ask first.
-    const record = incoming.record === true ? "ask" : incoming.record;
-    next.bridge = { ...next.bridge, provider: "twilio", record };
+    const record = mode ?? next.bridge?.record;
+    const maxMinutes = incoming.maxMinutes ?? next.bridge?.maxMinutes;
+    next.bridge = {
+      provider: "oneshot",
+      ...(record !== undefined ? { record: record === true ? "ask" : record } : {}),
+      ...(maxMinutes !== undefined ? { maxMinutes } : {}),
+    };
   }
   return next;
 }

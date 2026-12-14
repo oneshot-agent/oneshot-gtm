@@ -15,13 +15,17 @@ export type CallSectionValues = {
   weekdays: boolean;
   /** Top-level `phoneOnApprove`, shown here because numbers are for calling. */
   phoneOnApprove: boolean;
+  record: "ask" | "always" | "off";
+  maxMinutes: string;
 };
 
-/** What `POST /api/setup` merges under `calls`. The bridge is not edited here. */
+/** What `POST /api/setup` merges under `calls`. Only edited bridge preferences are sent. */
 export interface CallsSettingsPatch {
   enabled: boolean;
   cadenceStep: { position: number; delayDays: number; holdDays: number } | null;
   window: { start: string; end: string; weekdays: boolean };
+  record?: "ask" | "always" | false;
+  maxMinutes?: number;
 }
 
 export const DEFAULT_CALL_WINDOW = { start: "09:00", end: "17:00", weekdays: true };
@@ -56,6 +60,9 @@ export function callSectionValues(
     end: calls.window.end,
     weekdays: calls.window.weekdays ?? DEFAULT_CALL_WINDOW.weekdays,
     phoneOnApprove,
+    record:
+      calls.bridge?.record === false ? "off" : calls.bridge?.record === "always" ? "always" : "ask",
+    maxMinutes: String(calls.bridge?.maxMinutes ?? 10),
   };
 }
 
@@ -71,6 +78,8 @@ export function callSectionRequest(
     ...lookup,
     calls: {
       enabled: values.enabled,
+      ...(sent.record !== undefined ? { record: sent.record === "off" ? false : sent.record } : {}),
+      ...(sent.maxMinutes !== undefined ? { maxMinutes: Number(sent.maxMinutes) } : {}),
       cadenceStep: values.stepOn
         ? {
             position: Number(values.position),
@@ -95,6 +104,10 @@ export function callSectionErrors(
   const step = values.stepOn;
   const misordered = TIME.test(values.start) && TIME.test(values.end) && values.end <= values.start;
   return {
+    maxMinutes:
+      whole(values.maxMinutes, 1) || Number(values.maxMinutes) > 60
+        ? "Use a whole number from 1 to 60."
+        : null,
     position: step ? whole(values.position, 2) : null,
     delayDays: step ? whole(values.delayDays, 0) : null,
     holdDays: step ? whole(values.holdDays, 1) : null,

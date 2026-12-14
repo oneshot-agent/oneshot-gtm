@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
+import { estimateBridgeCost } from "@oneshot-gtm/shared-types";
 import type { CallsSettingsView } from "../../api/client.ts";
-import { Checkbox, Field, Input } from "../primitives/Field.tsx";
+import { Checkbox, Field, Input, Select } from "../primitives/Field.tsx";
 import { YourPhone } from "./YourPhone.tsx";
 import {
   callSectionErrors,
@@ -118,7 +119,51 @@ export function CallsSection({
           ) and a number is not guaranteed. Rows need a LinkedIn URL.
         </p>
       </div>
-      <YourPhone />
+      {calls.bridge && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <Field
+            label="OneShot call limit (minutes)"
+            error={s.errors.maxMinutes}
+            hint={
+              s.errors.maxMinutes
+                ? undefined
+                : `Estimated hold $${estimateBridgeCost(Number(v.maxMinutes)).toFixed(2)}. Unused minutes return as credit.`
+            }
+          >
+            <Input
+              value={v.maxMinutes}
+              onChange={(e) => s.set("maxMinutes", e.target.value)}
+              inputMode="numeric"
+            />
+          </Field>
+          <Field
+            label="Recording"
+            hint={
+              v.record === "always"
+                ? "Starts automatically. Get permission before dialing."
+                : v.record === "ask"
+                  ? "Press Record only after they agree."
+                  : "No audio or transcript."
+            }
+          >
+            <Select
+              value={v.record}
+              onChange={(e) => s.set("record", e.target.value as typeof v.record)}
+            >
+              <option value="ask">Ask first</option>
+              <option value="always">From answer</option>
+              <option value="off">Off</option>
+            </Select>
+          </Field>
+        </div>
+      )}
+      {calls.bridge ? (
+        <YourPhone />
+      ) : (
+        <p className="text-[12px] text-ink-faint">
+          Your phone app handles calls. OneShot calling is off in this workspace.
+        </p>
+      )}
     </SectionShell>
   );
 }
