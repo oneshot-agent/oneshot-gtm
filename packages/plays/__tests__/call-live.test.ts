@@ -39,23 +39,17 @@ const HOUR = 60 * MIN;
 
 function fakeBridge(state: BridgeCallState): CallBridge & { status: ReturnType<typeof vi.fn> } {
   return {
-    verifyCallerId: vi.fn(async () => ({ validationCode: "1" })),
+    verifyCallerId: vi.fn(async () => ({ validationCode: "1", callerId: "caller-1" })),
     isVerified: vi.fn(async () => true),
     start: vi.fn(async () => ({ callId: "CAnew" })),
     connect: vi.fn(async () => {}),
-    startRecording: vi.fn(async () => {}),
+    wallet: async () => "test-wallet",
     setRecordingPaused: vi.fn(async () => {}),
     removeCallerId: vi.fn(async () => {}),
-    deleteRecording: vi.fn(async () => {}),
+    deleteRecording: vi.fn(async () => true),
     status: vi.fn(async () => state),
     hangUp: vi.fn(async () => {}),
-    recording: vi.fn(async () => null),
-    transcriber: {
-      start: vi.fn(async () => ({ transcriptId: "GT1" })),
-      get: vi.fn(async () => ({ status: "pending" as const })),
-      list: vi.fn(async () => []),
-      delete: vi.fn(async () => {}),
-    },
+    transcript: vi.fn(async () => ({ status: "pending" as const })),
   };
 }
 
@@ -65,6 +59,7 @@ const connected: BridgeCallState = {
   prospectAnswered: true,
   answered: "human",
   answerPending: false,
+  record: "ask",
 };
 
 function prospect(name: string, email: string, phone = PROSPECT): number {
@@ -82,7 +77,7 @@ function call(input: {
     prospectId: input.prospectId,
     startedAt: input.startedAt,
     phone: PROSPECT,
-    provider: "bridge",
+    provider: "oneshot",
     callRef: `CA${Math.random().toString(36).slice(2, 8)}`,
     member: input.member,
     memberPhone: input.member ? TEAMMATE_PHONE : MEMBER,
@@ -97,12 +92,18 @@ function call(input: {
 
 beforeEach(() => {
   ledger = new Ledger(":memory:");
-  cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "ask" } } };
-  getSharedDb().setMemberPhone({ member: "", phone: MEMBER, status: "verified", verifiedAt: "t" });
+  cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "ask" } } };
+  getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
+    member: "",
+    phone: MEMBER,
+    status: "verified",
+    verifiedAt: "t",
+    callerId: "bound-id",
+  });
 });
 afterEach(async () => {
   await settleBridgedCallWork();
-  getSharedDb().deleteMemberPhone("");
+  getSharedDb().forCallingWallet("test-wallet").deleteMemberPhone("");
   ledger.close();
 });
 
@@ -236,6 +237,7 @@ describe("one call at a time", () => {
       prospectAnswered: true,
       answered: "human",
       answerPending: false,
+      record: "ask",
     };
     expect(await start(dana, fakeBridge(over))).toEqual(expect.any(Number));
   });
@@ -272,7 +274,7 @@ describe("Stop recording", () => {
   }
 
   it("pauses the recording without hanging up, and Record resumes it", async () => {
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "always" } } };
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "always" } } };
     const id = recorded();
     const bridge = fakeBridge(connected);
     expect((await setBridgedRecordingPaused(id, true, { bridge })).recordingPaused).toBe(true);
@@ -281,7 +283,7 @@ describe("Stop recording", () => {
       true,
     );
     expect(bridge.hangUp).not.toHaveBeenCalled();
-    // Stop again: already stopped, Twilio is not asked twice.
+    // Stop again: already stopped, OneShot is not asked twice.
     await setBridgedRecordingPaused(id, true, { bridge });
     expect(bridge.setRecordingPaused).toHaveBeenCalledTimes(1);
     // Record resumes the same recording rather than starting another.
@@ -292,7 +294,7 @@ describe("Stop recording", () => {
       ledger.getBridgedCall(id)?.callId,
       false,
     );
-    expect(bridge.startRecording).not.toHaveBeenCalled();
+    expect(bridge.setRecordingPaused).toHaveBeenCalledTimes(2);
   });
 
   it("refuses when nothing is recorded or the call is not connected", async () => {
@@ -333,7 +335,7 @@ describe("Stop recording", () => {
     expect(ledger.getCall(id)?.recordingPaused).toBeUndefined();
   });
 
-  it("sends the next press when Twilio did not confirm the last one", async () => {
+  it("sends the next press when OneShot did not confirm the last one", async () => {
     const id = recorded();
     const bridge = fakeBridge(connected);
     bridge.setRecordingPaused = vi
@@ -346,7 +348,7 @@ describe("Stop recording", () => {
     });
     // Nothing recorded as stopped: the ledger still says recording.
     expect(ledger.getCall(id)?.recordingPaused).toBeUndefined();
-    // Record now: the ledger already reads recording, but Twilio may have paused, so it is sent.
+    // Record now: the ledger already reads recording, but OneShot may have paused, so it is sent.
     await setBridgedRecordingPaused(id, false, { bridge });
     expect(bridge.setRecordingPaused).toHaveBeenCalledTimes(2);
     // Confirmed now: a second Record has nothing to send.
@@ -354,8 +356,8 @@ describe("Stop recording", () => {
     expect(bridge.setRecordingPaused).toHaveBeenCalledTimes(2);
   });
 
-  it("queues Record pressed while a Stop still waits on Twilio, so Record wins", async () => {
-    cfg = { calls: { enabled: true, bridge: { provider: "twilio", record: "always" } } };
+  it("queues Record pressed while a Stop still waits on OneShot, so Record wins", async () => {
+    cfg = { calls: { enabled: true, bridge: { provider: "oneshot", record: "always" } } };
     const id = recorded();
     const bridge = fakeBridge(connected);
     let releaseStop!: () => void;
