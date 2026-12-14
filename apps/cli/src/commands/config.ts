@@ -537,7 +537,7 @@ function whole(
 
 const RECORD_TEXT: Record<string, string> = {
   ask: "recorded only once you press Record, after they agree",
-  always: "recorded from their answer (only where one party's consent is enough)",
+  always: "recorded from your answer (get permission before dialing)",
   false: "not recorded (no transcript, no suggested outcome)",
 };
 

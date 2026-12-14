@@ -140,7 +140,7 @@ export function CallsSection({
             label="Recording"
             hint={
               v.record === "always"
-                ? "Starts automatically. Get permission before dialing."
+                ? "Starts when you answer. Get permission before dialing."
                 : v.record === "ask"
                   ? "Press Record only after they agree."
                   : "No audio or transcript."

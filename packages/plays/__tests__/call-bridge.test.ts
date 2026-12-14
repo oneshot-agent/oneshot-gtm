@@ -427,6 +427,22 @@ describe("the hold before the prospect is dialled", () => {
     });
     expect(bridge.connect).not.toHaveBeenCalled();
     expect(bridge.hangUp).toHaveBeenCalledWith("CA1");
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+  });
+
+  it("queues deletion of member-only audio if the prospect never answers", async () => {
+    const bridge = fakeBridge();
+    const id = bridged(await held(bridge));
+    bridge.state = st("ended", null, false, "human");
+    vi.mocked(bridge.deleteRecording).mockResolvedValueOnce(false);
+    expect(await refreshBridgedCall(id, { bridge, now: IN_WINDOW, wait: true })).toMatchObject({
+      transcriptStatus: "none",
+      discard: "pending",
+    });
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(bridge.transcript).not.toHaveBeenCalled();
+    await sweepBridgedCalls({ bridge, now: new Date(IN_WINDOW.getTime() + 120000) });
+    expect(ledger.getCall(id)?.discard).toBe("done");
   });
 
   it("says so when the hold ran out with nobody dialled, or the member never answered", async () => {

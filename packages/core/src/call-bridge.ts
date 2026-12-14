@@ -156,14 +156,40 @@ function mapTranscript(result: BridgeCallResult): BridgeTranscript {
   if (status === "off") return { status: "none" };
   if (status !== "ready") return { status: "pending" };
   const lines: TranscriptLine[] = [];
+  // OneShot can return timed words. Keep the first word's original offset
+  // as the evidence anchor, breaking at sentences, pauses and speaker changes.
+  let previous: NonNullable<BridgeCallResult["transcript"]>[number] | undefined;
   for (const part of result.transcript ?? []) {
-    if (part.speaker !== "person" && part.speaker !== "target") continue;
-    if (!part.text.trim() || !Number.isFinite(part.start) || part.start < 0) continue;
-    lines.push({
-      speaker: part.speaker === "person" ? "founder" : "prospect",
-      text: part.text.trim(),
-      startSec: part.start,
-    });
+    const text = part.text.trim();
+    if (
+      (part.speaker !== "person" && part.speaker !== "target") ||
+      !text ||
+      !Number.isFinite(part.start) ||
+      part.start < 0
+    ) {
+      previous = undefined;
+      continue;
+    }
+    const last = lines.at(-1);
+    if (
+      last &&
+      previous &&
+      previous.speaker === part.speaker &&
+      previous.recordingRef === part.recordingRef &&
+      part.start >= previous.start &&
+      part.start - previous.end < 1 &&
+      last.text.length + text.length < 320 &&
+      !/[.!?。！？]["'”’)]*$/u.test(last.text)
+    ) {
+      last.text += " " + text;
+    } else {
+      lines.push({
+        speaker: part.speaker === "person" ? "founder" : "prospect",
+        text,
+        startSec: part.start,
+      });
+    }
+    previous = part;
   }
   if (!lines.length && !result.recording.files.length) return { status: "none" };
   // Keep the platform's line order and common time origin for the evidence links.

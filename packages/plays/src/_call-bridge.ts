@@ -722,16 +722,13 @@ export async function refreshBridgedCall(
       // Read after the status request: the window may have closed while it ran.
       if (!call.bridgedAt) await holdStep(call, state, bridge, opts.now ?? new Date());
       else
-        ledger.updateBridgedCall(callId, {
-          status: state.status,
-          ...(state.reason ? { statusReason: state.reason } : {}),
-          ...(state.durationSec != null ? { durationSec: state.durationSec } : {}),
-          // The prospect never answered: nothing was recorded.
-          ...(TERMINAL.has(state.status) &&
-          !state.prospectAnswered &&
-          call.view.transcriptStatus === "pending"
-            ? { transcriptStatus: "none" as const }
-            : {}),
+        ledger.inTransaction(() => {
+          ledger.updateBridgedCall(callId, {
+            status: state.status,
+            ...(state.reason ? { statusReason: state.reason } : {}),
+            ...(state.durationSec != null ? { durationSec: state.durationSec } : {}),
+          });
+          if (TERMINAL.has(state.status) && !state.prospectAnswered) discardMemberOnly(callId);
         });
     } catch (err) {
       // A call the provider no longer has will never move again.
@@ -755,6 +752,20 @@ export async function refreshBridgedCall(
   return ledger.getCall(callId)!;
 }
 
+// In always mode the member's leg can be recorded before the prospect
+// answers. Queue cleanup with the terminal write so a crash cannot strand it.
+function discardMemberOnly(id: number) {
+  const ledger = getLedger();
+  const view = ledger.getCall(id);
+  if (
+    view &&
+    TERMINAL.has(view.status ?? "") &&
+    !view.connectedAt &&
+    view.transcriptStatus === "pending"
+  )
+    ledger.markRecordingDiscard(id);
+}
+
 /**
  * Wait for OneShot to confirm a human on the member's leg before dialling.
  * `claimBridge` lets exactly one of two overlapping polls act on it.
@@ -769,15 +780,18 @@ async function holdStep(
   const id = call.view.id;
   // Both only while no poll has claimed the call: a claimed one is that poll's to write.
   if (TERMINAL.has(state.status)) {
-    ledger.updateUnclaimedCall(id, {
-      status: state.status,
-      statusReason:
-        state.answered === "machine"
-          ? VOICEMAIL
-          : state.status === "failed"
-            ? "your phone did not pick up (busy, declined or unanswered)"
-            : ENDED_BEFORE_DIAL,
-      transcriptStatus: "none",
+    ledger.inTransaction(() => {
+      if (ledger.getBridgedCall(id)?.bridgedAt) return;
+      ledger.updateUnclaimedCall(id, {
+        status: state.status,
+        statusReason:
+          state.answered === "machine"
+            ? VOICEMAIL
+            : state.status === "failed"
+              ? "your phone did not pick up (busy, declined or unanswered)"
+              : ENDED_BEFORE_DIAL,
+      });
+      discardMemberOnly(id);
     });
     return;
   }
@@ -789,12 +803,14 @@ async function holdStep(
   if (!ledger.claimBridge(id, now.toISOString())) return;
   const fail = async (reason: string) => {
     await bridge.hangUp(call.callId).catch(() => {});
-    ledger.updateBridgedCall(id, {
-      status: "failed",
-      statusReason: reason,
-      transcriptStatus: "none",
-      recordingFrom: null,
-      recordingRequestedAt: null,
+    ledger.inTransaction(() => {
+      ledger.updateBridgedCall(id, {
+        status: "failed",
+        statusReason: reason,
+        recordingFrom: null,
+        recordingRequestedAt: null,
+      });
+      discardMemberOnly(id);
     });
   };
   if (state.answered === "machine") return fail(VOICEMAIL);

@@ -247,6 +247,27 @@ describe("OneShot bridge", () => {
     expect(await bridge.transcript(id)).toEqual({ status: "failed" });
   });
 
+  it("joins timed words into sentences without crossing pauses, recordings or turns", async () => {
+    const { bridge, result } = fixture();
+    result.recording.status = "ready";
+    result.transcript = [
+      { recordingRef: "a", speaker: "person", start: 0.2, end: 0.4, text: "Is" },
+      { recordingRef: "a", speaker: "person", start: 0.5, end: 0.9, text: "Tuesday" },
+      { recordingRef: "a", speaker: "person", start: 1, end: 1.2, text: "good?" },
+      { recordingRef: "a", speaker: "person", start: 1.3, end: 1.6, text: "Or" },
+      { recordingRef: "a", speaker: "target", start: 1.5, end: 1.7, text: "Yes" },
+      { recordingRef: "a", speaker: "target", start: 3, end: 3.2, text: "after" },
+      { recordingRef: "b", speaker: "target", start: 3.3, end: 3.7, text: "noon." },
+    ];
+    expect((await bridge.transcript(result.id)).lines).toEqual([
+      { speaker: "founder", text: "Is Tuesday good?", startSec: 0.2 },
+      { speaker: "founder", text: "Or", startSec: 1.3 },
+      { speaker: "prospect", text: "Yes", startSec: 1.5 },
+      { speaker: "prospect", text: "after", startSec: 3 },
+      { speaker: "prospect", text: "noon.", startSec: 3.3 },
+    ]);
+  });
+
   it("deletes by bridge ID and waits for confirmed deletion", async () => {
     const { bridge, result, sdk } = fixture();
     result.recording.status = "deleting";
