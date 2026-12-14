@@ -260,6 +260,30 @@ describe("schema upgrade of a pre-reservation shared file", () => {
   });
 });
 
+it("stores the bridge recovery key at claim time, before any provider callback", () => {
+  const path = join(dir, "payment.sqlite");
+  const db = new SharedDb(path);
+  const other = new SharedDb(path);
+  try {
+    expect(
+      db.claimPayment("claim", "wallet", "bridgeCall", "original", undefined, {
+        idempotencyKey: "bridge-start",
+      }),
+    ).toBe(true);
+    expect(
+      other.claimPayment("claim", "wallet", "bridgeCall", "duplicate", undefined, {
+        idempotencyKey: "second",
+      }),
+    ).toBe(false);
+    expect(other.paymentHolds()).toMatchObject([
+      { claim_token: "original", idempotency_key: "bridge-start" },
+    ]);
+  } finally {
+    db.close();
+    other.close();
+  }
+});
+
 describe("OneShot caller IDs", () => {
   const member = "leo@example.com";
   const phone = "+15125550100";

@@ -433,11 +433,11 @@ export class SharedDb {
       amountUsd: number;
       reservationId?: number;
     },
-    origin?: { playName?: string; callType?: string },
+    origin?: { playName?: string; callType?: string; idempotencyKey?: string },
   ): boolean {
     return (
       this.db.run(
-        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity,play_name,call_type) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR IGNORE INTO payment_holds(key,wallet,method,claim_token,workspace,amount_usd,spend_reservation_id,ledger_identity,play_name,call_type,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         [
           key,
           wallet,
@@ -449,6 +449,7 @@ export class SharedDb {
           spend?.ledgerIdentity ?? null,
           origin?.playName ?? null,
           origin?.callType ?? null,
+          origin?.idempotencyKey ?? null,
         ],
       ).changes === 1
     );
