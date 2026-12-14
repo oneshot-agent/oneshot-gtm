@@ -37,8 +37,8 @@
  * A reused demo home can hold real calls, briefs and settings, so briefs, call
  * histories, timeline calls, the Calls list's call facts and /onboarding are
  * rebuilt from the seed (by its marker's anchor), and sent LinkedIn text stays
- * only where the seed sent those words. /me, /members and /calls/me are
- * constants; the guard refuses any phone outside 555-0100 to 555-0199.
+ * only where the seed sent those words, as do timeline bodies. /me, /members and
+ * /calls/me are constants; the guard refuses any phone outside 555-0100 to 555-0199.
  */
 
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -398,14 +398,43 @@ export async function servesSeed(anchor: Date): Promise<boolean> {
   return seeded.length > 0 && seeded.every((t) => live.get(t.name) === t.lastPolledAt);
 }
 
-/** A person's timeline with every live call entry swapped for the seeded calls. */
+/** Whether the seed wrote this body: that play's step by its label, or the person's seeded reply. */
+function seedWroteBody(prospectId: number, event: ProspectTimelineEvent, anchor: Date): boolean {
+  const data = seedData(anchor);
+  const steps = data.sequenceEvents.filter(
+    (e) => e.prospectId === prospectId && e.playName === event.playName,
+  );
+  if (event.kind === "sequence")
+    return steps.some((e) => {
+      const meta = JSON.parse(e.metadataJson) as { label?: unknown; body?: unknown };
+      // The server's label for a step; a status other than sent follows a " · ".
+      const name = typeof meta.label === "string" ? meta.label : `step ${e.stepIndex + 1}`;
+      const step = `${e.channel} ${name}`;
+      return (
+        meta.body === event.body && (event.label === step || event.label.startsWith(`${step} · `))
+      );
+    });
+  if (event.kind !== "reply" || steps.length === 0) return false;
+  const email = data.prospects.find((p) => p.id === prospectId)?.email;
+  const inbox = data.fixtures["inbox.json"] as { emails?: Array<{ from?: string; body?: string }> };
+  return (inbox.emails ?? []).some(
+    (m) => !!email && m.from?.endsWith(`<${email}>`) && m.body === event.body,
+  );
+}
+
+/** A person's timeline: live calls swapped for the seeded ones, bodies the seed did not write emptied. */
 function seededTouches(
   prospectId: number | null | undefined,
   touches: ProspectTimelineEvent[],
   anchor: Date,
   withCalls: boolean,
 ): ProspectTimelineEvent[] {
-  const rest = touches.filter((t) => t.kind !== "call" && t.channel !== "call");
+  const rest: ProspectTimelineEvent[] = [];
+  for (const t of touches) {
+    if (t.kind === "call" || t.channel === "call") continue;
+    const seeded = !t.body || (prospectId != null && seedWroteBody(prospectId, t, anchor));
+    rest.push(seeded ? t : { ...t, body: "" });
+  }
   if (!withCalls || prospectId == null) return rest;
   const calls = seededCalls(prospectId, anchor).map(
     (c): ProspectTimelineEvent => ({
@@ -432,14 +461,19 @@ function seededTouches(
 const stampMs = (at: string) =>
   Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(at) ? `${at.replace(" ", "T")}Z` : at);
 
-/** The person's last touch in the seed: a sent step or a seeded call, as the list reads it. */
+/** The person's last touch in the seed: a sent step, LinkedIn message or call, as the list reads it. */
 function seededLastTouch(prospectId: number, anchor: Date): string | null {
+  const data = seedData(anchor);
   const times = [
-    ...seedData(anchor)
-      .sequenceEvents.filter(
+    ...data.sequenceEvents
+      .filter(
         (e) => e.prospectId === prospectId && ["sent", "delivered", "replied"].includes(e.status),
       )
       .map((e) => stampMs(e.createdAt)),
+    ...data.fixtures["linkedin-replies.json"].threads
+      .filter((t) => t.prospectId === prospectId)
+      .flatMap((t) => t.messages.filter((m) => m.direction === "outbound"))
+      .map((m) => Date.parse(m.at)),
     ...seededCalls(prospectId, anchor).map((c) => Date.parse(c.startedAt)),
   ];
   return times.length > 0 ? `${new Date(Math.max(...times)).toISOString().slice(0, 19)}Z` : null;
@@ -765,6 +799,7 @@ async function install(next: string): Promise<void> {
  * Phone numbers in `text` outside the range set aside for fiction: +1, an area
  * code, 555-0100 to 555-0199. Compact E.164, `+` international with spaces or
  * dashes, and US-style (415) 555-0142 / (415)555-0142 / 415-555-0142 / 415.555.0142.
+ * Also national numbers with a trunk prefix: 020 7123 4567.
  */
 export function phoneLeaks(text: string): string[] {
   // Phones are JSON strings: read each one decoded, so escapes and newlines
@@ -779,6 +814,10 @@ export function phoneLeaks(text: string): string[] {
   }
   return [...leaks];
 }
+
+// A national number with a trunk prefix (UK 020 7123 4567). Not after a digit
+// and a dash or dot, where the 0 starts a date's month or day.
+const TRUNK_PREFIXED = /(?<![\w+])(?<!\d[-.])\(?0(?:[\s.()-]{0,3}\d){9,10}(?!\w)/g;
 
 /** Numbers in one string outside the fiction range; widest pattern first. */
 function phonesIn(value: string): string[] {
@@ -809,6 +848,10 @@ function phonesIn(value: string): string[] {
       if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.push(m[0]);
     }
   }
+  // Numbers read above are blanked: the 01xx ending a fictional one opens no national one.
+  let rest = value;
+  for (const [s, e] of read) rest = rest.slice(0, s) + "#".repeat(e - s) + rest.slice(e);
+  for (const m of rest.matchAll(TRUNK_PREFIXED)) leaks.push(m[0]);
   return leaks;
 }
 

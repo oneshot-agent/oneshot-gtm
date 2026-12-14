@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SequenceEventRecord } from "@oneshot-gtm/core";
 import type {
   CallListResponse,
   CallListRow,
@@ -12,6 +13,7 @@ import type {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEMO_CALLS, demoCallStartedAt } from "../../cli/src/demo/calls.ts";
 import { buildDemoDataset } from "../../cli/src/demo/dataset.ts";
+import { buildProspectTimeline } from "../../server/src/api/_prospect-timeline.ts";
 import {
   captureBody,
   guard,
@@ -167,9 +169,36 @@ describe("call fixtures from the seed", () => {
     });
     // Jordan's last touch is the seeded call, newer than any email the seed sent.
     expect(jordan!.lastTouchAt).toBe(`${demoCallStartedAt(ANCHOR, JORDAN.call!).slice(0, 19)}Z`);
-    // Sam has no call: the last touch is a seeded email send, never the live value.
+    // Sam has no call: the last touch is still the seed's, never the live value.
     expect(sam!.lastTouchAt).not.toBe("2026-12-01T00:00:00Z");
     expect(Date.parse(sam!.lastTouchAt!)).toBeLessThan(ANCHOR.getTime());
+  });
+
+  it("takes a row's last touch from the seed's LinkedIn messages as well", async () => {
+    serve({
+      "/calls": {
+        enabled: true,
+        dialMode: "bridge",
+        window: { start: "09:00", end: "17:00", weekdays: true },
+        due: [],
+        list: [row(SAM.prospectId, SAM.phone), row(JORDAN.prospectId, JORDAN.phone)],
+      } satisfies CallListResponse,
+    });
+    const [sam, jordan] = ((await captureBody("/calls", DEMO)) as CallListResponse).list;
+    const data = buildDemoDataset(ANCHOR);
+    const thread = data.fixtures["linkedin-replies.json"].threads.find(
+      (t) => t.prospectId === SAM.prospectId,
+    )!;
+    const sentAt = thread.messages.find((m) => m.direction === "outbound")!.at;
+    const emails = data.sequenceEvents.filter((e) => e.prospectId === SAM.prospectId);
+    expect(emails.length).toBeGreaterThan(0);
+    for (const e of emails)
+      expect(Date.parse(`${e.createdAt.replace(" ", "T")}Z`)).toBeLessThan(Date.parse(sentAt));
+    // The message Mira sent, newer than every seeded email; Sam's later answer is not a touch.
+    expect(sam!.lastTouchAt).toBe(`${sentAt.slice(0, 19)}Z`);
+    expect(Date.parse(thread.lastActivityAt)).toBeGreaterThan(Date.parse(sentAt));
+    // Jordan has no LinkedIn thread: the seeded call is still the last touch.
+    expect(jordan!.lastTouchAt).toBe(`${demoCallStartedAt(ANCHOR, JORDAN.call!).slice(0, 19)}Z`);
   });
 
   it("writes a brief from the seed without asking the server", async () => {
@@ -236,6 +265,114 @@ describe("call fixtures from the seed", () => {
     expect(await captureBody("/person?queue=5", DEMO)).toMatchObject({ touches: [older] });
     // The drawer's timeline never lists calls, so none is added there.
     expect(await captureBody("/queue/5", DEMO)).toMatchObject({ timeline: [older] });
+  });
+});
+
+const emptied = (events: ProspectTimelineEvent[]) => events.map((e) => ({ ...e, body: "" }));
+// A person's pane is ordered newest first, as the server sends it.
+const newestFirst = (events: ProspectTimelineEvent[]) =>
+  events.toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
+
+describe("timeline bodies from the seed", () => {
+  const data = buildDemoDataset(ANCHOR);
+  const inbox = data.fixtures["inbox.json"] as { emails: Array<{ from: string; body: string }> };
+  const stepsOf = (id: number) => data.sequenceEvents.filter((e) => e.prospectId === id);
+  const mailFrom = (email: string) => inbox.emails.find((m) => m.from.endsWith(`<${email}>`));
+  // Someone the seed wrote two steps to and holds a reply from, with no seeded call.
+  const replier = data.prospects.find(
+    (p) =>
+      stepsOf(p.id).length > 1 &&
+      mailFrom(p.email) &&
+      !DEMO_CALLS.some((c) => c.prospectId === p.id),
+  )!;
+  const steps = stepsOf(replier.id);
+  const play = steps[0]!.playName;
+  // Labelled by the server's own timeline code, so the capture matches real step labels.
+  const seededSteps = buildProspectTimeline({
+    rows: [],
+    replies: [],
+    channelEvents: [],
+    outcomes: [],
+    sequenceEvents: steps.map(
+      (e, i) =>
+        ({
+          id: i + 1,
+          prospect_id: e.prospectId,
+          play_name: e.playName,
+          step_index: e.stepIndex,
+          channel: e.channel,
+          status: e.status,
+          metadata_json: e.metadataJson,
+          created_at: e.createdAt,
+        }) as SequenceEventRecord,
+    ),
+    withBodies: true,
+  });
+  const reply = (body: string): ProspectTimelineEvent => ({
+    at: "2026-08-15T12:00:00.000Z",
+    kind: "reply",
+    label: "reply",
+    detail: "Re: background job traces",
+    playName: play,
+    channel: "email",
+    body,
+  });
+  const seededReply = reply(mailFrom(replier.email)!.body);
+
+  it("keeps the bodies the seed wrote for that person, play and step", async () => {
+    expect(seededSteps.length).toBeGreaterThan(1);
+    expect(seededSteps.every((e) => e.body)).toBe(true);
+    // Milestones carry no body, and gain none.
+    const surfaced: ProspectTimelineEvent = {
+      at: "2026-08-01T09:00:00.000Z",
+      kind: "surfaced",
+      label: "surfaced",
+      detail: null,
+      playName: play,
+      channel: null,
+    };
+    const touches = [seededReply, ...seededSteps, surfaced];
+    serve({
+      [`/person?prospect=${replier.id}`]: { prospect: { id: replier.id }, touches },
+      "/queue/5": { prospect: { id: replier.id }, timeline: touches },
+    });
+    const person = (await captureBody(`/person?prospect=${replier.id}`, DEMO)) as PersonView;
+    expect(person.touches).toEqual(newestFirst(touches));
+    expect(await captureBody("/queue/5", DEMO)).toMatchObject({ timeline: touches });
+  });
+
+  it("empties a body this home wrote, and leaves the rest of the event as it was", async () => {
+    const [first, second] = seededSteps.toReversed() as [
+      ProspectTimelineEvent,
+      ProspectTimelineEvent,
+    ];
+    const live = [
+      // A step sent from this home, and an answer to it.
+      { ...first, label: "email step 9", body: "Written in this home" },
+      reply("An answer the seed never received"),
+      // The seed's words, but for another step and for another play.
+      { ...first, body: second.body },
+      { ...first, playName: "other-play" },
+      { ...seededReply, playName: "other-play" },
+    ];
+    serve({
+      [`/person?prospect=${replier.id}`]: { prospect: { id: replier.id }, touches: live },
+      // The seed's words for one person, on someone else's timeline and on nobody's.
+      [`/person?prospect=${SAM.prospectId}`]: {
+        prospect: { id: SAM.prospectId },
+        touches: [seededReply, ...seededSteps],
+      },
+      "/person?queue=5": { prospect: null, touches: seededSteps },
+      "/queue/5": { prospect: { id: replier.id }, timeline: live },
+    });
+    const person = (await captureBody(`/person?prospect=${replier.id}`, DEMO)) as PersonView;
+    expect(person.touches).toEqual(newestFirst(emptied(live)));
+    const other = (await captureBody(`/person?prospect=${SAM.prospectId}`, DEMO)) as PersonView;
+    expect(other.touches).toEqual(newestFirst(emptied([seededReply, ...seededSteps])));
+    expect(await captureBody("/person?queue=5", DEMO)).toMatchObject({
+      touches: emptied(seededSteps),
+    });
+    expect(await captureBody("/queue/5", DEMO)).toMatchObject({ timeline: emptied(live) });
   });
 });
 
@@ -368,6 +505,36 @@ describe("phone guard", () => {
     ).toEqual([]);
   });
 
+  it("flags a national number with a trunk prefix, but not fiction, dates or ids", () => {
+    expect(phoneLeaks('{"detail":"London office 020 7123 4567"}')).toEqual(["020 7123 4567"]);
+    expect(phoneLeaks('"(020) 7123 4567" "020-7123-4567"')).toEqual([
+      "(020) 7123 4567",
+      "020-7123-4567",
+    ]);
+    // Ten digits, and with no separators at all.
+    expect(phoneLeaks('"01 23 45 67 89" "0412 345 678"')).toEqual([
+      "01 23 45 67 89",
+      "0412 345 678",
+    ]);
+    expect(phoneLeaks('{"phone":"02071234567"}')).toEqual(["02071234567"]);
+    expect(phoneLeaks(JSON.stringify({ detail: "Tel:\n020 7123\n4567" }))).toEqual([
+      "020 7123\n4567",
+    ]);
+    // After a fictional number, which stays allowed and hides nothing.
+    expect(phoneLeaks('"415 555 0142 or 020 7123 4567"')).toEqual(["020 7123 4567"]);
+    expect(phoneLeaks('"415 555 0142 020 7123 4567"')).toEqual(["020 7123 4567"]);
+    // The 01xx that ends a fictional number does not start a national one.
+    expect(phoneLeaks('"415 555 0142 415 555 0143" "415-555-0142 415-555-0143"')).toEqual([]);
+    expect(phoneLeaks('"(415) 555 0142 (415) 555 0143" "4155550142"')).toEqual([]);
+    // Too short or too long to be one, and dates, clock times and ids.
+    expect(phoneLeaks('"020 7123 45" "0000000000000042" "0.004 USDC"')).toEqual([]);
+    expect(phoneLeaks('"2026-12-01 - 2026-12-14" "2026-01-05 2026-01-06"')).toEqual([]);
+    expect(phoneLeaks('"2026-12-03 07:45:00" "07:45:00, 09:31:00 UTC"')).toEqual([]);
+    expect(
+      phoneLeaks('{"id":"req_demo_0000012345","hash":"ab0207123456cd","n":2071234567}'),
+    ).toEqual([]);
+  });
+
   it("refuses a captured tree that holds a real number", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const dir = mkdtempSync(join(tmpdir(), "capture-guard-"));
@@ -377,6 +544,9 @@ describe("phone guard", () => {
       writeFileSync(join(dir, "person.json"), JSON.stringify({ note: "call me on +15127771234" }));
       expect(await guard(dir)).toBe(false);
       expect(error).toHaveBeenCalledWith(expect.stringContaining("+15127771234"));
+      writeFileSync(join(dir, "person.json"), JSON.stringify({ note: "ring 020 7123 4567" }));
+      expect(await guard(dir)).toBe(false);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("020 7123 4567"));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
