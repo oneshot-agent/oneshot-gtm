@@ -1498,6 +1498,10 @@ export class Ledger {
     return this.receipts.hasSettledPaymentReceipt(claimToken, requestId);
   }
 
+  reviseBridgeCharge(input: Parameters<ReceiptStore["reviseBridgeCharge"]>[0]): void {
+    this.receipts.reviseBridgeCharge(input);
+  }
+
   recordReconciledPayment(input: Parameters<ReceiptStore["recordReconciledPayment"]>[0]): number {
     return this.receipts.recordReconciledPayment(input);
   }

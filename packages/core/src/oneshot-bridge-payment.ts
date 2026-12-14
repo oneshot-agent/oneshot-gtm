@@ -23,7 +23,7 @@ export function isBridgeStartUncertain(error: unknown): boolean {
   return (
     !(error instanceof BridgeRefusal) &&
     !isLocalPaymentRefusal(error) &&
-    classifyPaidCallFailure(error).kind === "held"
+    classifyPaidCallFailure(error, "bridgeCall").kind === "held"
   );
 }
 
@@ -68,13 +68,24 @@ function bridgeHolds() {
   );
 }
 
-function settle(call: BridgeCallResult, hold: PaymentHold) {
+function settle(call: BridgeCallResult, hold?: PaymentHold) {
   const charge = call.charge;
   if (!charge?.settled || !charge.charged || call.status !== "ended") return;
   const costUsd = Number(charge.charged);
   if (!Number.isFinite(costUsd) || costUsd < 0 || !charge.charged.trim()) return;
   const note = `OneShot bridge ${call.id}, receipt ${call.receipt_id ?? "pending"}, charge ${charge.charged} USD, credit ${charge.credit_issued ?? "pending"} USD`;
-  getLedger().recordReconciledPayment({
+  const ledger = getLedger();
+  if (call.receipt_id)
+    ledger.reviseBridgeCharge({
+      requestId: call.id,
+      receiptId: call.receipt_id,
+      costUsd,
+      note,
+      claimToken: hold?.claim_token,
+    });
+  if (!hold) return;
+  ledger.recordReconciledPayment({
+    receiptId: call.receipt_id,
     claimToken: hold.claim_token,
     requestId: call.id,
     costUsd,
@@ -91,7 +102,7 @@ export function accountBridgeCharge(call: BridgeCallResult): void {
   if (!call.charge?.settled || call.status !== "ended") return;
   try {
     const hold = bridgeHolds().find((h) => h.request_id === call.id);
-    if (hold) settle(call, hold);
+    settle(call, hold);
   } catch {
     logEvent("call.settlement_pending", { call_id: call.id }, "warn");
   }
@@ -136,6 +147,16 @@ export async function recoverPendingBridgeStarts(): Promise<void> {
         if (call.status !== "ended") {
           await agent.hangupBridgeCall(id);
           continue;
+        }
+        // The member's leg alone may have recorded. A successful DELETE
+        // revokes access and durably queues erasure. Retry if not acknowledged.
+        if (
+          call.recording.mode !== "off" &&
+          !["deleting", "deleted"].includes(call.recording.status)
+        ) {
+          const discard = await agent.deleteBridgeRecordings(id);
+          if (discard.id !== id || !["deleting", "deleted"].includes(discard.recording.status))
+            continue;
         }
         ledger.finishBridgeStart(key);
       }

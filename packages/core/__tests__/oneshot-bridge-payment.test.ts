@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BridgeCallOptions, BridgeCallResult } from "@oneshot-agent/sdk";
+import { ToolError, type BridgeCallOptions, type BridgeCallResult } from "@oneshot-agent/sdk";
 import { getLedger } from "../src/ledger.ts";
-import { listPaymentHolds, protectPayments, resolvePaymentHold } from "../src/payment-holds.ts";
+import {
+  classifyPaidCallFailure,
+  listPaymentHolds,
+  protectPayments,
+  resolvePaymentHold,
+} from "../src/payment-holds.ts";
 import { dailySpendStatus } from "../src/daily-spend.ts";
 import { estimateBridgeCost } from "@oneshot-gtm/shared-types";
 import {
@@ -16,6 +21,7 @@ const remote = {
   bridgeCall: vi.fn(),
   getBridgeCall: vi.fn(),
   hangupBridgeCall: vi.fn(),
+  deleteBridgeRecordings: vi.fn(),
 };
 const recover = vi.fn();
 vi.mock("../src/oneshot.ts", async (importOriginal) => ({
@@ -26,13 +32,27 @@ vi.mock("../src/oneshot.ts", async (importOriginal) => ({
 const ledger = getLedger();
 const member = "test@example.org";
 const start = { prospectId: 3, member, nowIso: "2026-01-01T00:00:00.000Z" };
-const call = {
+const call: BridgeCallResult = {
+  person_number: "+12025550118",
+  caller_id: "+12025550118",
+  target_number: "+12025550119",
+  max_minutes: 10,
+  person: null,
+  target: null,
+  transcript: null,
+  connect: "on_confirm",
+  connect_requested_at: null,
+  hold_expires_at: null,
+  ended_reason: "hangup",
+  ended_at: "2026-01-01T00:01:00.000Z",
+  created_at: start.nowIso,
   id: "br-1",
   request_id: "br-1",
   receipt_id: "receipt",
   status: "ended",
-  charge: { settled: true, charged: "0.15", credit_issued: "1.35" },
-} as BridgeCallResult;
+  recording: { mode: "off", status: "off", paused: null, files: [] },
+  charge: { quoted: "1.50", settled: true, charged: "0.15", credit_issued: "1.35" },
+};
 const opts = (idempotencyKey: string): BridgeCallOptions => ({
   person_number: "+12025550118",
   target_number: "+12025550119",
@@ -78,6 +98,109 @@ describe("OneShot bridge billing", () => {
     expect(dailySpendStatus().reservedUsd).toBe(0);
     expect(dailySpendStatus().spentUsd).toBeCloseTo(before + 0.15);
   });
+  it("updates one matching settled receipt when a carrier corrects the minutes", async () => {
+    const before = dailySpendStatus().spentUsd;
+    const id = "br-corrected";
+    const original = { ...call, id, request_id: id, receipt_id: "r-corrected" };
+    remote.bridgeCall.mockResolvedValueOnce(original);
+    accountBridgeCharge(await startPaidBridge(opts(ledger.reserveBridgeStart(start)!)));
+    const adjusted = {
+      ...original,
+      charge: { ...original.charge, charged: "0.30", credit_issued: "1.20" },
+    };
+    accountBridgeCharge(adjusted);
+    accountBridgeCharge(adjusted);
+    accountBridgeCharge({ ...original, receipt_id: "wrong" });
+    accountBridgeCharge({ ...original, charge: { ...original.charge, settled: false } });
+    expect(dailySpendStatus().spentUsd).toBeCloseTo(before + 0.3);
+    const receipts = () => ledger.listReceipts().filter((r) => r.oneshot_request_id === id);
+    expect(receipts()).toHaveLength(1);
+    expect(receipts()[0]?.memo).toContain("credit 1.20 USD");
+    const free = {
+      ...original,
+      charge: { ...original.charge, charged: "0", credit_issued: "1.50" },
+    };
+    accountBridgeCharge(free);
+    accountBridgeCharge(free);
+    expect(dailySpendStatus().spentUsd).toBeCloseTo(before);
+    expect(receipts()[0]?.cost_usd).toBe(0);
+    expect(listPaymentHolds()).toHaveLength(0);
+  });
+
+  it.each([
+    [501, "caller_ids_unsupported"],
+    [503, "outbound_guard_unavailable"],
+    [503, "controls_unavailable"],
+    [503, "payer_proof_unavailable"],
+    [503, "request_not_started"],
+    [503, "service_unavailable", "Bridged calls are not available on this deployment."],
+  ] as const)("releases a bridge-only non-admission (%i %s)", async (status, error, message?) => {
+    const k = ledger.reserveBridgeStart(start)!;
+    const failure = new ToolError(
+      "Tool request failed",
+      status,
+      JSON.stringify({ error, message }),
+    );
+    remote.bridgeCall.mockRejectedValueOnce(failure);
+    const result = await startPaidBridge(opts(k)).catch((e) => e);
+    expect(result).toBe(failure);
+    expect(isBridgeStartUncertain(result)).toBe(false);
+    expect(classifyPaidCallFailure(result, "email").kind).toBe("held");
+    expect(listPaymentHolds()).toHaveLength(0);
+    expect(dailySpendStatus().reservedUsd).toBe(0);
+  });
+
+  it.each([
+    [409, { error: "request_in_flight" }],
+    [503, { error: "admission_unknown", request_id: "br-unknown" }],
+    [503, { error: "service_unavailable" }],
+    [503, { error: "request_not_started", request_id: "conflicting" }],
+  ] as const)("preserves an ambiguous start (%i %o)", async (status, body) => {
+    const k = ledger.reserveBridgeStart(start)!;
+    const failure = new ToolError("Tool request failed", status, JSON.stringify(body));
+    remote.bridgeCall.mockImplementationOnce(async (o: BridgeCallOptions) => {
+      o.onRequestCreated?.({ idempotencyKey: k });
+      throw failure;
+    });
+    const error = await startPaidBridge(opts(k)).catch((e) => e);
+    expect(isBridgeStartUncertain(error)).toBe(true);
+    expect(listPaymentHolds()).toMatchObject([
+      { idempotency_key: k, request_id: failure.requestId ?? null },
+    ]);
+    expect(dailySpendStatus().reservedUsd).toBe(1.5);
+    expect(ledger.reserveBridgeStart(start)).toBeNull();
+  });
+
+  it("retries unacknowledged orphan deletion before releasing the start", async () => {
+    const k = ledger.reserveBridgeStart(start)!;
+    const id = "br-orphan";
+    const orphan = {
+      ...call,
+      id,
+      request_id: id,
+      recording: { mode: "always", status: "processing" },
+    };
+    remote.bridgeCall.mockImplementationOnce(async (o: BridgeCallOptions) => {
+      o.onRequestCreated?.({ idempotencyKey: k });
+      return orphan;
+    });
+    await startPaidBridge({ ...opts(k), record: "always" });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180_000);
+    remote.getBridgeCall.mockResolvedValueOnce(orphan).mockResolvedValueOnce(orphan);
+    remote.deleteBridgeRecordings
+      .mockRejectedValueOnce(new Error("lost reply"))
+      .mockResolvedValueOnce({ id, recording: { status: "deleting" } });
+    await recoverPendingBridgeStarts();
+    expect(ledger.reserveBridgeStart(start)).toBeNull();
+    expect(listPaymentHolds()).toHaveLength(1);
+    await recoverPendingBridgeStarts();
+    expect(remote.deleteBridgeRecordings).toHaveBeenCalledWith(id);
+    expect(remote.deleteBridgeRecordings).toHaveBeenCalledTimes(2);
+    expect(listPaymentHolds()).toHaveLength(0);
+    expect(ledger.pendingBridgeStarts("9999")).toEqual([]);
+    expect(remote.bridgeCall).toHaveBeenCalledTimes(1);
+  });
+
   it("recovers an uncertain call by read, ends an orphan, never rings twice", async () => {
     const k = ledger.reserveBridgeStart(start)!;
     remote.bridgeCall.mockImplementationOnce(async (o: BridgeCallOptions) => {
@@ -97,6 +220,7 @@ describe("OneShot bridge billing", () => {
     await recoverPendingBridgeStarts();
     expect(listPaymentHolds()).toEqual([]);
     expect(ledger.pendingBridgeStarts("9999")).toEqual([]);
+    expect(remote.deleteBridgeRecordings).not.toHaveBeenCalled();
     expect(remote.bridgeCall).toHaveBeenCalledTimes(1);
   });
   it("refuses an unsafe start before payment", async () => {
