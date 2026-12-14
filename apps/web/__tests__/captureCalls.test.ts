@@ -526,6 +526,13 @@ describe("phone guard", () => {
     // The 01xx that ends a fictional number does not start a national one.
     expect(phoneLeaks('"415 555 0142 415 555 0143" "415-555-0142 415-555-0143"')).toEqual([]);
     expect(phoneLeaks('"(415) 555 0142 (415) 555 0143" "4155550142"')).toEqual([]);
+    // A trunk prefix in front of one makes it a national number, however it is split.
+    expect(phoneLeaks('"0 207 555 0142"')).toEqual(["0 207 555 0142"]);
+    expect(phoneLeaks('"(0) 207 555 0142" "0-207-555-0142"')).toEqual([
+      "(0) 207 555 0142",
+      "0-207-555-0142",
+    ]);
+    expect(phoneLeaks('"415 555 0142 0 207 555 0142"')).toEqual(["0 207 555 0142"]);
     // Too short or too long to be one, and dates, clock times and ids.
     expect(phoneLeaks('"020 7123 45" "0000000000000042" "0.004 USDC"')).toEqual([]);
     expect(phoneLeaks('"2026-12-01 - 2026-12-14" "2026-01-05 2026-01-06"')).toEqual([]);

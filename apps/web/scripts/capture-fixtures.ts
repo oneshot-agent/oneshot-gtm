@@ -828,13 +828,12 @@ function phonesIn(value: string): string[] {
     // Bare: a run inside a hash or id has letters or digits beside it.
     /(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g,
   ];
-  const read: Array<[number, number]> = [];
+  const read: Array<[number, number, boolean]> = [];
   const leaks: string[] = [];
   for (const pattern of patterns) {
     for (const m of value.matchAll(pattern)) {
       const [start, end] = [m.index, m.index + m[0].length];
       if (read.some(([s, e]) => start >= s && end <= e)) continue;
-      read.push([start, end]);
       const digits = m[0].replace(/\D/g, "");
       // With a +, only +1 and ten digits is a US number: +43 1 555 0142 is Vienna.
       const plus = m[0].startsWith("+");
@@ -845,13 +844,23 @@ function phonesIn(value: string): string[] {
             ? digits.slice(1)
             : null;
       const fiction = national !== null && /^[2-9]\d{2}55501\d{2}$/.test(national);
+      read.push([start, end, fiction]);
       if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.push(m[0]);
     }
   }
-  // Numbers read above are blanked: the 01xx ending a fictional one opens no national one.
+  // Reported numbers are blanked. A fictional one keeps its digits, so a trunk
+  // prefix in front makes it the national number it is (0 207 555 0142), but
+  // nothing starts inside it: its 01xx ending opens no national number.
   let rest = value;
-  for (const [s, e] of read) rest = rest.slice(0, s) + "#".repeat(e - s) + rest.slice(e);
-  for (const m of rest.matchAll(TRUNK_PREFIXED)) leaks.push(m[0]);
+  for (const [s, e, fiction] of read)
+    if (!fiction) rest = rest.slice(0, s) + "#".repeat(e - s) + rest.slice(e);
+  const trunk = new RegExp(TRUNK_PREFIXED);
+  for (let m = trunk.exec(rest); m; m = trunk.exec(rest)) {
+    const at = m.index;
+    const within = read.find(([s, e]) => at >= s && at < e);
+    if (within) trunk.lastIndex = within[1];
+    else leaks.push(m[0]);
+  }
   return leaks;
 }
 
