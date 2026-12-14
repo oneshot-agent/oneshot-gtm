@@ -559,6 +559,7 @@ describe("phone guard", () => {
     expect(phoneLeaks('"020 7123 4567ext. 12" "020 7123 4567 extension 12"')).toEqual([
       "020 7123 4567",
     ]);
+    expect(phoneLeaks('"01.05.2026 89x12"')).toEqual(["01.05.2026 89"]);
     // After a fictional number, which stays allowed and hides nothing.
     expect(phoneLeaks('"415 555 0142 or 020 7123 4567"')).toEqual(["020 7123 4567"]);
     expect(phoneLeaks('"415 555 0142 020 7123 4567"')).toEqual(["020 7123 4567"]);
@@ -629,6 +630,7 @@ describe("phone guard", () => {
         ["030/12345678", "030/12345678"],
         ["020\n    7123 4567", "020\n    7123 4567"],
         ["0161 496 0123x12", "0161 496 0123"],
+        ["01.05.2026 89x12", "01.05.2026 89"],
         ["(020) 30-30-2020", "(020) 30-30-2020"],
         ["415-555-0142/020 7123 4567", "020 7123 4567"],
       ] as const) {

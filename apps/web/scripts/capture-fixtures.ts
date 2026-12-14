@@ -815,7 +815,7 @@ export function phoneLeaks(text: string): string[] {
 // any run of normalizePhone's separators. Letters may follow only as an
 // extension: x12, ext. 12.
 const TRUNK_PREFIXED =
-  /(?<![\w+])\(?0(?:[\s./()-]*\d){9,10}(?:(?!\w)|(?=(?:x|ext\.?|extension)\s*\d{1,6}(?!\w)))/gi;
+  /(?<![\w+])\(?0(?:[\s./()-]*\d){9,10}(?=\s*(?<extension>x|ext\.?|extension)\s*\d{1,6}(?!\w)|(?!\w))/gi;
 
 const DAY_OR_MONTH = "(?:0?[1-9]|[12]\\d|3[01])";
 const YEAR = "(?:19|20)\\d{2}";
@@ -886,7 +886,8 @@ function phonesIn(value: string): string[] {
   const trunk = new RegExp(TRUNK_PREFIXED);
   for (let m = trunk.exec(rest); m; m = trunk.exec(rest)) {
     const zero = m.index + m[0].indexOf("0");
-    const within = skipped.find(([s, e]) => zero >= s && zero < e);
+    const spans = m.groups?.["extension"] ? read : skipped;
+    const within = spans.find(([s, e]) => zero >= s && zero < e);
     if (within) trunk.lastIndex = within[1];
     else leaks.push(m[0]);
   }
