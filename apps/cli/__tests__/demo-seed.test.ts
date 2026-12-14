@@ -338,8 +338,12 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     const db = new Database(join(home, "ledger.sqlite"));
     db.exec(`INSERT INTO calls (prospect_id, started_at, provider, discard_recording)
       VALUES (1, '2026-08-01T00:00:00.000Z', 'twilio', 1)`);
-    expect(() => seedDemoHome({ home, anchor: ANCHOR })).toThrow("waiting to be deleted");
+    const marker = readFileSync(join(home, DEMO_MARKER), "utf8");
+    expect(() => seedDemoHome({ home, anchor: new Date("2026-09-01T09:00:00.000Z") })).toThrow(
+      "waiting to be deleted",
+    );
     expect(rows(db, "SELECT COUNT(*) n FROM calls")[0]?.["n"]).toBe(1);
+    expect(readFileSync(join(home, DEMO_MARKER), "utf8")).toBe(marker);
 
     db.exec("UPDATE calls SET discard_recording = 2");
     seedDemoHome({ home, anchor: ANCHOR });

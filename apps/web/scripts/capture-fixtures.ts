@@ -212,10 +212,9 @@ function expand(url: string, body: unknown): string[] {
     // whole seeded queue. The server clamps `limit` (to 200 today), so compare
     // against the total it reports rather than the limit we asked for.
     if (typeof total === "number" && total > (rows ?? []).length) {
-      console.error(
-        `  /queue/search fixture holds ${(rows ?? []).length} of ${total} rows — the seed outgrew the server's page cap`,
+      throw new Error(
+        `/queue/search fixture holds ${(rows ?? []).length} of ${total} rows — the seed outgrew the server's page cap`,
       );
-      process.exit(1);
     }
     // Every row opens a detail drawer and the person pane, by row and by prospect.
     return (rows ?? []).flatMap((r) => {
