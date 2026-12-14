@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { captureBody } from "../scripts/capture-fixtures.ts";
+import { captureBody, NO_FIXTURE } from "../scripts/capture-fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -37,4 +37,16 @@ it("never captures the operator's current identity", async () => {
     role: "owner",
   });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("skips a listed call with no saved brief and still fails on any other error", async () => {
+  const missing = Response.json({ error: "No saved call brief in this demo." }, { status: 502 });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(missing));
+  expect(await captureBody("/calls/brief?prospectId=7", "/home/founder/demo")).toBe(NO_FIXTURE);
+
+  const broken = Response.json({ error: "prospect not found" }, { status: 404 });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(broken));
+  await expect(captureBody("/calls/brief?prospectId=7", "/home/founder/demo")).rejects.toThrow(
+    "404 /calls/brief?prospectId=7",
+  );
 });

@@ -309,6 +309,26 @@ describe("seedDemoHome", { timeout: SEED_TIMEOUT_MS }, () => {
     expect(Number(n[0]?.["n"])).toBe(first.counts["prospects"]);
   });
 
+  it("re-seeding drops drafts and calls an earlier seed's ids would inherit", () => {
+    seedDemoHome({ home, anchor: ANCHOR });
+    const db = open(home);
+    db.exec(`
+      INSERT INTO draft_versions (play_name, prospect_key, step_index, queue_id, prospect_id, subject, body, outcome)
+        VALUES ('show-hn', 'prospect:1', 0, 1, 1, 'Old subject', 'Old body', 'open');
+      INSERT INTO call_briefs (prospect_id, brief_json, brief_at) VALUES (1, '{}', '2026-08-01T00:00:00.000Z');
+      INSERT INTO calls (prospect_id, started_at) VALUES (1, '2026-08-01T00:00:00.000Z');
+    `);
+    db.close();
+
+    seedDemoHome({ home, anchor: ANCHOR });
+    const after = open(home);
+    const left = ["draft_versions", "call_briefs", "calls"].map((t) =>
+      Number(rows(after, `SELECT COUNT(*) n FROM ${t}`)[0]?.["n"]),
+    );
+    after.close();
+    expect(left).toEqual([0, 0, 0]);
+  });
+
   it("refuses to seed into the real install", () => {
     const real = join(homedir(), ".oneshot-gtm");
     expect(() => seedDemoHome({ home: real, anchor: ANCHOR })).toThrow(DemoSeedError);

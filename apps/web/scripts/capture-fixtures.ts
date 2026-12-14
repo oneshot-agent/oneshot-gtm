@@ -32,7 +32,7 @@
  * thing that goes stale the day an endpoint gains a field.
  */
 
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { MembersView } from "@oneshot-gtm/shared-types";
@@ -305,6 +305,9 @@ function scrubText(text: string, demoHome: string): string {
   return out;
 }
 
+/** Returned for a URL the demo has nothing saved for; no file is written. */
+export const NO_FIXTURE = Symbol("no fixture");
+
 export async function captureBody(url: string, demoHome: string): Promise<unknown> {
   // A reused demo home can retain real members and allowed hosts after reseeding.
   if (url === "/members" || url === "/me") {
@@ -332,6 +335,12 @@ export async function captureBody(url: string, demoHome: string): Promise<unknow
         }),
       })
     : await fetch(API + url);
+  if (!res.ok && brief) {
+    // A listed call with no saved brief: the demo shows no brief for that row.
+    const text = await res.text();
+    if (/No saved call brief/.test(text)) return NO_FIXTURE;
+    throw new Error(`${res.status} ${url}: ${text.slice(0, 200)}`);
+  }
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   const body: unknown = JSON.parse(scrubText(await res.text(), demoHome));
   return url === "/workspace" ? scrubWorkspace(body) : body;
@@ -360,38 +369,55 @@ async function main(): Promise<void> {
 
   const demoHome = current.home;
 
-  await rm(OUT, { recursive: true, force: true });
+  // Capture into a sibling and swap it in only once the walk and the guard pass,
+  // so a failed capture leaves the last verified set for the build to copy.
+  const next = `${OUT}.partial`;
+  await rm(next, { recursive: true, force: true });
 
   const queue = [...SEEDS];
   const seen = new Set<string>();
   let bytes = 0;
+  let documents = 0;
 
-  while (queue.length > 0) {
-    const url = queue.shift();
-    if (url == null || seen.has(url)) continue;
-    seen.add(url);
+  try {
+    while (queue.length > 0) {
+      const url = queue.shift();
+      if (url == null || seen.has(url)) continue;
+      seen.add(url);
 
-    const body = await captureBody(url, demoHome);
+      const body = await captureBody(url, demoHome);
+      if (body === NO_FIXTURE) continue;
 
-    const file = join(OUT, fixturePath(url));
-    await mkdir(dirname(file), { recursive: true });
-    const json = JSON.stringify(body);
-    await writeFile(file, json);
-    bytes += json.length;
+      const file = join(next, fixturePath(url));
+      await mkdir(dirname(file), { recursive: true });
+      const json = JSON.stringify(body);
+      await writeFile(file, json);
+      bytes += json.length;
+      documents++;
 
-    for (const next of expand(url, body)) {
-      if (!seen.has(next)) queue.push(next);
+      for (const more of expand(url, body)) {
+        if (!seen.has(more)) queue.push(more);
+      }
     }
+
+    await writeFile(
+      join(next, "capture.json"),
+      JSON.stringify({ capturedAt: new Date().toISOString(), documents }, null, 2),
+    );
+
+    if (!(await guard(next))) throw new Error("the captured tree failed the home-path guard");
+  } catch (err) {
+    await rm(next, { recursive: true, force: true });
+    console.error(
+      `${(err as Error).message}\nNothing replaced; the previous fixtures are unchanged.`,
+    );
+    process.exit(1);
   }
 
-  await writeFile(
-    join(OUT, "capture.json"),
-    JSON.stringify({ capturedAt: new Date().toISOString(), documents: seen.size }, null, 2),
-  );
+  await rm(OUT, { recursive: true, force: true });
+  await rename(next, OUT);
 
-  await guard();
-
-  console.log(`${seen.size} documents, ${(bytes / 1024).toFixed(0)} KB, in ${OUT}`);
+  console.log(`${documents} documents, ${(bytes / 1024).toFixed(0)} KB, in ${OUT}`);
 }
 
 /**
@@ -401,7 +427,7 @@ async function main(): Promise<void> {
  * the tree, which is what actually gets published, and it will keep working
  * when an endpoint starts returning a path that nothing above knows about.
  */
-async function guard(): Promise<void> {
+async function guard(dir: string): Promise<boolean> {
   const forbidden: Array<[string, RegExp]> = [
     ["an absolute macOS path", /\/Users\//],
     ["an absolute Linux home", /\/home\/(?!founder\b)[A-Za-z0-9._-]+/],
@@ -412,14 +438,14 @@ async function guard(): Promise<void> {
   ];
 
   const files: string[] = [];
-  const walk = async (dir: string): Promise<void> => {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const p = join(dir, entry.name);
+  const walk = async (d: string): Promise<void> => {
+    for (const entry of await readdir(d, { withFileTypes: true })) {
+      const p = join(d, entry.name);
       if (entry.isDirectory()) await walk(p);
       else files.push(p);
     }
   };
-  await walk(OUT);
+  await walk(dir);
 
   let failed = false;
   for (const file of files) {
@@ -427,19 +453,13 @@ async function guard(): Promise<void> {
     for (const [what, pattern] of forbidden) {
       const hit = pattern.exec(text);
       if (hit) {
-        console.error(`LEAK  ${file.slice(OUT.length + 1)} contains ${what}: ${hit[0]}`);
+        console.error(`LEAK  ${file.slice(dir.length + 1)} contains ${what}: ${hit[0]}`);
         failed = true;
       }
     }
   }
 
-  if (failed) {
-    await rm(OUT, { recursive: true, force: true });
-    console.error(
-      "\nFixtures deleted rather than left on disk for someone to vendor. Fix the scrub.",
-    );
-    process.exit(1);
-  }
+  return !failed;
 }
 
 if (import.meta.main) await main();

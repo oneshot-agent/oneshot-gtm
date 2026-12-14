@@ -38,6 +38,11 @@ export class DemoSeedError extends Error {}
  * enrichment or a pending candidate from an earlier run surface on screen.
  */
 const SEEDED_TABLES = [
+  // Keyed by queue and prospect ids a re-seed reuses: left behind, an old draft
+  // or call would be captured under a new seeded person.
+  "draft_versions",
+  "call_briefs",
+  "calls",
   "learning_proposals",
   "learning_guidance",
   "learning_state",
