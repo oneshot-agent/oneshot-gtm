@@ -598,12 +598,15 @@ export async function captureBody(url: string, demo: DemoSource): Promise<unknow
     const view = body as CadenceSequenceView;
     const id = Number(sequence[1]);
     const play = new URLSearchParams(url.split("?")[1]).get("play") ?? "";
-    // A step's known-now text can be a preview saved in this home, not the seed's.
-    for (const step of view.upcoming) step.text = null;
-    // Sent text only where the seed sent the same words at that step.
-    for (const sent of view.linkedInSent)
-      if (sent.text !== seededLinkedInText(id, play, sent.stepIndex, anchor)) sent.text = "";
-    return view;
+    // Only touches the seed sent, word for word. Upcoming steps and a pending
+    // invite are read from this home's plan and sends, so none is published.
+    return {
+      linkedInSent: view.linkedInSent.filter(
+        (sent) => sent.text === seededLinkedInText(id, play, sent.stepIndex, anchor),
+      ),
+      invite: null,
+      upcoming: [],
+    } satisfies CadenceSequenceView;
   }
   if (url.startsWith("/person?")) {
     const person = body as PersonView;
@@ -743,6 +746,7 @@ async function install(next: string): Promise<void> {
 export function phoneLeaks(text: string): string[] {
   // Widest first: a number already read in full is not read again in part.
   const patterns = [
+    /\+\d{1,3}[ .-]?\(\d{1,4}\)[ .-]?\d{2,4}(?:[ .-]?\d{2,4}){1,3}(?!\d)/g,
     /\+\d{1,3}[ .-]\(?\d{1,4}\)?(?:[ .-]\d{2,4}){2,4}(?!\d)/g,
     /\+\d{10,15}(?!\d)/g,
     /(?<![\d+])(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\d)/g,

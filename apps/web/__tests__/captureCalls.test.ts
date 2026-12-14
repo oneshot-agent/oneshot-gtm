@@ -257,11 +257,11 @@ describe("other seed-built fixtures", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("keeps sent LinkedIn text only where the seed sent those words at that step", async () => {
+  it("publishes only the LinkedIn touches the seed sent, with no live invite or upcoming steps", async () => {
     serve({
       "/cadences/4/sequence?play=job-change": {
         linkedInSent: [sent(2, SEEDED_NOTE), sent(3, "A message sent from this home")],
-        invite: null,
+        invite: { sentOn: "2026-08-01", expiresOn: "2026-08-22" },
         upcoming: [
           {
             stepIndex: 4,
@@ -280,13 +280,16 @@ describe("other seed-built fixtures", () => {
         upcoming: [],
       },
     });
-    expect(await captureBody("/cadences/4/sequence?play=job-change", DEMO)).toMatchObject({
-      linkedInSent: [{ text: SEEDED_NOTE }, { text: "" }],
-      upcoming: [{ label: "LinkedIn message", text: null }],
+    expect(await captureBody("/cadences/4/sequence?play=job-change", DEMO)).toEqual({
+      linkedInSent: [sent(2, SEEDED_NOTE)],
+      invite: null,
+      upcoming: [],
     });
     // The same words for another person are not the seed's.
-    expect(await captureBody("/cadences/2/sequence?play=show-hn", DEMO)).toMatchObject({
-      linkedInSent: [{ text: "" }],
+    expect(await captureBody("/cadences/2/sequence?play=show-hn", DEMO)).toEqual({
+      linkedInSent: [],
+      invite: null,
+      upcoming: [],
     });
   });
 
@@ -336,6 +339,8 @@ describe("phone guard", () => {
     expect(phoneLeaks('"+43 1 555 0142"')).toEqual(["+43 1 555 0142"]);
     expect(phoneLeaks('"+4155550142"')).toEqual(["+4155550142"]);
     expect(phoneLeaks('"(415)555-1234"')).toEqual(["(415)555-1234"]);
+    expect(phoneLeaks('{"detail":"ring +1(415)555-1234"}')).toEqual(["+1(415)555-1234"]);
+    expect(phoneLeaks('{"detail":"ring +1(415)555-0142","id":14155551234}')).toEqual([]);
     expect(phoneLeaks('{"note":"call back on 4155551234 after 3"}')).toEqual(["4155551234"]);
     expect(phoneLeaks('{"phone":"14155551234"}')).toEqual(["14155551234"]);
     expect(phoneLeaks('{"detail":"left a message\\n4155551234"}')).toEqual(["4155551234"]);
