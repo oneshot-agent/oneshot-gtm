@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -256,5 +257,74 @@ describe("schema upgrade of a pre-reservation shared file", () => {
     expect(two.recentTouchElsewhere("a@b.dev", "alpha")?.workspace).toBe("beta");
     one.close();
     two.close();
+  });
+});
+
+describe("OneShot caller IDs", () => {
+  const member = "leo@example.com";
+  const phone = "+15125550100";
+
+  it("requires a fresh verification per wallet, even with an old verified phone", () => {
+    const path = join(dir, "phones.sqlite");
+    const legacy = new Database(path);
+    legacy.exec("CREATE TABLE member_phones (member TEXT PRIMARY KEY, phone TEXT, status TEXT)");
+    legacy.run("INSERT INTO member_phones VALUES (?, ?, 'verified')", [member, phone]);
+    legacy.close();
+    const db = new SharedDb(path);
+    try {
+      expect(() => db.forCallingWallet(" ")).toThrow(/wallet/);
+      const a = db.forCallingWallet("0xAbc");
+      const b = db.forCallingWallet("0xDef");
+      expect(a.memberPhone(member)).toBeNull();
+      const verified = a.setMemberPhone({ member, phone, status: "verified" });
+      expect(db.forCallingWallet("0xabc").memberPhone(member)).toEqual(verified);
+      expect(b.memberPhone(member)).toBeNull();
+      expect(b.memberPhoneHolders(phone)).toEqual([]);
+      const pending = b.setMemberPhone({
+        member,
+        phone,
+        status: "verifying",
+        validationCode: "123456",
+      });
+      expect(
+        b.setMemberPhone({ member, phone, status: "verified" }, verified.write_token!),
+      ).toBeNull();
+      expect(b.deleteMemberPhone(member, verified)).toBe(false);
+      expect(a.memberPhone(member)).toEqual(verified);
+      expect(b.deleteMemberPhone(member, pending)).toBe(true);
+      expect(a.memberPhone(member)).toEqual(verified);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reserves each wallet's number for one member and revokes removed members across wallets", () => {
+    const db = new SharedDb(join(dir, "members.sqlite"));
+    try {
+      db.addMember({ email: member, role: "member" });
+      const a = db.forCallingWallet("first");
+      const b = db.forCallingWallet("second");
+      a.setMemberPhone({ member, phone, status: "verified" });
+      expect(a.reserveMemberPhone("", phone)).toBe(false);
+      expect(b.reserveMemberPhone(member, phone)).toBe(true);
+      expect(b.memberPhoneHolders(phone)).toEqual([member]);
+      const claim = b.memberPhone(member)!;
+      expect(
+        b.setMemberPhone(
+          { member, phone, status: "verifying", validationCode: "123456" },
+          claim.write_token!,
+        ),
+      ).toMatchObject({ validation_code: "123456" });
+      expect(db.removeMember(member)).toBe(true);
+      for (const phones of [a, b]) {
+        expect(phones.memberPhone(member)).toMatchObject({
+          status: "failed",
+          validation_code: null,
+        });
+        expect(phones.reserveMemberPhone("", phone)).toBe(true);
+      }
+    } finally {
+      db.close();
+    }
   });
 });
