@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { captureBody, NO_FIXTURE } from "../scripts/capture-fixtures.ts";
+import { captureBody } from "../scripts/capture-fixtures.ts";
+
+const DEMO = { home: "/home/founder/demo", anchor: new Date("2026-08-17T09:00:00.000Z") };
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -12,7 +14,7 @@ it("captures only fictional members without reading a reused demo home's roster"
     }),
   );
   vi.stubGlobal("fetch", fetch);
-  const body = await captureBody("/members", "/home/founder/demo");
+  const body = await captureBody("/members", DEMO);
   expect(body).toEqual({
     members: [
       {
@@ -31,7 +33,7 @@ it("captures only fictional members without reading a reused demo home's roster"
 it("never captures the operator's current identity", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  expect(await captureBody("/me", "/home/founder/demo")).toEqual({
+  expect(await captureBody("/me", DEMO)).toEqual({
     email: "mira@tracepoint.dev",
     name: "Mira Vance",
     role: "owner",
@@ -39,22 +41,10 @@ it("never captures the operator's current identity", async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("skips a listed call with no saved brief and still fails on any other error", async () => {
-  const missing = Response.json({ error: "No saved call brief in this demo." }, { status: 502 });
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(missing));
-  expect(await captureBody("/calls/brief?prospectId=7", "/home/founder/demo")).toBe(NO_FIXTURE);
-
-  const broken = Response.json({ error: "prospect not found" }, { status: 404 });
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(broken));
-  await expect(captureBody("/calls/brief?prospectId=7", "/home/founder/demo")).rejects.toThrow(
-    "404 /calls/brief?prospectId=7",
-  );
-});
-
 it("publishes no member phone", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  expect(await captureBody("/calls/me", "/home/founder/demo")).toMatchObject({
+  expect(await captureBody("/calls/me", DEMO)).toMatchObject({
     bridgeReady: false,
     phone: { phone: null, status: "none" },
   });

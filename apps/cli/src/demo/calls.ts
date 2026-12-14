@@ -1,8 +1,7 @@
 /**
- * The demo's call data. The site capture publishes only calls matching it, so
- * a reused demo home's own calls never reach the public tree. Type imports
- * only, so the capture script can load it without the server. Every number is
- * in the NANP fiction range (555-0100 to 555-0199); the seed checks each id
+ * The demo's call data. The site capture builds its call fixtures from this,
+ * so a reused demo home's own calls never reach the public tree. Every number
+ * is in the NANP fiction range (555-0100 to 555-0199); the seed checks each id
  * still names the same cast member.
  */
 import type { CallBrief, CallOutcome } from "@oneshot-gtm/shared-types";

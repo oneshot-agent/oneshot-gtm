@@ -10,6 +10,9 @@
  *   bun run cli -- demo ui   --home ~/.oneshot-gtm-demo-site --port 3141 --no-browser
  *   bun run --cwd apps/web capture
  *
+ * Capture reads the seed's anchor from that home's marker. CAPTURE_HOME names
+ * the home when it is not ~/.oneshot-gtm-demo-site, and CAPTURE_PORT the port.
+ *
  * The scoring pass is not optional. `demo seed` leaves every row's priority
  * null, and a queue with no scores is missing the chip a real install shows
  * against every pending row. It reads stored payloads only: no network, no LLM,
@@ -31,28 +34,31 @@
  * scrubbing is a list someone has to keep current, and a list is exactly the
  * thing that goes stale the day an endpoint gains a field.
  *
- * Calls are published from the seed's own call data (apps/cli/src/demo/
- * calls.ts) and nothing else. A reseed keeps bridged call rows, and a reused
- * home can hold numbers, notes and briefs from real calls, so the Calls list,
- * each call history, each brief and the call entries of a person's timeline
- * are cut to what matches that data. /me, /members and /calls/me are fictional
- * constants. The guard also refuses any phone number outside the 555-0100 to
- * 555-0199 range set aside for fiction, whatever endpoint it came from.
+ * A reused demo home can hold real calls, briefs and settings, so briefs, call
+ * histories, timeline calls, the Calls list's call facts and /onboarding are
+ * rebuilt from the seed (by its marker's anchor), and sent LinkedIn text stays
+ * only where the seed sent those words. /me, /members and /calls/me are
+ * constants; the guard refuses any phone outside 555-0100 to 555-0199.
  */
 
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type {
-  CadenceSequenceView,
-  CallListResponse,
-  CallRecordView,
-  CallsMeResponse,
-  MembersView,
-  PersonView,
-  ProspectTimelineEvent,
+import {
+  CALL_OUTCOMES,
+  type CadenceSequenceView,
+  type CallListResponse,
+  type CallListRow,
+  type CallRecordView,
+  type CallsMeResponse,
+  type MembersView,
+  type OnboardingStatus,
+  type PersonView,
+  type ProspectTimelineEvent,
 } from "@oneshot-gtm/shared-types";
-import { DEMO_CALLS } from "../../cli/src/demo/calls.ts";
+import { DEMO_CALLS, demoCallStartedAt } from "../../cli/src/demo/calls.ts";
+import { buildDemoDataset, type DemoDataset } from "../../cli/src/demo/dataset.ts";
+import { DEMO_MARKER } from "../../cli/src/demo/seed.ts";
 import { fixturePath } from "../src/api/fixturePath.ts";
 import { DEMO_QUEUE_LIMIT } from "../src/lib/queue-helpers.ts";
 
@@ -170,11 +176,9 @@ function expand(url: string, body: unknown): string[] {
     return [...data.due, ...data.list].flatMap((row) => {
       const q = new URLSearchParams({ prospectId: String(row.prospectId) });
       if (row.playName) q.set("playName", row.playName);
-      return [
-        `/person?prospect=${row.prospectId}`,
-        `/prospects/${row.prospectId}/calls`,
-        `/calls/brief?${q}`,
-      ];
+      // Not the person pane: the cadence and queue walks reach every seeded
+      // person's, and main() checks that they did.
+      return [`/prospects/${row.prospectId}/calls`, `/calls/brief?${q}`];
     });
   }
 
@@ -324,85 +328,229 @@ function scrubText(text: string, demoHome: string): string {
 /** Returned for a URL the demo has nothing saved for; no file is written. */
 export const NO_FIXTURE = Symbol("no fixture");
 
-// call provenance
+// the seed's own data
+
+/** The demo home and the anchor its seed was built from (its marker's `anchor=`). */
+export interface DemoSource {
+  home: string;
+  anchor: Date;
+}
+
+/** The anchor `demo seed` wrote into the home's marker; null when there is none. */
+export async function readSeedAnchor(home: string): Promise<Date | null> {
+  const marker = await readFile(join(home, DEMO_MARKER), "utf8").catch(() => "");
+  const iso = /^anchor=(.+)$/m.exec(marker)?.[1]?.trim();
+  const anchor = iso ? new Date(iso) : null;
+  return anchor && Number.isFinite(anchor.getTime()) ? anchor : null;
+}
+
+const datasets = new Map<string, DemoDataset>();
+
+/** What the seed wrote, rebuilt: the dataset is deterministic for an anchor. */
+function seedData(anchor: Date): DemoDataset {
+  const key = anchor.toISOString();
+  let data = datasets.get(key);
+  if (!data) {
+    data = buildDemoDataset(anchor);
+    datasets.set(key, data);
+  }
+  return data;
+}
 
 const SEEDED = new Map(DEMO_CALLS.map((c) => [c.prospectId, c]));
+const LOGGED = DEMO_CALLS.filter((c) => c.call);
 
-/** A call the seed logged: same person, outcome and note, a plain tel: log with nothing recorded. */
-function isSeededCall(
-  prospectId: number,
-  call: Pick<CallRecordView, "outcome" | "note"> & Partial<CallRecordView>,
-): boolean {
-  const seeded = SEEDED.get(prospectId)?.call;
-  return (
-    seeded != null &&
-    call.outcome === seeded.outcome &&
-    call.note === seeded.note &&
-    (call.provider === undefined || call.provider === "tel") &&
-    (call.transcript ?? null) === null &&
-    (call.suggestion ?? null) === null &&
-    (call.member ?? null) === null &&
-    (call.commitments ?? []).length === 0
+/** A seeded call as the ledger would show it, numbered in seed order. */
+function seededCalls(prospectId: number, anchor: Date): CallRecordView[] {
+  return LOGGED.flatMap((c, i) =>
+    c.prospectId === prospectId && c.call
+      ? [
+          {
+            id: i + 1,
+            prospectId,
+            playName: c.playName,
+            member: null,
+            startedAt: demoCallStartedAt(anchor, c.call),
+            durationSec: c.call.durationSec,
+            outcome: c.call.outcome,
+            note: c.call.note,
+            provider: "tel" as const,
+            transcriptStatus: "none" as const,
+            transcript: null,
+            suggestion: null,
+          },
+        ]
+      : [],
   );
 }
 
-/** Timeline entries with no call in them, and the seeded calls. */
+/** Whether the server's ledger holds the seed built from `anchor`: its first logged call, to the second. */
+export async function servesSeed(anchor: Date): Promise<boolean> {
+  const first = LOGGED[0];
+  if (!first) return true;
+  const res = await fetch(`${API}/prospects/${first.prospectId}/calls`).catch(() => null);
+  if (!res?.ok) return false;
+  const { calls } = (await res.json()) as { calls: CallRecordView[] };
+  const want = seededCalls(first.prospectId, anchor)[0];
+  return calls.some((c) => c.startedAt === want?.startedAt && c.note === want.note);
+}
+
+/** A person's timeline with every live call entry swapped for the seeded calls. */
 function seededTouches(
   prospectId: number | null | undefined,
   touches: ProspectTimelineEvent[],
+  anchor: Date,
+  withCalls: boolean,
 ): ProspectTimelineEvent[] {
-  return touches.filter((t) => {
-    if (t.kind === "call")
-      return prospectId != null && t.call != null && isSeededCall(prospectId, t.call);
-    // The seed writes no call steps or call channel events: any is from elsewhere.
-    return t.channel !== "call";
-  });
+  const rest = touches.filter((t) => t.kind !== "call" && t.channel !== "call");
+  if (!withCalls || prospectId == null) return rest;
+  const calls = seededCalls(prospectId, anchor).map(
+    (c): ProspectTimelineEvent => ({
+      at: c.startedAt,
+      kind: "call",
+      label: `call · ${CALL_OUTCOMES.find((o) => o.outcome === c.outcome)?.title.toLowerCase()}`,
+      detail: null,
+      playName: c.playName,
+      channel: "call",
+      call: {
+        id: c.id,
+        outcome: c.outcome,
+        durationSec: c.durationSec,
+        note: c.note,
+        member: c.member,
+      },
+    }),
+  );
+  // Newest first, as the server orders it; a stable sort keeps its ties.
+  return [...calls, ...rest].toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
-function sameJson(a: unknown, b: unknown): boolean {
-  return JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
-}
+/** A SQLite `datetime('now')` stamp or an ISO one, in ms. */
+const stampMs = (at: string) =>
+  Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(at) ? `${at.replace(" ", "T")}Z` : at);
 
-function sortKeys(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (v && typeof v === "object")
-    return Object.fromEntries(
-      Object.entries(v)
-        .toSorted(([a], [b]) => a.localeCompare(b))
-        .map(([k, x]) => [k, sortKeys(x)]),
-    );
-  return v;
-}
-
-async function getApi(url: string): Promise<unknown> {
-  const res = await fetch(API + url);
-  if (!res.ok) throw new Error(`${res.status} ${url}`);
-  return res.json();
+/** The person's last touch in the seed: a sent step or a seeded call, as the list reads it. */
+function seededLastTouch(prospectId: number, anchor: Date): string | null {
+  const times = [
+    ...seedData(anchor)
+      .sequenceEvents.filter(
+        (e) => e.prospectId === prospectId && ["sent", "delivered", "replied"].includes(e.status),
+      )
+      .map((e) => stampMs(e.createdAt)),
+    ...seededCalls(prospectId, anchor).map((c) => Date.parse(c.startedAt)),
+  ];
+  return times.length > 0 ? `${new Date(Math.max(...times)).toISOString().slice(0, 19)}Z` : null;
 }
 
 /**
- * The Calls page cut to the seeded people on their seeded numbers. A row
- * whose person also has calls the seed did not write is dropped too: its
- * last call, last touch and rank would be read from them.
+ * The Calls page from the seed. A live row is kept only for a seeded person
+ * on their seeded number, and only its display fields (who, local time,
+ * metrics, rank reason) pass through; the number, play, last call and last
+ * touch are the seed's.
  */
-async function seededCallList(body: CallListResponse): Promise<CallListResponse> {
-  const keep = async (rows: CallListResponse["due"]) => {
-    const out: CallListResponse["due"] = [];
-    for (const row of rows) {
-      if (SEEDED.get(row.prospectId)?.phone !== row.phone) continue;
-      const { calls } = (await getApi(`/prospects/${row.prospectId}/calls`)) as {
-        calls: CallRecordView[];
-      };
-      if (calls.every((c) => isSeededCall(row.prospectId, c))) out.push(row);
-      else
-        console.warn(`skipping call row #${row.prospectId}: it has calls the seed did not write`);
-    }
-    return out;
+function seededCallList(body: CallListResponse, anchor: Date): CallListResponse {
+  const rows: CallListRow[] = [];
+  for (const live of [...body.due, ...body.list]) {
+    const seeded = SEEDED.get(live.prospectId);
+    if (
+      !seeded ||
+      live.phone !== seeded.phone ||
+      rows.some((r) => r.prospectId === seeded.prospectId)
+    )
+      continue;
+    const last = seededCalls(seeded.prospectId, anchor)[0];
+    rows.push({
+      prospectId: seeded.prospectId,
+      name: live.name,
+      title: live.title,
+      company: live.company,
+      roleGroup: live.roleGroup,
+      ...(live.staff != null ? { staff: live.staff } : {}),
+      ...(live.sites != null ? { sites: live.sites } : {}),
+      phone: seeded.phone,
+      queueId: null,
+      local: live.local,
+      playName: null,
+      currentStep: null,
+      enrolledAt: null,
+      section: "list",
+      reason: live.reason,
+      lastTouchAt: seededLastTouch(seeded.prospectId, anchor),
+      lastCall: last ? { outcome: last.outcome, at: last.startedAt } : null,
+    });
+  }
+  return {
+    enabled: body.enabled,
+    dialMode: "tel",
+    window: body.window,
+    due: [],
+    list: rows,
+    readOnly: true,
   };
-  return { ...body, due: await keep(body.due), list: await keep(body.list) };
 }
 
-export async function captureBody(url: string, demoHome: string): Promise<unknown> {
+/** Onboarding as the seed's config answers it; the key flags are the seed's placeholders. */
+function seededOnboarding(anchor: Date): OnboardingStatus {
+  const cfg = seedData(anchor).config as Record<string, unknown>;
+  const text = (key: string) => (typeof cfg[key] === "string" ? cfg[key].trim() : "");
+  const context = {
+    founderName: text("founderName"),
+    productDomain: text("productDomain"),
+    productOneLiner: text("productOneLiner"),
+    icpOneLiner: text("icpOneLiner"),
+  };
+  const businessMissing = [
+    !context.founderName && "Founder name",
+    !context.productDomain && "Website",
+    !context.productOneLiner && "Product description",
+  ].filter((m): m is string => !!m);
+  // A demo never verifies its AI connection: the key is a placeholder.
+  const missing = [
+    ...businessMissing,
+    ...(context.icpOneLiner ? [] : ["Target customer"]),
+    "Verified AI connection",
+  ];
+  return {
+    ready: false,
+    missing,
+    nextStep: businessMissing.length ? 1 : context.icpOneLiner ? 3 : 2,
+    aiVerified: false,
+    verifiedAt: null,
+    deferred: false,
+    autoOpen: false,
+    demo: true,
+    context,
+    provider: (text("llmProvider") || "openrouter") as OnboardingStatus["provider"],
+    model: text("llmModel"),
+    credentials: { openrouter: true, openai: false, anthropic: false, proxy: false },
+  };
+}
+
+/** The text of a LinkedIn touch the seed itself sent at this step; null for none. */
+function seededLinkedInText(
+  prospectId: number,
+  playName: string,
+  stepIndex: number,
+  anchor: Date,
+): string | null {
+  const event = seedData(anchor).sequenceEvents.find(
+    (e) =>
+      e.prospectId === prospectId &&
+      e.playName === playName &&
+      e.stepIndex === stepIndex &&
+      e.channel === "linkedin",
+  );
+  if (!event) return null;
+  const meta = JSON.parse(event.metadataJson) as { body?: unknown; note?: unknown };
+  return typeof meta.body === "string"
+    ? meta.body
+    : typeof meta.note === "string"
+      ? meta.note
+      : null;
+}
+
+export async function captureBody(url: string, demo: DemoSource): Promise<unknown> {
+  const { anchor } = demo;
   // The seed writes no draft versions: any here were written in this home.
   if (/^\/queue\/\d+\/drafts$/.test(url) || /^\/cadences\/\d+\/drafts\?/.test(url))
     return { versions: [] };
@@ -427,56 +575,51 @@ export async function captureBody(url: string, demoHome: string): Promise<unknow
       currentMember,
     } satisfies MembersView;
   }
-  // Only saved briefs are served in demo mode; an absent one fails without a model call.
-  const brief = url.startsWith("/calls/brief?") ? new URLSearchParams(url.split("?")[1]) : null;
-  const res = brief
-    ? await fetch(API + "/calls/brief", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: `http://127.0.0.1:${PORT}` },
-        body: JSON.stringify({
-          prospectId: Number(brief.get("prospectId")),
-          playName: brief.get("playName"),
-        }),
-      })
-    : await fetch(API + url);
-  if (!res.ok && brief) {
-    // A listed call with no saved brief: the demo shows no brief for that row.
-    const text = await res.text();
-    if (/No saved call brief/.test(text)) return NO_FIXTURE;
-    throw new Error(`${res.status} ${url}: ${text.slice(0, 200)}`);
-  }
-  if (!res.ok) throw new Error(`${res.status} ${url}`);
-  const body: unknown = JSON.parse(scrubText(await res.text(), demoHome));
-  if (url === "/workspace") return scrubWorkspace(body);
-  if (url === "/calls") return seededCallList(body as CallListResponse);
-  // A step's known-now text can be a preview saved in this home, not the seed's.
-  if (/^\/cadences\/\d+\/sequence\?/.test(url)) {
-    const view = body as CadenceSequenceView;
-    for (const step of view.upcoming) step.text = null;
-    return view;
-  }
-  if (brief) {
-    // Only the brief the seed saved, word for word: anything else was written here.
-    const seeded = SEEDED.get(Number(brief.get("prospectId")))?.brief;
-    if (seeded && sameJson((body as { brief?: unknown }).brief, seeded)) return body;
-    console.warn(`skipping ${url}: not the seeded brief`);
-    return NO_FIXTURE;
+  // Live config can hold the operator's own business and keys.
+  if (url === "/onboarding") return seededOnboarding(anchor);
+  // Never asked of the server: a workspace named "demo" outside demo mode
+  // would write a brief with the model.
+  if (url.startsWith("/calls/brief?")) {
+    const q = new URLSearchParams(url.split("?")[1]);
+    const seeded = SEEDED.get(Number(q.get("prospectId")));
+    const play = q.get("playName");
+    return seeded && (!play || play === seeded.playName) ? { brief: seeded.brief } : NO_FIXTURE;
   }
   const history = /^\/prospects\/(\d+)\/calls$/.exec(url);
-  if (history) {
-    const id = Number(history[1]);
-    const { calls } = body as { calls: CallRecordView[] };
-    return { calls: calls.filter((c) => isSeededCall(id, c)) };
+  if (history) return { calls: seededCalls(Number(history[1]), anchor) };
+
+  const res = await fetch(API + url);
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  const body: unknown = JSON.parse(scrubText(await res.text(), demo.home));
+  if (url === "/workspace") return scrubWorkspace(body);
+  if (url === "/calls") return seededCallList(body as CallListResponse, anchor);
+  const sequence = /^\/cadences\/(\d+)\/sequence\?/.exec(url);
+  if (sequence) {
+    const view = body as CadenceSequenceView;
+    const id = Number(sequence[1]);
+    const play = new URLSearchParams(url.split("?")[1]).get("play") ?? "";
+    // A step's known-now text can be a preview saved in this home, not the seed's.
+    for (const step of view.upcoming) step.text = null;
+    // Sent text only where the seed sent the same words at that step.
+    for (const sent of view.linkedInSent)
+      if (sent.text !== seededLinkedInText(id, play, sent.stepIndex, anchor)) sent.text = "";
+    return view;
   }
   if (url.startsWith("/person?")) {
     const person = body as PersonView;
-    return { ...person, touches: seededTouches(person.prospect?.id, person.touches) };
+    return {
+      ...person,
+      touches: seededTouches(person.prospect?.id, person.touches, anchor, true),
+    };
   }
-  // The detail drawer's timeline carries no calls, only their bare channel events.
+  // The detail drawer lists no calls of its own, only their bare channel events.
   if (/^\/queue\/\d+$/.test(url)) {
     const detail = body as { prospect?: { id: number } | null; timeline?: ProspectTimelineEvent[] };
     if (detail.timeline)
-      return { ...detail, timeline: seededTouches(detail.prospect?.id, detail.timeline) };
+      return {
+        ...detail,
+        timeline: seededTouches(detail.prospect?.id, detail.timeline, anchor, false),
+      };
   }
   return body;
 }
@@ -502,7 +645,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const demoHome = current.home;
+  // The server prints its home as a placeholder, so the home is named here.
+  const home = process.env["CAPTURE_HOME"] ?? join(HOME, ".oneshot-gtm-demo-site");
+  const anchor = await readSeedAnchor(home);
+  if (!anchor || !(await servesSeed(anchor))) {
+    console.error(
+      `:${PORT} is not serving the seed in ${home} (no anchor in its ${DEMO_MARKER}, or another home). Set CAPTURE_HOME to the home demo ui runs on.`,
+    );
+    process.exit(1);
+  }
+  const demo: DemoSource = { home, anchor };
 
   // Capture into a sibling of this run's own and swap it in only once the walk
   // and the guard pass, so a failed capture leaves the last verified set.
@@ -519,7 +671,7 @@ async function main(): Promise<void> {
       if (url == null || seen.has(url)) continue;
       seen.add(url);
 
-      const body = await captureBody(url, demoHome);
+      const body = await captureBody(url, demo);
       if (body === NO_FIXTURE) continue;
 
       const file = join(next, fixturePath(url));
@@ -533,6 +685,13 @@ async function main(): Promise<void> {
         if (!seen.has(more)) queue.push(more);
       }
     }
+
+    // The Calls page opens each person's pane, captured by the other walks.
+    const panes = DEMO_CALLS.filter((c) => !seen.has(`/person?prospect=${c.prospectId}`));
+    if (panes.length > 0)
+      throw new Error(
+        `no person pane captured for call prospect(s) ${panes.map((c) => `#${c.prospectId}`).join(", ")}`,
+      );
 
     await writeFile(
       join(next, "capture.json"),
@@ -579,14 +738,14 @@ async function install(next: string): Promise<void> {
 /**
  * Phone numbers in `text` outside the range set aside for fiction: +1, an area
  * code, 555-0100 to 555-0199. Compact E.164, `+` international with spaces or
- * dashes, and US-style (415) 555-0142 / 415-555-0142 / 415.555.0142.
+ * dashes, and US-style (415) 555-0142 / (415)555-0142 / 415-555-0142 / 415.555.0142.
  */
 export function phoneLeaks(text: string): string[] {
   // Widest first: a number already read in full is not read again in part.
   const patterns = [
     /\+\d{1,3}[ .-]\(?\d{1,4}\)?(?:[ .-]\d{2,4}){2,4}(?!\d)/g,
     /\+\d{10,15}(?!\d)/g,
-    /(?<![\d+])\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)/g,
+    /(?<![\d+])(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\d)/g,
   ];
   const read: Array<[number, number]> = [];
   const leaks = new Set<string>();
@@ -596,8 +755,13 @@ export function phoneLeaks(text: string): string[] {
       if (read.some(([s, e]) => start >= s && end <= e)) continue;
       read.push([start, end]);
       const digits = m[0].replace(/\D/g, "");
-      const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
-      const fiction = national.length === 10 && /^[2-9]\d{2}55501\d{2}$/.test(national);
+      // With a +, only +1 and ten digits is a US number: +43 1 555 0142 is Vienna.
+      const national = !m[0].startsWith("+")
+        ? digits
+        : digits.length === 11 && digits.startsWith("1")
+          ? digits.slice(1)
+          : null;
+      const fiction = national !== null && /^[2-9]\d{2}55501\d{2}$/.test(national);
       if (!fiction && digits.length >= 10 && digits.length <= 15) leaks.add(m[0]);
     }
   }

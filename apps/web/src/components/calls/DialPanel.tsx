@@ -869,9 +869,18 @@ export function CallControl({
   className?: string;
 }) {
   if (!row.phone) return null;
+  // `readOnly` is empty outside a demo build, so a demo server read by a
+  // normal build is disabled here; the demo build keeps its own wording.
   if (IS_DEMO || noDial)
     return (
-      <Button size="sm" variant="receipt" className={className} {...readOnly}>
+      <Button
+        size="sm"
+        variant="receipt"
+        className={className}
+        disabled
+        title="Read-only demo: calls are off"
+        {...readOnly}
+      >
         <Phone size={11} /> Call
       </Button>
     );
