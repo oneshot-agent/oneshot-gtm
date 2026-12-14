@@ -814,8 +814,11 @@ export function phoneLeaks(text: string): string[] {
 // A national number with a trunk prefix (020 7123 4567, 030/12345678), split by
 // any run of normalizePhone's separators. Letters may follow only as an
 // extension: x12, ext. 12.
-const TRUNK_PREFIXED =
-  /(?<![\w+])\(?0(?:[\s./()-]*\d){9,10}(?=\s*(?<extension>x|ext\.?|extension)\s*\d{1,6}(?!\w)|(?!\w))/gi;
+const SEPARATORS = "[\\s./()-]*";
+const TRUNK_PREFIXED = new RegExp(
+  `(?<![\\w+])\\(?0(?:${SEPARATORS}\\d){9,10}(?=\\s*(?<extension>x|ext\\.?|extension)\\s*\\d{1,6}(?!\\w)|(?!\\w))`,
+  "gi",
+);
 
 const DAY_OR_MONTH = "(?:0?[1-9]|[12]\\d|3[01])";
 const YEAR = "(?:19|20)\\d{2}";
@@ -826,13 +829,15 @@ const date = (group: number): string =>
   `(?:${dayFirst(group, YEAR)}|${YEAR}([-./])${DAY_OR_MONTH}\\${group + 1}${DAY_OR_MONTH})`;
 // Dates standing alone or glued into a range (2026-12-01/2026-12-14): inside a
 // longer run of digit groups they are part of a number written in pairs.
-const DATES = new RegExp(`(?<!\\d[-./]?)${date(1)}(?:[-./]${date(3)})*(?![-./]?\\d)`, "g");
+const DATE_RUN = `${date(1)}(?:[-./]${date(3)})*(?![-./]?\\d)`;
+const DATES = new RegExp(`(?<!\\d[-./]?)${DATE_RUN}`, "g");
 const SHORT_DATE_PAIR = new RegExp(
   `(?<!\\d[-./]?)${dayFirst(1, "\\d{2}")}\\s+${dayFirst(2, "\\d{2}")}(?![-./]?\\d)`,
   "g",
 );
+// In a lookahead, so one that starts inside another is read too: 10.30.00.
 const CLOCK_OR_AMOUNT =
-  /(?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|(?<!\d)\d+\.\d{2})\s+(?:-\s+)?/g;
+  /(?=((?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|(?<!\d)\d+\.\d{2})(?!\d)))/g;
 
 const onDay = (y: number, m: number, d: number): boolean =>
   m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -856,11 +861,25 @@ function phonesIn(value: string): string[] {
     .filter((part) => onCalendar(part[0]))
     .map(span);
   const dateStarts = new Set(dates.map(([start]) => start));
+  const gap = new RegExp(SEPARATORS, "y");
+  const followingDate = new RegExp(DATE_RUN, "y");
   const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
-  const prefixes = [...value.matchAll(CLOCK_OR_AMOUNT)].map(span).filter(([, end]) => {
-    followingPhone.lastIndex = end;
-    return dateStarts.has(end) || followingPhone.test(value);
-  });
+  // A clock time or an amount keeps its digits when a date or a number follows
+  // it across any run the trunk pattern would bridge. The date needs no left
+  // boundary of its own there: 09:00/2026-12-14.
+  const prefixes: Array<[number, number]> = [];
+  for (const token of value.matchAll(CLOCK_OR_AMOUNT)) {
+    gap.lastIndex = token.index + (token[1] ?? "").length;
+    gap.test(value);
+    const next = gap.lastIndex;
+    const open = value[next - 1] === "(" ? next - 1 : next;
+    followingDate.lastIndex = next;
+    followingPhone.lastIndex = open;
+    const day = followingDate.exec(value);
+    if (day && onCalendar(day[0])) dates.push(span(day));
+    else if (!dateStarts.has(next) && !followingPhone.test(value)) continue;
+    prefixes.push([token.index, open]);
+  }
   const joined = (start: number, end: number) =>
     prefixes.find(([from, to]) => start >= from && start < to && end > to);
 
