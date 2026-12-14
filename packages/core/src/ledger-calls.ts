@@ -158,6 +158,44 @@ function toView(row: CallRow): CallRecordView {
   };
 }
 
+/** The live check and reservation are one statement. Another dashboard can finish
+ * an admission between our last status read and this write. */
+export function reserveBridgeStart(
+  db: Database,
+  input: {
+    prospectId: number;
+    member: string | null;
+    nowIso: string;
+  },
+): string | null {
+  const key = crypto.randomUUID();
+  const member = input.member?.trim().toLowerCase() ?? "";
+  const since = new Date(Date.parse(input.nowIso) - 4 * 3_600_000).toISOString();
+  const claim = db
+    .prepare(`
+    INSERT OR IGNORE INTO bridge_starts(key, prospect_id, member, started_at)
+    SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+      SELECT 1 FROM calls WHERE provider = 'oneshot' AND started_at >= ?
+        AND COALESCE(status, '') NOT IN ('ended','failed')
+        AND (prospect_id = ? OR LOWER(TRIM(COALESCE(member,''))) = ?)
+    )`)
+    .run(key, input.prospectId, member, input.nowIso, since, input.prospectId, member);
+  return claim.changes ? key : null;
+}
+
+export function finishBridgeStart(db: Database, key: string): void {
+  db.prepare("DELETE FROM bridge_starts WHERE key = ?").run(key);
+}
+
+export function pendingBridgeStarts(db: Database, beforeIso: string) {
+  return db
+    .query<{ key: string; tracked: number }, [string]>(`
+    SELECT b.key, EXISTS(SELECT 1 FROM calls c WHERE c.bridge_start_key = b.key
+      AND c.call_ref IS NOT NULL) AS tracked
+    FROM bridge_starts b WHERE b.started_at <= ?`)
+    .all(beforeIso);
+}
+
 /** Write one call. Returns its id. */
 export function insertCall(
   db: Database,
@@ -169,7 +207,8 @@ export function insertCall(
     outcome?: CallOutcome | null;
     note?: string | null;
     phone?: string | null;
-    provider?: "tel" | "bridge";
+    provider?: "tel" | "bridge" | "oneshot";
+    bridgeStartKey?: string;
     callRef?: string | null;
     /** The member who placed or logged it (email); null for the unlisted local owner. */
     member?: string | null;
@@ -189,8 +228,8 @@ export function insertCall(
     .prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
-                          member_phone, status_reason, commitments_json, client_key, bridged)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.prospectId,
@@ -210,7 +249,8 @@ export function insertCall(
       input.statusReason ?? null,
       input.commitments ? JSON.stringify(input.commitments) : null,
       input.clientKey ?? null,
-      input.provider === "bridge" ? 1 : 0,
+      input.provider === "bridge" || input.provider === "oneshot" ? 1 : 0,
+      input.bridgeStartKey ?? null,
     );
   return Number(result.lastInsertRowid);
 }
@@ -495,8 +535,11 @@ export function updateUnclaimedCall(
 /** Claim a held call for dialling the prospect: true for exactly one caller. */
 export function claimBridge(db: Database, id: number, atIso: string): boolean {
   return (
-    db.prepare("UPDATE calls SET bridged_at = ? WHERE id = ? AND bridged_at IS NULL").run(atIso, id)
-      .changes === 1
+    db
+      .prepare(
+        "UPDATE calls SET bridged_at = ? WHERE id = ? AND bridged_at IS NULL AND discard_recording = 0 AND COALESCE(status, '') NOT IN ('ended', 'failed')",
+      )
+      .run(atIso, id).changes === 1
   );
 }
 
@@ -526,7 +569,7 @@ export function claimRecording(db: Database, id: number, atIso: string): boolean
   );
 }
 
-/** A Record press Twilio refused for certain: nothing records, so Record can be pressed again. */
+/** A Record press the provider refused for certain: nothing records, so Record can be pressed again. */
 export function releaseRecording(db: Database, id: number): void {
   db.prepare(
     `UPDATE calls SET transcript_status = 'none', recording_from = NULL, recording_requested_at = NULL
@@ -577,7 +620,7 @@ export function listBridgedCallsToAdvance(
   const recent = db
     .query(
       `SELECT * FROM calls
-        WHERE bridged = 1 AND call_ref IS NOT NULL AND started_at >= ?
+        WHERE bridged = 1 AND provider = 'oneshot' AND call_ref IS NOT NULL AND started_at >= ?
           AND (${work})
         ORDER BY started_at ASC, id ASC LIMIT ?`,
     )
@@ -586,7 +629,7 @@ export function listBridgedCallsToAdvance(
   const oldDiscards = db
     .query(
       `SELECT * FROM calls
-        WHERE bridged = 1 AND call_ref IS NOT NULL AND started_at < ?
+        WHERE bridged = 1 AND provider = 'oneshot' AND call_ref IS NOT NULL AND started_at < ?
           AND ${discardDue}
         ORDER BY COALESCE(discard_next_at, started_at) ASC, id ASC LIMIT ?`,
     )

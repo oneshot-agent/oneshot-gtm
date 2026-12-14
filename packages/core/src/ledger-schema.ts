@@ -1397,6 +1397,23 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 64,
+    name: "oneshot-bridge-admission",
+    up: (db) => {
+      addColumnIfMissing(db, "calls", "bridge_start_key", "TEXT");
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_bridge_start ON calls(bridge_start_key)
+          WHERE bridge_start_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS bridge_starts (
+          key TEXT PRIMARY KEY NOT NULL,
+          prospect_id INTEGER NOT NULL UNIQUE,
+          member TEXT NOT NULL UNIQUE,
+          started_at TEXT NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

@@ -162,6 +162,9 @@ import {
   clearProspectPhone as callsClearProspectPhone,
   callPhone as callsCallPhone,
   claimBridge as callsClaimBridge,
+  reserveBridgeStart as callsReserveBridgeStart,
+  finishBridgeStart as callsFinishBridgeStart,
+  pendingBridgeStarts as callsPendingBridgeStarts,
   claimRecording as callsClaimRecording,
   updateUnclaimedCall as callsUpdateUnclaimedCall,
   deferDiscard as callsDeferDiscard,
@@ -2059,6 +2062,18 @@ export class Ledger {
     channel?: "email" | "linkedin" | "call";
   }): boolean {
     return cadMarkLatestStepReplied(this.db, input);
+  }
+
+  reserveBridgeStart(input: Parameters<typeof callsReserveBridgeStart>[1]): string | null {
+    return callsReserveBridgeStart(this.db, input);
+  }
+
+  finishBridgeStart(key: string): void {
+    callsFinishBridgeStart(this.db, key);
+  }
+
+  pendingBridgeStarts(beforeIso: string) {
+    return callsPendingBridgeStarts(this.db, beforeIso);
   }
 
   /** @see ledger-calls.ts#insertCall */

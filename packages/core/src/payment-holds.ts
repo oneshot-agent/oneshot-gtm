@@ -237,6 +237,7 @@ export async function withPaymentLiability<T>(
 const guarded = new Set([
   "email",
   "voice",
+  "bridgeCall",
   "sms",
   "browser",
   "build",

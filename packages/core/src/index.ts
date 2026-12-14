@@ -112,6 +112,7 @@ export {
 } from "./ledger-calls.ts";
 export * from "./phone-timezone.ts";
 export * from "./call-bridge.ts";
+export * from "./oneshot-bridge-payment.ts";
 export * from "./trigger-overlay.ts";
 export * from "./demo-day.ts";
 export * from "./accelerator-names.ts";

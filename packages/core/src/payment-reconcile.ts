@@ -201,6 +201,8 @@ export async function reconcilePaymentHolds(
   const now = opts.now ?? Date.now();
   const due = listPaymentHolds().filter(
     (h) =>
+      // Bridges settle per leg through getBridgeCall, not the generic job endpoint.
+      h.method !== "bridgeCall" &&
       h.wallet === lookups.wallet.toLowerCase() &&
       (h.ledger_identity == null || h.ledger_identity === ledgerIdentity) &&
       now - Date.parse(sqliteToIso(h.created_at)) >= MIN_AGE_MS,
