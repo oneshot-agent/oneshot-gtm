@@ -837,7 +837,7 @@ const SHORT_DATE_PAIR = new RegExp(
 );
 // In a lookahead, so one that starts inside another is read too: 10.30.00.
 const CLOCK_OR_AMOUNT =
-  /(?=((?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|(?<!\d)\d+\.\d{2})(?!\d)))/g;
+  /(?=((?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?|(?<!\d)\d+[.,]\d{2})(?!\d)))/g;
 
 const onDay = (y: number, m: number, d: number): boolean =>
   m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
