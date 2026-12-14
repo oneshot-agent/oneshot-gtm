@@ -398,22 +398,18 @@ export async function servesSeed(anchor: Date): Promise<boolean> {
   return seeded.length > 0 && seeded.every((t) => live.get(t.name) === t.lastPolledAt);
 }
 
-/** Whether the seed wrote this body: that play's step by its label, or the person's seeded reply. */
+/** Whether the seed wrote this body: that play's step by its index, or the person's seeded reply. */
 function seedWroteBody(prospectId: number, event: ProspectTimelineEvent, anchor: Date): boolean {
   const data = seedData(anchor);
   const steps = data.sequenceEvents.filter(
     (e) => e.prospectId === prospectId && e.playName === event.playName,
   );
   if (event.kind === "sequence")
-    return steps.some((e) => {
-      const meta = JSON.parse(e.metadataJson) as { label?: unknown; body?: unknown };
-      // The server's label for a step; a status other than sent follows a " · ".
-      const name = typeof meta.label === "string" ? meta.label : `step ${e.stepIndex + 1}`;
-      const step = `${e.channel} ${name}`;
-      return (
-        meta.body === event.body && (event.label === step || event.label.startsWith(`${step} · `))
-      );
-    });
+    return steps.some(
+      (e) =>
+        e.stepIndex === event.stepIndex &&
+        (JSON.parse(e.metadataJson) as { body?: unknown }).body === event.body,
+    );
   if (event.kind !== "reply" || steps.length === 0) return false;
   const email = data.prospects.find((p) => p.id === prospectId)?.email;
   const inbox = data.fixtures["inbox.json"] as { emails?: Array<{ from?: string; body?: string }> };

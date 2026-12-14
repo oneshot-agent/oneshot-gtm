@@ -249,14 +249,26 @@ describe("buildProspectTimeline for the person pane", () => {
 
   it("carries bodies only when asked", () => {
     const plain = buildProspectTimeline(base);
-    expect(plain.some((e) => "body" in e)).toBe(false);
+    expect(plain.some((e) => "body" in e || "stepIndex" in e)).toBe(false);
     expect(JSON.stringify(plain)).not.toMatch(/the letter|their answer/);
 
     const full = buildProspectTimeline({ ...base, withBodies: true });
     expect(full.find((e) => e.kind === "sequence")).toMatchObject({
       body: "the letter",
+      stepIndex: 0,
       channel: "email",
     });
+    // The index is the step's own, whatever label the play gave it.
+    const relabelled = {
+      ...step,
+      step_index: 8,
+      metadata_json: JSON.stringify({ label: "step 1", body: "the letter" }),
+    };
+    expect(
+      buildProspectTimeline({ ...base, sequenceEvents: [relabelled], withBodies: true }).find(
+        (e) => e.kind === "sequence",
+      ),
+    ).toMatchObject({ label: "email step 1", stepIndex: 8 });
     expect(full.find((e) => e.kind === "reply")).toMatchObject({
       body: "their answer",
       channel: "email",

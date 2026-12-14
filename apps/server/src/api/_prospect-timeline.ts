@@ -131,7 +131,9 @@ export function buildProspectTimeline(input: {
       detail: typeof meta["subject"] === "string" ? meta["subject"] : null,
       playName: ev.play_name,
       channel: touchChannel(ev.channel),
-      ...(withBodies ? { body: typeof meta["body"] === "string" ? meta["body"] : null } : {}),
+      ...(withBodies
+        ? { body: typeof meta["body"] === "string" ? meta["body"] : null, stepIndex: ev.step_index }
+        : {}),
       ...(delivery ? { delivery } : {}),
     });
     const note = delivery ? deliveryNote(delivery) : null;

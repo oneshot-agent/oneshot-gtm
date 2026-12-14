@@ -287,27 +287,29 @@ describe("timeline bodies from the seed", () => {
   )!;
   const steps = stepsOf(replier.id);
   const play = steps[0]!.playName;
-  // Labelled by the server's own timeline code, so the capture matches real step labels.
-  const seededSteps = buildProspectTimeline({
-    rows: [],
-    replies: [],
-    channelEvents: [],
-    outcomes: [],
-    sequenceEvents: steps.map(
-      (e, i) =>
-        ({
-          id: i + 1,
-          prospect_id: e.prospectId,
-          play_name: e.playName,
-          step_index: e.stepIndex,
-          channel: e.channel,
-          status: e.status,
-          metadata_json: e.metadataJson,
-          created_at: e.createdAt,
-        }) as SequenceEventRecord,
-    ),
-    withBodies: true,
-  });
+  // Built by the server's own timeline code, so the capture reads real labels and indexes.
+  const served = (events: typeof steps) =>
+    buildProspectTimeline({
+      rows: [],
+      replies: [],
+      channelEvents: [],
+      outcomes: [],
+      sequenceEvents: events.map(
+        (e, i) =>
+          ({
+            id: i + 1,
+            prospect_id: e.prospectId,
+            play_name: e.playName,
+            step_index: e.stepIndex,
+            channel: e.channel,
+            status: e.status,
+            metadata_json: e.metadataJson,
+            created_at: e.createdAt,
+          }) as SequenceEventRecord,
+      ),
+      withBodies: true,
+    });
+  const seededSteps = served(steps);
   const reply = (body: string): ProspectTimelineEvent => ({
     at: "2026-08-15T12:00:00.000Z",
     kind: "reply",
@@ -373,6 +375,27 @@ describe("timeline bodies from the seed", () => {
       touches: emptied(seededSteps),
     });
     expect(await captureBody("/queue/5", DEMO)).toMatchObject({ timeline: emptied(live) });
+  });
+
+  it("empties the seed's words on another step that shows the same label", async () => {
+    const first = steps.find((e) => e.stepIndex === 0)!;
+    const [seededFirst] = served([first]) as [ProspectTimelineEvent];
+    // A play labels its own steps: this home's ninth reads "step 1", as the seed's first does.
+    const metadataJson = JSON.stringify({ ...JSON.parse(first.metadataJson), label: "step 1" });
+    const [copied] = served([{ ...first, stepIndex: 8, metadataJson }]) as [ProspectTimelineEvent];
+    expect(seededFirst.body).toBeTruthy();
+    expect(copied).toEqual({ ...seededFirst, stepIndex: 8 });
+    // A response with no index at all names no step, so nothing vouches for its body.
+    const { stepIndex: _, ...unindexed } = seededFirst;
+    const touches = [copied, seededFirst, unindexed];
+    const kept = [{ ...copied, body: "" }, seededFirst, { ...unindexed, body: "" }];
+    serve({
+      [`/person?prospect=${replier.id}`]: { prospect: { id: replier.id }, touches },
+      "/queue/5": { prospect: { id: replier.id }, timeline: touches },
+    });
+    const person = (await captureBody(`/person?prospect=${replier.id}`, DEMO)) as PersonView;
+    expect(person.touches).toEqual(kept);
+    expect(await captureBody("/queue/5", DEMO)).toMatchObject({ timeline: kept });
   });
 });
 
