@@ -589,6 +589,8 @@ describe("phone guard", () => {
     // Dates that lead with the day or month, alone, with a clock time and as a range.
     expect(phoneLeaks('"01.05.2026 09:30" "05/01/2026 9:30" "1-5-2026 09:30"')).toEqual([]);
     expect(phoneLeaks('"01/05/2026 - 02/05/2026" "2026/01/05 2026/01/06"')).toEqual([]);
+    expect(phoneLeaks('"01/05/26 02/05/26"')).toEqual([]);
+    expect(phoneLeaks('"01/05/26 8976"')).toEqual(["01/05/26 8976"]);
     // A date beside a number hides none of it, and a number in pairs is not a date.
     expect(phoneLeaks('"01.05.2026 020 7123 4567" "030/12345678 01.05.2026"')).toEqual([
       "020 7123 4567",

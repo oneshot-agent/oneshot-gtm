@@ -819,12 +819,18 @@ const TRUNK_PREFIXED =
 
 const DAY_OR_MONTH = "(?:0?[1-9]|[12]\\d|3[01])";
 const YEAR = "(?:19|20)\\d{2}";
+const dayFirst = (group: number, year: string) =>
+  `${DAY_OR_MONTH}([-./])${DAY_OR_MONTH}\\${group}${year}`;
 /** One date, 01.05.2026 or 2026-05-01; `group` numbers its two separator captures. */
 const date = (group: number): string =>
-  `(?:${DAY_OR_MONTH}([-./])${DAY_OR_MONTH}\\${group}${YEAR}|${YEAR}([-./])${DAY_OR_MONTH}\\${group + 1}${DAY_OR_MONTH})`;
+  `(?:${dayFirst(group, YEAR)}|${YEAR}([-./])${DAY_OR_MONTH}\\${group + 1}${DAY_OR_MONTH})`;
 // Dates standing alone or glued into a range (2026-12-01/2026-12-14): inside a
 // longer run of digit groups they are part of a number written in pairs.
 const DATES = new RegExp(`(?<!\\d[-./]?)${date(1)}(?:[-./]${date(3)})*(?![-./]?\\d)`, "g");
+const SHORT_DATE_PAIR = new RegExp(
+  `(?<!\\d[-./]?)${dayFirst(1, "\\d{2}")}\\s+${dayFirst(2, "\\d{2}")}(?![-./]?\\d)`,
+  "g",
+);
 const CLOCK = /(?<![\d:])\d{1,2}:[0-5]\d(?::[0-5]\d)?(?![\d:])/g;
 
 const onDay = (y: number, m: number, d: number): boolean =>
@@ -835,7 +841,8 @@ function onCalendar(dates: string): boolean {
   const n = (dates.match(/\d+/g) ?? []).map(Number);
   for (let i = 0; i < n.length; i += 3) {
     const [a, b, c] = [n[i] ?? 0, n[i + 1] ?? 0, n[i + 2] ?? 0];
-    if (!(a > 31 ? onDay(a, b, c) : onDay(c, b, a) || onDay(c, a, b))) return false;
+    const year = c < 100 ? 2000 + c : c;
+    if (!(a > 31 ? onDay(a, b, c) : onDay(year, b, a) || onDay(year, a, b))) return false;
   }
   return true;
 }
@@ -880,7 +887,7 @@ function phonesIn(value: string): string[] {
   // is still read through it: (020) 12-12-2020 keeps its subscriber digits.
   const skipped = [
     ...rest.matchAll(CLOCK),
-    ...[...rest.matchAll(DATES)].filter((m) => onCalendar(m[0])),
+    ...[...rest.matchAll(DATES), ...rest.matchAll(SHORT_DATE_PAIR)].filter((m) => onCalendar(m[0])),
   ].map((m): [number, number] => [m.index, m.index + m[0].length]);
   for (const [s, e] of read) skipped.push([s, e]);
   const trunk = new RegExp(TRUNK_PREFIXED);
