@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../src/ledger.ts";
 import {
   claimContactTouch,
@@ -272,6 +272,7 @@ describe("OneShot caller IDs", () => {
     legacy.close();
     const db = new SharedDb(path);
     try {
+      db.addMember({ email: member, role: "member" });
       expect(() => db.forCallingWallet(" ")).toThrow(/wallet/);
       const a = db.forCallingWallet("0xAbc");
       const b = db.forCallingWallet("0xDef");
@@ -294,10 +295,93 @@ describe("OneShot caller IDs", () => {
       expect(a.memberPhone(member)).toEqual(verified);
       expect(b.deleteMemberPhone(member, pending)).toBe(true);
       expect(a.memberPhone(member)).toEqual(verified);
-      expect(a.reserveMemberPhone(member, "+15125550101")).toBe(true);
+      expect(a.reserveMemberPhone(member, "+15125550101").kind).toBe("reserved");
       expect(a.memberPhone(member)?.caller_id).toBeNull();
     } finally {
       db.close();
+    }
+  });
+
+  it("reads a successful write before another connection can replace the result", () => {
+    const db = new SharedDb(join(dir, "written.sqlite"));
+    try {
+      const phones = db.forCallingWallet("first");
+      const raw = (db as unknown as { db: Database }).db;
+      const read = phones.memberPhone.bind(phones);
+      const readLocked = vi.spyOn(phones, "memberPhone").mockImplementation((key) => {
+        expect(raw.inTransaction).toBe(true);
+        return read(key);
+      });
+      const row = phones.setMemberPhone({ member: "", phone, status: "verifying" });
+      expect(row.write_token).toBeTruthy();
+      expect(phones.setMemberPhone({ member: "", phone, status: "verified" }, "wrong")).toBeNull();
+      expect(readLocked).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("preserves a retried caller ID and rejects stale writes and reservations across handles", () => {
+    const path = join(dir, "retry.sqlite");
+    const a = new SharedDb(path);
+    const b = new SharedDb(path);
+    try {
+      const one = a.forCallingWallet("first");
+      const two = b.forCallingWallet("first");
+      const prior = one.setMemberPhone({
+        member: "",
+        phone,
+        status: "verifying",
+        callerId: "id-1",
+        validationCode: "123456",
+      });
+      const first = one.reserveMemberPhone("", phone, "", prior);
+      if (first.kind !== "reserved") throw new Error("expected a reservation");
+      expect(two.memberPhone("")).toMatchObject({
+        write_token: first.token,
+        caller_id: "id-1",
+        validation_code: null,
+      });
+      const replacement = "+15125550101";
+      expect(two.reserveMemberPhone("", replacement, "", prior).kind).toBe("changed");
+      expect(two.reserveMemberPhone("", replacement, "", null).kind).toBe("changed");
+      const second = two.reserveMemberPhone("", replacement);
+      if (second.kind !== "reserved") throw new Error("expected a replacement");
+      expect(first.token).not.toBe(second.token);
+      expect(one.setMemberPhone({ member: "", phone, status: "verified" }, first.token)).toBeNull();
+      expect(one.memberPhone("")).toMatchObject({
+        phone: replacement,
+        caller_id: null,
+        write_token: second.token,
+      });
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it("checks active membership under the reservation lock and permits the local owner", () => {
+    const path = join(dir, "inactive.sqlite");
+    const db = new SharedDb(path);
+    const other = new SharedDb(path);
+    try {
+      const phones = db.forCallingWallet("first");
+      const raw = (db as unknown as { db: Database }).db;
+      const active = db.activeMember.bind(db);
+      vi.spyOn(db, "activeMember").mockImplementation((email) => {
+        expect(raw.inTransaction).toBe(true);
+        return active(email);
+      });
+      expect(phones.reserveMemberPhone(member, phone).kind).toBe("inactive");
+      other.addMember({ email: member, role: "member" });
+      const beforeRemoval = phones.memberPhone(member);
+      expect(other.removeMember(member)).toBe(true);
+      expect(phones.reserveMemberPhone(member, phone, "", beforeRemoval).kind).toBe("inactive");
+      expect(phones.memberPhone(member)).toBeNull();
+      expect(phones.reserveMemberPhone("", phone).kind).toBe("reserved");
+    } finally {
+      db.close();
+      other.close();
     }
   });
 
@@ -308,8 +392,8 @@ describe("OneShot caller IDs", () => {
       const a = db.forCallingWallet("first");
       const b = db.forCallingWallet("second");
       a.setMemberPhone({ member, phone, status: "verified" });
-      expect(a.reserveMemberPhone("", phone)).toBe(false);
-      expect(b.reserveMemberPhone(member, phone)).toBe(true);
+      expect(a.reserveMemberPhone("", phone).kind).toBe("held");
+      expect(b.reserveMemberPhone(member, phone).kind).toBe("reserved");
       expect(b.memberPhoneHolders(phone)).toEqual([member]);
       const claim = b.memberPhone(member)!;
       expect(
@@ -324,7 +408,7 @@ describe("OneShot caller IDs", () => {
           status: "failed",
           validation_code: null,
         });
-        expect(phones.reserveMemberPhone("", phone)).toBe(true);
+        expect(phones.reserveMemberPhone("", phone).kind).toBe("reserved");
       }
     } finally {
       db.close();

@@ -287,8 +287,9 @@ export class WalletPhones {
             WHERE wallet = ? AND phone = ? AND member <> ? AND status = 'verified'`,
           [now, randomUUID(), this.wallet, input.phone, input.member],
         );
+      const row = wrote ? this.memberPhone(input.member) : null;
       this.db.exec("COMMIT");
-      return wrote ? this.memberPhone(input.member) : null;
+      return row;
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -299,12 +300,33 @@ export class WalletPhones {
    * Hold `phone` for `member` as being verified, unless another active
    * member (or the unlisted local owner, '') holds it. Checked and written
    * under one write lock, so two workspaces never both claim one number
-   * while the provider is asked. False when someone else holds it. A
-   * verification last touched before `staleBefore` holds nothing.
+   * while the provider is asked. Return this reservation's own write token.
+   * A verification last touched before `staleBefore` holds nothing.
    */
-  reserveMemberPhone(member: string, phone: string, staleBefore = ""): boolean {
+  reserveMemberPhone(
+    member: string,
+    phone: string,
+    staleBefore = "",
+    expected?: Pick<MemberPhoneRow, "write_token"> | null,
+  ):
+    | { kind: "reserved"; token: string }
+    | { kind: "inactive" }
+    | { kind: "changed" }
+    | { kind: "held" } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (member !== "" && !this.activeMember(member)) {
+        this.db.exec("ROLLBACK");
+        return { kind: "inactive" };
+      }
+      // A retry can only replace the exact challenge the member saw.
+      if (
+        expected !== undefined &&
+        this.memberPhone(member)?.write_token !== expected?.write_token
+      ) {
+        this.db.exec("ROLLBACK");
+        return { kind: "changed" };
+      }
       const held = this.db
         .query<{ one: number }, [string, string, string, string]>(
           `SELECT 1 AS one FROM calling_phones
@@ -316,8 +338,9 @@ export class WalletPhones {
         .get(this.wallet, phone, member, staleBefore);
       if (held) {
         this.db.exec("ROLLBACK");
-        return false;
+        return { kind: "held" };
       }
+      const token = randomUUID();
       const now = new Date().toISOString();
       this.db.run(
         `UPDATE calling_phones SET status = 'failed', validation_code = NULL, updated_at = ?,
@@ -337,12 +360,14 @@ export class WalletPhones {
                                    updated_at, write_token)
          VALUES(?, ?, ?, 'verifying', NULL, NULL, NULL, ?, ?)
          ON CONFLICT(wallet, member) DO UPDATE SET phone = excluded.phone, status = 'verifying',
-           validation_code = NULL, caller_id = NULL, verified_at = NULL, error = NULL, updated_at = excluded.updated_at,
+           validation_code = NULL,
+           caller_id = CASE WHEN calling_phones.phone = excluded.phone THEN calling_phones.caller_id END,
+           verified_at = NULL, error = NULL, updated_at = excluded.updated_at,
            write_token = excluded.write_token`,
-        [this.wallet, member, phone, now, randomUUID()],
+        [this.wallet, member, phone, now, token],
       );
       this.db.exec("COMMIT");
-      return true;
+      return { kind: "reserved", token };
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
