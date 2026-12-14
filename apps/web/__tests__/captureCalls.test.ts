@@ -145,6 +145,8 @@ describe("call provenance", () => {
             transcriptStatus: "ready",
             transcript: [{ speaker: "prospect", text: "hello", startSec: 0 }],
           }),
+          call(JORDAN.prospectId, { id: 5, member: "operator@example.com" }),
+          call(JORDAN.prospectId, { id: 6, commitments: ["send the pricing sheet"] }),
           mine,
         ],
       },
@@ -197,6 +199,7 @@ describe("phone guard", () => {
     expect(phoneLeaks('"+1 415 555 0200"')).toEqual(["+1 415 555 0200"]);
     expect(phoneLeaks('{"note":"call back on 4155551234 after 3"}')).toEqual(["4155551234"]);
     expect(phoneLeaks('{"phone":"14155551234"}')).toEqual(["14155551234"]);
+    expect(phoneLeaks('{"detail":"left a message\\n4155551234"}')).toEqual(["4155551234"]);
     expect(phoneLeaks('{"phone":"4155550142","id":4155551234}')).toEqual([]);
     expect(phoneLeaks('{"hash":"ab4155551234cd","key":"x_4155551234"}')).toEqual([]);
     expect(phoneLeaks('"(512) 777-1234"')).toEqual(["(512) 777-1234"]);
@@ -221,6 +224,32 @@ describe("phone guard", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("publishes a cadence's upcoming steps without text saved in this home", async () => {
+  serve({
+    "/cadences/4/sequence?play=show-hn": {
+      linkedInSent: [],
+      invite: null,
+      upcoming: [
+        {
+          stepIndex: 2,
+          label: "LinkedIn message",
+          channel: "linkedin",
+          isBreakup: false,
+          dayOffset: 3,
+          awaitsAcceptance: true,
+          text: "A preview written in this home",
+        },
+      ],
+    },
+  });
+  const view = (await captureBody("/cadences/4/sequence?play=show-hn", HOME)) as {
+    upcoming: Array<{ text: string | null; label: string }>;
+  };
+  expect(view.upcoming).toEqual([
+    expect.objectContaining({ label: "LinkedIn message", text: null }),
+  ]);
 });
 
 it("publishes no draft history, since the seed writes none", async () => {

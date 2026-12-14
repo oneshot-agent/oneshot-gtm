@@ -49,6 +49,12 @@ it("lists exactly the seeded people on their seeded numbers, as tel: calls", () 
       c.call ? { outcome: c.call.outcome, at: demoCallStartedAt(ANCHOR, c.call) } : null,
     );
   }
+  expect(res.readOnly).toBeUndefined();
+});
+
+it("tells any dashboard reading a demo server never to dial", () => {
+  vi.stubEnv("ONESHOT_GTM_DEMO", "1");
+  expect(listCalls(ANCHOR).readOnly).toBe(true);
 });
 
 it("serves each seeded brief for a list row, which names no play", async () => {

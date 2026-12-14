@@ -129,6 +129,7 @@ export function DialPanel({
   onLogged,
   onOpen,
   isOpen,
+  noDial = false,
 }: {
   row: CallListRow;
   /** The call this panel opens on (a link to that call); else the one it resumes. */
@@ -153,6 +154,8 @@ export function DialPanel({
   onOpen: (row: RowKey | null) => void;
   /** Whether this row is still the open one. */
   isOpen: (row: RowKey) => boolean;
+  /** The server is a demo install (CallListResponse.readOnly): never dial. */
+  noDial?: boolean;
 }) {
   const qc = useQueryClient();
   const mask = useMask();
@@ -472,6 +475,7 @@ export function DialPanel({
                   onRing={() => ring.mutate()}
                   ringing={starting}
                   blockedReason={blockedReason}
+                  noDial={noDial}
                   className="h-8 px-3 text-[13px]"
                 />
               )}
@@ -846,6 +850,7 @@ export function CallControl({
   onRing,
   ringing = false,
   blockedReason,
+  noDial = false,
   className,
 }: {
   row: Pick<CallListRow, "phone" | "local">;
@@ -859,10 +864,12 @@ export function CallControl({
   ringing?: boolean;
   /** Why Call waits ("Mia is on a call with them"): shown disabled, with this as its title. */
   blockedReason?: string | null;
+  /** The server is a demo install (CallListResponse.readOnly): never dial. */
+  noDial?: boolean;
   className?: string;
 }) {
   if (!row.phone) return null;
-  if (IS_DEMO)
+  if (IS_DEMO || noDial)
     return (
       <Button size="sm" variant="receipt" className={className} {...readOnly}>
         <Phone size={11} /> Call

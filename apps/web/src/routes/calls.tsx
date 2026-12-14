@@ -363,6 +363,7 @@ export function CallsView({
               {...(selectedCall ? { openCallId: selectedCall } : {})}
               next={next}
               dialMode={data.dialMode}
+              noDial={data.readOnly === true}
               window={data.window}
               now={now}
               onRefresh={refresh}
@@ -419,7 +420,11 @@ function CallRow({
   const hint = windowHint(row, data.window, now);
   // A teammate on a call with them: the number is not a link either.
   const dialable =
-    !IS_DEMO && canDial(row, data.window, now) && data.dialMode === "tel" && !blockedReason;
+    !IS_DEMO &&
+    !data.readOnly &&
+    canDial(row, data.window, now) &&
+    data.dialMode === "tel" &&
+    !blockedReason;
   const localTime = localTimeNow(row.local, now);
   return (
     <div
@@ -484,6 +489,7 @@ function CallRow({
           onStart={onStart}
           onRefresh={onRefresh}
           blockedReason={blockedReason}
+          noDial={data.readOnly === true}
         />
       )}
     </div>

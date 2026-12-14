@@ -832,6 +832,7 @@ export function listCalls(
     enabled: calls.enabled,
     dialMode: calls.bridge && callBridgeFromEnv() ? ("bridge" as const) : ("tel" as const),
     window: calls.window,
+    ...(process.env["ONESHOT_GTM_DEMO"] === "1" ? { readOnly: true } : {}),
   };
   if (!calls.enabled) return { ...base, due: [], list: [] };
   const ledger = getLedger();

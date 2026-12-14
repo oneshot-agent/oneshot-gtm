@@ -178,6 +178,12 @@ describe("Calls page", () => {
     expect(html).toContain("Call</a>");
   });
 
+  it("never dials when the server is a demo install, in the list or the open panel", () => {
+    const html = page(data({ readOnly: true }), 2);
+    expect(html).toContain("Call");
+    expect(html).not.toContain("tel:");
+  });
+
   it("hides Call outside their window on this clock, whatever the last poll said", () => {
     // The server read it as inside; it is 01:05 in Tokyo now.
     const local = { zones: ["Asia/Tokyo"], localTime: "16:55", inWindow: true, opensAt: null };

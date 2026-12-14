@@ -44,6 +44,7 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:f
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
+  CadenceSequenceView,
   CallListResponse,
   CallRecordView,
   CallsMeResponse,
@@ -339,7 +340,9 @@ function isSeededCall(
     call.note === seeded.note &&
     (call.provider === undefined || call.provider === "tel") &&
     (call.transcript ?? null) === null &&
-    (call.suggestion ?? null) === null
+    (call.suggestion ?? null) === null &&
+    (call.member ?? null) === null &&
+    (call.commitments ?? []).length === 0
   );
 }
 
@@ -446,6 +449,12 @@ export async function captureBody(url: string, demoHome: string): Promise<unknow
   const body: unknown = JSON.parse(scrubText(await res.text(), demoHome));
   if (url === "/workspace") return scrubWorkspace(body);
   if (url === "/calls") return seededCallList(body as CallListResponse);
+  // A step's known-now text can be a preview saved in this home, not the seed's.
+  if (/^\/cadences\/\d+\/sequence\?/.test(url)) {
+    const view = body as CadenceSequenceView;
+    for (const step of view.upcoming) step.text = null;
+    return view;
+  }
   if (brief) {
     // Only the brief the seed saved, word for word: anything else was written here.
     const seeded = SEEDED.get(Number(brief.get("prospectId")))?.brief;
@@ -596,7 +605,12 @@ export function phoneLeaks(text: string): string[] {
   // (ids, counts) are not strings, and a run inside a hash or id has letters
   // or digits beside it, so neither is read as a phone.
   for (const str of text.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
-    for (const m of str[0].matchAll(/(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g)) {
+    // Decoded, so an escape before a number ("\n4155550142") is not read as a letter.
+    let value = str[0];
+    try {
+      value = String(JSON.parse(str[0]));
+    } catch {}
+    for (const m of value.matchAll(/(?<![\w+])1?[2-9]\d{2}[2-9]\d{6}(?!\w)/g)) {
       const national = m[0].length === 11 ? m[0].slice(1) : m[0];
       if (!/^[2-9]\d{2}55501\d{2}$/.test(national)) leaks.add(m[0]);
     }
