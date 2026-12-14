@@ -166,6 +166,8 @@ describe("OneShot bridge", () => {
       status: "ringing_prospect",
       prospectAnswered: false,
     });
+    result.target = { ...leg, joined_at: null };
+    expect((await bridge.status(id)).durationSec).toBeNull();
     result.target = { ...leg, joined_at: "2026-12-14T12:00:25.000Z" };
     result.status = "connected";
     expect(await bridge.status(id)).toMatchObject({ status: "connected", prospectAnswered: true });

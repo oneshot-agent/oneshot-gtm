@@ -97,6 +97,16 @@ afterEach(async () => {
 });
 
 describe("bridged-call routes", () => {
+  it("returns the manual call list when a configured wallet cannot initialize", async () => {
+    bridge.wallet.mockRejectedValue(new Error("wallet unavailable"));
+    const list = await routes.listCallsRoute(req("/api/calls"));
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({ dialMode: "tel" });
+    expect(bridge.wallet).toHaveBeenCalled();
+    expect((await routes.callsMeRoute(req("/api/calls/me"))).status).toBeGreaterThanOrEqual(400);
+    expect(bridge.start).not.toHaveBeenCalled();
+  });
+
   it("refuse a request that is nobody's", async () => {
     const nobody = { member: false };
     const responses = [

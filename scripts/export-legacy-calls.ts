@@ -14,9 +14,11 @@ export function exportLegacyCalls(source: string, destination: string): number {
         .map((row) => row.name),
     );
     if (!columns.has("provider")) throw new Error("No calls ledger at the supplied path");
+    // Version 27 predates provider transcript IDs.
+    const transcript = columns.has("transcript_sid") ? "transcript_sid" : "NULL";
     const refs = columns.has("call_ref")
       ? "call_ref, recording_ref, transcript_ref"
-      : "provider_call_sid AS call_ref, recording_sid AS recording_ref, transcript_sid AS transcript_ref";
+      : `provider_call_sid AS call_ref, recording_sid AS recording_ref, ${transcript} AS transcript_ref`;
     const discard = columns.has("discard_recording") ? "AND discard_recording = 0" : "";
     const rows = db
       .query(`SELECT id, prospect_id, provider, started_at, duration_sec, outcome, note,

@@ -61,8 +61,11 @@ export async function listCallsRoute(req: Request): Promise<Response> {
   try {
     const out = listCalls(new Date(), filter);
     const member = currentMember(req);
+    // A wallet outage leaves manual dialing available. Setup still reports the error.
     const bridged =
-      out.dialMode === "bridge" && member != null && (await memberCanBridge(member.email));
+      out.dialMode === "bridge" &&
+      member != null &&
+      (await memberCanBridge(member.email).catch(() => false));
     return jsonResponse({ ...out, dialMode: bridged ? "bridge" : "tel" }, 200, req);
   } catch (err) {
     return jsonResponse({ error: (err as Error).message ?? "calls failed" }, 500, req);

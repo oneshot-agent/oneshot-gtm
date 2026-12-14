@@ -116,7 +116,7 @@ function failure(error: unknown, operation: "read" | "write" | "start"): CallBri
 }
 
 function duration(result: BridgeCallResult): number | null {
-  const started = result.target?.joined_at ?? result.target?.answered_at;
+  const started = result.target?.joined_at;
   if (!started) return null;
   const startsAt = Date.parse(started);
   const ends = [result.person?.ended_at, result.target?.ended_at, result.ended_at]
