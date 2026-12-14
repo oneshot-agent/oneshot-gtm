@@ -5,6 +5,8 @@
  * member confirms the suggestion through `recordCall`.
  */
 import {
+  CALL_FINDINGS,
+  type CallFinding,
   isCallOutcome,
   type CallOutcome,
   type CallRecordView,
@@ -52,7 +54,8 @@ const DISCARD_RETRY_MS = 15 * 60_000;
 const DISCARD_LOOKUP_MS = 7 * 24 * 3600_000;
 /** The provider does not transcribe a recording shorter than this. */
 const MIN_RECORDING_SEC = 2;
-/** Longest transcript text the suggestion reads; a longer call keeps its start and its end. */
+/** Limit each paid pass and total spend per analysis. */
+const MAX_PASSES = 8;
 const MAX_TRANSCRIPT_CHARS = 16_000;
 const MAX_NOTE_CHARS = 600;
 const MAX_COMMITMENTS = 5;
@@ -588,6 +591,10 @@ export async function liveCalls(
   const out: LiveCallView[] = [];
   for (const r of [...live, ...ended]) {
     const { transcript: _transcript, ...view } = r.view;
+    if (view.suggestion) {
+      const { outcome, note, commitments } = view.suggestion;
+      view.suggestion = { outcome, note, commitments };
+    }
     out.push(
       Object.assign(view, {
         prospectName: r.prospectName,
@@ -845,7 +852,9 @@ async function advanceTranscript(callId: number, bridge: CallBridge, now: Date):
       prospectName: prospect?.name ?? null,
       company: prospect?.company ?? null,
       cfg: loadConfig(),
+      cancelled: () => ledger.getCall(callId)?.transcriptStatus !== "ready",
     });
+    if (ledger.getCall(callId)?.transcriptStatus !== "ready") return;
     ledger.updateBridgedCall(callId, { suggestion });
     logEvent("call.suggested", { call_id: callId, outcome: suggestion.outcome });
   }
@@ -1085,16 +1094,24 @@ function clock(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** The transcript as the prompt reads it, its middle left out past `MAX_TRANSCRIPT_CHARS`. */
-export function transcriptText(lines: readonly TranscriptLine[]): string {
-  const text = lines
-    .map(
-      (l) => `[${clock(l.startSec)}] ${l.speaker === "founder" ? "CALLER" : "PROSPECT"}: ${l.text}`,
-    )
-    .join("\n");
-  if (text.length <= MAX_TRANSCRIPT_CHARS) return text;
-  const head = Math.floor(MAX_TRANSCRIPT_CHARS / 4);
-  return `${text.slice(0, head)}\n[… the middle of the call is left out …]\n${text.slice(text.length - (MAX_TRANSCRIPT_CHARS - head))}`;
+/** Preserve the original IDs even for a single sentence spanning two passes. */
+export function transcriptParts(lines: readonly TranscriptLine[]) {
+  const parts: { text: string; first: number; last: number }[] = [];
+  for (const [i, line] of lines.entries()) {
+    const prefix = `#${i} [${clock(line.startSec)}] ${line.speaker === "founder" ? "CALLER" : "PROSPECT"}: `;
+    const width = MAX_TRANSCRIPT_CHARS - prefix.length;
+    for (let j = 0; j < line.text.length; j += width) {
+      const sentence = prefix + line.text.slice(j, j + width);
+      const part = parts.at(-1);
+      if (!part || part.text.length + 1 + sentence.length > MAX_TRANSCRIPT_CHARS) {
+        parts.push({ text: sentence, first: i, last: i });
+      } else {
+        part.text += "\n" + sentence;
+        part.last = i;
+      }
+    }
+  }
+  return parts;
 }
 
 /**
@@ -1103,10 +1120,11 @@ export function transcriptText(lines: readonly TranscriptLine[]): string {
  * note, and at most five promises.
  */
 export function parseCallOutcome(
-  content: string,
-  fallback: { prospectSpoke: boolean },
+  content: string | Record<string, unknown>,
+  fallback: { prospectSpoke: boolean; validLine?: (id: number) => boolean },
 ): NonNullable<CallRecordView["suggestion"]> {
-  const value: unknown = tryParseJsonObject<unknown>(content, {});
+  const value: unknown =
+    typeof content === "string" ? tryParseJsonObject<unknown>(content, {}) : content;
   // `null`, an array or a scalar parses too: anything but an object is the fallback.
   const parsed: Record<string, unknown> =
     value && typeof value === "object" && !Array.isArray(value)
@@ -1122,12 +1140,31 @@ export function parseCallOutcome(
     .map((c) => str(c).slice(0, 200))
     .filter(Boolean)
     .slice(0, MAX_COMMITMENTS);
-  return { outcome, note: str(parsed["note"]).slice(0, MAX_NOTE_CHARS), commitments };
+  const findings: CallFinding[] = [];
+  for (const item of Array.isArray(parsed["findings"]) ? parsed["findings"] : []) {
+    const text = str(item?.text).slice(0, 240);
+    const label = CALL_FINDINGS.find((l) => l === item?.label);
+    if (
+      !text ||
+      !label ||
+      findings.some((f) => f.label === label) ||
+      !Number.isInteger(item.line) ||
+      !fallback.validLine?.(item.line)
+    )
+      continue;
+    findings.push({ label, text, line: item.line });
+  }
+  return {
+    outcome,
+    note: str(parsed["note"]).slice(0, MAX_NOTE_CHARS),
+    commitments,
+    ...(findings.length ? { findings } : {}),
+  };
 }
 
 /**
- * Suggest the outcome of a call from its transcript: one paid completion on
- * the workspace's configured model. The member confirms or changes it; it is
+ * Suggest the outcome of a call from its transcript: one paid completion per part
+ * with the previous structured summary carried forward. The member confirms or changes it; it is
  * never logged on its own.
  */
 export async function suggestCallOutcome(input: {
@@ -1135,26 +1172,63 @@ export async function suggestCallOutcome(input: {
   prospectName: string | null;
   company: string | null;
   cfg: OneShotConfig;
+  cancelled?: () => boolean;
 }): Promise<NonNullable<CallRecordView["suggestion"]>> {
-  const user = [
-    `CALLER: ${input.cfg.founderName ?? "(unknown)"}`,
-    `PRODUCT: ${input.cfg.productOneLiner ?? "(unknown)"}`,
-    `PROSPECT: ${input.prospectName ?? "(unknown)"}`,
-    `COMPANY: ${input.company ?? "(unknown)"}`,
-    "",
-    "TRANSCRIPT:",
-    transcriptText(input.transcript),
-  ].join("\n");
-  const res = await complete({
-    messages: [
-      { role: "system", content: loadPrompt("call-outcome") },
-      { role: "user", content: user },
-    ],
-    temperature: 0.2,
-    maxTokens: 400,
-    timeoutMs: SUGGEST_TIMEOUT_MS,
-  });
-  return parseCallOutcome(res.content, {
-    prospectSpoke: input.transcript.some((l) => l.speaker === "prospect"),
-  });
+  const parts = transcriptParts(input.transcript);
+  const clipped = parts.length > MAX_PASSES;
+  if (clipped) parts.splice(MAX_PASSES - 1, parts.length - MAX_PASSES);
+  const prospectSpoke = input.transcript.some((l) => l.speaker === "prospect" && !!l.text.trim());
+  let summary: CallRecordView["suggestion"] = null;
+  let partial = clipped;
+  for (const part of parts) {
+    if (input.cancelled?.()) break;
+    const user = [
+      `CALLER: ${input.cfg.founderName ?? "(unknown)"}`,
+      `PRODUCT: ${input.cfg.productOneLiner ?? "(unknown)"}`,
+      `PROSPECT: ${input.prospectName ?? "(unknown)"}`,
+      `COMPANY: ${input.company ?? "(unknown)"}`,
+      ...(summary ? ["EARLIER DRAFT:", JSON.stringify(summary)] : []),
+      ...(clipped && part === parts.at(-1) ? ["Some previous lines have been omitted."] : []),
+      "TRANSCRIPT:",
+      part.text,
+    ].join("\n");
+    const previous: CallFinding[] = summary?.findings ?? [];
+    try {
+      const res = await complete({
+        messages: [
+          { role: "system", content: loadPrompt("call-outcome") },
+          { role: "user", content: user },
+        ],
+        temperature: 0.2,
+        maxTokens: 1100,
+        timeoutMs: SUGGEST_TIMEOUT_MS,
+      });
+      const parsed = tryParseJsonObject<Record<string, unknown>>(res.content, {});
+      if (!isCallOutcome(parsed?.["outcome"])) {
+        partial = true;
+        continue;
+      }
+      const next = parseCallOutcome(parsed, {
+        prospectSpoke,
+        validLine: (id) =>
+          !!input.transcript[id]?.text.trim() &&
+          ((id >= part.first && id <= part.last) || previous.some((f) => f.line === id)),
+      });
+      summary = next;
+      // An opt-out is final. No later summary may contradict it.
+      if (next.outcome === "do_not_contact") {
+        partial ||= part !== parts.at(-1);
+        break;
+      }
+    } catch (error) {
+      // A late failure must not make every poll pay for the successful parts again.
+      if (!summary) throw error;
+      partial = true;
+      break;
+    }
+  }
+  return {
+    ...(summary ?? parseCallOutcome("{}", { prospectSpoke })),
+    ...(partial ? { partial: true } : {}),
+  };
 }

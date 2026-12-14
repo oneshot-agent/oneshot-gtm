@@ -66,6 +66,7 @@ function ResearchButton({ queueId }: { queueId: number }) {
       }
     },
     onSuccess: (result) => {
+      if (result.read) void qc.invalidateQueries({ queryKey: ["call-brief"] });
       setNotice(liveReadNotice(result) ?? { tone: "muted", text: quietOutcome(result) });
       settle();
     },

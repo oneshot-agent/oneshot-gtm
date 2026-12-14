@@ -210,7 +210,7 @@ describe("bridged call logic", () => {
   });
 
   it("joins a side's sentences into one turn and drops empty ones", () => {
-    expect(transcriptTurns(transcript)).toEqual([
+    expect(transcriptTurns(transcript)).toMatchObject([
       { speaker: "founder", text: "Hi Dana, it's Jo. Is now a bad time?", startSec: 0 },
       { speaker: "prospect", text: "I have two minutes.", startSec: 4 },
       { speaker: "founder", text: "I'll send the pilot terms Thursday.", startSec: 8 },
@@ -768,15 +768,39 @@ describe("the dial panel in bridge mode", () => {
     expect(html).toContain('title="Rings your phone, then theirs"');
   });
 
-  it("shows the transcript as You and Them, and the suggestion clearly marked", () => {
+  it("shows the transcript as You and the prospect, and the suggestion clearly marked", () => {
     const html = panelWith(
       call({ status: "ended", transcriptStatus: "ready", transcript, suggestion }),
     );
     expect(html).toContain(">You</dt>");
-    expect(html).toContain(">Them</dt>");
+    expect(html).toContain(">Dana</dt>");
     expect(html).toContain("I have two minutes.");
     expect(html).toContain("Suggested:</span> Interested");
     expect(html).toContain("Send the pilot terms Thursday");
+  });
+
+  it("links discovery findings to the source sentence and masks the entire review", () => {
+    const ended = call({
+      status: "ended",
+      transcriptStatus: "ready",
+      transcript,
+      suggestion: {
+        ...suggestion,
+        findings: [{ label: "Situation", text: "Limited time today", line: 2 }],
+      },
+    });
+    const html = panelWith(ended);
+    expect(html).toContain("Limited time today");
+    expect(html).toContain("Show evidence for Situation at 0:04");
+    expect(html).toContain('data-line="2"');
+    expect(html).toContain("Search transcript");
+    expect(html).toContain("Copy notes");
+    privacy.masked = true;
+    try {
+      expect(panelWith(ended)).not.toMatch(/Limited time today|Copy notes|Search transcript/);
+    } finally {
+      privacy.masked = false;
+    }
   });
 
   it("lists the promises with a remove button each, and offers to delete a refused recording (always)", () => {

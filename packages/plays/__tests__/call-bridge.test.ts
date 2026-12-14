@@ -59,7 +59,7 @@ const {
   hangUpBridgedCall,
   sweepBridgedCalls,
   parseCallOutcome,
-  transcriptText,
+  transcriptParts,
   verifyMemberPhone,
   checkMemberPhone,
   removeMemberPhone,
@@ -962,16 +962,80 @@ describe("the suggested outcome", () => {
     expect(many.commitments).toHaveLength(5);
   });
 
-  it("keeps the start and the end of a long transcript", () => {
+  it("carries a change of use case through the middle and keeps source IDs stable", async () => {
+    const transcript = [
+      "Another team manages it.",
+      "What about cloud deployments?",
+      "Hold tomorrow tentatively.",
+    ].map((text, i) => ({
+      text: text + " ".repeat(9100),
+      speaker: "prospect" as const,
+      startSec: i * 45,
+    }));
+    const finding = { label: "Opportunity", text: "Cloud deployments", line: 1 };
+    responses.push(
+      JSON.stringify({ outcome: "not_now", findings: [finding] }),
+      JSON.stringify({ outcome: "interested", findings: [finding] }),
+      JSON.stringify({
+        outcome: "interested",
+        note: "Tentative hold",
+        findings: [
+          finding,
+          { ...finding, line: 20, label: "Outcome" },
+          { line: 0, label: "Situation", text: "Unsupported" },
+        ],
+      }),
+    );
+    const result = await bridgeMod.suggestCallOutcome({
+      transcript,
+      prospectName: "Mario",
+      company: null,
+      cfg: cfg as never,
+    });
+    expect(prompts).toHaveLength(3);
+    expect(prompts[1]).not.toContain("Cloud deployments");
+    expect(prompts[2]).toContain("Cloud deployments");
+    expect(result).toMatchObject({
+      outcome: "interested",
+      note: "Tentative hold",
+      findings: [finding],
+    });
+    expect(result.partial).toBeUndefined();
+  });
+
+  it("stops a long analysis on opt-out, cancellation or the spend cap", async () => {
+    const input = {
+      transcript: Array.from({ length: 12 }, (_, i) => ({
+        speaker: "prospect" as const,
+        text: "Part " + i + " ".repeat(10000),
+        startSec: i,
+      })),
+      prospectName: null,
+      company: null,
+      cfg: cfg as never,
+    };
+    responses.push('{"outcome":"do_not_contact"}');
+    expect((await bridgeMod.suggestCallOutcome(input)).outcome).toBe("do_not_contact");
+    expect(prompts).toHaveLength(1);
+    responses.push(...Array(9).fill('{"outcome":"interested"}'));
+    await bridgeMod.suggestCallOutcome({ ...input, cancelled: () => prompts.length === 2 });
+    expect(prompts).toHaveLength(2);
+    expect((await bridgeMod.suggestCallOutcome(input)).partial).toBe(true);
+    expect(prompts).toHaveLength(10);
+    expect(prompts.at(-1)).toContain("Part 11");
+  });
+
+  it("keeps the whole transcript in bounded parts", () => {
     const long = Array.from({ length: 2000 }, (_, i) => ({
       speaker: i % 2 ? ("prospect" as const) : ("founder" as const),
       text: `sentence ${i}`,
       startSec: i * 2,
     }));
-    const text = transcriptText(long);
-    expect(text.length).toBeLessThan(16_100);
+    const parts = transcriptParts(long);
+    expect(parts.every((p) => p.text.length <= 16000)).toBe(true);
+    const text = parts.map((p) => p.text).join("\n");
     expect(text).toContain("[0:00] CALLER: sentence 0");
-    expect(text).toContain("the middle of the call is left out");
+    expect(text).toContain("#1000 [33:20] CALLER: sentence 1000");
     expect(text).toContain("PROSPECT: sentence 1999");
   });
 });

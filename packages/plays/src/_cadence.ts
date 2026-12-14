@@ -4457,6 +4457,7 @@ const callLine = (text: string, max: number) => text.replace(/\s+/g, " ").trim()
 export function buildPriorCallsBlock(
   prospectId: number,
   senderEmail: string | null = null,
+  surface: "email" | "call" = "email",
 ): string | null {
   const calls = getLedger()
     .listCallsForProspect(prospectId)
@@ -4464,7 +4465,9 @@ export function buildPriorCallsBlock(
     .slice(0, PRIOR_CALLS_MAX);
   if (calls.length === 0) return null;
   const lines = [
-    'PRIOR CALLS (calls with this prospect, newest first; one marked "by" was a colleague\'s call: say so, e.g. "when my colleague spoke with you", never "I called". When they spoke, this email picks up from the latest call: refer to it plainly, keep any promise listed, never re-introduce yourself or repeat the first email\'s pitch):',
+    surface === "call"
+      ? "PRIOR CALLS (confirmed logs, newest first. Respect the named caller and outstanding requests. A missed call is not a conversation):"
+      : 'PRIOR CALLS (calls with this prospect, newest first; one marked "by" was a colleague\'s call: say so, e.g. "when my colleague spoke with you", never "I called". When they spoke, this email picks up from the latest call: refer to it plainly, keep any promise listed, never re-introduce yourself or repeat the first email\'s pitch):',
   ];
   for (const c of calls) {
     const title = CALL_OUTCOMES.find((o) => o.outcome === c.outcome)?.title ?? c.outcome;

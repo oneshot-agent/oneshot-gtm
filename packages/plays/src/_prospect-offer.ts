@@ -2365,12 +2365,14 @@ export function offerBlock(
   offer: Pick<ProspectOffer, "offer" | "steps" | "return"> | null,
   cfg: Pick<AppConfig, "pilotOffer" | "productBrief" | "noOfferPlays" | "followUpOfferPlays">,
   playName: string,
-  opts: { brief?: boolean; sequence?: boolean } = {},
+  opts: { brief?: boolean; sequence?: boolean; call?: boolean } = {},
 ): string | null {
   if (!offerPlayAllowed(playName, cfg, opts.sequence)) return null;
   const lines: string[] = [];
   if (offer) {
-    lines.push(`OFFER (what you offer to do for them; the message opens with it): ${offer.offer}`);
+    lines.push(
+      `OFFER (what you offer to do for them${opts.call ? "" : "; the message opens with it"}): ${offer.offer}`,
+    );
     if (offer.return?.trim()) {
       lines.push(`RETURN (what they get back when it is done): ${offer.return.trim()}`);
     }

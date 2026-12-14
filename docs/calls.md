@@ -36,7 +36,17 @@ The local time comes from the number's prefix (libphonenumber's time-zone data).
 
 ## The brief
 
-Opening a row shows a brief: an opener that points back to your email, the offer in one sentence, two or three questions, likely objections with answers, a voicemail of about 20 seconds, and who to ask for at a switchboard. It is written from the same inputs as a follow-up email (the research, the sequence's offer, the emails already sent, your product line and voice card) by your configured model, one paid completion. A due call step's brief is its preview on Cadences; anyone else's is written once and kept until you ask for a new one. Writing flags on the brief warn and never block a call.
+Open a row to see the last relevant exchange, the goal and a suggested opening. **Script** has short spoken lines separated by delivery cues. Choose a response such as an existing solution, a request for email or a timing concern. You can also switch to qualification, closing, a switchboard request or voicemail. **Take notes** keeps your draft in the panel while you talk. Save it before leaving the prospect.
+
+**Research** shows the saved evidence, including human email and LinkedIn replies, the offer and any supporting excerpt from the product brief. A hypothesis is a question to check. **History** shows prior touches, calls, confirmed commitments and available transcripts. Opening a row buys no new research.
+
+Writing a brief uses one paid completion. The next open reuses it while the prompt and relevant evidence stay the same. A due call shares its preview with Cadences. Older briefs keep their original offer check until you choose **Regenerate** for the new format. Wording flags are advisory.
+
+## Reviewing a recorded call
+
+After hang-up, review the suggested outcome, editable note and commitments. A tentative invitation still needs confirmation. Choose a timestamp in **Discovery notes** to read the supporting sentence, or search the full transcript. **Copy notes** puts the suggested handoff on your clipboard. Check the details before sharing. Only the note and commitments you save feed later outreach.
+
+Analysis uses one model completion per 16,000-character part, split at sentence boundaries when possible. Each part carries forward the previous summary. The limit is eight completions per analysis. For longer recordings the last pass covers the end. Incomplete analyses are labelled and don't preselect an outcome. The full transcript remains available to review. Manual and unrecorded calls use the same script and outcome controls without transcript analysis.
 
 ## Outcomes
 
@@ -79,7 +89,7 @@ No webhook or tunnel is needed, and a Twilio number only for `TWILIO_RING_FROM`:
 
 **While and after the call:** the dial panel shows ringing you, ringing them, connected, then ended, and one line saying whether the call is recorded: ● Recording, Not recording · ask first, or Not recorded · recording is off. The call time is counted from when it connected, so it reads the same on every page and after a reload. The prospect is dialled once the provider's answering-machine detection says a person answered your phone and the open dial panel picks that up. If your phone goes to voicemail, the call is hung up and nobody else is dialled. When detection cannot tell (`unknown`), the prospect is dialled anyway, so now and then a voicemail it missed is connected to them; hang up from the panel if you hear one. Just before dialling, the opt-outs and their call hours are checked again: if they no longer allow the call, it hangs up and says why. If no dial panel or sweep reads the call within about 40 seconds of you answering, it hangs up without dialling anyone. After hangup the recording is transcribed (usually within a few minutes) and your configured model proposes an outcome, a note and any promises made. Nothing is logged until you confirm it. If you close the tab, the server finishes the transcript on its own; one still missing after 6 hours is marked failed. Once you confirm the call, your note and the promises you kept go into the next follow-up email, so it picks up from the call.
 
-**Cost per call (Twilio US list prices, October 2026):** two call legs at $0.014/min each, answering-machine detection on your leg at $0.0075 a call, recording at $0.0025/min, transcription at $0.024/min: about $0.28 for a 5-minute call, plus one model completion for the suggestion.
+**Cost per call (Twilio US list prices, October 2026):** two call legs at $0.014/min each, answering-machine detection on your leg at $0.0075 a call, recording at $0.0025/min, transcription at $0.024/min: about $0.28 for a 5-minute call, plus the [transcript analysis](#reviewing-a-recorded-call).
 
 | Setting                          | Default       | What it does                                                             |
 | -------------------------------- | ------------- | ------------------------------------------------------------------------ |

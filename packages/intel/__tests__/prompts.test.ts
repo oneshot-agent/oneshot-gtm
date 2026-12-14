@@ -56,6 +56,13 @@ describe("loadPrompt — name validation", () => {
 });
 
 describe("loadPrompt — humanizer inlining", () => {
+  it("keeps email structure out of the phone script", () => {
+    const script = loadPrompt("call-brief");
+    expect(script).toContain("ask permission for 30 seconds");
+    expect(script).not.toContain("First-touch substance and voice");
+    expect(loadPrompt("call-outcome")).toContain("A tentative hold");
+  });
+
   it("replaces the [See _humanizer.md ...] reference with the doc's content", () => {
     _resetPromptCache();
     const out = loadPrompt("competitor-switch-email");

@@ -106,17 +106,26 @@ export function speakerLabel(speaker: "founder" | "prospect"): "You" | "Them" {
   return speaker === "founder" ? "You" : "Them";
 }
 
-/** The transcript as turns: consecutive sentences from one side read as one paragraph. */
+type TranscriptTurn = NonNullable<CallRecordView["transcript"]>[number] & { indices: number[] };
+
+/** Group adjacent speech for reading, retaining the exact source of each finding. */
 export function transcriptTurns(
   transcript: NonNullable<CallRecordView["transcript"]>,
-): { speaker: "founder" | "prospect"; text: string; startSec: number }[] {
-  const turns: { speaker: "founder" | "prospect"; text: string; startSec: number }[] = [];
-  for (const s of transcript) {
+): TranscriptTurn[] {
+  const turns: TranscriptTurn[] = [];
+  for (const [index, s] of transcript.entries()) {
     const text = s.text.trim();
     if (!text) continue;
     const last = turns[turns.length - 1];
-    if (last && last.speaker === s.speaker) last.text = `${last.text} ${text}`;
-    else turns.push({ speaker: s.speaker, text, startSec: s.startSec });
+    if (
+      last &&
+      last.speaker === s.speaker &&
+      last.text.length + text.length < 420 &&
+      s.startSec - last.startSec < 40
+    ) {
+      last.text = `${last.text} ${text}`;
+      last.indices.push(index);
+    } else turns.push({ speaker: s.speaker, text, startSec: s.startSec, indices: [index] });
   }
   return turns;
 }

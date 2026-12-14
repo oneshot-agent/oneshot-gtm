@@ -538,6 +538,75 @@ describe("listCalls: role and size filters", () => {
 describe("the call brief", () => {
   const prospect = () => ledger.getProspectById(ledger.upsertProspect({ name: "Dana Smith" }))!;
 
+  it.each([true, false])("refreshes only for new evidence, due call %s", async (due) => {
+    callsOn();
+    const id = due ? enroll() : prospect().id;
+    if (due) atCallStep(id);
+    const input = { prospectId: id, ...(due ? { playName: PLAY } : {}) };
+    const reply = {
+      threadKey: "t1",
+      prospectId: id,
+      fromEmail: "dana@acme.test",
+      receivedAt: "2026-10-12T10:00:00Z",
+    };
+    responses.push(BRIEF_JSON, BRIEF_JSON, BRIEF_JSON);
+    const first = await callBriefFor(input);
+    ledger.recordInboxReply({ ...reply, id: "auto", kind: "auto", body: "Out of office" });
+    expect((await callBriefFor(input)).contextKey).toBe(first.contextKey);
+    ledger.recordInboxReply({
+      ...reply,
+      id: "human",
+      kind: "human",
+      body: "Only renewals please.\nOn Wednesday, Sam wrote:\nOld pitch",
+    });
+    const updated = await callBriefFor(input);
+    expect(updated.contextKey).not.toBe(first.contextKey);
+    expect(updated.context).toContainEqual({
+      label: "Email reply · 2026-10-12",
+      text: "Only renewals please.",
+    });
+    expect(prompts[1]).toContain("Only renewals please.");
+    expect(prompts[1]).not.toMatch(/Old pitch|Out of office|the message opens with it/);
+    cfg.productOneLiner = "New product wording";
+    const changed = await callBriefFor(input);
+    expect(changed.contextKey).not.toBe(updated.contextKey);
+    expect(await callBriefFor(input)).toEqual(changed);
+    expect(prompts).toHaveLength(3);
+  });
+
+  it("keeps verified history apart from a new hypothesis and handles six branches", async () => {
+    callsOn();
+    const person = prospect();
+    ledger.recordLinkedInReply({
+      prospectId: person.id,
+      source: "linkedin",
+      externalEventId: "unique",
+      occurredAt: "2026-11-10T12:00:00Z",
+      body: "Finance owns this.",
+    });
+    recordCall(person.id, { outcome: "not_now", note: "Try in Q2." });
+    responses.push(
+      JSON.stringify({
+        ...JSON.parse(BRIEF_JSON),
+        objective: "Find the owner",
+        hypothesis: "Does Finance review quotes?",
+        context: [{ text: "model invented" }],
+        objections: Array.from({ length: 6 }, (_, i) => ({
+          objection: "Concern " + i,
+          answer: "Understood.",
+          followUp: "What changed?",
+        })),
+      }),
+    );
+    const guide = await callBriefFor({ prospectId: person.id });
+    expect(guide.objections).toHaveLength(6);
+    expect(guide.objections[5]?.followUp).toBe("What changed?");
+    expect(guide.context?.map((c) => c.text).join(" ")).not.toContain("model invented");
+    expect(guide.hypothesis).toBe("Does Finance review quotes?");
+    expect(prompts[0]).toContain("Finance owns this.");
+    expect(prompts[0]).toContain("Try in Q2.");
+  });
+
   it("parses the model's JSON and flags a long voicemail", async () => {
     responses.push(
       JSON.stringify({
@@ -575,6 +644,24 @@ describe("the call brief", () => {
     expect(prompts[1]).not.toContain("PERSON");
   });
 
+  it("only shows proof actually in the product brief and makes no email promise without an address", () => {
+    const base = {
+      firstName: null,
+      fullName: null,
+      founderName: null,
+      product: null,
+      offer: null,
+      emailed: false,
+      proofSource: "A trial covers five locations.",
+    };
+    expect(parseCallBrief('{"proof":"A trial covers five locations."}', base).proof).toBe(
+      base.proofSource,
+    );
+    const unsupported = parseCallBrief('{"proof":"Used by 400 teams."}', base);
+    expect(unsupported.proof).toBeUndefined();
+    expect(unsupported.voicemail).not.toContain("email");
+  });
+
   it("falls back to honest lines when the model returns nothing usable", () => {
     const brief = parseCallBrief("not json", {
       firstName: "Dana",
@@ -582,7 +669,7 @@ describe("the call brief", () => {
       founderName: "Sam",
       product: "Widgets renewals",
       offer: null,
-      angle: null,
+      emailAvailable: true,
       emailed: false,
     });
     expect(brief).toMatchObject({
@@ -591,7 +678,7 @@ describe("the call brief", () => {
       objections: [],
       gatekeeper: "Could you put me through to Dana Smith, please?",
     });
-    expect(brief.opener).toContain("cold call");
+    expect(brief.opener).toContain("30 seconds");
     expect(brief.voicemail).toContain("I'll follow up by email");
     expect(
       parseCallBrief("{}", {
@@ -600,7 +687,7 @@ describe("the call brief", () => {
         founderName: null,
         product: null,
         offer: "Fix renewals",
-        angle: null,
+        emailAvailable: true,
         emailed: true,
       }),
     ).toMatchObject({ offer: "Fix renewals", gatekeeper: null });
@@ -788,7 +875,7 @@ describe("review fixes", () => {
     const prospect = ledger.getProspectById(id)!;
     const coldBrief = await buildCallBrief({ prospect, playName: PLAY, cfg: cfg as never });
     expect(prompts[0]).not.toContain("PRIOR EMAILS");
-    expect(coldBrief.opener).toContain("cold call");
+    expect(coldBrief.opener).toContain("30 seconds");
     ledger.recordSequenceEvent({
       prospectId: id,
       playName: PLAY,
@@ -858,7 +945,7 @@ describe("review fixes", () => {
       founderName: null,
       product: "Widgets renewals. . ",
       offer: null,
-      angle: null,
+      emailAvailable: true,
       emailed: false,
     });
     expect(brief.offer).toBe("Widgets renewals.");
