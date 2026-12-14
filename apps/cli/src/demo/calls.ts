@@ -1,14 +1,9 @@
 /**
- * The demo's call data, as pure data: the seed writes it and the site capture
- * (apps/web/scripts/capture-fixtures.ts) publishes only what matches it, so
+ * The demo's call data. The site capture publishes only calls matching it, so
  * a reused demo home's own calls never reach the public tree. Type imports
- * only, so the capture script can read it without loading the server.
- *
- * Every number is in the NANP range set aside for fiction (555-0100 to
- * 555-0199). The people are hand-written demo cast (dataset.ts PEOPLE), keyed
- * by the prospect id the seed gives them; the seed checks the email still
- * matches, so a reordered cast fails loudly instead of attaching a call to
- * someone else.
+ * only, so the capture script can load it without the server. Every number is
+ * in the NANP fiction range (555-0100 to 555-0199); the seed checks each id
+ * still names the same cast member.
  */
 import type { CallBrief, CallOutcome } from "@oneshot-gtm/shared-types";
 
