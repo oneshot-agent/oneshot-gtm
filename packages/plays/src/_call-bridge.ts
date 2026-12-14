@@ -167,10 +167,14 @@ export async function verifyMemberPhone(
   // without a code: reserved before the provider is asked.
   // A verification abandoned past its window holds the number for nobody.
   const staleBefore = new Date(Date.now() - VERIFY_TIMEOUT_MS).toISOString();
-  if (!shared.reserveMemberPhone(member, phone, staleBefore))
+  const reservation = shared.reserveMemberPhone(member, phone, staleBefore, own);
+  if (reservation.kind === "inactive")
+    throw new CallBridgeRequestError("Your membership is no longer active.", 403);
+  if (reservation.kind === "held")
     throw new CallBridgeRequestError("that number is another member's phone", 409);
-  // Every write below lands only on this reservation: never on a row written since.
-  const token = shared.memberPhone(member)?.write_token ?? "";
+  if (reservation.kind === "changed")
+    throw new CallBridgeRequestError("Your phone changed. Check it before verifying again.", 409);
+  const { token } = reservation;
   try {
     if (
       own?.status === "verifying" &&
@@ -196,6 +200,9 @@ export async function verifyMemberPhone(
         "This caller ID is already verified in OneShot. Remove it there before verifying it here, or use another number.",
         409,
       );
+    // A removal or replacement during the provider lookup cancels this challenge.
+    if (shared.memberPhone(member)?.write_token !== token)
+      throw new CallBridgeRequestError("Your phone changed. Check it before verifying again.", 409);
     const { validationCode, callerId } = await bridge.verifyCallerId(phone);
     shared.setMemberPhone({ member, phone, status: "verifying", validationCode, callerId }, token);
   } catch (err) {
@@ -770,7 +777,8 @@ function discardMemberOnly(id: number) {
     view &&
     TERMINAL.has(view.status ?? "") &&
     !view.connectedAt &&
-    view.transcriptStatus === "pending"
+    // The sweep may have given up on the transcript before it learned nobody answered.
+    (view.transcriptStatus === "pending" || view.transcriptStatus === "failed")
   )
     ledger.markRecordingDiscard(id);
 }
@@ -924,6 +932,13 @@ export async function startBridgedRecording(
   callId: number,
   opts: { bridge?: CallBridge | null } = {},
 ): Promise<CallRecordView> {
+  return queueRecordingOp(callId, () => applyRecord(callId, opts));
+}
+
+async function applyRecord(
+  callId: number,
+  opts: { bridge?: CallBridge | null },
+): Promise<CallRecordView> {
   const ledger = getLedger();
   const call = ledger.getBridgedCall(callId);
   if (!call || call.view.provider !== "oneshot")
@@ -933,7 +948,7 @@ export async function startBridgedRecording(
   // Recorded already: Record resumes the same recording, queued behind any
   // Stop still on its way, so the last press wins (a no-op when recording).
   if (call.view.transcriptStatus === "pending" && !call.discardPending)
-    return setBridgedRecordingPaused(callId, false, opts);
+    return applyRecordingPaused(callId, false, opts);
   if (call.view.transcriptStatus !== "none" || call.discardPending) return call.view;
   const bridge = bridgeFor(opts);
   if (!bridge) throw new CallBridgeRequestError(KEYS_MISSING, 409);
@@ -948,6 +963,10 @@ export async function startBridgedRecording(
   // Again after the status request: recording may have been turned off while it ran.
   if (!callsOf(loadConfig()).bridge?.record)
     throw new CallBridgeRequestError("recording is off for this workspace", 409);
+  // This read can be the first to observe the connection. A queued Stop must see it too.
+  ledger.updateBridgedCall(callId, { status: "connected" });
+  if (ledger.getCall(callId)?.status !== "connected")
+    throw new CallBridgeRequestError("Record works only while you are connected to them", 409);
   if (!ledger.claimRecording(callId, new Date().toISOString())) return ledger.getCall(callId)!;
   try {
     await bridge.setRecordingPaused(call.callId, false);
@@ -963,6 +982,7 @@ export async function startBridgedRecording(
     ledger.releaseRecording(callId);
     throw providerError(err);
   }
+  recordingUnsure.delete(callId);
   logEvent("call.recording_started", { call_id: callId });
   return ledger.getCall(callId)!;
 }
@@ -978,11 +998,20 @@ export async function setBridgedRecordingPaused(
   paused: boolean,
   opts: { bridge?: CallBridge | null } = {},
 ): Promise<CallRecordView> {
-  // One stop or resume per call at a time, in the order pressed: a slow
-  // Stop must never land after a Record and mark the call stopped.
+  return queueRecordingOp(callId, () => applyRecordingPaused(callId, paused, opts));
+}
+
+// Include the first Record's status read and unpause so Stop cannot overtake either.
+function queueRecordingOp(
+  callId: number,
+  operation: () => Promise<CallRecordView>,
+): Promise<CallRecordView> {
   const prev = recordingOps.get(callId) ?? Promise.resolve();
-  const run = prev.catch(() => undefined).then(() => applyRecordingPaused(callId, paused, opts));
-  const tail = run.catch(() => undefined);
+  const run = prev.then(operation);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
   recordingOps.set(callId, tail);
   void tail.then(() => {
     if (recordingOps.get(callId) === tail) recordingOps.delete(callId);
@@ -990,8 +1019,8 @@ export async function setBridgedRecordingPaused(
   return run;
 }
 
-/** Stop/resume requests per call, chained so they reach the provider and the ledger in order. */
-const recordingOps = new Map<number, Promise<unknown>>();
+/** Record and Stop requests reach the provider and ledger in the order pressed. */
+const recordingOps = new Map<number, Promise<void>>();
 /** Calls whose last stop/resume the provider may or may not have applied: the next press is sent. */
 const recordingUnsure = new Set<number>();
 

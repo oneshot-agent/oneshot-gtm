@@ -65,6 +65,7 @@ const {
   settleBridgedCallWork,
   discardBridgedRecording,
   startBridgedRecording,
+  setBridgedRecordingPaused,
   assertCallActor,
   VERIFY_TIMEOUT_MS,
 } = bridgeMod;
@@ -76,10 +77,12 @@ const PROSPECT = "+15126531187"; // Austin: America/Chicago
 /** Wednesday 10:00 in Chicago. */
 const IN_WINDOW = new Date("2026-11-18T16:00:00Z");
 
+// OneShot's caller IDs for the test wallet, independent of GTM's local phone records.
+const listedCallerIds = new Map<string, string>();
+
 interface Fake extends CallBridge {
   state: BridgeCallState;
   tx: BridgeTranscript;
-  verified: Set<string>;
 }
 
 function st(
@@ -123,17 +126,17 @@ function fakeBridge(over: Partial<Fake> = {}): Fake {
   const fake: Fake = {
     state: st("ringing_founder", null, false, null),
     tx: { status: "pending" },
-    verified: new Set(),
     verifyCallerId: vi.fn(async () => ({ validationCode: "654321", callerId: "caller-1" })),
-    isVerified: vi.fn(
-      async (phone: string, id?: string) => id === "bound-id" || fake.verified.has(phone),
-    ),
+    isVerified: vi.fn(async (phone: string, id?: string) => {
+      const current = listedCallerIds.get(phone);
+      return current !== undefined && (id === undefined || current === id);
+    }),
     start: vi.fn(async () => ({ callId: "CA1" })),
     connect: vi.fn(async () => {}),
     wallet: async () => "test-wallet",
     setRecordingPaused: vi.fn(async () => {}),
-    removeCallerId: vi.fn(async (phone: string) => {
-      fake.verified.delete(phone);
+    removeCallerId: vi.fn(async (phone: string, id: string) => {
+      if (listedCallerIds.get(phone) === id) listedCallerIds.delete(phone);
     }),
     deleteRecording: vi.fn(async () => true),
     status: vi.fn(async () => fake.state),
@@ -145,6 +148,7 @@ function fakeBridge(over: Partial<Fake> = {}): Fake {
 }
 
 function verifyOwner(phone = MEMBER) {
+  listedCallerIds.set(phone, "bound-id");
   getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
     member: "",
     phone,
@@ -177,6 +181,7 @@ beforeEach(() => {
       bridge: { provider: "oneshot", record: "always" },
     },
   };
+  listedCallerIds.clear();
   responses.length = 0;
   prompts.length = 0;
   timeouts.length = 0;
@@ -235,11 +240,15 @@ describe("startBridgedCall", () => {
 
   it("rejects a caller ID replaced outside GTM before requesting a paid bridge", async () => {
     verifyOwner();
-    const bridge = fakeBridge({ isVerified: vi.fn(async () => false) });
+    const bridge = fakeBridge();
+    listedCallerIds.set(MEMBER, "replacement-id");
+    listedCallerIds.set(PROSPECT, "bound-id");
     await expect(
       startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge }),
     ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/caller ID changed/) });
+    expect(bridge.isVerified).toHaveBeenCalledWith(MEMBER, "bound-id");
     expect(bridge.start).not.toHaveBeenCalled();
+    expect(listedCallerIds.get(MEMBER)).toBe("replacement-id");
     expect((await callsMe(null, { bridge })).phone.status).toBe("none");
   });
 
@@ -275,6 +284,7 @@ describe("startBridgedCall", () => {
   });
 
   it("rings the member, dials the prospect and writes the call with its member", async () => {
+    listedCallerIds.set(MEMBER, "bound-id");
     getSharedDb().forCallingWallet("test-wallet").setMemberPhone({
       member: "mia@example.com",
       phone: MEMBER,
@@ -730,6 +740,31 @@ describe("recording only once the prospect agreed (ask)", () => {
     expect(timeouts).toEqual([60_000]);
   });
 
+  it("applies Stop after an in-flight first Record, so capture stays stopped", async () => {
+    const bridge = fakeBridge();
+    const id = await connected(bridge);
+    bridge.state = st("connected", 5, true);
+    await refreshBridgedCall(id, { bridge, now: IN_WINDOW });
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const applied: boolean[] = [];
+    vi.mocked(bridge.setRecordingPaused).mockImplementation(async (_callId, paused) => {
+      if (!paused) {
+        first.resolve();
+        await release.promise;
+      }
+      applied.push(paused);
+    });
+    const record = startBridgedRecording(id, { bridge });
+    await first.promise;
+    const stop = setBridgedRecordingPaused(id, true, { bridge });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release.resolve();
+    await Promise.all([record, stop]);
+    expect(applied).toEqual([false, true]);
+    expect(ledger.getCall(id)?.recordingPaused).toBe(true);
+  });
+
   it("keeps a call nobody recorded at no transcript", async () => {
     const bridge = fakeBridge();
     const id = await connected(bridge);
@@ -941,6 +976,37 @@ describe("sweepBridgedCalls", () => {
     expect(await sweepBridgedCalls({ bridge, now })).toEqual({ checked: 0, gaveUp: 0 });
   });
 
+  it("still deletes member-only audio when a delayed sweep expires the transcript first", async () => {
+    verifyOwner();
+    const bridge = fakeBridge();
+    const id = bridged(
+      (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
+    );
+    bridge.state = st("ended", null, false);
+    vi.mocked(bridge.deleteRecording).mockResolvedValueOnce(false);
+    const now = new Date(IN_WINDOW.getTime() + 7 * 3600_000);
+    expect(await sweepBridgedCalls({ bridge, now })).toEqual({ checked: 1, gaveUp: 1 });
+    expect(bridge.deleteRecording).toHaveBeenCalledWith("CA1");
+    expect(ledger.getBridgedCall(id)?.discardPending).toBe(true);
+    await sweepBridgedCalls({ bridge, now: new Date(now.getTime() + 60_000) });
+    expect(bridge.deleteRecording).toHaveBeenCalledTimes(2);
+    expect(ledger.getBridgedCall(id)?.discardPending).toBe(false);
+    expect(bridge.transcript).not.toHaveBeenCalled();
+  });
+
+  it("preserves audio when the delayed status confirms the prospect answered", async () => {
+    verifyOwner();
+    const bridge = fakeBridge();
+    const id = bridged(
+      (await startBridgedCall({ prospectId: prospect(), member: null, now: IN_WINDOW, bridge })).id,
+    );
+    bridge.state = st("ended", 45, true);
+    const now = new Date(IN_WINDOW.getTime() + 7 * 3600_000);
+    expect(await sweepBridgedCalls({ bridge, now })).toEqual({ checked: 1, gaveUp: 1 });
+    expect(ledger.getCall(id)?.transcriptStatus).toBe("failed");
+    expect(bridge.deleteRecording).not.toHaveBeenCalled();
+  });
+
   it("idles with calls off or no keys", async () => {
     const bridge = fakeBridge();
     cfg = { calls: { enabled: false } };
@@ -1056,11 +1122,12 @@ describe("the suggested outcome", () => {
 
 describe("member phones", () => {
   it("refuses a number another active member holds, whether or not OneShot lists it", async () => {
+    getSharedDb().addMember({ email: "mia@example.com", role: "member" });
     getSharedDb()
       .forCallingWallet("test-wallet")
       .setMemberPhone({ member: "", phone: MEMBER, status: "verified", callerId: "caller-1" });
     const bridge = fakeBridge();
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     await expect(verifyMemberPhone("mia@example.com", MEMBER, { bridge })).rejects.toMatchObject({
       status: 409,
       message: "that number is another member's phone",
@@ -1117,6 +1184,7 @@ describe("member phones", () => {
   });
 
   it("verifies a new phone with a code, then flips to verified once listed", async () => {
+    getSharedDb().addMember({ email: "mia@example.com", role: "member" });
     const bridge = fakeBridge();
     const view = await verifyMemberPhone("Mia@Example.com", "(415) 555-0111", { bridge });
     expect(bridge.verifyCallerId).toHaveBeenCalledWith(MEMBER);
@@ -1134,7 +1202,7 @@ describe("member phones", () => {
     });
     expect(await memberCanBridge("mia@example.com", { bridge })).toBe(false);
     expect((await checkMemberPhone("mia@example.com", { bridge })).status).toBe("verifying");
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     const done = await checkMemberPhone("mia@example.com", { bridge });
     expect(done).toMatchObject({ status: "verified", validationCode: null });
     expect(done.verifiedAt).toBeTruthy();
@@ -1160,7 +1228,7 @@ describe("member phones", () => {
   it("will not verify a stale challenge even if the account later lists the number", async () => {
     const bridge = fakeBridge();
     await verifyMemberPhone(null, MEMBER, { bridge });
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     const now = new Date(Date.now() + VERIFY_TIMEOUT_MS + 1000);
     expect((await checkMemberPhone(null, { bridge, now })).status).toBe("failed");
     await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
@@ -1173,7 +1241,7 @@ describe("member phones", () => {
 
   it("never claims or revokes a caller ID already used elsewhere", async () => {
     const bridge = fakeBridge();
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
       status: 409,
       message: expect.stringMatching(/already verified/),
@@ -1181,9 +1249,9 @@ describe("member phones", () => {
     expect(bridge.verifyCallerId).not.toHaveBeenCalled();
     await removeMemberPhone(null, { bridge });
     expect(bridge.removeCallerId).not.toHaveBeenCalled();
-    bridge.verified.delete(MEMBER);
+    listedCallerIds.delete(MEMBER);
     await verifyMemberPhone(null, MEMBER, { bridge });
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verified");
     expect((await verifyMemberPhone(null, MEMBER, { bridge })).status).toBe("verified");
     expect(bridge.verifyCallerId).toHaveBeenCalledTimes(1);
@@ -1553,12 +1621,12 @@ describe("only the challenge Verify started proves a phone", () => {
     const bridge = fakeBridge();
     // A reservation left by a Verify that never reached OneShot.
     getSharedDb().forCallingWallet("test-wallet").reserveMemberPhone("", MEMBER);
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     expect((await checkMemberPhone(null, { bridge })).status).toBe("verifying");
     await expect(verifyMemberPhone(null, MEMBER, { bridge })).rejects.toMatchObject({
       status: 409,
     });
-    bridge.verified.delete(MEMBER);
+    listedCallerIds.delete(MEMBER);
     const again = await verifyMemberPhone(null, MEMBER, { bridge });
     expect(again).toMatchObject({ status: "verifying", validationCode: "654321" });
     expect(bridge.removeCallerId).not.toHaveBeenCalled();
@@ -1588,7 +1656,7 @@ describe("a failed phone needs a fresh Verify", () => {
     getSharedDb()
       .forCallingWallet("test-wallet")
       .setMemberPhone({ member: "", phone: MEMBER, status: "failed", error: "x" });
-    bridge.verified.add(MEMBER);
+    listedCallerIds.set(MEMBER, "caller-1");
     expect((await checkMemberPhone(null, { bridge })).status).toBe("failed");
   });
 });
