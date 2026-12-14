@@ -562,6 +562,10 @@ describe("phone guard", () => {
     // After a fictional number, which stays allowed and hides nothing.
     expect(phoneLeaks('"415 555 0142 or 020 7123 4567"')).toEqual(["020 7123 4567"]);
     expect(phoneLeaks('"415 555 0142 020 7123 4567"')).toEqual(["020 7123 4567"]);
+    expect(phoneLeaks('"415-555-0142/020 7123 4567"')).toEqual(["020 7123 4567"]);
+    expect(phoneLeaks('"415.555.0142.020 7123 4567" "2026-12-14/020 7123 4567"')).toEqual([
+      "020 7123 4567",
+    ]);
     // The 01xx that ends a fictional number does not start a national one.
     expect(phoneLeaks('"415 555 0142 415 555 0143" "415-555-0142 415-555-0143"')).toEqual([]);
     expect(phoneLeaks('"(415) 555 0142 (415) 555 0143" "4155550142"')).toEqual([]);
@@ -593,6 +597,19 @@ describe("phone guard", () => {
       "01.23.45.67.89",
       "01.05.2026.09",
     ]);
+    // A clock time before a date, and dates glued into a range, are still no number.
+    expect(phoneLeaks('"09:00 2026-12-14" "09:00:00 01.05.2026" "3:05 2026-01-05"')).toEqual([]);
+    expect(phoneLeaks('"2026-12-01/2026-12-14" "15.01.2026-16.01.2026"')).toEqual([]);
+    // A trunk group in front of date-shaped digits is a number, whether or not the date exists.
+    expect(phoneLeaks('"(020) 30-30-2020" "020 12-12-2020"')).toEqual([
+      "(020) 30-30-2020",
+      "020 12-12-2020",
+    ]);
+    // No date on the calendar is exempt, and a number after a clock time still shows.
+    expect(phoneLeaks('"02.30.2026 07" "09:00 020 7123 4567"')).toEqual([
+      "02.30.2026 07",
+      "020 7123 4567",
+    ]);
   });
 
   it("refuses a captured tree that holds a real number", async () => {
@@ -612,6 +629,8 @@ describe("phone guard", () => {
         ["030/12345678", "030/12345678"],
         ["020\n    7123 4567", "020\n    7123 4567"],
         ["0161 496 0123x12", "0161 496 0123"],
+        ["(020) 30-30-2020", "(020) 30-30-2020"],
+        ["415-555-0142/020 7123 4567", "020 7123 4567"],
       ] as const) {
         writeFileSync(join(dir, "person.json"), JSON.stringify({ note: `ring ${written}` }));
         expect(await guard(dir)).toBe(false);
@@ -620,6 +639,11 @@ describe("phone guard", () => {
       // A day-first date and a clock time are no number: the tree is clean again.
       writeFileSync(join(dir, "person.json"), JSON.stringify({ note: "met 01.05.2026 09:30" }));
       expect(await guard(dir)).toBe(true);
+      // So are a clock time before a date, and a fictional number before a slash.
+      for (const note of ["met 09:00 2026-12-14", "ring 415-555-0142/415-555-0143"]) {
+        writeFileSync(join(dir, "person.json"), JSON.stringify({ note }));
+        expect(await guard(dir)).toBe(true);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
