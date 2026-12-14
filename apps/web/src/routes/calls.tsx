@@ -304,14 +304,14 @@ export function CallsView({
 
   return (
     <div className="flex flex-col gap-6">
-      {header}
+      <div className={row ? "max-lg:hidden" : undefined}>{header}</div>
       {error && (
         <div className="font-mono text-[12px] text-[color:var(--ink-blocked-2)]">
           couldn't refresh calls · {error.message}
         </div>
       )}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <div className="flex min-w-0 flex-col gap-8">
+        <div className={cn("flex min-w-0 flex-col gap-8", row && "max-lg:hidden")}>
           {filters && <div className="-mb-4">{filters}</div>}
           {section(
             "Due",
@@ -345,6 +345,15 @@ export function CallsView({
           key={row ? rowId(row) : "none"}
           className="min-w-0 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-7rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain"
         >
+          {row && (
+            <button
+              className="mb-3 text-[14px] text-ink-cream-2 lg:hidden"
+              type="button"
+              onClick={() => onOpen(null)}
+            >
+              ‹ All calls
+            </button>
+          )}
           {row ? (
             <DialPanel
               // A different call asked for on the same row is a new panel, not this one's pin.

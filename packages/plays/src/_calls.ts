@@ -33,6 +33,7 @@ import {
   productBriefText,
   readPersonHalf,
   sliceText,
+  stripQuotedChain,
   callBridgeFromEnv,
   type CallCandidate,
   type OneShotConfig,
@@ -44,6 +45,7 @@ import { offerBlock } from "./_prospect-offer.ts";
 import { recentPostsBlock } from "./_recent-posts.ts";
 import type { SequenceOfferValue } from "./_sequence-offer.ts";
 import {
+  buildPriorCallsBlock,
   callStepIsNext,
   completeCallStep,
   getPriorStepsForProspect,
@@ -96,11 +98,20 @@ function offerKeyOf(offer: SequenceOfferValue | null): string | null {
 export function callBriefText(brief: CallBrief): string {
   return [
     `Opener: ${brief.opener}`,
+    ...(brief.relevance ? [brief.relevance] : []),
+    ...(brief.problem ? [brief.problem] : []),
     `Offer: ${brief.offer}`,
     ...(brief.questions.length > 0 ? ["Questions:", ...brief.questions.map((q) => `- ${q}`)] : []),
     ...(brief.objections.length > 0
-      ? ["Objections:", ...brief.objections.map((o) => `- ${o.objection} → ${o.answer}`)]
+      ? [
+          "Objections:",
+          ...brief.objections.map((o) =>
+            `- ${o.objection} → ${o.answer} ${o.followUp ?? ""}`.trim(),
+          ),
+        ]
       : []),
+    ...(brief.close ? [`Close: ${brief.close}`] : []),
+    ...(brief.confirmation ? [brief.confirmation] : []),
     `Voicemail: ${brief.voicemail}`,
     ...(brief.gatekeeper ? [`Gatekeeper: ${brief.gatekeeper}`] : []),
   ].join("\n");
@@ -119,7 +130,7 @@ function angleHook(angleJson: string | null | undefined): string {
 /**
  * Turn the model's JSON into a brief, filling what is missing from the
  * inputs so the founder always has something honest to read: the offer from
- * the sequence, the angle or the product line; a plain opener and voicemail;
+ * the sequence or the product line; a plain opener and voicemail;
  * no questions or objections rather than invented ones.
  */
 export function parseCallBrief(
@@ -130,50 +141,63 @@ export function parseCallBrief(
     founderName: string | null;
     product: string | null;
     offer: string | null;
-    angle: string | null;
+    emailAvailable?: boolean;
+    proofSource?: string | null;
     emailed: boolean;
   },
 ): CallBrief {
-  const parsed = tryParseJsonObject<Record<string, unknown>>(content, {});
+  const parsed = tryParseJsonObject<Record<string, unknown>>(content, {}) ?? {};
   const hi = fallback.firstName ? `Hi ${fallback.firstName}` : "Hi";
-  const who = fallback.founderName ? `this is ${fallback.founderName}` : "I'm the founder";
+  const who = fallback.founderName ? `, this is ${fallback.founderName}` : "";
   const offer =
     str(parsed["offer"]) ||
     str(fallback.offer) ||
-    str(fallback.angle) ||
     (fallback.product ? `${trimEndDots(fallback.product)}.` : "");
   const opener =
     str(parsed["opener"]) ||
-    `${hi}, ${who}. ${
+    `${hi}${who}. ${
       fallback.emailed
         ? "I emailed you recently and wanted to follow up by phone."
-        : "This is a cold call, so I'll be quick."
-    } Do you have a minute?`;
+        : "I know you weren't expecting my call."
+    } Can I take 30 seconds to explain why I called?`;
   const questions = (Array.isArray(parsed["questions"]) ? parsed["questions"] : [])
     .map(str)
     .filter(Boolean)
-    .slice(0, 3);
-  const objections = (Array.isArray(parsed["objections"]) ? parsed["objections"] : [])
-    .map((o) =>
-      o && typeof o === "object"
-        ? {
-            objection: str((o as Record<string, unknown>)["objection"]),
-            answer: str((o as Record<string, unknown>)["answer"]),
-          }
-        : null,
-    )
-    .filter((o): o is { objection: string; answer: string } => !!o?.objection && !!o.answer)
-    .slice(0, 4);
+    .slice(0, 5);
+  const objections: CallBrief["objections"] = [];
+  for (const item of Array.isArray(parsed["objections"]) ? parsed["objections"] : []) {
+    const objection = clipLine(item?.objection, 80);
+    const answer = clipLine(item?.answer, 280);
+    const followUp = clipLine(item?.followUp, 240);
+    if (objection && answer)
+      objections.push({ objection, answer, ...(followUp ? { followUp } : {}) });
+    if (objections.length === 6) break;
+  }
   const voicemail =
     str(parsed["voicemail"]) ||
-    `${hi}, ${who}.${offer ? ` ${offer}` : ""} I'll follow up by email.`;
+    `${hi}${who}.${offer ? ` ${offer}` : ""}${fallback.emailAvailable || fallback.emailed ? " I'll follow up by email." : ""}`;
   const gatekeeperRaw = parsed["gatekeeper"];
   const gatekeeper =
     gatekeeperRaw === null
       ? null
       : str(gatekeeperRaw) ||
         (fallback.fullName ? `Could you put me through to ${fallback.fullName}, please?` : null);
-  return { opener, offer, questions, objections, voicemail, gatekeeper };
+  const brief: CallBrief = { opener, offer, questions, objections, voicemail, gatekeeper };
+  for (const field of [
+    "objective",
+    "hypothesis",
+    "relevance",
+    "problem",
+    "close",
+    "confirmation",
+  ] as const) {
+    const text = clipLine(parsed[field], 320);
+    if (text) brief[field] = text;
+  }
+  const proof = str(parsed["proof"]);
+  if (proof && proof.length <= 200 && str(fallback.proofSource).includes(proof))
+    brief.proof = proof;
+  return brief;
 }
 
 /**
@@ -255,21 +279,15 @@ function callPostsBlock(
   });
 }
 
-/**
- * Write the brief for a call to this prospect: a paid completion on the
- * workspace's configured model. The inputs follow a follow-up email's: the
- * prospect's role and researched facts, the sequence's offer (with the
- * product brief), the emails already sent, the angle, the product line and
- * the voice card, plus earlier calls. Without a play the offer is whatever
- * the product brief supports.
- */
-export async function buildCallBrief(input: {
+type BriefInput = {
   prospect: ProspectRecord;
   playName: string | null;
   cfg: OneShotConfig;
-  /** The sequence's offer as the caller resolved it; read from the cadence otherwise. */
   sequenceOffer?: SequenceOfferValue | null;
-}): Promise<CallBrief> {
+};
+
+/** One local read of the evidence for the prompt, its cache key and the research tab. */
+function briefInputs(input: BriefInput) {
   const { prospect, playName, cfg } = input;
   const offer =
     input.sequenceOffer !== undefined
@@ -278,7 +296,7 @@ export async function buildCallBrief(input: {
         ? sequenceOffer(prospect, playName)
         : null;
   const offerLines = playName
-    ? offerBlock(offer, cfg, playName, { sequence: true })
+    ? offerBlock(offer, cfg, playName, { sequence: true, call: true })
     : cfg.productBrief?.trim()
       ? `PRODUCT BRIEF (the only source of product claims):\n${productBriefText(cfg) ?? ""}`
       : null;
@@ -287,24 +305,81 @@ export async function buildCallBrief(input: {
     prior.length > 0
       ? [
           "PRIOR EMAILS (what the founder already sent them; the call follows up on these):",
-          ...prior.flatMap((s) => [
-            `--- step ${s.stepIndex} (${s.label}) ---`,
-            `Subject: ${s.subject}`,
-            s.body ?? "",
-          ]),
+          ...prior
+            .slice(-3)
+            .flatMap((s) => [
+              `--- step ${s.stepIndex} (${s.label}) ---`,
+              `Subject: ${s.subject}`,
+              clipLine(s.body, 1200) ?? "",
+            ]),
         ].join("\n")
       : null;
-  const calls = getLedger().listCallsForProspect(prospect.id).slice(0, 3);
-  const callsBlock =
-    calls.length > 0
-      ? [
-          "PRIOR CALLS (newest first):",
-          ...calls.map(
-            (c) =>
-              `- ${c.startedAt.slice(0, 10)}: ${c.outcome ?? "not logged"}${c.note ? ` (${c.note.replace(/\s+/g, " ").slice(0, 200)})` : ""}`,
-          ),
-        ].join("\n")
-      : null;
+  const ledger = getLedger();
+  const context: NonNullable<CallBrief["context"]> = [];
+  const add = (label: string, value: unknown, limit = 350) => {
+    const text = clipLine(value, limit);
+    if (text) context.push({ label, text });
+  };
+  const replies = [
+    ...ledger
+      .listInboxRepliesForProspect(prospect.id)
+      .filter((r) => (r.kind ?? "human") === "human" && !r.auto_reason)
+      .map((r) => ({ at: r.received_at, label: "Email reply", text: stripQuotedChain(r.body) })),
+    ...ledger
+      .listChannelEventsForProspect(prospect.id)
+      .filter((r) => r.channel === "linkedin" && r.event_type === "reply")
+      .map((r) => ({ at: r.occurred_at, label: "LinkedIn reply", text: r.body })),
+  ].toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const r of replies.slice(0, 3)) add(`${r.label} · ${r.at.slice(0, 10)}`, r.text, 600);
+  const callsBlock = buildPriorCallsBlock(prospect.id, cfg.founderEmail, "call");
+  const linked = ledger
+    .listSequenceEventsForProspect(prospect.id)
+    .findLast((e) => e.channel === "linkedin");
+  if (linked) add("LinkedIn outreach", linked.created_at.slice(0, 10));
+  if (prior.length) add("Last email sent", prior.at(-1)?.subject);
+  const queueId = playName ? ledger.getCadence(prospect.id, playName)?.queue_id : null;
+  const queue =
+    queueId != null
+      ? ledger.getQueueRow(queueId)
+      : ledger
+          .listQueueRowsForProspect(prospect.id)
+          .find((q) => !playName || q.play_name === playName);
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(queue?.payload_json ?? "{}") ?? {};
+  } catch {
+    // Older, unreadable finder data should not hide the rest of the history.
+  }
+  const size = companySizeOf(payload);
+  const research = payload["personResearch"] as
+    | { company?: { domain?: string; industry?: string } }
+    | undefined;
+  const half = readPersonHalf(prospect.dossier_json) as Record<string, unknown> | null;
+  add(
+    "Website",
+    research?.company?.domain ??
+      payload["companyDomain"] ??
+      payload["website"] ??
+      payload["domain"],
+  );
+  add("Industry", research?.company?.industry ?? payload["industry"]);
+  add(
+    "Size",
+    [size.staff && `${size.staff}+ staff`, size.sites && `${size.sites} locations`]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  add("Profile", prospect.linkedin_url ?? half?.["linkedinUrl"]);
+  add("Fit assessment", prospect.icp_verdict_reason);
+  // The remaining fields already have dedicated prompt blocks.
+  const additionalEvidence = context.map((c) => `${c.label}: ${c.text}`);
+  add("Company", half?.["companyFacts"]);
+  add("Location", half?.["location"]);
+  add("Research angle", angleHook(prospect.angle_json));
+  add("Product", cfg.productOneLiner);
+  add("Offer", offer?.offer);
+  add("Benefit", offer?.return);
+  add("How it works", offer?.steps);
   const angleBlock = angleBlockFromJson(prospect.angle_json);
   const personLines = personContextLines(prospect);
   const postsBlock = callPostsBlock(prospect);
@@ -315,6 +390,8 @@ export async function buildCallBrief(input: {
     `PROSPECT: ${prospect.name ?? "(unknown)"}`,
     `COMPANY: ${prospect.company ?? "(unknown)"}`,
     ...prospectContextLines(prospect),
+    `EMAIL AVAILABLE: ${prospect.email ? "yes" : "no"}`,
+    ...additionalEvidence,
     ...(personLines.length > 0 ? ["", ...personLines] : []),
     ...(postsBlock ? ["", postsBlock] : []),
     ...(offerLines ? ["", offerLines] : []),
@@ -323,13 +400,26 @@ export async function buildCallBrief(input: {
     ...(angleBlock ? ["", angleBlock] : []),
     ...(voice ? ["", voice.text] : []),
   ].join("\n");
+  const system = loadPrompt("call-brief");
+  const contextKey = createHash("sha256")
+    .update(JSON.stringify([2, system, user, context, playName]))
+    .digest("hex");
+  return { user, system, contextKey, context, prior, offer };
+}
+
+export async function buildCallBrief(
+  input: BriefInput,
+  prepared = briefInputs(input),
+): Promise<CallBrief> {
+  const { user, system, contextKey, context, prior, offer } = prepared;
+  const { prospect, cfg } = input;
   const res = await complete({
     messages: [
-      { role: "system", content: loadPrompt("call-brief") },
+      { role: "system", content: system },
       { role: "user", content: user },
     ],
     temperature: 0.5,
-    maxTokens: 900,
+    maxTokens: 1450,
   });
   const brief = parseCallBrief(res.content, {
     firstName: firstNameFrom(prospect.name),
@@ -337,10 +427,11 @@ export async function buildCallBrief(input: {
     founderName: cfg.founderName?.trim() || null,
     product: cfg.productOneLiner?.trim() || null,
     offer: offer?.offer ?? null,
-    angle: angleHook(prospect.angle_json),
+    emailAvailable: !!prospect.email,
+    proofSource: cfg.productBrief,
     emailed: prior.length > 0,
   });
-  return { ...brief, flags: callBriefFlags(brief) };
+  return { ...brief, context, contextKey, flags: callBriefFlags(brief) };
 }
 
 /** The call step's builder: the brief, the number and their local time now. */
@@ -368,9 +459,8 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
 /**
  * The brief the dial panel shows. For a cadence whose next step is a call,
  * its stored preview (written through the preview path when there is none,
- * when `regenerate` asks for a new one, or when the offer it restates was
- * replaced since). For anyone else, the brief cached for them, written on
- * demand once and again on `regenerate` or a replaced offer.
+ * when requested or when its inputs change). Legacy previews without a
+ * fingerprint use their original offer check until explicitly regenerated.
  */
 export async function callBriefFor(input: {
   prospectId: number;
@@ -384,8 +474,16 @@ export async function callBriefFor(input: {
     const draft = ledger.getCadenceDraft({ prospectId: input.prospectId, playName: step });
     const stored = draft?.payload as StepPayload | undefined;
     const prospect = ledger.getProspectById(input.prospectId);
-    const current = prospect ? offerKeyOf(sequenceOffer(prospect, step)) : null;
-    if (!input.regenerate && stored?.kind === "call" && (stored.offerKey ?? null) === current)
+    if (
+      !input.regenerate &&
+      prospect &&
+      stored?.kind === "call" &&
+      stored.brief &&
+      (stored.brief.contextKey
+        ? stored.brief.contextKey ===
+          briefInputs({ prospect, playName: step, cfg: loadConfig() }).contextKey
+        : (stored.offerKey ?? null) === offerKeyOf(sequenceOffer(prospect, step)))
+    )
       return stored.brief;
     const preview = await previewCadenceStep({ prospectId: input.prospectId, playName: step });
     if ("waiting" in preview || "skipped" in preview) throw new Error(preview.message);
@@ -406,16 +504,20 @@ export async function callBriefFor(input: {
   // the cadence or its queue row since makes the cached brief stale.
   const offer = playName ? sequenceOffer(prospect, playName) : null;
   const offerKey = offerKeyOf(offer);
+  const request = { prospect, playName, cfg: loadConfig(), sequenceOffer: offer };
+  const prepared = briefInputs(request);
   if (!input.regenerate) {
     const cached = ledger.getCallBrief(input.prospectId);
-    if (cached && cached.playName === playName && cached.offerKey === offerKey) return cached.brief;
+    if (
+      cached &&
+      cached.playName === playName &&
+      (cached.brief.contextKey
+        ? cached.brief.contextKey === prepared.contextKey
+        : cached.offerKey === offerKey)
+    )
+      return cached.brief;
   }
-  const brief = await buildCallBrief({
-    prospect,
-    playName,
-    cfg: loadConfig(),
-    sequenceOffer: offer,
-  });
+  const brief = await buildCallBrief(request, prepared);
   ledger.saveCallBrief({ prospectId: input.prospectId, playName, brief, offerKey });
   return brief;
 }

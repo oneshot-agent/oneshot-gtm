@@ -14,7 +14,7 @@ function hasFlag(f: PersonView["flags"]): boolean {
 }
 
 /** A part of the pane a page already shows its own way. `call` drops call touches. */
-export type PersonPanePart = "header" | "touches" | "cadences" | "call";
+export type PersonPanePart = "header" | "bio" | "touches" | "cadences" | "call";
 
 function LoadError({ error }: { error: Error }) {
   return (
@@ -104,7 +104,9 @@ export function PersonPane({
           </div>
         )
       )}
-      <PersonBio dossier={person.dossier} queueId={queueId ?? person.queueId} />
+      {!omit.includes("bio") && (
+        <PersonBio dossier={person.dossier} queueId={queueId ?? person.queueId} />
+      )}
       {!omit.includes("touches") && (
         <section aria-label="Touches">
           <PaneHeading>touches</PaneHeading>

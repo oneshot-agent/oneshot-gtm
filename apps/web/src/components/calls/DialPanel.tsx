@@ -1,7 +1,6 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type {
-  CallBrief,
   CallListResponse,
   CallListRow,
   CallRecordMode,
@@ -30,9 +29,7 @@ import {
   recordingDeletable,
   visibleDraft,
   saveHeld,
-  speakerLabel,
   suggestedPick,
-  transcriptTurns,
 } from "../../lib/bridgeCall.ts";
 import { cn, timeAgo } from "../../lib/cn.ts";
 import {
@@ -52,7 +49,9 @@ import {
   type CallTimer,
   type RowKey,
 } from "../../lib/dialler.ts";
-import { humanizeFlag } from "../../lib/flagLabels.ts";
+import { CallScript, CallContext } from "./CallScript.tsx";
+import { TranscriptView } from "./TranscriptView.tsx";
+export { TranscriptView } from "./TranscriptView.tsx";
 import {
   connectedAtMs,
   RECORDING_TONE_CLASS,
@@ -175,7 +174,9 @@ export function DialPanel({
   const brief = useQuery({
     queryKey: briefKey(row),
     queryFn: () => api.callBrief(row.prospectId, { playName: row.playName }).then((r) => r.brief),
-    staleTime: Infinity,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
   const regenerate = useMutation({
@@ -309,6 +310,8 @@ export function DialPanel({
       if (c.id === call?.id) dispatch({ kind: "forget-call" });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void qc.invalidateQueries({ queryKey: liveCallsKey });
+      await qc.cancelQueries({ queryKey: ["call-brief", row.prospectId] });
+      void qc.invalidateQueries({ queryKey: ["call-brief", row.prospectId] });
       toast.success(discardToast(c));
     },
     onError: (err) => toast.error(`couldn't delete the recording · ${err.message}`),
@@ -337,7 +340,7 @@ export function DialPanel({
   useEffect(() => {
     if (suggestionCallId == null || suggestedFor.current === suggestionCallId) return;
     const pick = suggestedPick(call?.suggestion ?? null);
-    if (!pick) return;
+    if (!pick || call?.suggestion?.partial) return;
     suggestedFor.current = suggestionCallId;
     dispatch({ kind: "suggest", ...pick });
     // Applied once per call, when its suggestion first arrives.
@@ -413,7 +416,26 @@ export function DialPanel({
   }, []);
 
   const localTime = localTimeNow(row.local, now);
-  const flags = brief.data?.flags ?? [];
+  const talking = callLive || (!call && startedAt != null);
+  const review = !!call && !callLive;
+  const [tab, setTab] = useState<"Script" | "Research" | "History">("Script");
+  const root = useRef<HTMLDivElement>(null);
+  const [takingNotes, setTakingNotes] = useState(false);
+  useEffect(() => {
+    if (talking) setTab("Script");
+    else setTakingNotes(false);
+    if (talking || review) root.current?.scrollIntoView?.({ block: "start" });
+  }, [talking, review]);
+  const notes = (
+    <Textarea
+      rows={talking ? 2 : 3}
+      className={talking ? "min-h-12" : "mt-3"}
+      placeholder={talking ? "Take notes while you talk…" : "Note"}
+      aria-label="Note"
+      value={state.note}
+      onChange={(e) => dispatch({ kind: "note", note: e.target.value })}
+    />
+  );
   const noteSuggested = !!state.noteFromCall;
   const needsPhone =
     !bridged &&
@@ -422,11 +444,14 @@ export function DialPanel({
     row.phone != null;
 
   return (
-    <div className="flex flex-col gap-5 rounded-[var(--radius-md)] border border-ink-rule bg-ink-bg-deep/50 p-5">
+    <div
+      ref={root}
+      className="flex min-w-0 flex-col gap-4 rounded-[var(--radius-md)] border border-ink-rule bg-ink-bg-deep/50 p-3 sm:p-5"
+    >
       <PersonPane
         prospectId={row.prospectId}
         highlightPlay={row.playName}
-        omit={["touches", "cadences"]}
+        omit={["touches", "cadences", "bio"]}
         fallback={{ name: row.name, title: row.title, company: row.company }}
         aside={
           <>
@@ -453,7 +478,12 @@ export function DialPanel({
             </div>
             <div className="font-mono text-[11.5px] text-ink-muted">
               {row.phone ? mask("phone", row.phone) : <NoNumber row={row} />}
-              {localTime && <span> · {localTime} their time</span>}
+              {localTime && (
+                <span className="max-sm:block max-sm:text-right">
+                  <span className="max-sm:hidden"> · </span>
+                  {localTime} their time
+                </span>
+              )}
             </div>
           </>
         }
@@ -473,63 +503,145 @@ export function DialPanel({
         </div>
       )}
 
-      {call && (
-        <section>
-          <SheetHeading label="call" />
-          <BridgeCallView
-            call={call}
-            first={firstName(mask("name", row.name))}
-            record={recordMode}
-            connectedSec={connectedSec}
-            hangingUp={hangUp.isPending}
-            onHangUp={() => hangUp.mutate(call.id)}
-            pollError={live.error}
-            masked={masked}
-            commitments={commitments}
-            onRemoveCommitment={removeCommitment}
-            onRecord={() => startRecording.mutate(call.id)}
-            recording={startRecording.isPending}
-            onStopRecording={() => stopRecording.mutate(call.id)}
-            stoppingRecording={stopRecording.isPending}
-            onDeclineConsent={() => discard.mutate(call.id)}
-            declineDisabled={discard.isPending}
-            onEndedByMember={() => setEndedByMember(call.id)}
-          />
+      {(call || talking) && (
+        <section
+          className={cn(
+            talking && "sticky top-0 z-10 border-b border-ink-rule bg-ink-bg-deep py-2",
+          )}
+        >
+          {call && (
+            <BridgeCallView
+              call={call}
+              first={firstName(mask("name", row.name))}
+              record={recordMode}
+              connectedSec={connectedSec}
+              hangingUp={hangUp.isPending}
+              onHangUp={() => hangUp.mutate(call.id)}
+              pollError={live.error}
+              masked={masked}
+              commitments={commitments}
+              onRemoveCommitment={removeCommitment}
+              onRecord={() => startRecording.mutate(call.id)}
+              recording={startRecording.isPending}
+              onStopRecording={() => stopRecording.mutate(call.id)}
+              stoppingRecording={stopRecording.isPending}
+              onDeclineConsent={() => discard.mutate(call.id)}
+              declineDisabled={discard.isPending}
+              onEndedByMember={() => setEndedByMember(call.id)}
+            />
+          )}
+          {talking && (
+            <div className={cn("space-y-2", call && "mt-2")}>
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-expanded={takingNotes}
+                onClick={() => setTakingNotes((v) => !v)}
+              >
+                {takingNotes ? "Hide notes" : state.note ? "Show notes" : "Take notes"}
+              </Button>
+              {takingNotes && notes}
+            </div>
+          )}
         </section>
       )}
 
-      <section>
-        <SheetHeading
-          label="brief"
-          right={
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={brief.isFetching || regenerate.isPending}
-              onClick={() => regenerate.mutate()}
-              title="Write the brief again (an LLM call)"
-              {...readOnly}
+      <div className={cn("space-y-3", review && "order-last")}>
+        <div className="flex flex-wrap items-center gap-x-3 border-b border-ink-rule">
+          {(["Script", "Research", "History"] as const).map((name) => (
+            <button
+              type="button"
+              key={name}
+              aria-pressed={tab === name}
+              className={cn(
+                "cursor-pointer border-b-2 py-2 text-[14px] focus-visible:outline-2",
+                tab === name
+                  ? "border-ink-cream text-ink-cream"
+                  : "border-transparent text-ink-muted hover:text-ink-cream",
+              )}
+              onClick={() => setTab(name)}
             >
-              <RotateCw size={11} /> Regenerate
-            </Button>
-          }
-        />
-        {brief.isLoading || regenerate.isPending ? (
-          <div className="flex items-center gap-2 text-[12px] text-ink-muted">
-            <Loader2 size={12} className="animate-spin" /> Writing the brief…
+              {name}
+            </button>
+          ))}
+          {tab === "Script" && !talking && (
+            <div className="ml-auto">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={brief.isFetching || regenerate.isPending}
+                onClick={() => regenerate.mutate()}
+                title="Write the brief again (an LLM call)"
+                {...readOnly}
+              >
+                <RotateCw size={11} /> Regenerate
+              </Button>
+            </div>
+          )}
+        </div>
+        {tab === "Script" && (
+          <section>
+            {brief.isLoading || regenerate.isPending ? (
+              <div className="flex items-center gap-2 text-[12px] text-ink-muted">
+                <Loader2 size={12} className="animate-spin" /> Writing the brief…
+              </div>
+            ) : brief.error ? (
+              <div className="font-mono text-[12px] text-[color:var(--ink-blocked-2)]">
+                couldn't load the brief · {brief.error.message}
+              </div>
+            ) : brief.data ? (
+              masked ? (
+                <PrivacyHidden />
+              ) : (
+                <CallScript
+                  key={brief.data.contextKey}
+                  brief={brief.data}
+                  live={talking}
+                  lastNote={
+                    history.data?.calls.find(
+                      (c) => c.outcome && !["wrong_number", "wrong_person"].includes(c.outcome),
+                    )?.note
+                  }
+                />
+              )
+            ) : null}
+          </section>
+        )}
+        {tab === "Research" && (
+          <section className="space-y-4">
+            {masked ? (
+              <PrivacyHidden />
+            ) : (
+              <>
+                {brief.data && <CallContext brief={brief.data} />}
+                <PersonPane prospectId={row.prospectId} omit={["header", "touches", "cadences"]} />
+              </>
+            )}
+          </section>
+        )}
+        {tab === "History" && (
+          <div className="space-y-4">
+            <section>
+              <SheetHeading label="touches" />
+              <PersonTouches prospectId={row.prospectId} highlightPlay={row.playName} omitCalls />
+            </section>
+
+            <section>
+              <SheetHeading label="calls" />
+              <CallHistory
+                calls={history.data?.calls}
+                isLoading={history.isLoading}
+                error={history.error}
+                onRetry={() => void history.refetch()}
+                masked={masked}
+                me={me.data}
+                onDiscard={(id: number) => discard.mutate(id)}
+                discarding={discard.isPending}
+              />
+            </section>
           </div>
-        ) : brief.error ? (
-          <div className="font-mono text-[12px] text-[color:var(--ink-blocked-2)]">
-            couldn't load the brief · {brief.error.message}
-          </div>
-        ) : brief.data ? (
-          masked ? (
-            <PrivacyHidden />
-          ) : (
-            <BriefView brief={brief.data} flags={flags} />
-          )
-        ) : null}
-      </section>
+        )}
+      </div>
 
       <section>
         <SheetHeading label="outcome" />
@@ -563,20 +675,17 @@ export function DialPanel({
             />
           </label>
         )}
-        {noteSuggested && masked ? (
-          // The suggested note restates the call: privacy mode hides it, as it hides the transcript.
-          <div className="mt-3 text-[12px] text-ink-faint">
-            Suggested note hidden while privacy mode is on.
-          </div>
-        ) : (
-          <Textarea
-            className="mt-3"
-            placeholder="Note"
-            aria-label="Note"
-            value={state.note}
-            onChange={(e) => dispatch({ kind: "note", note: e.target.value })}
-          />
+        {!talking && !masked && !noteSuggested && suggestion?.note && (
+          <p className="mt-2 text-[13px] text-ink-cream-2">Suggested note · {suggestion.note}</p>
         )}
+        {!talking &&
+          (noteSuggested && masked ? (
+            <div className="mt-3 text-[12px] text-ink-faint">
+              Suggested note hidden while privacy mode is on.
+            </div>
+          ) : (
+            notes
+          ))}
         {suggestion && (state.outcome === suggestion.outcome || noteSuggested) && (
           <div className="mt-1.5 text-[11.5px] text-ink-spend-2">
             Suggested from the call. Check it, change anything that's wrong, then save.
@@ -605,25 +714,6 @@ export function DialPanel({
             {next ? "Save & next" : "Save"}
           </Button>
         </div>
-      </section>
-
-      <section>
-        <SheetHeading label="touches" />
-        <PersonTouches prospectId={row.prospectId} highlightPlay={row.playName} omitCalls />
-      </section>
-
-      <section>
-        <SheetHeading label="calls" />
-        <CallHistory
-          calls={history.data?.calls}
-          isLoading={history.isLoading}
-          error={history.error}
-          onRetry={() => void history.refetch()}
-          masked={masked}
-          me={me.data}
-          onDiscard={(id: number) => discard.mutate(id)}
-          discarding={discard.isPending}
-        />
       </section>
     </div>
   );
@@ -685,6 +775,13 @@ export function CallHistory({
               )}
               <span className="text-ink-muted"> · by {shownWho}</span>
               {c.note && !masked && <span className="text-ink-muted"> · {c.note}</span>}
+              {!masked && !!c.commitments?.length && (
+                <ul className="ml-4 list-disc">
+                  {c.commitments.map((text) => (
+                    <li key={text}>{text}</li>
+                  ))}
+                </ul>
+              )}
               {hasTranscript &&
                 (masked ? (
                   <span className="text-ink-faint"> · transcript hidden</span>
@@ -695,6 +792,7 @@ export function CallHistory({
                     </summary>
                     <TranscriptView
                       transcript={c.transcript!}
+                      suggestion={c.suggestion}
                       className="mt-2"
                       caller={who === "you" ? undefined : (shownWho.split("@")[0] ?? shownWho)}
                     />
@@ -798,54 +896,6 @@ export function CallControl({
     >
       <Phone size={11} /> Call
     </a>
-  );
-}
-
-function briefBlock(label: string, body: React.ReactNode) {
-  return (
-    <div>
-      <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-faint">
-        {label}
-      </div>
-      <div className="mt-1 font-prose text-[13.5px] leading-[1.55] text-ink-cream">{body}</div>
-    </div>
-  );
-}
-
-function BriefView({ brief, flags }: { brief: CallBrief; flags: string[] }) {
-  return (
-    <div className="flex flex-col gap-3">
-      {flags.length > 0 && (
-        <div className="text-[12px] text-[color:var(--ink-spend-2)]">
-          Check the wording: {flags.map(humanizeFlag).join(", ")}
-        </div>
-      )}
-      {briefBlock("Opener", brief.opener)}
-      {briefBlock("Offer", brief.offer)}
-      {brief.questions.length > 0 &&
-        briefBlock(
-          "Questions",
-          <ul className="list-disc pl-4">
-            {brief.questions.map((q) => (
-              <li key={q}>{q}</li>
-            ))}
-          </ul>,
-        )}
-      {brief.objections.length > 0 &&
-        briefBlock(
-          "If they say",
-          <dl className="flex flex-col gap-1.5">
-            {brief.objections.map((o) => (
-              <div key={o.objection}>
-                <dt className="text-ink-cream-2">{o.objection}</dt>
-                <dd className="text-ink-muted">{o.answer}</dd>
-              </div>
-            ))}
-          </dl>,
-        )}
-      {briefBlock("Voicemail", brief.voicemail)}
-      {brief.gatekeeper && briefBlock("Gatekeeper", brief.gatekeeper)}
-    </div>
   );
 }
 
@@ -1013,7 +1063,7 @@ export function BridgeCallView({
           <span className="text-ink-spend-2">Suggested:</span> {outcomeTitle(s.outcome)}
           {!masked && commitments.length > 0 && (
             <div className="mt-1.5">
-              <span className="text-ink-muted">You promised:</span>
+              <span className="text-ink-muted">Commitments:</span>
               <ul className="mt-1 flex flex-col gap-1">
                 {commitments.map((c) => (
                   <li key={c.index} className="flex items-start gap-1.5">
@@ -1042,7 +1092,16 @@ export function BridgeCallView({
       {!live &&
         call.transcriptStatus === "ready" &&
         call.transcript &&
-        (masked ? <PrivacyHidden /> : <TranscriptView transcript={call.transcript} />)}
+        (masked ? (
+          <PrivacyHidden />
+        ) : (
+          <TranscriptView
+            key={call.id}
+            transcript={call.transcript}
+            suggestion={s}
+            prospect={first === "them" ? undefined : first}
+          />
+        ))}
       {call.status === "ended" && recordingDeletable(call) && (
         <div>
           <Button
@@ -1072,48 +1131,6 @@ function ConsentLine({ label, children }: { label: string; children?: React.Reac
       <div className="mt-1 font-prose text-[13.5px] text-ink-cream">“{CONSENT_LINE}”</div>
       {children}
     </div>
-  );
-}
-
-/**
- * Both sides of the call, one paragraph per turn: You and Them, or the
- * caller's name for another member's call (`caller`).
- */
-export function TranscriptView({
-  transcript,
-  className,
-  caller,
-}: {
-  transcript: NonNullable<CallRecordView["transcript"]>;
-  className?: string;
-  caller?: string | undefined;
-}) {
-  const turns = transcriptTurns(transcript);
-  if (turns.length === 0)
-    return <div className="text-[12px] text-ink-faint">Nothing was said on the recording.</div>;
-  return (
-    <dl
-      className={cn(
-        "flex max-h-80 flex-col gap-2 overflow-y-auto font-prose text-[13px] leading-[1.55]",
-        className,
-      )}
-    >
-      {turns.map((t) => (
-        <div key={`${t.speaker}-${t.startSec}`} className="grid grid-cols-[3.25rem_1fr] gap-2">
-          <dt
-            className={cn(
-              "font-mono text-[10.5px] uppercase tracking-[0.1em] leading-[1.9]",
-              t.speaker === "founder" ? "text-ink-faint" : "text-ink-cream-2",
-            )}
-          >
-            {t.speaker === "founder" && caller ? caller : speakerLabel(t.speaker)}
-          </dt>
-          <dd className={t.speaker === "founder" ? "text-ink-muted" : "text-ink-cream"}>
-            {t.text}
-          </dd>
-        </div>
-      ))}
-    </dl>
   );
 }
 
