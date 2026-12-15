@@ -869,10 +869,8 @@ function phonesIn(value: string): string[] {
   const followingDate = new RegExp(DATE_RUN, "y");
   const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
   const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?![-./]?\\d)`, "y");
-  const separateSuffix = new RegExp(
-    `\\)?\\s+\\d+\\s+\\p{L}|${SEPARATORS}${TRUNK_PREFIXED.source}`,
-    "iuy",
-  );
+  const separateCount = /\)?\s+\d+\s+\p{L}/uy;
+  const separatePhone = new RegExp(`${SEPARATORS}${TRUNK_PREFIXED.source}`, "iy");
   // A clock time or an amount keeps its digits when a date or a number follows
   // it across any run the trunk pattern would bridge. The date needs no left
   // boundary of its own there: 09:00/2026-12-14.
@@ -919,8 +917,10 @@ function phonesIn(value: string): string[] {
       if (short && onCalendar(short[0])) {
         if (completesTrunk(short[0])) continue;
         if (allowsOrdinal) dateEnd = shortDate.lastIndex;
-        separateSuffix.lastIndex = shortDate.lastIndex;
-        if (separateSuffix.test(value)) dates.push(span(short));
+        separateCount.lastIndex = shortDate.lastIndex;
+        separatePhone.lastIndex = shortDate.lastIndex;
+        if (separatePhone.test(value) || (!startsPhone && separateCount.test(value)))
+          dates.push(span(short));
         else if (!startsPhone) limit = shortDate.lastIndex;
       } else if (!startsPhone) continue;
     }
