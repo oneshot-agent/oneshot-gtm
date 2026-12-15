@@ -872,7 +872,7 @@ function phonesIn(value: string): string[] {
   // A clock time or an amount keeps its digits when a date or a number follows
   // it across any run the trunk pattern would bridge. The date needs no left
   // boundary of its own there: 09:00/2026-12-14.
-  const prefixes: Array<[number, number, number]> = [];
+  const prefixes: Array<{ from: number; to: number; limit: number; dateEnd?: number }> = [];
   for (const token of value.matchAll(CLOCK_OR_AMOUNT)) {
     const part = token[1] ?? "";
     const tokenEnd = token.index + part.length;
@@ -880,6 +880,7 @@ function phonesIn(value: string): string[] {
     gap.test(value);
     const next = gap.lastIndex;
     const open = value[next - 1] === "(" ? next - 1 : next;
+    const separated = /[\s(]/.test(value.slice(tokenEnd, next));
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
     const completesTrunk = (tail: string) =>
@@ -888,26 +889,28 @@ function phonesIn(value: string): string[] {
       (part + tail).replace(/\D/g, "").length === 11;
     const day = followingDate.exec(value);
     let limit = value.length;
+    let dateEnd: number | undefined;
     if (day && onCalendar(day[0])) {
       dates.push(span(day));
       if (completesTrunk(day[0])) continue;
+      if (separated) dateEnd = followingDate.lastIndex;
     } else if (!dateStarts.has(next)) {
       const startsPhone = followingPhone.test(value);
-      const eligible =
-        part.includes(":") || (!/^0\d/.test(part) && /[\s(]/.test(value.slice(tokenEnd, next)));
+      const eligible = part.includes(":") || (!/^0\d/.test(part) && separated);
       shortDate.lastIndex = next;
       const short = eligible && shortDate.exec(value);
       if (short && onCalendar(short[0])) {
         if (completesTrunk(short[0])) continue;
+        if (separated) dateEnd = shortDate.lastIndex;
         separateSuffix.lastIndex = shortDate.lastIndex;
         if (separateSuffix.test(value)) dates.push(span(short));
         else if (!startsPhone) limit = shortDate.lastIndex;
       } else if (!startsPhone) continue;
     }
-    prefixes.push([token.index, open, limit]);
+    prefixes.push({ from: token.index, to: open, limit, dateEnd });
   }
   const joined = (start: number, end: number) =>
-    prefixes.find(([from, to, limit]) => start >= from && start < to && end > to && end <= limit);
+    prefixes.find(({ from, to, limit }) => start >= from && start < to && end > to && end <= limit);
 
   const patterns = [
     // Any + number: 10 to 15 digits, whatever groups or separators split them.
@@ -950,12 +953,16 @@ function phonesIn(value: string): string[] {
     // An extension marks a number, whatever date or clock time its digits resemble.
     const extension = m.groups?.["extension"];
     const within = (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e);
-    const crossing = !extension && joined(zero, trunk.lastIndex);
+    const crossing = joined(zero, trunk.lastIndex);
+    const ordinal =
+      extension === "#" &&
+      crossing?.dateEnd === trunk.lastIndex &&
+      !/\b(?:phone|tel|mobile|fax)\s+\d+:$/i.test(value.slice(0, zero));
     if (within) trunk.lastIndex = within[1];
-    else if (crossing) {
-      const before = rest.slice(m.index, crossing[1]).replace(/\D+$/, "");
+    else if (crossing && (!extension || ordinal)) {
+      const before = rest.slice(m.index, crossing.to).replace(/\D+$/, "");
       if (before.replace(/\D/g, "").length === 10) leaks.push(before);
-      trunk.lastIndex = crossing[1];
+      trunk.lastIndex = crossing.to;
     } else leaks.push(m[0]);
   }
   return leaks;
