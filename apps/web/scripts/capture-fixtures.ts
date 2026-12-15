@@ -884,8 +884,12 @@ function phonesIn(value: string): string[] {
     const open = value[next - 1] === "(" ? next - 1 : next;
     const separated = /[\s(]/.test(value.slice(tokenEnd, next));
     const label = part.includes(":") ? value.slice(0, token.index) : "";
+    // The telephone word is one family across languages (Tél, Telefon, Teléfono),
+    // bounded so that other tel- words (Telesales 9:05) still read as clock times.
     const numberedPhone =
-      /\b(?:(?:tele|cell)?phone|tel|mobile|cell|fax|(?:land)?line|bureau)\.?\s+$/i.test(label);
+      /\b(?:(?:cell)?phone|t[eé]l(?:[eé](?:phone|fo{1,2}n[oe]?))?|mobile|cell|fax|(?:land)?line|bureau)\.?\s+$/i.test(
+        label.normalize("NFC"),
+      );
     if (numberedPhone && /^\d+:0[1-9]$/.test(part)) {
       followingPhone.lastIndex = token.index + part.indexOf(":") + 1;
       const phone = followingPhone.exec(value);
