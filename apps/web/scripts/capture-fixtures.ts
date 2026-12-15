@@ -816,7 +816,7 @@ export function phoneLeaks(text: string): string[] {
 // extension: x12, ext. 12.
 const SEPARATORS = "[\\s./()-]*";
 const TRUNK_PREFIXED = new RegExp(
-  `(?<![\\w+])\\(?0(?:${SEPARATORS}\\d){9,10}(?=\\s*(?<extension>x|ext\\.?|extension)\\s*\\d{1,6}(?!\\w)|(?!\\w))`,
+  `(?<![\\w+])\\(?0(?:${SEPARATORS}\\d){9,10}(?=\\s*(?<extension>x|ext\\.?|extension|;\\s*ext=|#)\\s*\\d{1,6}(?!\\w)|(?!\\w))`,
   "gi",
 );
 
@@ -838,6 +838,10 @@ const SHORT_DATE_PAIR = new RegExp(
 // In a lookahead, so one that starts inside another is read too: 10.30.00.
 const CLOCK_OR_AMOUNT =
   /(?=((?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?|(?<!\d)\d+[.,]\d+)(?!\d)))/g;
+const CURRENCY_PREFIX = new RegExp(
+  `(?:\\p{Sc}|\\b(?:${Intl.supportedValuesOf("currency").join("|")}))\\s*$`,
+  "u",
+);
 
 const onDay = (y: number, m: number, d: number): boolean =>
   m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -864,31 +868,69 @@ function phonesIn(value: string): string[] {
   const gap = new RegExp(SEPARATORS, "y");
   const followingDate = new RegExp(DATE_RUN, "y");
   const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
-  // A two-digit year makes a date only after a clock time and with no digit
-  // group after it: 01.42.10.11.25 is a number written in pairs.
-  const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?!${SEPARATORS}\\d)`, "y");
+  const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?![-./]?\\d)`, "y");
+  const separateCount = /\)?\s+\d+\s+\p{L}/uy;
+  const separatePhone = new RegExp(`${SEPARATORS}${TRUNK_PREFIXED.source}`, "iy");
   // A clock time or an amount keeps its digits when a date or a number follows
   // it across any run the trunk pattern would bridge. The date needs no left
   // boundary of its own there: 09:00/2026-12-14.
-  const prefixes: Array<[number, number]> = [];
+  const prefixes: Array<{ from: number; to: number; limit: number; dateEnd?: number }> = [];
   for (const token of value.matchAll(CLOCK_OR_AMOUNT)) {
-    gap.lastIndex = token.index + (token[1] ?? "").length;
+    const part = token[1] ?? "";
+    const tokenEnd = token.index + part.length;
+    gap.lastIndex = tokenEnd;
     gap.test(value);
     const next = gap.lastIndex;
     const open = value[next - 1] === "(" ? next - 1 : next;
+    const separated = /[\s(]/.test(value.slice(tokenEnd, next));
+    const label = part.includes(":") ? value.slice(0, token.index) : "";
+    // The telephone word is one family across languages (Tél, Telefon, Teléfono),
+    // bounded so that other tel- words (Telesales 9:05) still read as clock times.
+    const numberedPhone =
+      /\b(?:(?:cell)?phone|t[eé]l(?:[eé](?:phone|fo{1,2}n[oe]?))?|mobile|cell|fax|(?:land)?line|bureau)\.?\s+$/i.test(
+        label.normalize("NFC"),
+      );
+    if (numberedPhone && /^\d+:0[1-9]$/.test(part)) {
+      followingPhone.lastIndex = token.index + part.indexOf(":") + 1;
+      const phone = followingPhone.exec(value);
+      if (
+        phone &&
+        (phone.groups?.["extension"] || /^\s+\p{L}/u.test(value.slice(followingPhone.lastIndex)))
+      )
+        continue;
+    }
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
+    const completesTrunk = (tail: string) =>
+      /^0\.[1-9]\d{2,}$/.test(part) &&
+      !CURRENCY_PREFIX.test(value.slice(0, token.index)) &&
+      (part + tail).replace(/\D/g, "").length === 11;
     const day = followingDate.exec(value);
-    if (day && onCalendar(day[0])) dates.push(span(day));
-    else if (!dateStarts.has(next) && !followingPhone.test(value)) {
+    let limit = value.length;
+    let dateEnd: number | undefined;
+    if (day && onCalendar(day[0])) {
+      dates.push(span(day));
+      if (completesTrunk(day[0])) continue;
+      if (!numberedPhone) dateEnd = followingDate.lastIndex;
+    } else if (!dateStarts.has(next)) {
+      const startsPhone = followingPhone.test(value);
+      const eligible = part.includes(":") ? !numberedPhone : !/^0\d/.test(part) && separated;
       shortDate.lastIndex = next;
-      const short = token[1]?.includes(":") ? shortDate.exec(value) : null;
-      if (!short || !onCalendar(short[0])) continue;
+      const short = eligible && shortDate.exec(value);
+      if (short && onCalendar(short[0])) {
+        if (completesTrunk(short[0])) continue;
+        dateEnd = shortDate.lastIndex;
+        separateCount.lastIndex = shortDate.lastIndex;
+        separatePhone.lastIndex = shortDate.lastIndex;
+        if (separatePhone.test(value) || (!startsPhone && separateCount.test(value)))
+          dates.push(span(short));
+        else if (!startsPhone) limit = shortDate.lastIndex;
+      } else if (!startsPhone) continue;
     }
-    prefixes.push([token.index, open]);
+    prefixes.push({ from: token.index, to: open, limit, dateEnd });
   }
   const joined = (start: number, end: number) =>
-    prefixes.find(([from, to]) => start >= from && start < to && end > to);
+    prefixes.find(({ from, to, limit }) => start >= from && start < to && end > to && end <= limit);
 
   const patterns = [
     // Any + number: 10 to 15 digits, whatever groups or separators split them.
@@ -930,11 +972,15 @@ function phonesIn(value: string): string[] {
     const zero = m.index + m[0].indexOf("0");
     // An extension marks a number, whatever date or clock time its digits resemble.
     const extension = m.groups?.["extension"];
-    const within =
-      (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e) ??
-      (extension ? undefined : joined(zero, trunk.lastIndex));
+    const within = (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e);
+    const crossing = joined(zero, trunk.lastIndex);
+    const ordinal = extension === "#" && crossing?.dateEnd === trunk.lastIndex;
     if (within) trunk.lastIndex = within[1];
-    else leaks.push(m[0]);
+    else if (crossing && (!extension || ordinal)) {
+      const before = rest.slice(m.index, crossing.to).replace(/\D+$/, "");
+      if (before.replace(/\D/g, "").length === 10) leaks.push(before);
+      trunk.lastIndex = crossing.to;
+    } else leaks.push(m[0]);
   }
   return leaks;
 }
