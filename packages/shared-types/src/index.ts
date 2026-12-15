@@ -1183,6 +1183,8 @@ export interface ProspectTimelineEvent {
    * `GET /api/person` fills it; the client renders none of it in privacy mode.
    */
   body?: string | null;
+  /** The zero-based step of a sequence body. Unlike the label, no two steps share it. */
+  stepIndex?: number;
   /** A logged call (`kind: "call"`), from the `calls` table. */
   call?: {
     id: number;
