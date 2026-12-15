@@ -864,31 +864,35 @@ function phonesIn(value: string): string[] {
   const gap = new RegExp(SEPARATORS, "y");
   const followingDate = new RegExp(DATE_RUN, "y");
   const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
-  // A two-digit year makes a date only after a clock time and with no digit
-  // group after it: 01.42.10.11.25 is a number written in pairs.
-  const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?!${SEPARATORS}\\d)`, "y");
+  const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?![-./]?\\d)`, "y");
   // A clock time or an amount keeps its digits when a date or a number follows
   // it across any run the trunk pattern would bridge. The date needs no left
   // boundary of its own there: 09:00/2026-12-14.
-  const prefixes: Array<[number, number]> = [];
+  const prefixes: Array<[number, number, number]> = [];
   for (const token of value.matchAll(CLOCK_OR_AMOUNT)) {
-    gap.lastIndex = token.index + (token[1] ?? "").length;
+    const part = token[1] ?? "";
+    const tokenEnd = token.index + part.length;
+    gap.lastIndex = tokenEnd;
     gap.test(value);
     const next = gap.lastIndex;
     const open = value[next - 1] === "(" ? next - 1 : next;
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
     const day = followingDate.exec(value);
+    let limit = value.length;
     if (day && onCalendar(day[0])) dates.push(span(day));
     else if (!dateStarts.has(next) && !followingPhone.test(value)) {
+      if (!part.includes(":") && (/^0\d/.test(part) || !/[\s(]/.test(value.slice(tokenEnd, next))))
+        continue;
       shortDate.lastIndex = next;
-      const short = token[1]?.includes(":") ? shortDate.exec(value) : null;
+      const short = shortDate.exec(value);
       if (!short || !onCalendar(short[0])) continue;
+      limit = shortDate.lastIndex;
     }
-    prefixes.push([token.index, open]);
+    prefixes.push([token.index, open, limit]);
   }
   const joined = (start: number, end: number) =>
-    prefixes.find(([from, to]) => start >= from && start < to && end > to);
+    prefixes.find(([from, to, limit]) => start >= from && start < to && end > to && end <= limit);
 
   const patterns = [
     // Any + number: 10 to 15 digits, whatever groups or separators split them.
