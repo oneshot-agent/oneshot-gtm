@@ -838,6 +838,10 @@ const SHORT_DATE_PAIR = new RegExp(
 // In a lookahead, so one that starts inside another is read too: 10.30.00.
 const CLOCK_OR_AMOUNT =
   /(?=((?:(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?|(?<!\d)\d+[.,]\d+)(?!\d)))/g;
+const CURRENCY_PREFIX = new RegExp(
+  `(?:\\p{Sc}|\\b(?:${Intl.supportedValuesOf("currency").join("|")}))\\s*$`,
+  "u",
+);
 
 const onDay = (y: number, m: number, d: number): boolean =>
   m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -887,7 +891,7 @@ function phonesIn(value: string): string[] {
     followingPhone.lastIndex = open;
     const completesTrunk = (tail: string) =>
       /^0\.[1-9]\d{2,}$/.test(part) &&
-      !/\p{Sc}/u.test(value[token.index - 1] ?? "") &&
+      !CURRENCY_PREFIX.test(value.slice(0, token.index)) &&
       (part + tail).replace(/\D/g, "").length === 11;
     const day = followingDate.exec(value);
     let limit = value.length;
