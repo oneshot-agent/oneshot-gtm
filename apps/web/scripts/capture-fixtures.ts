@@ -816,7 +816,7 @@ export function phoneLeaks(text: string): string[] {
 // extension: x12, ext. 12.
 const SEPARATORS = "[\\s./()-]*";
 const TRUNK_PREFIXED = new RegExp(
-  `(?<![\\w+])\\(?0(?:${SEPARATORS}\\d){9,10}(?=\\s*(?<extension>x|ext\\.?|extension)\\s*\\d{1,6}(?!\\w)|(?!\\w))`,
+  `(?<![\\w+])\\(?0(?:${SEPARATORS}\\d){9,10}(?=\\s*(?<extension>x|ext\\.?|extension|;\\s*ext=|#)\\s*\\d{1,6}(?!\\w)|(?!\\w))`,
   "gi",
 );
 
@@ -930,11 +930,14 @@ function phonesIn(value: string): string[] {
     const zero = m.index + m[0].indexOf("0");
     // An extension marks a number, whatever date or clock time its digits resemble.
     const extension = m.groups?.["extension"];
-    const within =
-      (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e) ??
-      (extension ? undefined : joined(zero, trunk.lastIndex));
+    const within = (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e);
+    const crossing = !extension && joined(zero, trunk.lastIndex);
     if (within) trunk.lastIndex = within[1];
-    else leaks.push(m[0]);
+    else if (crossing) {
+      const before = rest.slice(m.index, crossing[1]).replace(/\D+$/, "");
+      if (before.replace(/\D/g, "").length === 10) leaks.push(before);
+      trunk.lastIndex = crossing[1];
+    } else leaks.push(m[0]);
   }
   return leaks;
 }
