@@ -882,16 +882,23 @@ function phonesIn(value: string): string[] {
     const open = value[next - 1] === "(" ? next - 1 : next;
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
+    const completesTrunk = (tail: string) =>
+      /^0\.[1-9]\d{2,}$/.test(part) &&
+      !/\p{Sc}/u.test(value[token.index - 1] ?? "") &&
+      (part + tail).replace(/\D/g, "").length === 11;
     const day = followingDate.exec(value);
     let limit = value.length;
-    if (day && onCalendar(day[0])) dates.push(span(day));
-    else if (!dateStarts.has(next)) {
+    if (day && onCalendar(day[0])) {
+      dates.push(span(day));
+      if (completesTrunk(day[0])) continue;
+    } else if (!dateStarts.has(next)) {
       const startsPhone = followingPhone.test(value);
       const eligible =
         part.includes(":") || (!/^0\d/.test(part) && /[\s(]/.test(value.slice(tokenEnd, next)));
       shortDate.lastIndex = next;
       const short = eligible && shortDate.exec(value);
       if (short && onCalendar(short[0])) {
+        if (completesTrunk(short[0])) continue;
         separateSuffix.lastIndex = shortDate.lastIndex;
         if (separateSuffix.test(value)) dates.push(span(short));
         else if (!startsPhone) limit = shortDate.lastIndex;
