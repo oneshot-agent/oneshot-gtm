@@ -885,8 +885,9 @@ function phonesIn(value: string): string[] {
     const next = gap.lastIndex;
     const open = value[next - 1] === "(" ? next - 1 : next;
     const separated = /[\s(]/.test(value.slice(tokenEnd, next));
-    const numberedPhone =
-      part.includes(":") && /\b(?:phone|tel|mobile|fax)\s+$/i.test(value.slice(0, token.index));
+    const label = part.includes(":") ? value.slice(0, token.index) : "";
+    const numberedPhone = /\b(?:phone|tel|mobile|fax)\s+$/i.test(label);
+    const allowsOrdinal = !numberedPhone && (separated || !/\p{L}\s+$/u.test(label));
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
     const completesTrunk = (tail: string) =>
@@ -899,7 +900,7 @@ function phonesIn(value: string): string[] {
     if (day && onCalendar(day[0])) {
       dates.push(span(day));
       if (completesTrunk(day[0])) continue;
-      if (separated && !numberedPhone) dateEnd = followingDate.lastIndex;
+      if (allowsOrdinal) dateEnd = followingDate.lastIndex;
     } else if (!dateStarts.has(next)) {
       const startsPhone = followingPhone.test(value);
       const eligible = part.includes(":") ? !numberedPhone : !/^0\d/.test(part) && separated;
@@ -907,7 +908,7 @@ function phonesIn(value: string): string[] {
       const short = eligible && shortDate.exec(value);
       if (short && onCalendar(short[0])) {
         if (completesTrunk(short[0])) continue;
-        if (separated) dateEnd = shortDate.lastIndex;
+        if (allowsOrdinal) dateEnd = shortDate.lastIndex;
         separateSuffix.lastIndex = shortDate.lastIndex;
         if (separateSuffix.test(value)) dates.push(span(short));
         else if (!startsPhone) limit = shortDate.lastIndex;
