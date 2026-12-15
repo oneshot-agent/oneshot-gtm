@@ -866,8 +866,8 @@ function phonesIn(value: string): string[] {
   const followingPhone = new RegExp(TRUNK_PREFIXED.source, "iy");
   const shortDate = new RegExp(`${dayFirst(1, "\\d{2}")}(?![-./]?\\d)`, "y");
   const separateSuffix = new RegExp(
-    `\\)?\\s+\\d+\\s+guests?\\b|${SEPARATORS}${TRUNK_PREFIXED.source}`,
-    "iy",
+    `\\)?\\s+\\d+\\s+\\p{L}|${SEPARATORS}${TRUNK_PREFIXED.source}`,
+    "iuy",
   );
   // A clock time or an amount keeps its digits when a date or a number follows
   // it across any run the trunk pattern would bridge. The date needs no left
@@ -881,6 +881,8 @@ function phonesIn(value: string): string[] {
     const next = gap.lastIndex;
     const open = value[next - 1] === "(" ? next - 1 : next;
     const separated = /[\s(]/.test(value.slice(tokenEnd, next));
+    const numberedPhone =
+      part.includes(":") && /\b(?:phone|tel|mobile|fax)\s+$/i.test(value.slice(0, token.index));
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
     const completesTrunk = (tail: string) =>
@@ -893,10 +895,10 @@ function phonesIn(value: string): string[] {
     if (day && onCalendar(day[0])) {
       dates.push(span(day));
       if (completesTrunk(day[0])) continue;
-      if (separated) dateEnd = followingDate.lastIndex;
+      if (separated && !numberedPhone) dateEnd = followingDate.lastIndex;
     } else if (!dateStarts.has(next)) {
       const startsPhone = followingPhone.test(value);
-      const eligible = part.includes(":") || (!/^0\d/.test(part) && separated);
+      const eligible = part.includes(":") ? !numberedPhone : !/^0\d/.test(part) && separated;
       shortDate.lastIndex = next;
       const short = eligible && shortDate.exec(value);
       if (short && onCalendar(short[0])) {
@@ -954,10 +956,7 @@ function phonesIn(value: string): string[] {
     const extension = m.groups?.["extension"];
     const within = (extension ? read : skipped).find(([s, e]) => zero >= s && zero < e);
     const crossing = joined(zero, trunk.lastIndex);
-    const ordinal =
-      extension === "#" &&
-      crossing?.dateEnd === trunk.lastIndex &&
-      !/\b(?:phone|tel|mobile|fax)\s+\d+:$/i.test(value.slice(0, zero));
+    const ordinal = extension === "#" && crossing?.dateEnd === trunk.lastIndex;
     if (within) trunk.lastIndex = within[1];
     else if (crossing && (!extension || ordinal)) {
       const before = rest.slice(m.index, crossing.to).replace(/\D+$/, "");

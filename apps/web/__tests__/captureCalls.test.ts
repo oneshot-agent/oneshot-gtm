@@ -672,6 +672,7 @@ describe("phone guard", () => {
     ["09:00:00.000 02/30/26", ["00.000 02/30/26"]],
     ["09:00 01/05/26 8976", ["01/05/26 8976"]],
     ["Phone 1:01 23/04/26 78", ["01 23/04/26 78"]],
+    ["Phone 1:01 23/04/26 78 work", ["01 23/04/26 78"]],
     ["01.42.10.11.25", ["01.42.10.11.25"]],
   ] as const)("checks phone boundaries in a captured note: %s", async (note, expected) => {
     const text = JSON.stringify({ note });
