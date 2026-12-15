@@ -886,8 +886,18 @@ function phonesIn(value: string): string[] {
     const open = value[next - 1] === "(" ? next - 1 : next;
     const separated = /[\s(]/.test(value.slice(tokenEnd, next));
     const label = part.includes(":") ? value.slice(0, token.index) : "";
+    const hasLabel = /\p{L}\.?\s+$/u.test(label);
+    if (hasLabel && /^\d+:0[1-9]$/.test(part)) {
+      followingPhone.lastIndex = token.index + part.indexOf(":") + 1;
+      const phone = followingPhone.exec(value);
+      if (
+        phone &&
+        (phone.groups?.["extension"] || /^\s+\p{L}/u.test(value.slice(followingPhone.lastIndex)))
+      )
+        continue;
+    }
     const numberedPhone = /\b(?:phone|tel|mobile|fax)\s+$/i.test(label);
-    const allowsOrdinal = !numberedPhone && (separated || !/\p{L}\s+$/u.test(label));
+    const allowsOrdinal = !numberedPhone && (separated || !hasLabel);
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
     const completesTrunk = (tail: string) =>
