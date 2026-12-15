@@ -884,9 +884,9 @@ function phonesIn(value: string): string[] {
     const open = value[next - 1] === "(" ? next - 1 : next;
     const separated = /[\s(]/.test(value.slice(tokenEnd, next));
     const label = part.includes(":") ? value.slice(0, token.index) : "";
-    const hasLabel =
-      /\p{L}\.?\s+$/u.test(label) && !/\b(?:at|by|from|met|to|until)\s+$/i.test(label);
-    if (hasLabel && /^\d+:0[1-9]$/.test(part)) {
+    const numberedPhone =
+      /\b(?:(?:tele|cell)?phone|tel|mobile|cell|fax|(?:land)?line|bureau)\.?\s+$/i.test(label);
+    if (numberedPhone && /^\d+:0[1-9]$/.test(part)) {
       followingPhone.lastIndex = token.index + part.indexOf(":") + 1;
       const phone = followingPhone.exec(value);
       if (
@@ -895,8 +895,6 @@ function phonesIn(value: string): string[] {
       )
         continue;
     }
-    const numberedPhone = /\b(?:phone|tel|mobile|fax)\s+$/i.test(label);
-    const allowsOrdinal = !numberedPhone && (separated || !hasLabel);
     followingDate.lastIndex = next;
     followingPhone.lastIndex = open;
     const completesTrunk = (tail: string) =>
@@ -909,7 +907,7 @@ function phonesIn(value: string): string[] {
     if (day && onCalendar(day[0])) {
       dates.push(span(day));
       if (completesTrunk(day[0])) continue;
-      if (allowsOrdinal) dateEnd = followingDate.lastIndex;
+      if (!numberedPhone) dateEnd = followingDate.lastIndex;
     } else if (!dateStarts.has(next)) {
       const startsPhone = followingPhone.test(value);
       const eligible = part.includes(":") ? !numberedPhone : !/^0\d/.test(part) && separated;
@@ -917,7 +915,7 @@ function phonesIn(value: string): string[] {
       const short = eligible && shortDate.exec(value);
       if (short && onCalendar(short[0])) {
         if (completesTrunk(short[0])) continue;
-        if (allowsOrdinal) dateEnd = shortDate.lastIndex;
+        dateEnd = shortDate.lastIndex;
         separateCount.lastIndex = shortDate.lastIndex;
         separatePhone.lastIndex = shortDate.lastIndex;
         if (separatePhone.test(value) || (!startsPhone && separateCount.test(value)))
