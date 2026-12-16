@@ -791,11 +791,12 @@ describe("after the invite", () => {
     calls = [];
     const li = caller({
       invitation: () => ({ invitation_id: "inv-1", status: "pending", accepted_at: null }),
+      accounts: () => ({ accounts: [{ id: "acct-1", status: "connected" }] }),
       withdraw: () => ({ status: "withdrawn" }),
     });
     const out = await run(li);
     expect(out.action).toBe("completed");
-    expect(kinds()).toEqual(["invitation", "withdraw"]);
+    expect(kinds()).toEqual(["invitation", "accounts", "withdraw"]);
     expect(
       ledger.listLinkedInInviteEvents(prospectId, PLAY).map((e) => [e.step_index, e.status]),
     ).toEqual([

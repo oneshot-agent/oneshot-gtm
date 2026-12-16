@@ -5,6 +5,7 @@ import {
   withdrawLinkedInInvite,
   KNOWN_CONNECTION_VIA,
   linkedInConversationFor,
+  linkedInFailure,
   linkedInInviteTimeoutDays,
   linkedInOutreachAccount,
   logEvent,
@@ -26,6 +27,7 @@ import type { LinkedInCaller, RunCadenceStepResult } from "./_cadence.ts";
  */
 export { DEFAULT_LINKEDIN_INVITE_TIMEOUT_DAYS as LINKEDIN_INVITE_TIMEOUT_DAYS } from "@oneshot-gtm/core";
 const DAY_MS = 24 * 3600 * 1000;
+const MAX_TIMEOUT_WITHDRAW_ATTEMPTS = 3;
 
 export type LinkedInInvitationStatus =
   | "pending"
@@ -521,10 +523,33 @@ async function waitOrTimeOut(
       withdrawnBy: "timeout",
       jobDeadlineAt: input.jobDeadlineAt,
     });
+    if (attempt === "sender_gone" || attempt === "attempts_exhausted") {
+      const manualNote = `${note} — withdraw it by hand on LinkedIn`;
+      ledger.inTransaction(() => {
+        ledger.updateLinkedInInviteEvent({
+          id: invite.event.id,
+          metadata: { withdrawStatus: attempt },
+        });
+        endInvite(input, invite, manualNote, "invite_timeout");
+      });
+      if (attempt === "sender_gone") {
+        logEvent(
+          "cadence.linkedin_withdraw_sender_gone",
+          {
+            prospect_id: input.prospectId,
+            play: input.playName,
+            invitation_id: invite.invitationId,
+          },
+          "warn",
+        );
+      }
+      return {
+        state: "result",
+        result: { action: "completed", payload: null, receiptIds: [], note: manualNote },
+      };
+    }
     if (typeof attempt === "string") {
-      // Failed: leave the invite's cadence running and try again in a day;
-      // stopping here would strand the invite pending with nothing to retry
-      // it. Not pending: accepted, or gone some other way. Nothing was
+      // Not pending: accepted, or gone some other way. Nothing was
       // withdrawn, and the status read that led here may have missed an
       // acceptance: re-read it before ending anything.
       if (input.mode === "cadence") {
@@ -543,7 +568,9 @@ async function waitOrTimeOut(
           note:
             attempt === "not_pending"
               ? `${note} — invite no longer pending, re-checking its status`
-              : `${note} — withdraw failed, retrying in a day`,
+              : attempt === "sender_unavailable"
+                ? `${note} — waiting for the sending connection to recover`
+                : `${note} — withdraw failed, retrying in a day`,
         },
       };
     }
@@ -568,6 +595,23 @@ async function waitOrTimeOut(
   };
 }
 
+async function senderStatus(
+  linkedIn: LinkedInCaller,
+  account: { workspace: string; accountId: string },
+): Promise<string | null> {
+  try {
+    const result = (await linkedIn(account.workspace, { kind: "accounts" })) as {
+      accounts?: unknown;
+    } | null;
+    if (!Array.isArray(result?.accounts)) return null;
+    const sender = result.accounts.find((entry) => entry?.id === account.accountId);
+    return str(sender?.status);
+  } catch {
+    // A failed read is not proof the grant is gone.
+    return null;
+  }
+}
+
 /**
  * One withdrawal of a sent invite: records `withdrawn` (with who ended it)
  * when OneShot withdrew it. `failed`: the call failed; the attempt is noted on
@@ -584,10 +628,27 @@ async function attemptWithdraw(input: {
   linkedIn: LinkedInCaller;
   withdrawnBy: "timeout" | "opt_out";
   jobDeadlineAt?: number | undefined;
-}): Promise<{ status: string | null } | "failed" | "running" | "not_pending"> {
+}): Promise<
+  | { status: string | null }
+  | "failed"
+  | "running"
+  | "not_pending"
+  | "sender_unavailable"
+  | "sender_gone"
+  | "attempts_exhausted"
+> {
   const ledger = getLedger();
   const { invite, account, linkedIn } = input;
   const invitationId = invite.invitationId!;
+  const prior = parseMeta(invite.event.metadata_json);
+  const attempts = typeof prior.withdrawAttempts === "number" ? prior.withdrawAttempts : 0;
+  const timeout = input.withdrawnBy === "timeout";
+  if (timeout) {
+    const status = await senderStatus(linkedIn, account);
+    if (status === "revoked" || status === "connection_deleted") return "sender_gone";
+    if (status === "reconnect_required" || status === "error") return "sender_unavailable";
+    if (attempts >= MAX_TIMEOUT_WITHDRAW_ATTEMPTS) return "attempts_exhausted";
+  }
   // A failed withdrawal job is replayed under its own key: the next day's
   // try goes under a new one.
   const withdrawKey = ledger.linkedInSendAttempts.key(
@@ -620,14 +681,15 @@ async function attemptWithdraw(input: {
     return { status };
   } catch (err) {
     ledger.linkedInSendAttempts.noteFailed(withdrawKey, err);
-    logEvent(
-      "cadence.linkedin_withdraw_failed",
-      { message_120: ((err as Error).message ?? "").slice(0, 120) },
-      "warn",
-    );
+    const message = (err as Error)?.message ?? "";
+    if (
+      timeout &&
+      /\bgrant (?:was )?revoked\b/i.test(`${message} ${linkedInFailure(err).reason ?? ""}`)
+    ) {
+      return "sender_gone";
+    }
+    logEvent("cadence.linkedin_withdraw_failed", { message_120: message.slice(0, 120) }, "warn");
     if ((err as { name?: unknown }).name === "LinkedInWithdrawPendingError") return "running";
-    const prior = parseMeta(invite.event.metadata_json);
-    const attempts = typeof prior.withdrawAttempts === "number" ? prior.withdrawAttempts : 0;
     ledger.updateLinkedInInviteEvent({
       id: invite.event.id,
       metadata: {
@@ -635,7 +697,9 @@ async function attemptWithdraw(input: {
         withdrawAttempts: attempts + 1,
       },
     });
-    return "failed";
+    return timeout && attempts + 1 >= MAX_TIMEOUT_WITHDRAW_ATTEMPTS
+      ? "attempts_exhausted"
+      : "failed";
   }
 }
 
@@ -660,7 +724,7 @@ export async function withdrawInviteForOptOut(input: {
     ? await attemptWithdraw({ ...input, withdrawnBy: "opt_out" })
     : "not_pending";
   if (attempt === "failed" || attempt === "running") return attempt;
-  const withdrawn = attempt !== "not_pending" && isWithdrawnStatus(attempt.status);
+  const withdrawn = typeof attempt !== "string" && isWithdrawnStatus(attempt.status);
   endLinkedInInvite({
     prospectId: input.prospectId,
     playName: input.playName,

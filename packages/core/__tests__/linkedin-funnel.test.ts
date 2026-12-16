@@ -191,12 +191,34 @@ describe("LinkedIn funnel", () => {
     const f = compute().view.funnel;
     expect(f.invitesSent).toBe(7); // A B C D E F H; G never went out
     expect(f.pending).toBe(1); // C
-    expect(f.withdrawn).toEqual({ total: 2, timeout: 1, manual: 1, optOut: 0, unknown: 0 });
+    expect(f.withdrawn).toEqual({
+      total: 2,
+      timeout: 1,
+      manual: 1,
+      optOut: 0,
+      unknown: 0,
+      needsManualWithdraw: 0,
+    });
     expect(f.accepted.total).toBe(3); // A, F by invitation; B by conversation
     expect(f.accepted.viaInvitation).toBe(2);
     expect(f.accepted.viaConversation).toBe(1);
     expect(f.accepted.rate).toBeCloseTo(3 / 7);
     expect(f.alreadyConnected).toBe(1);
+  });
+
+  it("keeps manual work separate from pending and confirmed withdrawals", () => {
+    const senderGone = person("Lost sender");
+    invite(senderGone, LUMA, at(25), { withdrawStatus: "sender_gone" });
+    invite(person("Retry limit"), LUMA, at(26), { withdrawStatus: "attempts_exhausted" });
+    const { funnel } = compute().view;
+    expect(funnel.pending).toBe(1);
+    expect(funnel.withdrawn).toMatchObject({ total: 2, manual: 1, needsManualWithdraw: 2 });
+    withdraw(senderGone, LUMA, at(1), "manual");
+    expect(compute().view.funnel.withdrawn).toMatchObject({
+      total: 3,
+      manual: 2,
+      needsManualWithdraw: 1,
+    });
   });
 
   it("reports the median days to accept over the accepts whose time is known", () => {
@@ -410,6 +432,22 @@ describe("invite listing rows", () => {
     });
   });
 
+  it.each(["sender_gone", "attempts_exhausted"])(
+    "clears the manual withdrawal for %s when a conversation syncs",
+    (withdrawStatus) => {
+      const prospect = person("Late accept");
+      invite(prospect, LUMA, at(25), { withdrawStatus });
+      expect(byName("Late accept").state).toBe("needs_manual_withdraw");
+
+      conversations.set(prospect, "late-conversation");
+      expect(byName("Late accept")).toMatchObject({
+        state: "accepted",
+        acceptedVia: "conversation",
+      });
+      expect(compute().view.funnel.withdrawn.needsManualWithdraw).toBe(0);
+    },
+  );
+
   it("reads a sent first message as accepted even with no conversation known", () => {
     message(ids.C!, LUMA, 1, at(1));
     expect(byName("Cy Fixture")).toMatchObject({
@@ -519,6 +557,7 @@ describe("friend invites (#791)", () => {
       manual: 0,
       optOut: 0,
       unknown: 0,
+      needsManualWithdraw: 0,
     });
   });
 });

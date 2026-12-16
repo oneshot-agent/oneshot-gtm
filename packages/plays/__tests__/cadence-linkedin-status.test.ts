@@ -30,7 +30,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     linkedInOutreachAccount: () => ({ workspace: "alpha", accountId: "acct-1" }),
     hasAnySendCapacity: () => emailCapacity,
     listInbox: async () => ({ emails: [], has_more: false }),
-    logEvent: () => {},
+    logEvent: vi.fn(),
   };
 });
 vi.mock("@oneshot-gtm/intel", async () => {
@@ -49,6 +49,7 @@ const {
   SendDeferredError,
   LINKEDIN_WORKER_READ_TIMEOUT_MS,
   LINKEDIN_WORKER_TIMEOUT_MS,
+  logEvent,
   _setLinkedInJobTimingForTests,
 } = await import("@oneshot-gtm/core");
 const { Ledger } = await import("@oneshot-gtm/core");
@@ -73,6 +74,8 @@ function caller(replies: Partial<Record<string, Reply>>) {
     const o = op as Record<string, unknown>;
     calls.push(o);
     const reply = replies[o.kind as string];
+    if (o.kind === "accounts" && !reply)
+      return { accounts: [{ id: "acct-1", status: "connected" }] };
     if (!reply) throw new Error(`unexpected ${String(o.kind)}`);
     return reply(o);
   };
@@ -142,6 +145,7 @@ beforeEach(() => {
   conversation = null;
   emailCapacity = true;
   calls = [];
+  vi.mocked(logEvent).mockClear();
   modelInputs.length = 0;
 });
 
@@ -411,7 +415,26 @@ describe("acceptance from invitation status", () => {
       }),
     );
     expect(out.action).toBe("completed");
-    expect(kinds()).toEqual(["invitation", "withdraw"]);
+    expect(kinds()).toEqual(["invitation", "accounts", "withdraw"]);
+  });
+
+  it("waits without spending a withdrawal attempt until the sender reconnects", async () => {
+    inviteSent({ daysAgo: 22 });
+    let status = "reconnect_required";
+    const li = caller({
+      invitation: () => ({ invitation_id: "i", status: "pending" }),
+      accounts: () => ({ accounts: [{ id: "acct-1", status }] }),
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    expect((await run(li)).action).toBe("waiting");
+    expect(kinds()).not.toContain("withdraw");
+    expect(inviteMeta()).not.toHaveProperty("withdrawAttempts");
+    expect(inviteMeta()).not.toHaveProperty("endedAt");
+
+    status = "connected";
+    makeDue();
+    expect((await run(li)).action).toBe("completed");
+    expect(kinds().at(-1)).toBe("withdraw");
   });
 
   it("not_sent records the invite as failed, so it never counts as an invite", async () => {
@@ -609,6 +632,10 @@ function accountCaller(seen: Seen[], before: (op: Record<string, unknown>) => vo
     const o = op as Record<string, unknown>;
     seen.push({ workspace, kind: o.kind, accountId: o.accountId });
     before(o);
+    if (o.kind === "accounts")
+      return {
+        accounts: [{ id: workspace === "beta" ? "acct-2" : "acct-1", status: "connected" }],
+      };
     if (o.kind === "invitations") return { invitations: [] };
     if (o.kind === "invitation") return { invitation_id: "i", status: "pending" };
     if (o.kind === "withdraw") return { status: "withdrawn" };
@@ -743,8 +770,7 @@ describe("unattended status sweep", () => {
     const second = anotherInvite("sam-roe", 22);
     let t = 0;
     const seen: Seen[] = [];
-    // 200 s budget: the list leaves 190 s, the first invite's read and
-    // withdrawal leave 80 s, short of the two call limits the next one needs.
+    // The first invite leaves too little time for the second.
     const li = accountCaller(seen, (o) => {
       t += o.kind === "invitations" ? 10_000 : o.kind === "invitation" ? 60_000 : 50_000;
     });
@@ -753,7 +779,7 @@ describe("unattended status sweep", () => {
       clock: () => t,
       deadlineMs: 200_000,
     });
-    expect(seen.map((s) => s.kind)).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(seen.map((s) => s.kind)).toEqual(["invitations", "invitation", "accounts", "withdraw"]);
     expect(out).toMatchObject({ pending: 2, withdrawn: 1, stopped: 1 });
     const cadences = [prospectId, second].map((id) => ledger.getCadence(id, PLAY)!.status);
     expect(cadences.toSorted()).toEqual(["active", "stopped"]);
@@ -909,7 +935,15 @@ describe("unattended status sweep", () => {
     expect(first.pendingSends).toMatchObject({ pending: 3, unreached: 1 });
     // Invitations first: the invite is withdrawn, then the pending sends are asked.
     const second = await sweep();
-    expect(kinds()).toEqual(["invitations", "invitation", "withdraw", "wait", "wait", "wait"]);
+    expect(kinds()).toEqual([
+      "invitations",
+      "invitation",
+      "accounts",
+      "withdraw",
+      "wait",
+      "wait",
+      "wait",
+    ]);
     expect(second).toMatchObject({ withdrawn: 1, pendingSends: { checked: 3, unreached: 0 } });
     // Nothing was cut short: pending sends go first again.
     await sweep();
@@ -946,7 +980,7 @@ describe("unattended status sweep", () => {
     expect(kinds()).toEqual(["wait", "wait", "invitations"]);
     expect(first.pendingSends).toMatchObject({ checked: 2, unreached: 0 });
     const second = await sweep();
-    expect(kinds().slice(0, 3)).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(kinds().slice(0, 4)).toEqual(["invitations", "invitation", "accounts", "withdraw"]);
     expect(second.withdrawn).toBe(1);
   });
 
@@ -1048,6 +1082,36 @@ describe("unattended status sweep", () => {
     expect(out).toMatchObject({ withdrawn: 1, optedOut: 1 });
   });
 
+  it("defers the poll without counting a failure if checking the sender spent its budget", async () => {
+    inviteSent({ daysAgo: 22 });
+    let elapsed = 0;
+    const li = caller({
+      invitations: () => ({
+        invitations: [{ invitation_id: `inv-${prospectId}`, status: "pending" }],
+      }),
+      accounts: () => {
+        elapsed += LINKEDIN_WORKER_TIMEOUT_MS;
+        return { accounts: [{ id: "acct-1", status: "connected" }] };
+      },
+      withdraw: () => {
+        elapsed += LINKEDIN_WORKER_TIMEOUT_MS;
+        return { status: "pending", request_id: "job-w" };
+      },
+    });
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    try {
+      await sweepLinkedInInvitations({
+        linkedIn: li,
+        clock: () => elapsed,
+        deadlineMs: LINKEDIN_WORKER_READ_TIMEOUT_MS,
+      });
+    } finally {
+      _setLinkedInJobTimingForTests();
+    }
+    expect(kinds()).toEqual(["invitations", "accounts", "withdraw"]);
+    expect(inviteMeta()).not.toHaveProperty("withdrawAttempts");
+  });
+
   it("a withdrawal still running when its poll stops gets no day-long wait", async () => {
     inviteSent({ daysAgo: 22 });
     // Polling stops after one `wait`: the job is left running.
@@ -1062,7 +1126,7 @@ describe("unattended status sweep", () => {
         },
       });
       await sweepLinkedInInvitations({ linkedIn: li });
-      expect(kinds()).toEqual(["invitations", "invitation", "withdraw", "wait"]);
+      expect(kinds()).toEqual(["invitations", "invitation", "accounts", "withdraw", "wait"]);
       expect(inviteMeta()).not.toHaveProperty("lastWithdrawAttemptAt");
       expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
       // The next run checks the same job again, under the same key.
@@ -1660,6 +1724,7 @@ describe("unattended status sweep", () => {
     expect(await sweep()).toEqual([
       ["invitations", undefined],
       ["invitation", `inv-${held}`],
+      ["accounts", undefined],
       ["withdraw", `inv-${prospectId}`],
     ]);
     stillHeld();
@@ -1950,7 +2015,7 @@ describe("unattended status sweep", () => {
     });
     const out = await sweepLinkedInInvitations({ linkedIn: li });
     expect(out).toMatchObject({ withdrawn: 1, stopped: 1 });
-    expect(kinds()).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(kinds()).toEqual(["invitations", "invitation", "accounts", "withdraw"]);
     expect(kinds()).not.toContain("message");
     expect(kinds()).not.toContain("reply");
     expect(ledger.getCadence(prospectId, PLAY)).toMatchObject({
@@ -2010,6 +2075,119 @@ describe("unattended status sweep", () => {
     expect(calls).toEqual([]);
   });
 
+  it.each(["revoked", "connection_deleted", "grant revoked during withdrawal"])(
+    "ends an overdue invite once when its original sender is gone: %s",
+    async (status) => {
+      inviteSent({ daysAgo: 22 });
+      sentFrom(prospectId, "beta", "original");
+      const duringWithdraw = status === "grant revoked during withdrawal";
+      const li = vi.fn(
+        caller({
+          invitations: () => ({ invitations: [] }),
+          invitation: () => ({ invitation_id: "i", status: "pending" }),
+          accounts: () => ({
+            accounts: [
+              { id: "acct-1", status: "connected" },
+              { id: "original", status: duringWithdraw ? "connected" : status },
+            ],
+          }),
+          withdraw: () => {
+            throw new Error("Tool request failed: LinkedIn grant was revoked");
+          },
+        }),
+      );
+      const result = await sweepLinkedInInvitations({ linkedIn: li });
+      expect(result).toMatchObject({ stopped: 1, withdrawn: 0 });
+      expect(ledger.getCadence(prospectId, PLAY)).toMatchObject({
+        status: "stopped",
+        stop_reason: "invite_timeout",
+      });
+      expect(inviteMeta()).toMatchObject({
+        withdrawStatus: "sender_gone",
+        endedAt: expect.any(String),
+        endedNote: expect.stringContaining("withdraw it by hand on LinkedIn"),
+      });
+      expect((await sweepLinkedInInvitations({ linkedIn: li })).pending).toBe(0);
+      expect(li).toHaveBeenCalledWith("beta", { kind: "accounts" });
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(duringWithdraw ? 1 : 0);
+      expect(
+        vi
+          .mocked(logEvent)
+          .mock.calls.filter(([name]) => name === "cadence.linkedin_withdraw_sender_gone"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(["reconnect_required", "error"])(
+    "keeps an overdue invite open at the retry cap while the sender reports %s",
+    async (status) => {
+      inviteSent({ daysAgo: 22 });
+      ledger.updateLinkedInInviteEvent({
+        id: ledger.listLinkedInInviteEvents(prospectId, PLAY)[0]!.id,
+        metadata: { withdrawAttempts: 3 },
+      });
+      const li = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: () => ({ invitation_id: "i", status: "pending" }),
+        accounts: () => ({ accounts: [{ id: "acct-1", status }] }),
+      });
+      await sweepLinkedInInvitations({ linkedIn: li });
+      expect(kinds()).toEqual(["invitations", "invitation", "accounts"]);
+      expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+      expect(inviteMeta().withdrawAttempts).toBe(3);
+      expect(inviteMeta()).not.toHaveProperty("withdrawStatus");
+      expect(inviteMeta()).not.toHaveProperty("endedAt");
+    },
+  );
+
+  it("ends after three failed timeout withdrawals without a fourth call", async () => {
+    inviteSent({ daysAgo: 22 });
+    const li = caller({
+      invitations: () => ({ invitations: [] }),
+      invitation: () => ({ invitation_id: "i", status: "pending" }),
+      accounts: () => ({ accounts: [{ id: "acct-1", status: "connected" }] }),
+      withdraw: failedWithdrawal,
+    });
+    for (let day = 0; day < 4; day++) {
+      await sweepLinkedInInvitations({
+        linkedIn: li,
+        now: new Date(Date.now() + day * 25 * 3600_000),
+      });
+    }
+    expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(3);
+    expect(ledger.getCadence(prospectId, PLAY)).toMatchObject({
+      status: "stopped",
+      stop_reason: "invite_timeout",
+    });
+    expect(inviteMeta()).toMatchObject({
+      withdrawAttempts: 3,
+      withdrawStatus: "attempts_exhausted",
+      endedNote: expect.stringContaining("withdraw it by hand on LinkedIn"),
+    });
+  });
+
+  it("honors failures recorded before the cap even if the account list is unavailable", async () => {
+    inviteSent({ daysAgo: 30 });
+    ledger.updateLinkedInInviteEvent({
+      id: ledger.listLinkedInInviteEvents(prospectId, PLAY)[0]!.id,
+      metadata: { withdrawAttempts: 10 },
+    });
+    const li = caller({
+      invitations: () => ({
+        invitations: [{ invitation_id: `inv-${prospectId}`, status: "pending" }],
+      }),
+      accounts: () => {
+        throw new Error("unavailable");
+      },
+    });
+    await sweepLinkedInInvitations({ linkedIn: li });
+    expect(kinds()).not.toContain("withdraw");
+    expect(inviteMeta()).toMatchObject({
+      withdrawStatus: "attempts_exhausted",
+      endedAt: expect.any(String),
+    });
+  });
+
   it("a failed withdraw is tried once, then not again for a day", async () => {
     inviteSent({ daysAgo: 22 });
     const li = caller({
@@ -2021,7 +2199,7 @@ describe("unattended status sweep", () => {
     });
     const first = await sweepLinkedInInvitations({ linkedIn: li });
     expect(first).toMatchObject({ withdrawn: 0, stopped: 0 });
-    expect(kinds()).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(kinds()).toEqual(["invitations", "invitation", "accounts", "withdraw"]);
     expect(inviteMeta()).toMatchObject({ withdrawAttempts: 1 });
     expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
 
@@ -2031,7 +2209,7 @@ describe("unattended status sweep", () => {
 
     calls = [];
     await sweepLinkedInInvitations({ linkedIn: li, now: new Date(Date.now() + 25 * 3600_000) });
-    expect(kinds()).toEqual(["invitations", "invitation", "withdraw"]);
+    expect(kinds()).toEqual(["invitations", "invitation", "accounts", "withdraw"]);
     expect(inviteMeta()).toMatchObject({ withdrawAttempts: 2 });
   });
 
@@ -2071,7 +2249,7 @@ describe("unattended status sweep", () => {
       withdraw: () => ({ status: "withdrawn" }),
     });
     const out = await sweepLinkedInInvitations({ linkedIn: li });
-    expect(kinds()).toEqual(["invitations", "withdraw"]);
+    expect(kinds()).toEqual(["invitations", "accounts", "withdraw"]);
     expect(out).toMatchObject({ withdrawn: 1, stopped: 1 });
   });
 

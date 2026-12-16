@@ -477,7 +477,7 @@ linkedin
     "List every LinkedIn invite sent, with the state GTM detects, to compare with LinkedIn. Read-only.",
   )
   .option("--since <date>", "only invites sent on or after this date (YYYY-MM-DD)")
-  .option("--status <status>", "pending, accepted or withdrawn")
+  .option("--status <status>", "pending, accepted, withdrawn or needs_manual_withdraw")
   .option("--json", "output as JSON")
   .action(runOrFail((opts: LinkedInInvitesOptions) => commandLinkedInInvites(opts)));
 linkedin

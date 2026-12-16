@@ -221,7 +221,13 @@ export async function sweepLinkedInInvitations(input: {
       prospectId: item.prospectId,
       playName: item.playName,
       prospectLinkedinUrl: null,
-      linkedIn: input.linkedIn,
+      linkedIn: async (workspace, operation) => {
+        // The sender check can spend the last call reserved for polling. An
+        // unread poll leaves the job running under its original key.
+        if (operation.kind === "wait" && !callsFit(1))
+          throw new Error("No time left to poll withdrawal");
+        return input.linkedIn(workspace, operation);
+      },
       dryRun: false,
       mode: "sweep",
       jobDeadlineAt: budget.jobDeadlineAt(),

@@ -147,7 +147,8 @@ describe("LinkedIn cadence", () => {
         return { status: "withdrawn" };
       },
     });
-    expect(calls[0]![1]).toMatchObject({
+    expect(calls[0]).toEqual(["alpha", { kind: "accounts" }]);
+    expect(calls[1]![1]).toMatchObject({
       kind: "withdraw",
       accountId: "acct-1",
       invitationId: "inv-1",
@@ -279,7 +280,8 @@ describe("LinkedIn cadence edge cases", () => {
         return { status: "withdrawn" };
       },
     });
-    expect(calls[0]).toEqual([
+    expect(calls[0]).toEqual(["beta", { kind: "accounts" }]);
+    expect(calls[1]).toEqual([
       "beta",
       expect.objectContaining({ accountId: "acct-old", invitationId: "inv-9" }),
     ]);
@@ -430,7 +432,8 @@ describe("a LinkedIn invite that continues an email cadence (step N)", () => {
         return { status: "withdrawn" };
       },
     });
-    expect(calls[0]).toMatchObject({ kind: "withdraw", invitationId: "inv-n" });
+    expect(calls[0]).toEqual({ kind: "accounts" });
+    expect(calls[1]).toMatchObject({ kind: "withdraw", invitationId: "inv-n" });
     expect(out.action).toBe("completed");
     const events = ledger.listLinkedInInviteEvents(prospectId, "luma-events");
     expect(events.map((e) => [e.step_index, e.status])).toEqual([
@@ -491,7 +494,8 @@ describe("a marked LinkedIn invite at step 0 (first touch)", () => {
         return { status: "withdrawn" };
       },
     });
-    expect(calls[0]).toMatchObject({ kind: "withdraw", invitationId: "inv-0" });
+    expect(calls[0]).toEqual({ kind: "accounts" });
+    expect(calls[1]).toMatchObject({ kind: "withdraw", invitationId: "inv-0" });
     expect(out.action).toBe("completed");
     const events = ledger.listLinkedInInviteEvents(prospectId, "luma-events");
     expect(events.map((e) => [e.step_index, e.status])).toEqual([
