@@ -418,6 +418,25 @@ describe("acceptance from invitation status", () => {
     expect(kinds()).toEqual(["invitation", "accounts", "withdraw"]);
   });
 
+  it("waits without spending a withdrawal attempt until the sender reconnects", async () => {
+    inviteSent({ daysAgo: 22 });
+    let status = "reconnect_required";
+    const li = caller({
+      invitation: () => ({ invitation_id: "i", status: "pending" }),
+      accounts: () => ({ accounts: [{ id: "acct-1", status }] }),
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    expect((await run(li)).action).toBe("waiting");
+    expect(kinds()).not.toContain("withdraw");
+    expect(inviteMeta()).not.toHaveProperty("withdrawAttempts");
+    expect(inviteMeta()).not.toHaveProperty("endedAt");
+
+    status = "connected";
+    makeDue();
+    expect((await run(li)).action).toBe("completed");
+    expect(kinds().at(-1)).toBe("withdraw");
+  });
+
   it("not_sent records the invite as failed, so it never counts as an invite", async () => {
     inviteSent();
     const out = await run(
@@ -2096,6 +2115,28 @@ describe("unattended status sweep", () => {
           .mocked(logEvent)
           .mock.calls.filter(([name]) => name === "cadence.linkedin_withdraw_sender_gone"),
       ).toHaveLength(1);
+    },
+  );
+
+  it.each(["reconnect_required", "error"])(
+    "keeps an overdue invite open at the retry cap while the sender reports %s",
+    async (status) => {
+      inviteSent({ daysAgo: 22 });
+      ledger.updateLinkedInInviteEvent({
+        id: ledger.listLinkedInInviteEvents(prospectId, PLAY)[0]!.id,
+        metadata: { withdrawAttempts: 3 },
+      });
+      const li = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: () => ({ invitation_id: "i", status: "pending" }),
+        accounts: () => ({ accounts: [{ id: "acct-1", status }] }),
+      });
+      await sweepLinkedInInvitations({ linkedIn: li });
+      expect(kinds()).toEqual(["invitations", "invitation", "accounts"]);
+      expect(ledger.getCadence(prospectId, PLAY)!.status).toBe("active");
+      expect(inviteMeta().withdrawAttempts).toBe(3);
+      expect(inviteMeta()).not.toHaveProperty("withdrawStatus");
+      expect(inviteMeta()).not.toHaveProperty("endedAt");
     },
   );
 
