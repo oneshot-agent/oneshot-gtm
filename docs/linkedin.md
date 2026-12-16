@@ -10,7 +10,7 @@ One thing runs unattended, and only while the dashboard server is up (`find watc
 - **Timeout.** It withdraws an invite still pending 21 days after it was sent (`config linkedin-invite-timeout <days>`, `off` for the default). The cadence ends with reason `invite_timeout`, counted on Cadences apart from your stops. A declined invite is not withdrawn; its cadence just ends.
 - **Opt-out.** When the person unsubscribes or you stop them as do-not-contact, it withdraws their pending invite on the next check. A plain reply or another stop reason withdraws nothing.
 
-Withdrawing is an action on your LinkedIn account. A failed withdrawal is normally tried again a day later. At the timeout, only the connection that sent the invite can withdraw it. If OneShot lists that connection as no longer connected, reports a revoked grant, or the withdrawal fails three times, the cadence ends with `invite_timeout` and retries stop. Withdraw the invite by hand on LinkedIn. A withdrawn person is never invited again, from any workspace.
+Withdrawing is an action on your LinkedIn account. A failed withdrawal is normally tried again a day later. At the timeout, only the connection that sent the invite can withdraw it. While that connection needs to reconnect or reports an error, the invite stays open and no withdrawal attempts are spent. If OneShot reports a deleted connection or a revoked grant, or the withdrawal fails three times, the cadence ends with `invite_timeout` and retries stop. Withdraw the invite by hand on LinkedIn. A withdrawn person is never invited again, from any workspace.
 
 ## Connecting
 

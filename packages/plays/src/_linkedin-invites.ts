@@ -568,7 +568,9 @@ async function waitOrTimeOut(
           note:
             attempt === "not_pending"
               ? `${note} — invite no longer pending, re-checking its status`
-              : `${note} — withdraw failed, retrying in a day`,
+              : attempt === "sender_unavailable"
+                ? `${note} — waiting for the sending connection to recover`
+                : `${note} — withdraw failed, retrying in a day`,
         },
       };
     }
@@ -593,21 +595,20 @@ async function waitOrTimeOut(
   };
 }
 
-async function senderGone(
+async function senderStatus(
   linkedIn: LinkedInCaller,
   account: { workspace: string; accountId: string },
-): Promise<boolean> {
+): Promise<string | null> {
   try {
     const result = (await linkedIn(account.workspace, { kind: "accounts" })) as {
       accounts?: unknown;
     } | null;
-    if (!Array.isArray(result?.accounts)) return false;
+    if (!Array.isArray(result?.accounts)) return null;
     const sender = result.accounts.find((entry) => entry?.id === account.accountId);
-    const status = str(sender?.status);
-    return status !== null && status !== "connected";
+    return str(sender?.status);
   } catch {
     // A failed read is not proof the grant is gone.
-    return false;
+    return null;
   }
 }
 
@@ -632,6 +633,7 @@ async function attemptWithdraw(input: {
   | "failed"
   | "running"
   | "not_pending"
+  | "sender_unavailable"
   | "sender_gone"
   | "attempts_exhausted"
 > {
@@ -642,7 +644,9 @@ async function attemptWithdraw(input: {
   const attempts = typeof prior.withdrawAttempts === "number" ? prior.withdrawAttempts : 0;
   const timeout = input.withdrawnBy === "timeout";
   if (timeout) {
-    if (await senderGone(linkedIn, account)) return "sender_gone";
+    const status = await senderStatus(linkedIn, account);
+    if (status === "revoked" || status === "connection_deleted") return "sender_gone";
+    if (status === "reconnect_required" || status === "error") return "sender_unavailable";
     if (attempts >= MAX_TIMEOUT_WITHDRAW_ATTEMPTS) return "attempts_exhausted";
   }
   // A failed withdrawal job is replayed under its own key: the next day's
