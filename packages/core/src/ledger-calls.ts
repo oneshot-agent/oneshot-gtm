@@ -8,11 +8,16 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import {
+  CALL_TECHNIQUES,
   REPLY_INTENTS,
+  callTechniqueLabel,
   companySizeOf,
+  isCallTechnique,
   type CallBrief,
   type CallOutcome,
   type CallRecordView,
+  type CallTechnique,
+  type CallTechniqueArmStats,
   type CompanySize,
   type ReplyIntent,
 } from "@oneshot-gtm/shared-types";
@@ -92,6 +97,7 @@ interface CallRow {
   discard_next_at?: string | null;
   connected_at?: string | null;
   recording_paused?: number;
+  script_technique?: string | null;
 }
 
 /** A bridged call's live states (`CallRecordView.status`). */
@@ -152,6 +158,7 @@ function toView(row: CallRow): CallRecordView {
       : row.discard_recording === 2
         ? { discard: "done" as const }
         : {}),
+    ...(isCallTechnique(row.script_technique) ? { scriptTechnique: row.script_technique } : {}),
     transcriptStatus:
       status === "pending" || status === "ready" || status === "failed" ? status : "none",
     transcript: parseJson<CallRecordView["transcript"]>(row.transcript_json),
@@ -264,14 +271,16 @@ export function insertCall(
     commitments?: readonly string[] | null;
     /** The dashboard's id for this save (`callByClientKey`). */
     clientKey?: string | null;
+    /** The script technique shown on the brief when placed/logged. */
+    scriptTechnique?: CallTechnique | null;
   },
 ): number {
   const result = db
     .prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
-                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet, script_technique)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE ? IS NULL OR EXISTS (
          SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.prospect_id = ? AND b.member = ?
            AND b.cleanup_call_ref IS NULL
@@ -298,6 +307,7 @@ export function insertCall(
       input.provider === "bridge" || input.provider === "oneshot" ? 1 : 0,
       input.bridgeStartKey ?? null,
       input.bridgeWallet?.toLowerCase() ?? null,
+      input.scriptTechnique ?? null,
       // Backfilled rows have no admission. A live start must still own its reservation.
       input.bridgeStartKey ?? null,
       input.bridgeStartKey ?? null,
@@ -376,6 +386,8 @@ export function setCallOutcome(
     playName?: string | null;
     /** The promises the member confirmed; absent keeps what is stored. */
     commitments?: readonly string[] | null;
+    /** Preserves an existing technique recorded at call start; fills it when absent. */
+    scriptTechnique?: CallTechnique | null;
   },
 ): boolean {
   return (
@@ -384,7 +396,8 @@ export function setCallOutcome(
         `UPDATE calls SET outcome = ?, reply_intent = ?, note = COALESCE(?, note),
                 duration_sec = COALESCE(?, duration_sec), play_name = COALESCE(play_name, ?),
                 commitments_json = CASE WHEN discard_recording <> 0 THEN NULL
-                                        ELSE COALESCE(?, commitments_json) END
+                                        ELSE COALESCE(?, commitments_json) END,
+                script_technique = COALESCE(script_technique, ?)
          WHERE id = ? AND prospect_id = ?
            AND (COALESCE(outcome, '') <> 'do_not_contact' OR ? = 'do_not_contact')`,
       )
@@ -395,6 +408,7 @@ export function setCallOutcome(
         input.durationSec ?? null,
         input.playName ?? null,
         input.commitments ? JSON.stringify(input.commitments) : null,
+        input.scriptTechnique ?? null,
         input.id,
         input.prospectId,
         input.outcome,
@@ -1255,4 +1269,167 @@ export function lastTouchFor(db: Database, prospectIds: readonly number[]): Map<
     for (const r of rows) if (r.t) out.set(r.prospect_id, sqliteToIso(r.t));
   }
   return out;
+}
+
+const REACHED_OUTCOMES: ReadonlySet<string> = new Set([
+  "interested",
+  "meeting_booked",
+  "not_now",
+  "not_interested",
+  "do_not_contact",
+]);
+
+const PICKUP_ONLY_OUTCOMES: ReadonlySet<string> = new Set(["gatekeeper", "wrong_person"]);
+
+function medianRounded(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].toSorted((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const raw = sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  return Math.round(raw);
+}
+
+interface RawArmBucket {
+  dials: number;
+  pickups: number;
+  reached: number;
+  interested: number;
+  meetings: number;
+  notNow: number;
+  rejected: number;
+  reachedDurations: number[];
+}
+
+function emptyArmBucket(): RawArmBucket {
+  return {
+    dials: 0,
+    pickups: 0,
+    reached: 0,
+    interested: 0,
+    meetings: 0,
+    notNow: 0,
+    rejected: 0,
+    reachedDurations: [],
+  };
+}
+
+function addOutcomeToBucket(
+  bucket: RawArmBucket,
+  outcome: string,
+  durationSec: number | null,
+): void {
+  bucket.dials += 1;
+  const reached = REACHED_OUTCOMES.has(outcome);
+  if (reached || PICKUP_ONLY_OUTCOMES.has(outcome)) bucket.pickups += 1;
+  if (!reached) return;
+  bucket.reached += 1;
+  if (outcome === "interested") bucket.interested += 1;
+  else if (outcome === "meeting_booked") bucket.meetings += 1;
+  else if (outcome === "not_now") bucket.notNow += 1;
+  else if (outcome === "not_interested" || outcome === "do_not_contact") bucket.rejected += 1;
+  if (typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0) {
+    bucket.reachedDurations.push(durationSec);
+  }
+}
+
+function finalizeArmStats(
+  technique: CallTechnique | "unrecorded",
+  label: string,
+  b: RawArmBucket,
+): CallTechniqueArmStats {
+  const positive = b.interested + b.meetings;
+  return {
+    technique,
+    label,
+    dials: b.dials,
+    pickups: b.pickups,
+    pickupRate: b.dials > 0 ? b.pickups / b.dials : null,
+    reached: b.reached,
+    interested: b.interested,
+    meetings: b.meetings,
+    positive,
+    positiveRate: b.reached > 0 ? positive / b.reached : null,
+    meetingRate: b.reached > 0 ? b.meetings / b.reached : null,
+    dialsPerMeeting: b.meetings > 0 ? b.dials / b.meetings : null,
+    notNow: b.notNow,
+    rejected: b.rejected,
+    rejectRate: b.reached > 0 ? b.rejected / b.reached : null,
+    medianReachedDurationSec: medianRounded(b.reachedDurations),
+    durationKnown: b.reachedDurations.length,
+  };
+}
+
+/**
+ * Funnel metrics per call script technique (`GET /api/measure/calls`).
+ * Counts only logged calls (`outcome IS NOT NULL`) so unlogged in-flight calls
+ * never skew dial counts.
+ */
+export function callTechniqueStats(
+  db: Database,
+  opts: { sinceIso?: string; playName?: string } = {},
+): { plays: string[]; total: CallTechniqueArmStats; arms: CallTechniqueArmStats[] } {
+  const playWhere = ["outcome IS NOT NULL"];
+  const playArgs: string[] = [];
+  if (opts.sinceIso) {
+    playWhere.push("started_at >= ?");
+    playArgs.push(opts.sinceIso);
+  }
+  const plays = (
+    db
+      .query(
+        `SELECT DISTINCT play_name FROM calls
+          WHERE ${playWhere.join(" AND ")} AND play_name IS NOT NULL AND play_name <> ''
+          ORDER BY play_name`,
+      )
+      .all(...playArgs) as Array<{ play_name: string }>
+  ).map((r) => r.play_name);
+
+  const where = [...playWhere];
+  const args = [...playArgs];
+  if (opts.playName) {
+    where.push("play_name = ?");
+    args.push(opts.playName);
+  }
+  const rows = db
+    .query(
+      `SELECT script_technique, outcome, duration_sec FROM calls
+        WHERE ${where.join(" AND ")}`,
+    )
+    .all(...args) as Array<{
+    script_technique: string | null;
+    outcome: string;
+    duration_sec: number | null;
+  }>;
+
+  const totalBucket = emptyArmBucket();
+  const byArm = new Map<CallTechnique | "unrecorded", RawArmBucket>();
+  for (const r of rows) {
+    const key: CallTechnique | "unrecorded" = isCallTechnique(r.script_technique)
+      ? r.script_technique
+      : "unrecorded";
+    addOutcomeToBucket(totalBucket, r.outcome, r.duration_sec);
+    let bucket = byArm.get(key);
+    if (!bucket) {
+      bucket = emptyArmBucket();
+      byArm.set(key, bucket);
+    }
+    addOutcomeToBucket(bucket, r.outcome, r.duration_sec);
+  }
+
+  const order: Array<CallTechnique | "unrecorded"> = [
+    ...CALL_TECHNIQUES.map((t) => t.id),
+    "unrecorded",
+  ];
+  const arms: CallTechniqueArmStats[] = [];
+  for (const key of order) {
+    const bucket = byArm.get(key);
+    if (bucket && bucket.dials > 0) {
+      arms.push(finalizeArmStats(key, callTechniqueLabel(key), bucket));
+    }
+  }
+  return {
+    plays,
+    total: finalizeArmStats("unrecorded", "All calls", totalBucket),
+    arms,
+  };
 }

@@ -5,6 +5,7 @@ import type {
   CallListRow,
   CallRecordMode,
   CallRecordView,
+  CallTechnique,
   CurrentMember,
   LogCallRequest,
 } from "@oneshot-gtm/shared-types";
@@ -145,7 +146,7 @@ export function DialPanel({
   started: CallTimer | null;
   /** This row's next save id, held by the page: a retry, even from a remounted panel, sends the same. */
   saveKey: string;
-  onStart: (phone: string | null) => void;
+  onStart: (phone: string | null, scriptTechnique?: CallTechnique | null) => void;
   /**
    * A call was logged for this row: the timer (`startedAt` then) and the
    * save id it was submitted with are spent, so a later log reuses neither.
@@ -236,7 +237,7 @@ export function DialPanel({
       setPinnedId(null);
       dispatch({ kind: "reset", holdUntil: defaultHoldUntil() });
     }
-    onStart(phone);
+    onStart(phone, brief.data?.technique ?? null);
   };
   const callLive = isLive(call);
   // The server's connect time, the same clock the live bar shows; the
@@ -254,6 +255,7 @@ export function DialPanel({
       const c = await api.startCall({
         prospectId: row.prospectId,
         ...(row.playName ? { playName: row.playName } : {}),
+        ...(brief.data?.technique ? { scriptTechnique: brief.data.technique } : {}),
       });
       qc.setQueryData(callKey(c.id), c);
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -266,7 +268,7 @@ export function DialPanel({
       setStartedId(c.id);
       setRingPhone(row.phone);
       // The page's started call: the row's step now, and a new save id.
-      onStart(row.phone);
+      onStart(row.phone, c.scriptTechnique ?? brief.data?.technique ?? null);
       dispatch({ kind: "reset", holdUntil: defaultHoldUntil() });
     },
   });
@@ -359,6 +361,7 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["cadences"] });
       void qc.invalidateQueries({ queryKey: ["person", row.prospectId] });
+      void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
       // A logged call leaves the live bar.
       void qc.invalidateQueries({ queryKey: liveCallsKey });
       toast.success(`logged · ${outcomeTitle(req.outcome)}`);
@@ -375,6 +378,8 @@ export function DialPanel({
           ...bridgedOpts,
           ...(call ? bridgedStep(call, row.playName, started, opened) : {}),
           clientKey: saveKey,
+          scriptTechnique:
+            call?.scriptTechnique ?? started?.scriptTechnique ?? brief.data?.technique ?? null,
           commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked),
         }
       : {
@@ -383,6 +388,7 @@ export function DialPanel({
           phone: dialledNumber(startedAt, started?.phone ?? null, row.phone),
           ...stepOfLog(started, opened),
           clientKey: saveKey,
+          scriptTechnique: started?.scriptTechnique ?? brief.data?.technique ?? null,
         },
   );
   // A save before that would log a separate tel: call next to a waiting
@@ -601,6 +607,7 @@ export function DialPanel({
                   key={brief.data.contextKey}
                   brief={brief.data}
                   live={talking}
+                  prospectFirstName={firstName(row.name)}
                   lastNote={
                     history.data?.calls.find(
                       (c) => c.outcome && !["wrong_number", "wrong_person"].includes(c.outcome),
@@ -857,7 +864,7 @@ export function CallControl({
   dialMode: CallListResponse["dialMode"];
   window: CallListResponse["window"];
   now: Date;
-  onStart: (phone: string | null) => void;
+  onStart: (phone: string | null, scriptTechnique?: CallTechnique | null) => void;
   onRefresh: () => void;
   /** Bridge mode: ring the member's phone, then this number. */
   onRing?: () => void;

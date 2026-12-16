@@ -739,4 +739,25 @@ describe("calls page: review fixes", () => {
     );
     expect(loading).not.toContain("No calls logged yet.");
   });
+
+  it("renders DOS beats, name-check cue, and technique label in the call script", () => {
+    const dosBrief: CallBrief = {
+      ...brief,
+      technique: "dos",
+      opener: "Hey Dana, it's Jo over at Tracepoint. Do you mind if I grab half a minute?",
+      interrupt: "Remind me, are recalls still in your swim lane?",
+      contract: "Feel free to cut me off if this isn't in your wheelhouse.",
+      background: "Quick background on us, we automate recall checks.",
+      close: "Would you be completely opposed to a brief intro chat?",
+      postBookQuestion: "Last thing so we make that chat useful, what breaks most?",
+    };
+    client.setQueryData(briefKey({ prospectId: 2, playName: null }), dosBrief);
+    const html = page(data(), 2);
+    expect(html).toContain("Door opener (DOS)");
+    expect(html).toContain("Confirm name first");
+    expect(html).toContain("swim lane");
+    expect(html).toContain("cut me off");
+    expect(html).toContain("Quick background");
+    expect(html).toContain("Would you be completely opposed");
+  });
 });

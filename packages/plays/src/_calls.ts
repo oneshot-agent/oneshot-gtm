@@ -5,11 +5,13 @@
 import { createHash } from "node:crypto";
 import {
   CALL_OUTCOMES,
+  isCallTechnique,
   type CallBrief,
   type CallListResponse,
   type CallListRow,
   type CallOutcome,
   type CallRecordView,
+  type CallTechnique,
   type CompanySize,
   type LogCallRequest,
   type ProspectMetricFilter,
@@ -41,6 +43,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { firstNameFrom, lintEmail, voiceBlock } from "./_lib.ts";
+import { callTechniqueBlock, callTechniqueFor } from "./_call-technique.ts";
 import { offerBlock } from "./_prospect-offer.ts";
 import { recentPostsBlock } from "./_recent-posts.ts";
 import type { SequenceOfferValue } from "./_sequence-offer.ts";
@@ -98,6 +101,9 @@ function offerKeyOf(offer: SequenceOfferValue | null): string | null {
 export function callBriefText(brief: CallBrief): string {
   return [
     `Opener: ${brief.opener}`,
+    ...(brief.interrupt ? [brief.interrupt] : []),
+    ...(brief.contract ? [brief.contract] : []),
+    ...(brief.background ? [brief.background] : []),
     ...(brief.relevance ? [brief.relevance] : []),
     ...(brief.problem ? [brief.problem] : []),
     `Offer: ${brief.offer}`,
@@ -112,6 +118,7 @@ export function callBriefText(brief: CallBrief): string {
       : []),
     ...(brief.close ? [`Close: ${brief.close}`] : []),
     ...(brief.confirmation ? [brief.confirmation] : []),
+    ...(brief.postBookQuestion ? [brief.postBookQuestion] : []),
     `Voicemail: ${brief.voicemail}`,
     ...(brief.gatekeeper ? [`Gatekeeper: ${brief.gatekeeper}`] : []),
   ].join("\n");
@@ -157,9 +164,9 @@ export function parseCallBrief(
     str(parsed["opener"]) ||
     `${hi}${who}. ${
       fallback.emailed
-        ? "I emailed you recently and wanted to follow up by phone."
-        : "I know you weren't expecting my call."
-    } Can I take 30 seconds to explain why I called?`;
+        ? "I emailed you recently and wanted to follow up by phone. Is now okay?"
+        : "I know I'm catching you out of the blue. Do you mind if I grab 30 seconds? I'll tell you why I called and you can let me know if it's relevant or not."
+    }`;
   const questions = (Array.isArray(parsed["questions"]) ? parsed["questions"] : [])
     .map(str)
     .filter(Boolean)
@@ -183,15 +190,19 @@ export function parseCallBrief(
       : str(gatekeeperRaw) ||
         (fallback.fullName ? `Could you put me through to ${fallback.fullName}, please?` : null);
   const brief: CallBrief = { opener, offer, questions, objections, voicemail, gatekeeper };
-  for (const field of [
-    "objective",
-    "hypothesis",
-    "relevance",
-    "problem",
-    "close",
-    "confirmation",
+  for (const [field, max] of [
+    ["objective", 320],
+    ["hypothesis", 320],
+    ["interrupt", 220],
+    ["contract", 200],
+    ["background", 260],
+    ["relevance", 320],
+    ["problem", 320],
+    ["close", 320],
+    ["confirmation", 320],
+    ["postBookQuestion", 240],
   ] as const) {
-    const text = clipLine(parsed[field], 320);
+    const text = clipLine(parsed[field], max);
     if (text) brief[field] = text;
   }
   const proof = str(parsed["proof"]);
@@ -208,8 +219,9 @@ export function parseCallBrief(
 export function callBriefFlags(brief: CallBrief): string[] {
   const text = callBriefText(brief);
   const flags = lintEmail("call brief", text, 400, undefined, { threadedSubject: true }).filter(
-    // Rules about an email's shape, not about what is said out loud.
-    (f) => !/^(too-long|no-question|subject-|signoff|greeting|thin-body)/.test(f),
+    // Rules about an email's shape or email-only CTAs, not about what is said out loud.
+    (f) =>
+      !/^(too-long|no-question|subject-|signoff|greeting|thin-body|banned-cta:mind-if-i)/.test(f),
   );
   const words = brief.voicemail.split(/\s+/).filter(Boolean).length;
   if (words > VOICEMAIL_MAX_WORDS) flags.push(`voicemail-long: ${words} words`);
@@ -384,6 +396,8 @@ function briefInputs(input: BriefInput) {
   const personLines = personContextLines(prospect);
   const postsBlock = callPostsBlock(prospect);
   const voice = voiceBlock("call");
+  const prospectKey = prospect.email?.trim().toLowerCase() || `prospect:${prospect.id}`;
+  const technique = callTechniqueFor(cfg, prospectKey);
   const user = [
     `FOUNDER: ${cfg.founderName ?? "(unknown)"}`,
     `PRODUCT: ${cfg.productOneLiner ?? "(unknown)"}`,
@@ -391,6 +405,7 @@ function briefInputs(input: BriefInput) {
     `COMPANY: ${prospect.company ?? "(unknown)"}`,
     ...prospectContextLines(prospect),
     `EMAIL AVAILABLE: ${prospect.email ? "yes" : "no"}`,
+    callTechniqueBlock(technique, replies.length > 0),
     ...additionalEvidence,
     ...(personLines.length > 0 ? ["", ...personLines] : []),
     ...(postsBlock ? ["", postsBlock] : []),
@@ -402,16 +417,16 @@ function briefInputs(input: BriefInput) {
   ].join("\n");
   const system = loadPrompt("call-brief");
   const contextKey = createHash("sha256")
-    .update(JSON.stringify([2, system, user, context, playName]))
+    .update(JSON.stringify([3, system, user, context, playName]))
     .digest("hex");
-  return { user, system, contextKey, context, prior, offer };
+  return { user, system, contextKey, context, prior, offer, technique };
 }
 
 export async function buildCallBrief(
   input: BriefInput,
   prepared = briefInputs(input),
 ): Promise<CallBrief> {
-  const { user, system, contextKey, context, prior, offer } = prepared;
+  const { user, system, contextKey, context, prior, offer, technique } = prepared;
   const { prospect, cfg } = input;
   const res = await complete({
     messages: [
@@ -419,7 +434,7 @@ export async function buildCallBrief(
       { role: "user", content: user },
     ],
     temperature: 0.5,
-    maxTokens: 1450,
+    maxTokens: 1650,
   });
   const brief = parseCallBrief(res.content, {
     firstName: firstNameFrom(prospect.name),
@@ -431,7 +446,26 @@ export async function buildCallBrief(
     proofSource: cfg.productBrief,
     emailed: prior.length > 0,
   });
-  return { ...brief, context, contextKey, flags: callBriefFlags(brief) };
+  return { ...brief, technique, context, contextKey, flags: callBriefFlags(brief) };
+}
+
+/** The technique recorded on this prospect's stored brief (cadence preview or on-demand), if any. */
+export function cachedBriefTechnique(
+  prospectId: number,
+  playName?: string | null,
+): CallTechnique | null {
+  const ledger = getLedger();
+  if (playName) {
+    const draft = ledger.getCadenceDraft({ prospectId, playName });
+    const stored = draft?.payload as StepPayload | undefined;
+    if (stored?.kind === "call" && isCallTechnique(stored.brief?.technique)) {
+      return stored.brief.technique;
+    }
+  }
+  const cached = ledger.getCallBrief(prospectId);
+  return cached && cached.playName === (playName ?? null) && isCallTechnique(cached.brief.technique)
+    ? cached.brief.technique
+    : null;
 }
 
 /** The call step's builder: the brief, the number and their local time now. */
@@ -695,6 +729,9 @@ function applyCallOutcome(
       ? nextCall
       : null;
   const playName = stepPlay ?? existing?.playName ?? req.playName ?? null;
+  const scriptTechnique = isCallTechnique(req.scriptTechnique)
+    ? req.scriptTechnique
+    : cachedBriefTechnique(prospectId, playName);
   const country = defaultPhoneCountry(cfg);
   let callId: number;
   let dialled: string | null;
@@ -708,6 +745,7 @@ function applyCallOutcome(
         durationSec,
         playName,
         ...(req.commitments ? { commitments: req.commitments } : {}),
+        scriptTechnique,
       })
     )
       throw new CallLogError("call not found", 404);
@@ -727,6 +765,7 @@ function applyCallOutcome(
       member,
       commitments: req.commitments ?? null,
       clientKey: req.clientKey ?? null,
+      scriptTechnique,
     });
   }
   const nowIso = now.toISOString();

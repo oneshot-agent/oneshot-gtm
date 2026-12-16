@@ -1436,6 +1436,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 67,
+    name: "call-script-technique",
+    up: (db) => {
+      addColumnIfMissing(db, "calls", "script_technique", "TEXT");
+      db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_calls_technique ON calls(script_technique, started_at);",
+      );
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

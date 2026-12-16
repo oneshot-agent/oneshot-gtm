@@ -143,7 +143,7 @@ import {
   commandInstallDashboardService,
   commandInstallService,
 } from "./commands/install-service.ts";
-import { commandMeasureBenchmark } from "./commands/measure.ts";
+import { commandMeasureBenchmark, commandMeasureCalls } from "./commands/measure.ts";
 import {
   commandMotionBreakupRevive,
   commandMotionCompetitorSwitch,
@@ -466,7 +466,7 @@ config
 config
   .command("calls [action] [values...]")
   .description(
-    "Show or set the dialler: 'on' or 'off'; 'step <position> [delay] [hold]' puts a call in new email cadences (the first email is 1), 'step off' removes it; 'window <09:00-17:00> [weekdays|every-day]' sets the prospect's local hours; 'minutes <1-60>' limits OneShot call duration, 'record <ask|always|off>' sets when bridged calls are recorded: ask (the default) once you press Record after they agree, always from your answer (get permission before dialing), off never",
+    "Show or set the dialler: 'on' or 'off'; 'step <position> [delay] [hold]' puts a call in new email cadences (the first email is 1), 'step off' removes it; 'window <09:00-17:00> [weekdays|every-day]' sets the prospect's local hours; 'script <split|dos|pbo|context|value|question|callout>' sets the script technique (default split); 'arms <t1,t2,...>' chooses which techniques split randomizes over; 'minutes <1-60>' limits OneShot call duration, 'record <ask|always|off>' sets when bridged calls are recorded",
   )
   .action(runOrFail((action?: string, values?: string[]) => configCalls(action, values ?? [])));
 
@@ -1696,6 +1696,22 @@ measure
       // The parent `measure` also declares --json, so commander binds the flag there.
       commandMeasureBenchmark({ json: cmd.optsWithGlobals<{ json?: boolean }>().json }),
     ),
+  );
+measure
+  .command("calls")
+  .description("Compare call script techniques (dials, ICP conversations, booked rate, talk time)")
+  .option("--since-days <n>", "only calls from the last N days", (v) => Number.parseFloat(v))
+  .option("--play <name>", "only calls from this play")
+  .option("--json", "output as JSON")
+  .action(
+    runOrFail((_opts: { sinceDays?: number; play?: string; json?: boolean }, cmd: Command) => {
+      const g = cmd.optsWithGlobals<{ sinceDays?: number; play?: string; json?: boolean }>();
+      return commandMeasureCalls({
+        ...(g.sinceDays !== undefined ? { sinceDays: g.sinceDays } : {}),
+        ...(g.play ? { play: g.play } : {}),
+        ...(g.json ? { json: g.json } : {}),
+      });
+    }),
   );
 
 const intel = program.command("intel").description("LLM-powered intelligence layer");

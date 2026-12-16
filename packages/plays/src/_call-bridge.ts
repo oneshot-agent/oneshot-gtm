@@ -8,8 +8,10 @@ import {
   CALL_FINDINGS,
   type CallFinding,
   isCallOutcome,
+  isCallTechnique,
   type CallOutcome,
   type CallRecordView,
+  type CallTechnique,
   type CallsMeResponse,
   type MemberPhoneView,
   type LiveCallsResponse,
@@ -39,6 +41,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { phoneForCall } from "./_cadence.ts";
+import { cachedBriefTechnique } from "./_calls.ts";
 
 /** A verification nobody finished within this is marked failed on the next check. */
 export const VERIFY_TIMEOUT_MS = 10 * 60_000;
@@ -376,6 +379,7 @@ export async function startBridgedCall(input: {
   playName?: string | null;
   /** The member placing it (email); null for the unlisted local owner. */
   member: string | null;
+  scriptTechnique?: CallTechnique | null;
   now?: Date;
   bridge?: CallBridge | null;
 }): Promise<CallRecordView> {
@@ -514,7 +518,12 @@ async function refuseWhileLive(
 
 /** The provider call and its row, once every gate passed. */
 async function placeBridgedCall(
-  input: { prospectId: number; playName?: string | null; member: string | null },
+  input: {
+    prospectId: number;
+    playName?: string | null;
+    member: string | null;
+    scriptTechnique?: CallTechnique | null;
+  },
   ctx: {
     calls: ReturnType<typeof callsOf>;
     bridge: CallBridge;
@@ -539,11 +548,15 @@ async function placeBridgedCall(
       "A previous call is still being confirmed. Check it before calling again.",
       409,
     );
+  const playName = input.playName?.trim() || null;
+  const scriptTechnique = isCallTechnique(input.scriptTechnique)
+    ? input.scriptTechnique
+    : cachedBriefTechnique(input.prospectId, playName);
   const row = {
     bridgeStartKey,
     bridgeWallet: ctx.bridgeWallet,
     prospectId: input.prospectId,
-    playName: input.playName?.trim() || null,
+    playName,
     startedAt: now.toISOString(),
     phone: number,
     provider: "oneshot" as const,
@@ -551,6 +564,7 @@ async function placeBridgedCall(
     memberPhone,
     // "ask" records nothing until the member presses Record.
     transcriptStatus: calls.bridge.record === "always" ? ("pending" as const) : ("none" as const),
+    scriptTechnique,
   };
   let callId: string;
   try {

@@ -11,7 +11,14 @@ import {
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { CallRecordMode } from "@oneshot-gtm/shared-types";
+import {
+  DEFAULT_SPLIT_CALL_TECHNIQUES,
+  isCallScriptStyle,
+  isCallTechnique,
+  type CallRecordMode,
+  type CallScriptStyle,
+  type CallTechnique,
+} from "@oneshot-gtm/shared-types";
 import { CALENDAR_READONLY_SCOPE } from "./gmail.ts";
 import { safeParseJsonRecord } from "./json.ts";
 import {
@@ -460,6 +467,10 @@ export interface ResolvedCalls {
     record: CallRecordMode;
     maxMinutes: number;
   } | null;
+  /** `"split"` (default) randomizes per prospect across `scriptArms`; a technique key pins one style. */
+  scriptStyle: CallScriptStyle;
+  /** Techniques randomized over when `scriptStyle === "split"`. */
+  scriptArms: CallTechnique[];
 }
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -535,7 +546,15 @@ export function callsOf(cfg: { calls?: unknown }): ResolvedCalls {
               ? maxMinutes
               : 10,
         };
-  return { enabled: raw["enabled"] === true, cadenceStep, window, bridge };
+  const scriptStyle: CallScriptStyle = isCallScriptStyle(raw["scriptStyle"])
+    ? raw["scriptStyle"]
+    : "split";
+  const rawArms = Array.isArray(raw["scriptArms"])
+    ? [...new Set(raw["scriptArms"].filter((a): a is CallTechnique => isCallTechnique(a)))]
+    : [];
+  const scriptArms: CallTechnique[] =
+    rawArms.length > 0 ? rawArms : [...DEFAULT_SPLIT_CALL_TECHNIQUES];
+  return { enabled: raw["enabled"] === true, cadenceStep, window, bridge, scriptStyle, scriptArms };
 }
 
 /** `calls.bridge.record`: anything but "always" or false asks first; the legacy `true` too. */

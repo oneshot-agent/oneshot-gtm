@@ -20,6 +20,8 @@ const off: CallsSettingsView = {
   cadenceStep: null,
   window: { start: "09:00", end: "17:00", weekdays: true },
   bridge: null,
+  scriptStyle: "split",
+  scriptArms: ["dos", "pbo", "context", "value", "question", "callout"],
 };
 const render = (calls: CallsSettingsView) =>
   renderToStaticMarkup(
@@ -70,6 +72,33 @@ describe("CallsSection", () => {
       "calls" | "cfg"
     >;
     expect(callsSettings(partial).window).toEqual({ start: "10:00", end: "17:00", weekdays: true });
+  });
+
+  it("renders script style options and validates split arms", () => {
+    const html = render(off);
+    expect(html).toContain("Call script style");
+    expect(html).toContain("Door opener (DOS)");
+    expect(html).toContain("Cold call out");
+    const base = callSectionValues(off);
+    expect(callSectionErrors({ ...base, scriptArms: "dos" }).scriptArms).toContain("at least two");
+    expect(
+      callSectionErrors({ ...base, scriptStyle: "dos", scriptArms: "dos" }).scriptArms,
+    ).toBeNull();
+    expect(
+      callSectionRequest(
+        { ...base, scriptStyle: "dos", scriptArms: "dos,callout" },
+        { scriptStyle: "dos", scriptArms: "dos,callout" },
+      ),
+    ).toMatchObject({
+      calls: { scriptStyle: "dos", scriptArms: ["dos", "callout"] },
+    });
+    // Switching away from split after clearing arms omits empty scriptArms rather than tripping 400.
+    expect(
+      callSectionRequest(
+        { ...base, scriptStyle: "dos", scriptArms: "" },
+        { scriptStyle: "dos", scriptArms: "" },
+      ).calls,
+    ).not.toHaveProperty("scriptArms");
   });
 });
 

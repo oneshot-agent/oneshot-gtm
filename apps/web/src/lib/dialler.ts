@@ -4,6 +4,7 @@ import {
   type CallListResponse,
   type CallListRow,
   type CallOutcome,
+  type CallTechnique,
   type LogCallRequest,
   type ProspectMetricFilter,
 } from "@oneshot-gtm/shared-types";
@@ -288,6 +289,7 @@ export function logCallRequest(
     currentStep?: number | null;
     enrolledAt?: string | null;
     clientKey?: string;
+    scriptTechnique?: CallTechnique | null;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
@@ -303,6 +305,7 @@ export function logCallRequest(
     ...(opts.currentStep !== undefined ? { currentStep: opts.currentStep } : {}),
     ...(opts.enrolledAt ? { enrolledAt: opts.enrolledAt } : {}),
     ...(opts.clientKey ? { clientKey: opts.clientKey } : {}),
+    ...(opts.scriptTechnique ? { scriptTechnique: opts.scriptTechnique } : {}),
     ...(state.outcome === "not_now" && state.holdUntil ? { holdUntil: state.holdUntil } : {}),
   };
 }
@@ -336,6 +339,7 @@ export interface CallTimer {
   phone: string | null;
   currentStep?: number | null;
   enrolledAt?: string | null;
+  scriptTechnique?: CallTechnique | null;
 }
 
 /**

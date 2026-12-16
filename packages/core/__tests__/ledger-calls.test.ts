@@ -34,6 +34,8 @@ describe("callsOf", () => {
       window: { start: "09:00", end: "17:00", weekdays: true },
       // A wallet and verified number are checked when dialing.
       bridge: { provider: "oneshot", record: "ask", maxMinutes: 10 },
+      scriptStyle: "split",
+      scriptArms: ["dos", "pbo", "context", "value", "question", "callout"],
     });
   });
 
@@ -64,6 +66,27 @@ describe("callsOf", () => {
       cadenceStep: { position: 3, delayDays: 2, holdDays: DEFAULT_CALL_HOLD_DAYS },
       window: { start: "10:00", end: "16:30", weekdays: false },
       bridge: { provider: "oneshot", record: false, maxMinutes: 10 },
+      scriptStyle: "split",
+      scriptArms: ["dos", "pbo", "context", "value", "question", "callout"],
+    });
+  });
+
+  it("resolves scriptStyle and deduplicates scriptArms", () => {
+    expect(
+      callsOf({
+        calls: {
+          enabled: true,
+          scriptStyle: "dos",
+          scriptArms: ["dos", "pbo", "dos", "bogus"],
+        },
+      }),
+    ).toMatchObject({
+      scriptStyle: "dos",
+      scriptArms: ["dos", "pbo"],
+    });
+    expect(callsOf({ calls: { scriptStyle: "unknown", scriptArms: ["bad"] } })).toMatchObject({
+      scriptStyle: "split",
+      scriptArms: ["dos", "pbo", "context", "value", "question", "callout"],
     });
   });
 
@@ -640,5 +663,99 @@ describe("ledger calls: review fixes", () => {
     expect(ledger.listCallCandidates({ limit: 10 })).toMatchObject([
       { prospectId: id, queuePhone: "(512) 653-1187", queueId: newest },
     ]);
+  });
+
+  it("records script_technique and aggregates technique funnel stats", () => {
+    const p1 = ledger.upsertProspect({ name: "A", email: "a@t.test" });
+    const p2 = ledger.upsertProspect({ name: "B", email: "b@t.test" });
+    const call1 = ledger.insertCall({
+      prospectId: p1,
+      playName: "show-hn",
+      startedAt: "2026-12-10T10:00:00Z",
+      outcome: "meeting_booked",
+      durationSec: 180,
+      scriptTechnique: "dos",
+    });
+    expect(ledger.getCall(call1)?.scriptTechnique).toBe("dos");
+    // setCallOutcome preserves an already-recorded start technique.
+    ledger.setCallOutcome({
+      id: call1,
+      prospectId: p1,
+      outcome: "meeting_booked",
+      scriptTechnique: "pbo",
+    });
+    expect(ledger.getCall(call1)?.scriptTechnique).toBe("dos");
+
+    ledger.insertCall({
+      prospectId: p1,
+      playName: "show-hn",
+      startedAt: "2026-12-11T10:00:00Z",
+      outcome: "interested",
+      durationSec: 90,
+      scriptTechnique: "dos",
+    });
+    ledger.insertCall({
+      prospectId: p2,
+      playName: "show-hn",
+      startedAt: "2026-12-11T11:00:00Z",
+      outcome: "no_answer",
+      scriptTechnique: "dos",
+    });
+    ledger.insertCall({
+      prospectId: p2,
+      playName: "job-change",
+      startedAt: "2026-12-12T10:00:00Z",
+      outcome: "not_interested",
+      durationSec: 40,
+      scriptTechnique: "pbo",
+    });
+    // Legacy call without scriptTechnique lands in unrecorded.
+    ledger.insertCall({
+      prospectId: p2,
+      playName: "job-change",
+      startedAt: "2026-12-01T10:00:00Z",
+      outcome: "gatekeeper",
+    });
+    // Unlogged in-flight call must not count as a dial.
+    ledger.insertCall({
+      prospectId: p2,
+      playName: "show-hn",
+      startedAt: "2026-12-12T12:00:00Z",
+      scriptTechnique: "dos",
+    });
+
+    const all = ledger.callTechniqueStats();
+    expect(all.plays).toEqual(["job-change", "show-hn"]);
+    expect(all.total).toMatchObject({
+      dials: 5,
+      pickups: 4,
+      reached: 3,
+      interested: 1,
+      meetings: 1,
+      positive: 2,
+      rejected: 1,
+      medianReachedDurationSec: 90,
+      durationKnown: 3,
+    });
+    const dos = all.arms.find((a) => a.technique === "dos")!;
+    expect(dos).toMatchObject({
+      dials: 3,
+      pickups: 2,
+      reached: 2,
+      meetings: 1,
+      positive: 2,
+      positiveRate: 1,
+      meetingRate: 0.5,
+      dialsPerMeeting: 3,
+      medianReachedDurationSec: 135,
+    });
+    expect(all.arms.find((a) => a.technique === "unrecorded")?.dials).toBe(1);
+
+    const filtered = ledger.callTechniqueStats({
+      sinceIso: "2026-12-10T00:00:00Z",
+      playName: "show-hn",
+    });
+    expect(filtered.total.dials).toBe(3);
+    expect(filtered.arms.map((a) => a.technique)).toEqual(["dos"]);
   });
 });

@@ -58,13 +58,18 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       ],
       objective: "Learn how Beacon works out what a duplicated cron run did.",
       hypothesis: "Does at-least-once delivery leave them guessing which run did the work?",
+      technique: "dos",
       opener:
-        "Hi Sam, it's Mira from Tracepoint. I emailed you after your Show HN post about distributed cron. Can I take 30 seconds to say why I'm calling?",
+        "Hey Sam, it's Mira over at Tracepoint. I know I'm catching you out of the blue here, do you mind if I grab half a minute? I'll tell you why I called and you can let me know if it's relevant or not.",
+      interrupt: "Appreciate that. Remind me, does Tracepoint ring a bell at all?",
+      contract: "No worries. Feel free to cut me off if worker tracing isn't in your wheelhouse.",
+      background:
+        "Quick background on us, we trace background jobs and retries with one worker import and no sidecar.",
       relevance:
         "At-least-once means some runs fire twice, and you shipped v1 without a dashboard.",
       problem: "When a run fires twice or stalls, nothing shows which attempt did what.",
       offer:
-        "One import in a Beacon worker and every run, retries included, shows up as one linked trace.",
+        "One import in a Beacon worker links every run and retry into one trace, or if you want to keep it high level, we can share what breaks first on at-least-once queues.",
       questions: [
         "When a scheduled run misbehaves today, how do you work out what happened?",
         "Who looks first when a user reports a missed run?",
@@ -79,8 +84,8 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
         {
           objection: "Just send an email",
           answer:
-            "Happy to. I'll send a short note on how a retry links back to the first attempt.",
-          followUp: "Which part should it cover?",
+            "I can make it easy on you. I'll send an email calendar invite as a placeholder so we don't play phone tag, and if a fire pops up you can just propose a new time.",
+          followUp: "Is that fair, or would you rather I just email the architecture notes?",
         },
         {
           objection: "We log everything already",
@@ -94,8 +99,11 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
         },
       ],
       close:
-        "If it helps, I'll send the architecture notes so you can judge the one-import setup yourself.",
-      confirmation: "I'll email the architecture notes today. Is this the best address for you?",
+        "Would you be completely opposed to a brief preliminary intro chat so you can see the one-import trace setup, and either keep us in your back pocket or try it on one queue?",
+      confirmation:
+        "What time zone are you in, and is sam@beacon.run best? I'll send the invite now. Feel free to hit accept once you see it, and you can move it anytime.",
+      postBookQuestion:
+        "Last thing so we make that chat useful. What's your biggest reliability headache on Beacon's cron runs right now?",
       voicemail:
         "Hi Sam, Mira from Tracepoint. I wrote after your Show HN post about distributed cron. Tracepoint links every run and retry into one trace with a single import. I'll follow up by email.",
       gatekeeper: null,
@@ -114,8 +122,9 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       ],
       objective: "Find out what reliability work Jordan has picked for the first quarter.",
       hypothesis: "Are background jobs part of the reliability remit, or owned by product teams?",
+      technique: "pbo",
       opener:
-        "Hi Jordan, it's Mira from Tracepoint. I emailed you a few days ago about your new platform role. Do you have 30 seconds?",
+        "Hi Jordan, it's Mira over at Tracepoint. I emailed you a few days ago about your new platform role. Do you have 30 seconds, and you can tell me if it's relevant?",
       relevance: "A new platform lead usually inherits the job queues along with everything else.",
       problem: "A failed job can look fine in the logs, so the first incident review starts blind.",
       offer:
@@ -173,8 +182,9 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       ],
       objective: "Learn whether job visibility is being solved before the hire starts.",
       hypothesis: "Is Lena covering the reliability work herself until the role is filled?",
+      technique: "context",
       opener:
-        "Hi Lena, it's Mira from Tracepoint. I emailed you about the reliability role Sift is hiring for. Can I take 30 seconds?",
+        "Hi Lena, it's Mira over at Tracepoint. Your reliability engineer listing puts background-job visibility as the first project. Can I share the quick rundown on how teams cover that before the hire starts?",
       relevance: "The job post names background-job visibility as the first project for that hire.",
       problem: "Until someone starts, a failed job is still something you dig out of the logs.",
       offer:
@@ -233,8 +243,9 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       ],
       objective: "Learn which part of the pipeline Hana trusts least.",
       hypothesis: "Is the pain the cron jobs themselves or what runs after them?",
+      technique: "question",
       opener:
-        "Hi Hana, it's Mira from Tracepoint. I emailed you about the meetup you're hosting. Can I take 30 seconds to say why I'm calling?",
+        "Hi Hana, it's Mira over at Tracepoint. When a cron job fails quietly in Obsidian Flow's pipeline today, who actually owns tracing which step broke?",
       relevance: "Your listing describes the pipeline as mostly cron and hope.",
       problem: "When a cron job fails quietly, the steps after it run on stale data.",
       offer: "One import per worker traces each job, so a quiet failure shows up where it started.",
@@ -283,8 +294,9 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       ],
       objective: "Find out whether job tracing is on Owen's first-quarter list.",
       hypothesis: "Does Pinch have tracing for its web tier but not for its workers?",
+      technique: "value",
       opener:
-        "Hi Owen, it's Mira from Tracepoint. I emailed you after you joined Pinch. Can I take 30 seconds?",
+        "Hi Owen, it's Mira over at Tracepoint. We help engineering teams trace failed background jobs and retries with one worker import and no sidecar. Okay if I share how?",
       relevance: "You've worked with good tracing before, and new roles often start without it.",
       problem: "Workers without traces turn a failed job into an afternoon of log reading.",
       offer: "One import per worker gives Pinch a trace for every job, retries included.",
@@ -334,6 +346,7 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       proof: "Retries inherit the parent span, so attempt N links back to attempts 1..N-1.",
       objective: "Agree on one Celery queue to trace first.",
       hypothesis: "Would tracing one queue have shown what happened on day one of the outage?",
+      technique: "dos",
       opener:
         "Hi Nils, it's Mira from Tracepoint. You asked what setup looks like on a Celery fleet, so I thought a call might be quicker. Is now okay?",
       problem: "The outage took three days because nothing showed where the first failure started.",

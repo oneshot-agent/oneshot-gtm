@@ -28,7 +28,15 @@ import {
   startLinkedInLogin,
   type LinkedInLoginStart,
 } from "@oneshot-gtm/find";
-import { withXEngine, type XEngine } from "@oneshot-gtm/shared-types";
+import {
+  CALL_TECHNIQUES,
+  callTechniqueLabel,
+  isCallScriptStyle,
+  isCallTechnique,
+  withXEngine,
+  type CallTechnique,
+  type XEngine,
+} from "@oneshot-gtm/shared-types";
 import prompts from "prompts";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { loadVoiceCorpus, voiceCorpusPrompt } from "./_voice-corpus.ts";
@@ -564,6 +572,11 @@ export async function configCalls(action?: string, args: string[] = []): Promise
       `call window ${calls.window.start}–${calls.window.end} their time, ${calls.window.weekdays ? "weekdays" : "every day"}`,
     );
     note(
+      calls.scriptStyle === "split"
+        ? `script style: randomized across ${calls.scriptArms.join(", ")}`
+        : `script style: ${calls.scriptStyle} (${callTechniqueLabel(calls.scriptStyle)})`,
+    );
+    note(
       !calls.bridge
         ? "bridged calls off: Call opens a tel: link"
         : !oneshotEnvReady()
@@ -574,7 +587,7 @@ export async function configCalls(action?: string, args: string[] = []): Promise
     );
     note(
       c.dim(
-        "set with: oneshot-gtm config calls <on|off> | step <position> [delay] [hold] | step off | window <09:00-17:00> [weekdays|every-day] | record <ask|always|off> | minutes <1-60>",
+        "set with: oneshot-gtm config calls <on|off> | step <position> [delay] [hold] | step off | window <09:00-17:00> [weekdays|every-day] | script <split|dos|pbo|context|value|question|callout> | arms <t1,t2,...> | record <ask|always|off> | minutes <1-60>",
       ),
     );
     return;
@@ -658,7 +671,49 @@ export async function configCalls(action?: string, args: string[] = []): Promise
     return;
   }
 
-  throw new Error(`unknown action '${action}' — pass on, off, step, window, record or minutes`);
+  if (action === "script") {
+    const value = args[0];
+    if (!isCallScriptStyle(value)) {
+      const names = ["split", ...CALL_TECHNIQUES.map((t) => t.id)].join(", ");
+      throw new Error(`invalid script style '${value ?? ""}' — pass one of: ${names}`);
+    }
+    saveConfig({ ...cfg, calls: { ...current, scriptStyle: value } });
+    ok(
+      value === "split"
+        ? `call scripts randomized per prospect across ${callsOf({ calls: { ...current, scriptStyle: value } }).scriptArms.join(", ")}`
+        : `call scripts pinned to ${value} (${callTechniqueLabel(value)})`,
+    );
+    return;
+  }
+
+  if (action === "arms") {
+    const tokens = args
+      .flatMap((a) => a.split(","))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const bad = tokens.filter((t) => !isCallTechnique(t));
+    if (tokens.length === 0 || bad.length > 0) {
+      const names = CALL_TECHNIQUES.map((t) => t.id).join(", ");
+      throw new Error(
+        bad.length > 0
+          ? `unknown technique(s): ${bad.join(", ")} — valid: ${names}`
+          : `pass comma-separated techniques from: ${names}`,
+      );
+    }
+    const arms = [...new Set(tokens as CallTechnique[])];
+    if (arms.length < 2) {
+      throw new Error(
+        "pass at least two techniques for split mode (or use `script <name>` to pin one)",
+      );
+    }
+    saveConfig({ ...cfg, calls: { ...current, scriptArms: arms } });
+    ok(`split call techniques: ${arms.join(", ")}`);
+    return;
+  }
+
+  throw new Error(
+    `unknown action '${action}' — pass on, off, step, window, script, arms, record or minutes`,
+  );
 }
 
 const X_TRIGGER = "x-reposters";
