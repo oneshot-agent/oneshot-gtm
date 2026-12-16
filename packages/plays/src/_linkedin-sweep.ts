@@ -19,6 +19,7 @@ import {
   type LinkedInSweepBudget,
 } from "./_linkedin-pending.ts";
 import {
+  fetchInvitation,
   handoffCheckDue,
   liveLinkedInInvite,
   parseLinkedInInvitations,
@@ -459,8 +460,12 @@ export async function sweepLinkedInInvitations(input: {
       if (item.optedOut && (!invitation || invitation.status === "pending")) {
         if (nowMs - lastTry < DAY_MS) continue;
         if (down(account)) continue;
+        const checkStatus = !invitation && !listDown && item.invite.optOutWithdrawUnconfirmed;
         const ahead = item.optOutOnly === true && !item.polledLast;
-        if (ahead ? resumeHeld !== "" || !fitsAhead() : !callsFit(2)) {
+        const fits = ahead
+          ? !checkStatus && resumeHeld === "" && fitsAhead()
+          : callsFit(checkStatus ? 3 : 2);
+        if (!fits) {
           if (ahead) {
             queue.push({ ...item, polledLast: true });
             continue;
@@ -474,6 +479,14 @@ export async function sweepLinkedInInvitations(input: {
           }
           budgetExhausted(at, "invite", { invitationId: id, since: passSince() });
           break sweep;
+        }
+        if (checkStatus) {
+          out.calls++;
+          const current = await fetchInvitation(input.linkedIn, item.invite, account);
+          if (current && current.status !== "pending") {
+            await resolveInvite(item, current);
+            continue;
+          }
         }
         const outcome = await withdrawOptOut(account, item, ahead);
         if (outcome === "running" && ahead) queue.push({ ...item, polledLast: true });

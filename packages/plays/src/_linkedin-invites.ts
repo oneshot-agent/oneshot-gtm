@@ -103,6 +103,7 @@ export interface LiveLinkedInInvite {
   queueId: number | null;
   /** When an unattended withdrawal last failed, so the sweep waits a day before trying again. */
   lastWithdrawAttemptAt: string | null;
+  optOutWithdrawUnconfirmed: boolean;
 }
 
 function parseMeta(json: string | null): Record<string, unknown> {
@@ -166,6 +167,7 @@ export function liveInviteFromEvents(events: SequenceEventRecord[]): LiveLinkedI
     invitedAtMs: Date.parse(sqliteToIso(event.created_at)),
     queueId: typeof meta.queueId === "number" ? meta.queueId : null,
     lastWithdrawAttemptAt: str(meta.lastWithdrawAttemptAt),
+    optOutWithdrawUnconfirmed: meta.optOutWithdrawUnconfirmed === true,
   };
 }
 
@@ -277,7 +279,7 @@ export function linkedInWaitingSince(input: {
   return new Date(at).toISOString().slice(0, 10);
 }
 
-async function fetchInvitation(
+export async function fetchInvitation(
   linkedIn: LinkedInCaller | undefined,
   invite: LiveLinkedInInvite | null,
   account: { workspace: string; accountId: string } | null,
@@ -691,7 +693,7 @@ async function attemptWithdraw(input: {
     }
     return { status };
   } catch (err) {
-    ledger.linkedInSendAttempts.noteFailed(withdrawKey, err);
+    const keyAdvanced = ledger.linkedInSendAttempts.noteFailed(withdrawKey, err);
     const message = (err as Error)?.message ?? "";
     if (
       timeout &&
@@ -706,6 +708,9 @@ async function attemptWithdraw(input: {
       metadata: {
         lastWithdrawAttemptAt: new Date().toISOString(),
         withdrawAttempts: attempts + 1,
+        ...(keyAdvanced && invite.optOutWithdrawUnconfirmed
+          ? { optOutWithdrawUnconfirmed: false }
+          : {}),
       },
     });
     return timeout && attempts + 1 >= MAX_TIMEOUT_WITHDRAW_ATTEMPTS
@@ -740,7 +745,10 @@ export async function withdrawInviteForOptOut(input: {
   if (!withdrawn && attempt !== "not_pending") {
     getLedger().updateLinkedInInviteEvent({
       id: input.invite.event.id,
-      metadata: { lastWithdrawAttemptAt: new Date(input.nowMs).toISOString() },
+      metadata: {
+        lastWithdrawAttemptAt: new Date(input.nowMs).toISOString(),
+        optOutWithdrawUnconfirmed: true,
+      },
     });
     return "unconfirmed";
   }
