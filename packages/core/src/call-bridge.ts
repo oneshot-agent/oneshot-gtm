@@ -126,14 +126,29 @@ function duration(result: BridgeCallResult): number | null {
   return Number.isFinite(startsAt) ? Math.max(0, Math.round((endsAt - startsAt) / 1000)) : null;
 }
 
-function mapStatus(result: BridgeCallResult): BridgeCallState {
+// TODO(oneshot-bridge): Remove once OneShot populates person.answered_by during holding; keep person_unconfirmed mapping.
+const UNCLASSIFIED_HOLD_GRACE_MS = 3_000;
+
+function mapStatus(result: BridgeCallResult, nowMs: number = Date.now()): BridgeCallState {
   const machine = result.person?.answered_by === "machine" || result.person?.answered_by === "fax";
   const human = result.person?.answered_by === "human";
+  const personJoinedAt = result.person?.joined_at
+    ? Date.parse(result.person.joined_at)
+    : Number.NaN;
+  const personJoined = Number.isFinite(personJoinedAt);
+  const personAnswered = !!(result.person?.answered_at || personJoined);
+  const unclassifiedHoldReady =
+    result.status === "holding" &&
+    !human &&
+    !machine &&
+    personJoined &&
+    nowMs - personJoinedAt >= UNCLASSIFIED_HOLD_GRACE_MS;
   const prospectAnswered = !!(result.target?.joined_at || result.target?.answered_at);
   const ended = result.status === "ended";
   const refused = result.ended_reason === "target_refused";
+  const unconfirmed = result.ended_reason === "person_unconfirmed";
   const status = ended
-    ? refused || (!prospectAnswered && !result.person?.answered_at)
+    ? refused || unconfirmed || (!prospectAnswered && !personAnswered)
       ? "failed"
       : "ended"
     : result.status === "connected"
@@ -145,11 +160,17 @@ function mapStatus(result: BridgeCallResult): BridgeCallState {
     status,
     prospectAnswered,
     durationSec: duration(result),
-    answered: machine ? "machine" : human ? "human" : "unknown",
-    // The target stays undialled until a confirmed human is actually on hold.
-    answerPending: result.status !== "holding" || (!human && !machine),
+    answered: machine ? "machine" : human || unclassifiedHoldReady ? "human" : "unknown",
+    answerPending: result.status !== "holding" || (!human && !machine && !unclassifiedHoldReady),
     record: result.recording.mode === "off" ? false : result.recording.mode,
-    ...(refused ? { reason: "OneShot refused the call before dialling the recipient." } : {}),
+    ...(refused
+      ? { reason: "OneShot refused the call before dialling the recipient." }
+      : unconfirmed
+        ? {
+            reason:
+              "Your phone answered, but the call was not confirmed before the hold timed out.",
+          }
+        : {}),
   };
 }
 
