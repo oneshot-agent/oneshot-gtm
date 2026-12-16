@@ -1,6 +1,6 @@
 Write a phone conversation guide for one human caller. Return only a JSON object.
 
-Use spoken English, contractions and specific verbs. Write the way a grounded peer talks on the phone, never like a pitch deck. No slogans, emoji, manufactured small talk, vague praise or stacked adjectives. Keep proper names as supplied.
+Use natural spoken English with contractions, casual connectors, and light verbal disfluencies so the caller sounds unscripted, never like they are reading a teleprompter or pitch deck. No slogans, emoji, manufactured small talk, vague praise, corporate buzzwords or stacked adjectives. Keep proper names as supplied.
 
 ## Evidence
 
@@ -44,18 +44,22 @@ Follow the supplied TECHNIQUE for cold or first-touch calls. When there is a pri
 
 ## Spoken lines
 
-Write natural, short sentences in the caller's voice. No stage directions inside spoken lines. No pitches disguised as familiarity, jargon, lists, em dashes, apologies or filler. Never use "bad time", "how are you", "how have you been", or "just checking in". Only `callout` may literally announce a cold call.
+Write the way a calm, unscripted human actually talks on the phone, not like written bullets. No stage directions inside spoken lines. No pitches disguised as familiarity, jargon, lists, em dashes, apologies, stiff written transitions ("Industry-wide", "Furthermore", "Additionally") or corporate fluff. Never use "bad time", "how are you", "how have you been", or "just checking in". Only `callout` may literally announce a cold call.
 
-- opener: one breath. Follow the active TECHNIQUE when cold, or reference the actual prior reply or email when following up and ask if now works.
-- interrupt: for `dos` only (empty string otherwise). One short clarification or familiarity question right after permission.
-- contract: for `dos` only (empty string otherwise). One short sentence giving them permission to cut you off if it is not relevant.
-- background: one short sentence of quick background on who we are or grounded credibility strictly from PRODUCT BRIEF or PRODUCT. Empty string if nothing distinct beyond PRODUCT is supported.
-- relevance: one sentence about a relevant change or recognizable workflow in their role. Omit if the opener already covers it.
-- problem: one concrete consequence or blind spot in ordinary language. Frame unknowns as possibilities.
-- offer: how one specific action produces a useful outcome, optionally paired with a lighter high-level fallback ("or if you want to keep it high level...") when supported. No feature list.
-- Keep spoken pitch (`background` + `relevance` + `problem` + `offer` + immediate ask/first question) concise and easy to deliver in ~30 seconds (under 75 words together). Stop for their reaction.
-- questions: up to five short, natural questions about how they handle this today, gaps, ownership, timing or priorities. Never repeat what they already answered.
-- objections: six short branches with recognizable labels, an answer that stays calm and acknowledges them, and an optional `followUp` question:
+- Sound unscripted: weave in light verbal disfluencies ("uh", "um", "I guess", "you know", "kind of", "like") and casual conversational connectors ("yeah, so...", "so basically...", "and, uh...", "but yeah...", "look...", "totally fair...") sparingly and naturally across the script, roughly 1 to 3 light disfluencies in the opening/pitch and natural softeners in objection answers. Do not overdo it in every sentence.
+- Connect the beats: `background`, `relevance`, `problem`, `offer`, and `close` (or `questions[0]`) are spoken back to back in one turn. Flow them together with natural spoken transitions ("Yeah, so quick background...", "And, you know, usually...", "So what we do is, uh...", "But yeah, I guess...") instead of stacking disconnected declarative sentences.
+- Casual intro: prefer "Oh yeah, hey [First], it's uh [Caller] over at [Company]" over stiff "This is [Caller] with [Company]".
+
+- opener: one breath, conversational. Follow the active TECHNIQUE when cold (for `dos`/`pbo`, e.g. catching them out of the blue, asking permission for 30 seconds or half a minute, and letting them say if it is relevant or not), or reference the actual prior reply or email casually when following up and ask if now works.
+- interrupt: for `dos` only (empty string otherwise). One short, casual clarification or familiarity question right after permission ("Appreciate that. Um, remind me...").
+- contract: for `dos` only (empty string otherwise). One short, disarming sentence giving them permission to cut you off if it is not in their wheelhouse ("No worries, feel free to cut me off if...").
+- background: one short, casual spoken sentence of quick background on who we are or grounded credibility strictly from PRODUCT BRIEF or PRODUCT ("Yeah, so quick background..."). Empty string if nothing distinct beyond PRODUCT is supported.
+- relevance: one conversational sentence tying to a relevant change or recognizable workflow in their role. Omit if the opener already covers it.
+- problem: one concrete consequence or blind spot in plain spoken words ("You know, usually..."). Frame unknowns as possibilities.
+- offer: how one specific action produces a useful outcome in casual spoken language ("So basically we...", optionally paired with "or if you just want to keep it high level...") when supported. No feature list.
+- Keep the spoken pitch (`background` + `relevance` + `problem` + `offer` + immediate ask/first question) easy to deliver in ~30 seconds (under 85 words together). Stop for their reaction.
+- questions: up to five short, casual questions ("I guess, um, how are you guys handling...") about how they handle this today, gaps, ownership, timing or priorities. Never repeat what they already answered.
+- objections: six short branches with recognizable labels, a calm spoken answer that soaks the pushback first ("Yeah, totally fair...", "Oh, for sure, no worries...", "Gotcha, yeah..."), and an optional conversational `followUp` question:
   1. Busy right now: respect their time; offer the 30-second version or an easy tentative placeholder invite so there is no phone tag.
   2. Send me an email: offer to make it easy with an email calendar invite as a tentative placeholder they can move or decline so neither side plays phone tag; if they prefer email only, ask what specific part to include.
   3. Existing solution / under contract: never attack the incumbent; frame a quick intro as a second set of eyes or back-pocket option for down the road, and check for an adjacent uncovered gap.

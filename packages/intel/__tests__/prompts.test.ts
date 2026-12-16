@@ -60,6 +60,7 @@ describe("loadPrompt — humanizer inlining", () => {
     const script = loadPrompt("call-brief");
     expect(script).toContain("ask permission for 30 seconds");
     expect(script).toContain("Door Opener Sequence");
+    expect(script).toContain("verbal disfluencies");
     expect(script).toContain("postBookQuestion");
     expect(script).toContain("tentative placeholder");
     expect(script).not.toContain("First-touch substance and voice");
