@@ -58,6 +58,7 @@ export function CallTechniqueSection({ sinceDays }: { sinceDays: number | undefi
               onChange={(e) => setPlay(e.target.value || undefined)}
             >
               <option value="">all plays</option>
+              {play && !(view?.plays ?? []).includes(play) && <option value={play}>{play}</option>}
               {(view?.plays ?? []).map((p) => (
                 <option key={p} value={p}>
                   {p}

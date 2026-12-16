@@ -221,7 +221,9 @@ export function callBriefFlags(brief: CallBrief): string[] {
   const flags = lintEmail("call brief", text, 400, undefined, { threadedSubject: true }).filter(
     // Rules about an email's shape or email-only CTAs, not about what is said out loud.
     (f) =>
-      !/^(too-long|no-question|subject-|signoff|greeting|thin-body|banned-cta:mind-if-i)/.test(f),
+      !/^(too-long|body-too-long|no-question|subject-|signoff|greeting|thin-body|banned-cta:mind-if-i)/.test(
+        f,
+      ),
   );
   const words = brief.voicemail.split(/\s+/).filter(Boolean).length;
   if (words > VOICEMAIL_MAX_WORDS) flags.push(`voicemail-long: ${words} words`);
@@ -729,9 +731,13 @@ function applyCallOutcome(
       ? nextCall
       : null;
   const playName = stepPlay ?? existing?.playName ?? req.playName ?? null;
+  // An existing (bridged) call keeps whatever technique was recorded at start
+  // (or an explicit one on the request); never backfill it from a later brief.
   const scriptTechnique = isCallTechnique(req.scriptTechnique)
     ? req.scriptTechnique
-    : cachedBriefTechnique(prospectId, playName);
+    : existingId == null
+      ? cachedBriefTechnique(prospectId, playName)
+      : null;
   const country = defaultPhoneCountry(cfg);
   let callId: number;
   let dialled: string | null;

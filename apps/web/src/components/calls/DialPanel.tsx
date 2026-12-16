@@ -378,8 +378,7 @@ export function DialPanel({
           ...bridgedOpts,
           ...(call ? bridgedStep(call, row.playName, started, opened) : {}),
           clientKey: saveKey,
-          scriptTechnique:
-            call?.scriptTechnique ?? started?.scriptTechnique ?? brief.data?.technique ?? null,
+          scriptTechnique: call?.scriptTechnique ?? started?.scriptTechnique ?? null,
           commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked),
         }
       : {
@@ -607,7 +606,7 @@ export function DialPanel({
                   key={brief.data.contextKey}
                   brief={brief.data}
                   live={talking}
-                  prospectFirstName={firstName(row.name)}
+                  prospectFirstName={row.name?.trim() ? firstName(row.name) : null}
                   lastNote={
                     history.data?.calls.find(
                       (c) => c.outcome && !["wrong_number", "wrong_person"].includes(c.outcome),
