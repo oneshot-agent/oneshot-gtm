@@ -962,7 +962,7 @@ function showChannelFilters(
  * The plays whose rows get no offer (`playMakesOffer` false): the built-in
  * list and the workspace's own, for the ledger's no-strong-offer filter.
  */
-function noOfferPlayNames(): string[] {
+export function noOfferPlayNames(): string[] {
   return [...new Set([...NO_OFFER_PLAYS, ...currentNoOfferPlays()])];
 }
 

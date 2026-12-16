@@ -2163,6 +2163,28 @@ export function countSends(db: Database, opts: { playName?: string } = {}): numb
   return (db.query(sql).get(...(args as never[])) as { n: number } | null)?.n ?? 0;
 }
 
+/** Fast existence check for onboarding / home metrics without scanning all sequence_events. */
+export function hasAnySends(db: Database): boolean {
+  return (
+    db
+      .query(
+        "SELECT 1 AS ok FROM sequence_events WHERE status IN ('sent', 'delivered', 'replied') LIMIT 1",
+      )
+      .get() != null
+  );
+}
+
+/** Count active cadences directly via idx_cadence_status without loading JSON blobs or reply subqueries. */
+export function countActiveCadences(db: Database): number {
+  return (
+    (
+      db.query("SELECT COUNT(*) AS n FROM cadence_state WHERE status = 'active'").get() as {
+        n: number;
+      } | null
+    )?.n ?? 0
+  );
+}
+
 /**
  * Per-play rollup of sequence_events, windowed by `sinceIso`/`untilIso`.
  *

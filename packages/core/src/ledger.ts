@@ -46,7 +46,9 @@ import {
   type CadenceWithProspect,
   type QueueRowCadence,
   clearCadenceDraft as cadClearCadenceDraft,
+  countActiveCadences as cadCountActiveCadences,
   countSends as cadCountSends,
+  hasAnySends as cadHasAnySends,
   discardCadenceDraft as cadDiscardCadenceDraft,
   enrollCadence as cadEnrollCadence,
   eventsByPlay as cadEventsByPlay,
@@ -477,6 +479,7 @@ export class Ledger {
       const people = this.people;
       this.prospects.attachSharedIdentity({
         get: (id) => people.get(id),
+        getMany: (ids) => people.getMany(ids),
         resolve: (input, knownId) => people.resolve(input, knownId),
         membership: (prospectId) => people.membership(this.path, prospectId),
         link: (prospectId, personId) => people.link(this.path, prospectId, personId),
@@ -1757,6 +1760,21 @@ export class Ledger {
     return this.receipts.listReceipts(opts);
   }
 
+  listReceiptSummaries(
+    opts: { playName?: string; sinceIso?: string; limit?: number } = {},
+  ): ReturnType<ReceiptStore["listReceiptSummaries"]> {
+    return this.receipts.listReceiptSummaries(opts);
+  }
+
+  /** Run a read-only SQL query over the already-open ledger connection (avoids reopening SQLite). */
+  queryReadOnly<T>(sql: string, ...args: unknown[]): T[] {
+    return this.queue.queryReadOnly<T>(sql, ...args);
+  }
+
+  receiptCountsByPlay(): Array<{ play_name: string; count: number; total_usd: number }> {
+    return this.receipts.receiptCountsByPlay();
+  }
+
   /**
    * Link legacy workspace IDs without renumbering any queue, cadence or
    * reply history. The transaction body lives in `ProspectStore.refreshSharedIdentity`
@@ -2355,6 +2373,14 @@ export class Ledger {
 
   countSends(opts: { playName?: string } = {}): number {
     return cadCountSends(this.db, opts);
+  }
+
+  hasAnySends(): boolean {
+    return cadHasAnySends(this.db);
+  }
+
+  countActiveCadences(): number {
+    return cadCountActiveCadences(this.db);
   }
 
   spendByPlay(

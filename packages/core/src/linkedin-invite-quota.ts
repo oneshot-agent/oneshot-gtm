@@ -34,6 +34,8 @@ const limitsCache = new Map<string, { at: number; limits: AccountInviteLimits }>
 /** Test-only: forget cached account limits. */
 export function _resetInviteLimitsCacheForTests(): void {
   limitsCache.clear();
+  limitsFailUntil.clear();
+  limitsInFlight.clear();
 }
 
 /** The configured workspace share (0 = paused), or null when unset or invalid. */
@@ -78,9 +80,15 @@ export function parseAccountInviteLimits(account: unknown): AccountInviteLimits 
   };
 }
 
+const ACCOUNT_LIMITS_FAIL_TTL_MS = 15_000;
+const limitsFailUntil = new Map<string, number>();
+const limitsInFlight = new Map<string, Promise<AccountInviteLimits | null>>();
+
 /**
  * The account's invite position, read at most every ACCOUNT_LIMITS_TTL_MS.
  * Null when it can't be read: the server-side cap then decides alone.
+ * Deduplicates concurrent in-flight reads and briefly caches failures so
+ * repeated page navigations don't spawn a stream of failing worker processes.
  */
 export async function accountInviteLimits(
   accountId: string,
@@ -93,18 +101,35 @@ export async function accountInviteLimits(
     // Past its reset the cached zero is stale.
     if (!hit.limits.resetsAt || Date.parse(hit.limits.resetsAt) > now) return hit.limits;
   }
-  try {
-    const limits = parseAccountInviteLimits(await fetchAccount());
-    if (limits) limitsCache.set(accountId, { at: now, limits });
-    return limits;
-  } catch (err) {
-    logEvent(
-      "linkedin.invite_limits_failed",
-      { message_120: ((err as Error).message ?? "").slice(0, 120) },
-      "warn",
-    );
-    return null;
+  if (!opts.force) {
+    const failUntil = limitsFailUntil.get(accountId);
+    if (failUntil != null && now < failUntil) return null;
+    const inflight = limitsInFlight.get(accountId);
+    if (inflight) return inflight;
   }
+  let run!: Promise<AccountInviteLimits | null>;
+  run = (async () => {
+    try {
+      const limits = parseAccountInviteLimits(await fetchAccount());
+      if (limits) {
+        limitsCache.set(accountId, { at: now, limits });
+        limitsFailUntil.delete(accountId);
+      }
+      return limits;
+    } catch (err) {
+      limitsFailUntil.set(accountId, now + ACCOUNT_LIMITS_FAIL_TTL_MS);
+      logEvent(
+        "linkedin.invite_limits_failed",
+        { message_120: ((err as Error).message ?? "").slice(0, 120) },
+        "warn",
+      );
+      return null;
+    } finally {
+      if (limitsInFlight.get(accountId) === run) limitsInFlight.delete(accountId);
+    }
+  })();
+  limitsInFlight.set(accountId, run);
+  return run;
 }
 
 /** The account's invite position from a read still fresh in the cache, without asking again; null when none. */

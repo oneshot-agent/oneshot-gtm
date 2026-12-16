@@ -629,6 +629,17 @@ export function loadConfig(): OneShotConfig {
 }
 
 let cachedConfig: OneShotConfig | null = null;
+let configStatCache: { key: string; cfg: OneShotConfig } | null = null;
+let secretsStatCache: { key: string; data: Record<string, string> } | null = null;
+
+function fileFingerprint(path: string): string | null {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Process-memoized `loadConfig` for hot read-only callers (telemetry emit).
@@ -643,6 +654,8 @@ export function loadConfigCached(): OneShotConfig {
 /** Test-only: drop the memoized config so a case can change the file underneath it. */
 export function _resetConfigCacheForTests(): void {
   cachedConfig = null;
+  configStatCache = null;
+  secretsStatCache = null;
 }
 
 /**
@@ -658,7 +671,14 @@ export function bootstrapClientId(cfg: OneShotConfig): {
 }
 
 function readConfigOrDefault(): OneShotConfig {
-  if (!existsSync(CONFIG_PATH)) return { ...DEFAULTS };
+  const fp = fileFingerprint(CONFIG_PATH);
+  if (!fp) {
+    configStatCache = null;
+    return { ...DEFAULTS };
+  }
+  if (configStatCache && configStatCache.key === fp) {
+    return structuredClone(configStatCache.cfg);
+  }
   try {
     const raw = readFileSync(CONFIG_PATH, "utf8");
     const stored = JSON.parse(raw);
@@ -667,7 +687,8 @@ function readConfigOrDefault(): OneShotConfig {
     // The next ordinary save drops obsolete carrier configuration.
     if (stored?.calls?.bridge?.provider === "twilio" && cfg.calls)
       cfg.calls = { ...cfg.calls, bridge: callsOf(cfg).bridge };
-    return cfg;
+    configStatCache = { key: fp, cfg };
+    return structuredClone(cfg);
   } catch {
     return { ...DEFAULTS };
   }
@@ -743,6 +764,7 @@ function saveConfigUnlocked(cfg: OneShotConfig): void {
   }
   // Bust the read cache so loadConfigCached() reflects this write (same process).
   cachedConfig = null;
+  configStatCache = null;
 }
 
 export function secretsPath(): string {
@@ -750,7 +772,14 @@ export function secretsPath(): string {
 }
 
 function loadSecretsFile(): Record<string, string> {
-  if (!existsSync(SECRETS_PATH)) return {};
+  const fp = fileFingerprint(SECRETS_PATH);
+  if (!fp) {
+    secretsStatCache = null;
+    return {};
+  }
+  if (secretsStatCache && secretsStatCache.key === fp) {
+    return { ...secretsStatCache.data };
+  }
   const out: Record<string, string> = {};
   for (const raw of readFileSync(SECRETS_PATH, "utf8").split(/\r?\n/)) {
     const line = raw.trim();
@@ -764,7 +793,8 @@ function loadSecretsFile(): Record<string, string> {
     }
     out[k] = v;
   }
-  return out;
+  secretsStatCache = { key: fp, data: out };
+  return { ...out };
 }
 
 /**
@@ -837,6 +867,7 @@ export function saveSecrets(updates: Partial<Record<SecretKey | EnvOnlySecretKey
     "",
   ];
   writeFileSync(SECRETS_PATH, lines.join("\n"));
+  secretsStatCache = null;
   try {
     chmodSync(SECRETS_PATH, 0o600);
   } catch {

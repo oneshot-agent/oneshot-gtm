@@ -163,7 +163,7 @@ function fetchLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox
   return promise;
 }
 
-export async function listInboxRoute(req: Request): Promise<Response> {
+export async function collectInbox(): Promise<InboxResult> {
   const ledger = getLedger();
 
   let emails: LiveInbox["emails"];
@@ -191,14 +191,13 @@ export async function listInboxRoute(req: Request): Promise<Response> {
     } catch {
       // degraded twice over. Return the error state alone.
     }
-    const out: InboxResult = {
+    return {
       ...mailboxInboxView(),
       replies: [],
       conversations,
       hasMore: false,
       error: "couldn't reach the inbox",
     };
-    return jsonResponse(out, 200, req);
   }
 
   const byEmail = cadenceIndex(ledger);
@@ -376,7 +375,7 @@ export async function listInboxRoute(req: Request): Promise<Response> {
 
   // Mailbox threads have their own durable view; do not duplicate them in the
   // legacy per-prospect timeline when a prospect also has Gmail/OneShot mail.
-  const out: InboxResult = {
+  return {
     replies: visible,
     conversations: conversations
       .map((c) =>
@@ -388,7 +387,10 @@ export async function listInboxRoute(req: Request): Promise<Response> {
     hasMore,
     ...mailboxInboxView(),
   };
-  return jsonResponse(out, 200, req);
+}
+
+export async function listInboxRoute(req: Request): Promise<Response> {
+  return jsonResponse(await collectInbox(), 200, req);
 }
 
 /**

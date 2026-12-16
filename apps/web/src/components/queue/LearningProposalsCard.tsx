@@ -38,9 +38,11 @@ import { Textarea } from "../primitives/Field.tsx";
 export function LearningProposalsCard({
   kind,
   prospectId,
+  onShowAll,
 }: {
   kind?: LearningKind;
   prospectId?: number;
+  onShowAll?: () => void;
 }) {
   const qc = useQueryClient();
   const proposalsQuery = useQuery({
@@ -121,7 +123,16 @@ export function LearningProposalsCard({
             Learning · {scope ?? `${pending.length} to review`}
           </span>
           {narrowed && (
-            <a href="/queue" className="text-[12px] text-ink-muted underline hover:text-ink-cream">
+            <a
+              href="/queue"
+              className="text-[12px] text-ink-muted underline hover:text-ink-cream"
+              onClick={(e) => {
+                if (onShowAll && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  onShowAll();
+                }
+              }}
+            >
               show all
             </a>
           )}

@@ -1,10 +1,11 @@
 import { Explain } from "../components/primitives/Explain.tsx";
 import { LinkedInFunnelSection } from "../components/LinkedInFunnelSection.tsx";
 import { ProspectsPerDaySection } from "../components/ProspectsPerDaySection.tsx";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { api } from "../api/client.ts";
+import { prefetchMeasureRoute } from "../api/queries.ts";
 import { Button } from "../components/primitives/Button.tsx";
 import { EmptyNote } from "../components/primitives/EmptyNote.tsx";
 import { SkeletonRow } from "../components/primitives/Skeleton.tsx";
@@ -14,6 +15,9 @@ import { Pii } from "../components/primitives/Pii.tsx";
 
 export const Route = createFileRoute("/measure")({
   staticData: { title: "Measure" },
+  loader: ({ context: { queryClient } }) => {
+    prefetchMeasureRoute(queryClient);
+  },
   component: MeasurePage,
 });
 
@@ -28,16 +32,19 @@ function MeasurePage() {
   const cac = useQuery({
     queryKey: ["measure", "cac", sinceDays],
     queryFn: () => api.measureCac(sinceDays),
+    placeholderData: keepPreviousData,
   });
   const rocs = useQuery({
     queryKey: ["measure", "rocs", sinceDays],
     queryFn: () => api.measureRocs(sinceDays),
+    placeholderData: keepPreviousData,
   });
   // Per-cadence RoCS from OneShot's goal-level rollup. Hits the platform, so it
   // can lag the local tables; degrades to empty when the wallet/network is down.
   const byGoal = useQuery({
     queryKey: ["measure", "rocs-by-goal", sinceDays],
     queryFn: () => api.rocsByGoal(sinceDays),
+    placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
 
@@ -48,6 +55,7 @@ function MeasurePage() {
   const series = useQuery({
     queryKey: ["measure", "spend-series", sparkDays],
     queryFn: () => api.measureSpendSeries(sparkDays),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
 

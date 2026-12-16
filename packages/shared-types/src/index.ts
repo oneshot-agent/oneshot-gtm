@@ -556,6 +556,22 @@ export interface PlayDescriptor {
   steps: { day: number; label: string; channel: StepChannel; isBreakup: boolean }[];
   /** Code-default cumulative days for the same steps: lets the UI offer "reset". */
   defaultDays: number[];
+  /** Server-computed receipt count & total spend for this play (avoids fetching 500 receipts on /plays). */
+  receiptCount?: number;
+  receiptSpendUsd?: number;
+}
+
+/**
+ * Lightweight local-SQLite summary for the persistent navigation shell
+ * (`GET /api/nav-summary`). Replaces 4 heavy root polls (`/queue`, `/replies`,
+ * `/meetings`, `/calls`) so initial page load never saturates Chrome's
+ * 6-connection HTTP/1.1 cap against 127.0.0.1.
+ */
+export interface NavSummary {
+  queuePendingReview: number;
+  inboxNeedsAttention: boolean;
+  meetingsAwaitingOutcome: number;
+  callsEnabled: boolean;
 }
 
 export type LlmProvider = "openrouter" | "openai" | "anthropic" | "proxy";

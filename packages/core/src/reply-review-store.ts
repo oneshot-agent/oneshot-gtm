@@ -38,6 +38,8 @@ export class ReplyReviewStore {
       CREATE TABLE IF NOT EXISTS review_leases(key TEXT PRIMARY KEY, token TEXT NOT NULL, until_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS review_sends(id TEXT PRIMARY KEY, thread_key TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS review_carries(from_key TEXT PRIMARY KEY, to_key TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_review_threads_scope ON review_threads(scope);
+      CREATE INDEX IF NOT EXISTS idx_review_sends_thread_key ON review_sends(thread_key);
     `);
     this.learning = new ReplyLearningStore(this.db);
   }
@@ -47,16 +49,8 @@ export class ReplyReviewStore {
   private row(key: string): Row | null {
     return this.db.query<Row, [string]>("SELECT * FROM review_threads WHERE key=?").get(key);
   }
-  get(key: string, now = Date.now()): ReplyThread | null {
-    const row = this.row(key);
-    if (!row) return null;
+  private hydrate(row: Row, sent: ReplySendState[], now: number): ReplyThread {
     const t = JSON.parse(row.data) as ReplyThread;
-    // A confirmed send is visible immediately, even before the provider's next capture.
-    const sent = this.db
-      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
-      .all(key)
-      .map((r) => JSON.parse(r.data) as ReplySendState)
-      .filter((s) => s.status === "sent" && s.sentAt);
     for (const s of sent) {
       if (
         !t.messages.some(
@@ -86,37 +80,103 @@ export class ReplyReviewStore {
       send: row.send ? JSON.parse(row.send) : null,
     };
   }
-  list(scope: string): ReplyThread[] {
-    return this.db
-      .query<{ key: string }, [string]>("SELECT key FROM review_threads WHERE scope=?")
-      .all(scope)
-      .map((r) => this.get(r.key)!);
+  private sentByKeys(keys: readonly string[]): Map<string, ReplySendState[]> {
+    const out = new Map<string, ReplySendState[]>();
+    const chunk = 400;
+    for (let i = 0; i < keys.length; i += chunk) {
+      const slice = keys.slice(i, i + chunk);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = this.db
+        .query<{ thread_key: string; data: string }, string[]>(
+          `SELECT thread_key, data FROM review_sends WHERE thread_key IN (${placeholders})`,
+        )
+        .all(...slice);
+      for (const r of rows) {
+        const s = JSON.parse(r.data) as ReplySendState;
+        if (s.status !== "sent" || !s.sentAt) continue;
+        const list = out.get(r.thread_key);
+        if (list) list.push(s);
+        else out.set(r.thread_key, [s]);
+      }
+    }
+    return out;
+  }
+  get(key: string, now = Date.now()): ReplyThread | null {
+    const row = this.row(key);
+    if (!row) return null;
+    // A confirmed send is visible immediately, even before the provider's next capture.
+    const sent = this.db
+      .query<{ data: string }, [string]>("SELECT data FROM review_sends WHERE thread_key=?")
+      .all(key)
+      .map((r) => JSON.parse(r.data) as ReplySendState)
+      .filter((s) => s.status === "sent" && s.sentAt);
+    return this.hydrate(row, sent, now);
+  }
+  getMany(keys: readonly string[], now = Date.now()): Map<string, ReplyThread> {
+    const out = new Map<string, ReplyThread>();
+    const unique = [...new Set(keys)];
+    if (unique.length === 0) return out;
+    const rows: Array<Row & { key: string }> = [];
+    const chunk = 400;
+    for (let i = 0; i < unique.length; i += chunk) {
+      const slice = unique.slice(i, i + chunk);
+      const placeholders = slice.map(() => "?").join(",");
+      rows.push(
+        ...this.db
+          .query<Row & { key: string }, string[]>(
+            `SELECT * FROM review_threads WHERE key IN (${placeholders})`,
+          )
+          .all(...slice),
+      );
+    }
+    const sends = this.sentByKeys(rows.map((r) => r.key));
+    for (const row of rows) {
+      out.set(row.key, this.hydrate(row, sends.get(row.key) ?? [], now));
+    }
+    return out;
+  }
+  list(scope: string, now = Date.now()): ReplyThread[] {
+    const rows = this.db
+      .query<Row & { key: string }, [string]>("SELECT * FROM review_threads WHERE scope=?")
+      .all(scope);
+    if (rows.length === 0) return [];
+    const sends = this.sentByKeys(rows.map((r) => r.key));
+    return rows.map((row) => this.hydrate(row, sends.get(row.key) ?? [], now));
+  }
+  private upsertInTransaction(scope: string, t: ReplyThread) {
+    const old = this.row(t.key);
+    const inbound = t.messages.filter((m) => m.direction === "inbound" && m.human && !m.deleted);
+    const observed: string[] = old ? JSON.parse(old.observed) : [];
+    const wake =
+      old?.through_at &&
+      inbound.some(
+        (m) => Date.parse(m.at) >= Date.parse(old.through_at!) && !observed.includes(m.id),
+      );
+    const { drafts: _drafts, send: _send, ...snapshot } = t;
+    this.db
+      .query(`INSERT INTO review_threads(key,scope,data,archived_at) VALUES(?,?,?,?)
+        ON CONFLICT(key) DO UPDATE SET scope=excluded.scope,data=excluded.data`)
+      .run(t.key, scope, JSON.stringify(snapshot), t.archivedAt);
+    if (wake)
+      this.db
+        .query(
+          "UPDATE review_threads SET archived_at=NULL,snoozed_until=NULL,through_at=NULL,observed='[]' WHERE key=?",
+        )
+        .run(t.key);
+    if (!old && t.archivedAt) this.setState(t.key, "archive", humanReplyIds(t));
   }
   upsert(scope: string, t: ReplyThread) {
     this.db
       .transaction(() => {
-        const old = this.row(t.key);
-        const inbound = t.messages.filter(
-          (m) => m.direction === "inbound" && m.human && !m.deleted,
-        );
-        const observed: string[] = old ? JSON.parse(old.observed) : [];
-        const wake =
-          old?.through_at &&
-          inbound.some(
-            (m) => Date.parse(m.at) >= Date.parse(old.through_at!) && !observed.includes(m.id),
-          );
-        const { drafts: _drafts, send: _send, ...snapshot } = t;
-        this.db
-          .query(`INSERT INTO review_threads(key,scope,data,archived_at) VALUES(?,?,?,?)
-        ON CONFLICT(key) DO UPDATE SET scope=excluded.scope,data=excluded.data`)
-          .run(t.key, scope, JSON.stringify(snapshot), t.archivedAt);
-        if (wake)
-          this.db
-            .query(
-              "UPDATE review_threads SET archived_at=NULL,snoozed_until=NULL,through_at=NULL,observed='[]' WHERE key=?",
-            )
-            .run(t.key);
-        if (!old && t.archivedAt) this.setState(t.key, "archive", humanReplyIds(t));
+        this.upsertInTransaction(scope, t);
+      })
+      .immediate();
+  }
+  upsertMany(items: ReadonlyArray<{ scope: string; thread: ReplyThread }>) {
+    if (items.length === 0) return;
+    this.db
+      .transaction(() => {
+        for (const item of items) this.upsertInTransaction(item.scope, item.thread);
       })
       .immediate();
   }

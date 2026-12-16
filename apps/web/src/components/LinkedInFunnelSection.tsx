@@ -3,7 +3,7 @@ import {
   type LinkedInRate,
   linkedInFunnelHasActivity,
 } from "@oneshot-gtm/shared-types";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api/client.ts";
 import { cn, formatCount } from "../lib/cn.ts";
@@ -70,6 +70,7 @@ export function LinkedInFunnelSection({ sinceDays }: { sinceDays: number | undef
         ...(play ? { play } : {}),
         ...(stepKind ? { stepKind } : {}),
       }),
+    placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
   const view = q.data;

@@ -62,16 +62,47 @@ export class SharedPeople {
       );
       CREATE INDEX IF NOT EXISTS person_memberships_person ON person_memberships(person_id);
       CREATE INDEX IF NOT EXISTS person_aliases_person ON person_aliases(person_id);
+      CREATE TABLE IF NOT EXISTS shared_people_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        version INTEGER NOT NULL DEFAULT 1
+      );
+      INSERT OR IGNORE INTO shared_people_meta(id, version) VALUES (1, 1);
+      CREATE TRIGGER IF NOT EXISTS shared_people_bump_ins AFTER INSERT ON shared_people
+      BEGIN
+        UPDATE shared_people_meta SET version = version + 1 WHERE id = 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS shared_people_bump_upd AFTER UPDATE ON shared_people
+      BEGIN
+        UPDATE shared_people_meta SET version = version + 1 WHERE id = 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS shared_people_bump_del AFTER DELETE ON shared_people
+      BEGIN
+        UPDATE shared_people_meta SET version = version + 1 WHERE id = 1;
+      END;
     `);
   }
   version(): string {
-    return JSON.stringify([
-      this.db.query("PRAGMA data_version").get(),
-      this.db.query("SELECT total_changes() n").get(),
-    ]);
+    const row = this.db.query("SELECT version FROM shared_people_meta WHERE id = 1").get() as {
+      version: number;
+    } | null;
+    return String(row?.version ?? 0);
   }
   get(id: string): SharedPerson | null {
     return this.db.query("SELECT * FROM shared_people WHERE id=?").get(id) as SharedPerson | null;
+  }
+  getMany(ids: readonly string[]): Map<string, SharedPerson> {
+    const out = new Map<string, SharedPerson>();
+    const unique = [...new Set(ids)];
+    const chunk = 400;
+    for (let i = 0; i < unique.length; i += chunk) {
+      const slice = unique.slice(i, i + chunk);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = this.db
+        .query(`SELECT * FROM shared_people WHERE id IN (${placeholders})`)
+        .all(...slice) as SharedPerson[];
+      for (const row of rows) out.set(row.id, row);
+    }
+    return out;
   }
   find(input: Partial<Omit<SharedPerson, "id">>): SharedPerson | null {
     const ids = new Set(

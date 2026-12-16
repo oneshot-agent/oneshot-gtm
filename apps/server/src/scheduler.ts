@@ -140,16 +140,20 @@ export function startScheduler(): SchedulerHandle {
   }, 15_000);
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  // 0 = never polled, so the first tick always sweeps.
+  const bootAt = Date.now();
+  // 0 = never polled, so the first tick always sweeps bounces and replies.
   let lastBouncePollAt = 0;
-  let lastIntentRetryAt = 0;
+  // Stagger non-urgent periodic sweeps off the first boot tick so opening the
+  // dashboard right after server start doesn't contend with a 12-job stampede
+  // on the single Bun event loop. Each still fires within 15–85s of boot.
+  let lastIntentRetryAt = bootAt - REPLY_INTENT_RETRY_INTERVAL_MS + 35_000;
   // 0 = never run, so replies waiting at boot are drafted on the first tick.
   let lastPredraftAt = 0;
   let mailBackfillRunning = false;
   // One LinkedIn labelling batch at a time: a slow classifier must not stack
   // batches that each claim and pay for the next messages.
   let linkedInIntentRunning = false;
-  let lastPaymentReconcileAt = 0;
+  let lastPaymentReconcileAt = bootAt - PAYMENT_RECONCILE_INTERVAL_MS + 15_000;
   let paymentReconcileRunning = false;
   // Preserve the last sweep result across throttled ticks. Resetting it to true
   // could watermark a day whose bounce sweep is still incomplete.
@@ -159,17 +163,14 @@ export function startScheduler(): SchedulerHandle {
   // 0 = never swept, so the first tick after boot catches up right away.
   let lastLiveProfileSweepAt = 0;
   let lastNewsfeedSweepAt = 0;
-  // 0 = never polled, so the first tick can fire the calendar poll too.
-  let lastCalendarPollAt = 0;
+  let lastCalendarPollAt = bootAt - CALENDAR_POLL_INTERVAL_MS + 40_000;
   // Calendar failures must not block the daily send summary: they do not affect
   // send-side event completeness. Keep their poll state separate.
   let calendarPollClean = true;
-  // 0 = never swept, so the first tick checks recent sends right away.
-  let lastDeliverySweepAt = 0;
+  let lastDeliverySweepAt = bootAt - DELIVERY_SWEEP_INTERVAL_MS + 45_000;
   // 0 = never swept, so the first tick reads invitation statuses right away.
   let lastLinkedInInviteSweepAt = 0;
-  // 0 = never swept, so the first tick after boot checks the code answers.
-  let lastCodeAnswerSweepAt = 0;
+  let lastCodeAnswerSweepAt = bootAt - CODE_ANSWER_SWEEP_INTERVAL_MS + 85_000;
   // 0 = never swept, so the first tick finishes calls left over from before a restart.
   let lastCallSweepAt = 0;
   // Marks each step of the tick for the stall log (loop-lag.ts). A detached

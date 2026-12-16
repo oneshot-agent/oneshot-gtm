@@ -11,7 +11,6 @@ export function homeMetrics(req: Request): Response {
   const events7d = ledger.eventsByPlay({ sinceIso: sevenDaysAgo });
   const sent7d = events7d.reduce((acc, e) => acc + e.sent, 0);
   const replied7d = events7d.reduce((acc, e) => acc + e.replied, 0);
-  const active = ledger.listActiveCadences();
 
   const metrics: HomeMetrics = {
     spendUsd7d: ledger.totalSpendUsd({ sinceIso: sevenDaysAgo }),
@@ -19,11 +18,15 @@ export function homeMetrics(req: Request): Response {
     callsLast7d: ledger.countReceipts({ sinceIso: sevenDaysAgo }),
     sentLast7d: sent7d,
     repliedLast7d: replied7d,
-    activeCadences: active.length,
+    activeCadences:
+      typeof ledger.countActiveCadences === "function"
+        ? ledger.countActiveCadences()
+        : ledger.listActiveCadences().length,
     // Onboarding must not infer this from a filtered/paginated queue response:
     // queue rows can be removed or change status after a real send. Sequence
     // events are the durable record of transport success.
-    hasFirstSend: ledger.countSends() > 0,
+    hasFirstSend:
+      typeof ledger.hasAnySends === "function" ? ledger.hasAnySends() : ledger.countSends() > 0,
     // In-flight /run dispatches: surfaces a "Resume" link on the home dashboard
     // so the founder can hop back to a running batch without remembering the URL.
     // Capped at 5 (the widget hides itself when empty).

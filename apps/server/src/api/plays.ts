@@ -1,6 +1,11 @@
 import { currentMember } from "../members.ts";
 import { saveServerConfig } from "./_config-save.ts";
-import { loadConfig, motionMailPolicy, type MotionMailSettings } from "@oneshot-gtm/core";
+import {
+  getLedger,
+  loadConfig,
+  motionMailPolicy,
+  type MotionMailSettings,
+} from "@oneshot-gtm/core";
 import {
   defaultSequence,
   PLAY_DESCRIPTIONS,
@@ -134,6 +139,15 @@ function cumulativeDays(seq: Sequence | undefined): number[] {
 }
 
 export function listPlays(req: Request): Response {
+  const cfg = loadConfig();
+  const receiptStats = new Map<string, { count: number; totalUsd: number }>();
+  try {
+    for (const r of getLedger().receiptCountsByPlay()) {
+      receiptStats.set(r.play_name, { count: r.count, totalUsd: r.total_usd });
+    }
+  } catch {
+    // Tests or installs without an initialized ledger still serve the play catalogue.
+  }
   const plays: PlayDescriptor[] = PLAY_CATALOG.map((p) => {
     const seq = getSequence(p.name);
     const initialChannels: StepChannel[] =
@@ -164,7 +178,7 @@ export function listPlays(req: Request): Response {
     const days = cumulativeDays(seq);
     const base = defaultSequence(p.name);
     const fixed = base?.fixed === true;
-    const mailPolicy = motionMailPolicy(loadConfig(), p.name);
+    const mailPolicy = motionMailPolicy(cfg, p.name);
     const stepsArr = seq?.steps ?? [];
     const steps = stepsArr.map((s, i) => ({
       day: days[i] ?? 0,
@@ -177,6 +191,7 @@ export function listPlays(req: Request): Response {
       // visual without re-deriving the substring.
       isBreakup: isBreakupLabel(s.label),
     }));
+    const stats = receiptStats.get(p.name);
     return {
       name: p.name,
       description: PLAY_DESCRIPTIONS[p.name]!,
@@ -191,8 +206,10 @@ export function listPlays(req: Request): Response {
       mailAutomaticSupported: mailPolicy.recommended,
       mailEligible: !!base && !fixed,
       timingFixed: fixed,
+      receiptCount: stats?.count ?? 0,
+      receiptSpendUsd: stats?.totalUsd ?? 0,
       baseSteps: (() => {
-        const offsets = fixed ? undefined : loadConfig().cadenceOverrides?.[p.name];
+        const offsets = fixed ? undefined : cfg.cadenceOverrides?.[p.name];
         let day = 0;
         return (base?.steps ?? []).map((s, i) => ({
           day: (day +=

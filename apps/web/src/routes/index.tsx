@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { api } from "../api/client.ts";
+import { prefetchHomeRoute } from "../api/queries.ts";
 import { CurrentRunsStrip } from "../components/home/CurrentRunsStrip.tsx";
 import { Ledge } from "../components/home/Ledge.tsx";
 import { HealthCard } from "../components/home/HealthCard.tsx";
@@ -11,6 +12,9 @@ import { cn, formatCount, formatSendsToday, formatUsd } from "../lib/cn.ts";
 
 export const Route = createFileRoute("/")({
   staticData: { title: "Today" },
+  loader: ({ context: { queryClient } }) => {
+    prefetchHomeRoute(queryClient);
+  },
   component: HomePage,
 });
 

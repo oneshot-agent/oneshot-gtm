@@ -104,6 +104,13 @@ const LIVE_READ_ROWS_SQL = `SELECT id, play_name, status, sent_at, send_started_
  * The sweep fetches the full row only when it has budget to research it.
  */
 export function listLiveReadRows(ledger: ReturnType<typeof getLedger>): LiveSweepRow[] {
+  // Reuse the already-open Ledger connection when available (avoids opening/closing
+  // a brand-new SQLite handle and warming a fresh page cache on every /api/setup read).
+  if (typeof ledger.queryReadOnly === "function") {
+    return ["approved", "pending"].flatMap((status) =>
+      ledger.queryReadOnly<LiveSweepRow>(LIVE_READ_ROWS_SQL, status),
+    );
+  }
   const db = openLedgerDatabase(ledger.filePath, { readonly: true });
   try {
     // Retain listQueue's per-status limit and ordering before filtering.

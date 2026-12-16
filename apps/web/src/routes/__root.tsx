@@ -17,6 +17,8 @@ import {
   Users,
 } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -30,12 +32,15 @@ import { IS_DEMO } from "../api/demo.ts";
 import { LiveCallBar } from "../components/calls/LiveCallBar.tsx";
 import { useOnMyCall } from "../components/calls/useLiveCalls.ts";
 import { DemoFrame } from "../components/shell/DemoFrame.tsx";
-import { CommandPalette } from "../components/shell/CommandPalette.tsx";
 import { PrivacyToggle } from "../components/shell/PrivacyToggle.tsx";
 import { StatusBar } from "../components/shell/StatusBar.tsx";
 import { WorkspaceSwitcher } from "../components/shell/WorkspaceSwitcher.tsx";
 import { StrategistDock } from "../components/shell/StrategistDock.tsx";
 import { useKeyboard } from "../components/shell/useKeyboard.ts";
+
+const LazyCommandPalette = lazy(() =>
+  import("../components/shell/CommandPalette.tsx").then((m) => ({ default: m.CommandPalette })),
+);
 import { cn } from "../lib/cn.ts";
 import { useDocumentTitle } from "../lib/documentTitle.ts";
 import { applyWorkspaceFavicon } from "../lib/favicon.ts";
@@ -92,6 +97,11 @@ export function navItems(enabled: { calls: boolean }): NavItem[] {
 
 function RootLayout() {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
+  const openPalette = useCallback(() => {
+    setPaletteMounted(true);
+    setPaletteOpen(true);
+  }, []);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -113,44 +123,49 @@ function RootLayout() {
   }, [mobileNavOpen, closeMobileNav]);
   useKeyboard({
     paletteOpen,
-    openPalette: () => setPaletteOpen(true),
+    openPalette,
     closePalette: () => setPaletteOpen(false),
   });
 
-  // Alert signals: cheap queries, polled at a slower cadence than the
-  // primary route data. These let the nav show a red dot without asking
-  // the user to open the route.
+  // Live mode uses one lightweight local-SQLite /api/nav-summary endpoint
+  // instead of 4 separate heavy polls (/queue, /replies, /meetings, /calls),
+  // leaving HTTP/1.1 sockets free for the active route's own queries. Demo
+  // mode keeps the memoized static fixture queries so snapshots stay unchanged.
+  const navSummary = useQuery({
+    queryKey: ["nav-summary"],
+    queryFn: api.navSummary,
+    enabled: !IS_DEMO,
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+  });
   const queueQuery = useQuery({
     queryKey: ["queue", "pending", "all"],
     queryFn: () => api.queue({ status: "pending", limit: 1 }),
+    enabled: IS_DEMO,
     refetchInterval: 60_000,
   });
   const doctor = useQuery({
     queryKey: ["doctor"],
     queryFn: api.doctor,
+    staleTime: 30_000,
     refetchInterval: 60_000,
   });
-  // A positive reply is the highest-value event in the product and the one
-  // thing that never announced itself (issue #480): polled at the same
-  // cadence /inbox itself uses, so the dot and the page never disagree.
   const inboxAlertQuery = useQuery({
     queryKey: ["replies"],
     queryFn: () => api.replies(),
+    enabled: IS_DEMO,
     refetchInterval: 60_000,
   });
-  // A past meeting with no outcome logged (issue #577): same idea as the
-  // inbox dot: the founder should never have to open /meetings to notice one
-  // is waiting.
   const meetingsAlertQuery = useQuery({
     queryKey: ["meetings"],
     queryFn: api.meetings,
+    enabled: IS_DEMO,
     refetchInterval: 60_000,
   });
-  // The Calls link shows only when calls are on. The same query /calls reads,
-  // so opening the page starts from it.
   const callsQuery = useQuery({
     queryKey: ["calls"],
     queryFn: () => api.calls(),
+    enabled: IS_DEMO,
     refetchInterval: 60_000,
     retry: false,
   });
@@ -194,14 +209,22 @@ function RootLayout() {
 
   const alerts: Record<NonNullable<NavItem["alert"]>, boolean> = {
     // Rows with no strong offer are pending but out of review: no dot for those alone.
-    "queue-pending": pendingSplit(queueQuery.data).review > 0,
+    "queue-pending": IS_DEMO
+      ? pendingSplit(queueQuery.data).review > 0
+      : (navSummary.data?.queuePendingReview ?? 0) > 0,
     "doctor-fail": (doctor.data?.checks ?? []).some((c) => c.severity === "fail"),
     // `awaitingReply` clears when the founder replies or records a deal outcome.
     // A bare intent check would keep the alert lit after the reply was handled.
-    "inbox-positive": (inboxAlertQuery.data?.threads ?? []).some(replyNeedsAttention),
-    "meetings-pending": (meetingsAlertQuery.data?.awaitingOutcome.length ?? 0) > 0,
+    "inbox-positive": IS_DEMO
+      ? (inboxAlertQuery.data?.threads ?? []).some(replyNeedsAttention)
+      : navSummary.data?.inboxNeedsAttention === true,
+    "meetings-pending": IS_DEMO
+      ? (meetingsAlertQuery.data?.awaitingOutcome.length ?? 0) > 0
+      : (navSummary.data?.meetingsAwaitingOutcome ?? 0) > 0,
   };
-  const nav = navItems({ calls: callsQuery.data?.enabled === true });
+  const nav = navItems({
+    calls: IS_DEMO ? callsQuery.data?.enabled === true : navSummary.data?.callsEnabled === true,
+  });
 
   return (
     <PrivacyProvider>
@@ -316,7 +339,7 @@ function RootLayout() {
               <div className="space-y-1 font-mono text-[11px] text-ink-faint">
                 <button
                   type="button"
-                  onClick={() => setPaletteOpen(true)}
+                  onClick={openPalette}
                   className="group flex w-full items-center justify-between rounded-[var(--radius-xs)] px-1 py-0.5 text-left transition-colors hover:bg-ink-surface/80"
                   aria-label="open command palette"
                 >
@@ -402,7 +425,11 @@ function RootLayout() {
             <span className="text-ink-muted">MIT</span>
           </footer>
 
-          <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+          {paletteMounted && (
+            <Suspense fallback={null}>
+              <LazyCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+            </Suspense>
+          )}
           {/* The strategist streams from an LLM endpoint no static build has,
             and it is a 174 KB chunk. Demo mode drops both. */}
           {!IS_DEMO && <StrategistDock />}

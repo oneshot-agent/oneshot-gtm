@@ -1,8 +1,8 @@
 import { linkedInConnectionView } from "../lib/linkedinConnection.ts";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../design/replies.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
   Archive,
@@ -22,6 +22,7 @@ import type {
   LinkedInAccountView,
 } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { repliesQueryOptions } from "../api/queries.ts";
 import { IS_DEMO } from "../api/demo.ts";
 import { IntentBadge } from "../components/IntentBadge.tsx";
 import { ReplyRowLabel } from "../components/ReplyRowLabel.tsx";
@@ -48,10 +49,16 @@ import { linkedinUrlFor } from "../lib/payloadIdentity.ts";
 
 export const Route = createFileRoute("/inbox")({
   staticData: { title: "Replies" },
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.prefetchQuery(repliesQueryOptions());
+  },
   component: InboxPage,
 });
 
+const EMPTY_THREADS: ReplyThread[] = [];
+
 function InboxPage() {
+  const navigate = useNavigate();
   const [view, setView] = useState<ReplyTab>("inbox");
   const [channel, setChannel] = useState("all");
   const [match, setMatch] = useState("matched");
@@ -59,24 +66,31 @@ function InboxPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const inbox = useQuery({ queryKey: ["replies"], queryFn: api.replies, refetchInterval: 60_000 });
-  const threads = inbox.data?.threads ?? [];
-  const scoped = threads.filter(
-    (t) =>
-      (channel === "all" || t.channel === channel) &&
-      (match === "all" ||
-        (match === "missing-identity" && t.matchStatus === "missing_identity") ||
-        (match === "no-prospect" && t.matchStatus === "no_prospect") ||
-        (match === "ambiguous" && t.matchStatus === "ambiguous") ||
-        (match === "matched" && t.prospectId != null) ||
-        (match === "no-match" && t.prospectId == null) ||
-        (match === "unassigned" && t.channel === "linkedin" && !t.workspace)) &&
-      `${t.name} ${t.address} ${t.company ?? ""} ${t.subject}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
+  const threads = inbox.data?.threads ?? EMPTY_THREADS;
+  const searchLower = search.toLowerCase();
+  const scoped = useMemo(
+    () =>
+      threads.filter(
+        (t) =>
+          (channel === "all" || t.channel === channel) &&
+          (match === "all" ||
+            (match === "missing-identity" && t.matchStatus === "missing_identity") ||
+            (match === "no-prospect" && t.matchStatus === "no_prospect") ||
+            (match === "ambiguous" && t.matchStatus === "ambiguous") ||
+            (match === "matched" && t.prospectId != null) ||
+            (match === "no-match" && t.prospectId == null) ||
+            (match === "unassigned" && t.channel === "linkedin" && !t.workspace)) &&
+          (!searchLower ||
+            `${t.name} ${t.address} ${t.company ?? ""} ${t.subject}`
+              .toLowerCase()
+              .includes(searchLower)),
+      ),
+    [threads, channel, match, searchLower],
   );
-  const filtered = scoped.filter((t) => replyHasLabel(t, label));
-  const visible = filtered.filter((t) => replyInTab(t, view));
+  const filtered = useMemo(() => scoped.filter((t) => replyHasLabel(t, label)), [scoped, label]);
+  const visible = useMemo(() => filtered.filter((t) => replyInTab(t, view)), [filtered, view]);
   const refresh = useMutation({
     mutationFn: async () => {
       const results = await Promise.allSettled([
@@ -94,7 +108,17 @@ function InboxPage() {
   useEffect(() => {
     setPage(1);
   }, [view, channel, match, label, search]);
-  const attention = filtered.filter(replyNeedsAttention).length;
+  const labelOptions = useMemo(() => replyLabelOptions(scoped, label), [scoped, label]);
+  const tabCounts = useMemo(
+    () => ({
+      inbox: filtered.filter((t) => replyInTab(t, "inbox")).length,
+      "needs-reply": filtered.filter((t) => replyInTab(t, "needs-reply")).length,
+      snoozed: filtered.filter((t) => replyInTab(t, "snoozed")).length,
+      archived: filtered.filter((t) => replyInTab(t, "archived")).length,
+    }),
+    [filtered],
+  );
+  const attention = tabCounts["needs-reply"];
   const selected = visible.find((t) => t.key === expanded);
   const selectedKey = selected?.key;
   const pageCount = Math.max(1, Math.ceil(visible.length / 30));
@@ -160,7 +184,10 @@ function InboxPage() {
             Refresh
           </Button>
         </header>
-        <details className="replies-settings">
+        <details
+          className="replies-settings"
+          onToggle={(e) => setSettingsOpen(e.currentTarget.open)}
+        >
           <summary>
             <Settings2 size={14} /> Connections & reply preferences
             <span className="replies-settings-count">
@@ -171,10 +198,20 @@ function InboxPage() {
                 : ""}
             </span>
           </summary>
-          <MailboxConnections mailboxes={inbox.data?.mailboxes ?? []} />
-          <LinkedInConnections accounts={inbox.data?.accounts ?? []} />
-          {inbox.data && (
-            <ReplyPreferences key={inbox.data.workspace} workspace={inbox.data.workspace} />
+          {settingsOpen && (
+            <>
+              <MailboxConnections mailboxes={inbox.data?.mailboxes ?? []} />
+              <LinkedInConnections accounts={inbox.data?.accounts ?? []} />
+              {inbox.data && (
+                <ReplyPreferences
+                  key={inbox.data.workspace}
+                  workspace={inbox.data.workspace}
+                  onOpenQueue={() =>
+                    void navigate({ to: "/queue", search: { learning: "preference" } })
+                  }
+                />
+              )}
+            </>
           )}
         </details>
         <div className="replies-filters flex flex-wrap items-center gap-2 border-b border-ink-rule/60 px-6 py-3">
@@ -218,7 +255,7 @@ function InboxPage() {
               setExpanded(null);
             }}
           >
-            {replyLabelOptions(scoped, label).map((o) => (
+            {labelOptions.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.title} · {o.count}
               </option>
@@ -268,9 +305,7 @@ function InboxPage() {
               }}
             >
               <span>{label}</span>
-              <span className="ml-1 opacity-60">
-                {filtered.filter((t) => replyInTab(t, v)).length}
-              </span>
+              <span className="ml-1 opacity-60">{tabCounts[v]}</span>
             </Button>
           ))}
         </div>
@@ -863,17 +898,21 @@ function ThreadRow({
     onSuccess: invalidate,
     onError: (e: Error) => toast.error(e.message),
   });
+  const inboundIdsKey = t.messages
+    .filter((m) => m.direction === "inbound")
+    .map((m) => m.id)
+    .join(",");
   useEffect(() => {
     if (expanded && t.mailboxThreadKey && !IS_DEMO) {
       void api
         .mailboxState({
           threadKey: t.mailboxThreadKey,
           read: true,
-          observedReplyIds: t.messages.filter((m) => m.direction === "inbound").map((m) => m.id),
+          observedReplyIds: inboundIdsKey ? inboundIdsKey.split(",") : [],
         })
         .catch((e) => toast.error(e.message));
     }
-  }, [expanded, t.key, t.mailboxThreadKey, t.messages]);
+  }, [expanded, t.key, t.mailboxThreadKey, inboundIdsKey]);
   return (
     <article className="replies-thread">
       <div className="replies-thread-header">
@@ -1139,10 +1178,15 @@ function ThreadRow({
 
 function Assignment({ thread, onDone }: { thread: ReplyThread; onDone: () => void }) {
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selected, setSelected] = useState("");
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(id);
+  }, [search]);
   const prospects = useQuery({
-    queryKey: ["reply-prospects", search],
-    queryFn: () => api.replyProspects(search),
+    queryKey: ["reply-prospects", debouncedSearch],
+    queryFn: () => api.replyProspects(debouncedSearch),
   });
   const assign = useMutation({
     mutationFn: () => {

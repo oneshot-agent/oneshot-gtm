@@ -89,9 +89,18 @@ export async function listMeetingsRoute(req: Request): Promise<Response> {
     if (row.suggested_prospect_id != null) prospectIds.add(row.suggested_prospect_id);
   }
   const prospectById = new Map<number, { name: string | null; email: string | null }>();
-  for (const id of prospectIds) {
-    const p = ledger.getProspectById(id);
-    if (p) prospectById.set(id, { name: p.name, email: p.email });
+  if (prospectIds.size > 0) {
+    if (typeof ledger.listProspectsByIds === "function") {
+      const fetched = ledger.listProspectsByIds([...prospectIds]);
+      for (const [id, p] of fetched) {
+        prospectById.set(id, { name: p.name, email: p.email });
+      }
+    } else {
+      for (const id of prospectIds) {
+        const p = ledger.getProspectById(id);
+        if (p) prospectById.set(id, { name: p.name, email: p.email });
+      }
+    }
   }
 
   const result: MeetingsResult = {

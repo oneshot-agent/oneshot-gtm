@@ -31,6 +31,9 @@ export function openStateDatabase(
   db.exec("PRAGMA journal_mode = WAL");
   db.exec(`PRAGMA busy_timeout = ${Math.trunc(opts.busyTimeoutMs)}`);
   db.exec("PRAGMA synchronous = NORMAL");
+  db.exec("PRAGMA cache_size = -64000");
+  db.exec("PRAGMA temp_store = MEMORY");
+  if (onDisk) db.exec("PRAGMA mmap_size = 268435456");
   if (opts.foreignKeys) db.exec("PRAGMA foreign_keys = ON");
   return db;
 }

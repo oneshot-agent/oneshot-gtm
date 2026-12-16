@@ -13,6 +13,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
 import { IS_DEMO } from "../api/demo.ts";
+import { callsQueryOptions } from "../api/queries.ts";
 import { CallControl, DialPanel } from "../components/calls/DialPanel.tsx";
 import { NoNumber } from "../components/calls/NoNumber.tsx";
 import { ProspectMetricSelects } from "../components/ProspectMetricSelects.tsx";
@@ -86,6 +87,10 @@ export function withCallsFilter(search: CallsSearch, patch: MetricPatch): CallsS
 export const Route = createFileRoute("/calls")({
   staticData: { title: "Calls" },
   validateSearch: validateCallsSearch,
+  loaderDeps: ({ search }) => ({ role: search.role, size: search.size }),
+  loader: ({ context: { queryClient }, deps }) => {
+    void queryClient.prefetchQuery(callsQueryOptions(deps));
+  },
   component: CallsPage,
 });
 

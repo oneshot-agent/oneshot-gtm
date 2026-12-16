@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import type { ReceiptValueTag, ReceiptView } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { receiptsListQueryOptions } from "../api/queries.ts";
 import { Button } from "../components/primitives/Button.tsx";
 import { EmptyNote } from "../components/primitives/EmptyNote.tsx";
 import { Modal } from "../components/primitives/Modal.tsx";
@@ -13,6 +14,9 @@ import { usePrivacy } from "../lib/privacy.tsx";
 
 export const Route = createFileRoute("/receipts")({
   staticData: { title: "Receipts" },
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.prefetchQuery(receiptsListQueryOptions());
+  },
   component: ReceiptsPage,
 });
 
@@ -72,6 +76,8 @@ interface DayGroup {
 // chip so a missing ID reads as by-design, not as a missing field.
 const SYNC_CALL_TYPES = new Set(["web.search"]);
 
+const EMPTY_RECEIPTS: ReceiptView[] = [];
+
 function ReceiptsPage() {
   const [activeId, setActiveId] = useState<number | null>(null);
   const [valueFilter, setValueFilter] = useState<ValueFilter>("all");
@@ -87,11 +93,14 @@ function ReceiptsPage() {
     enabled: activeId != null,
   });
 
-  const all = receipts.data?.receipts ?? [];
-  const valuedCount = all.filter((r) => r.valueTag != null).length;
+  const all = receipts.data?.receipts ?? EMPTY_RECEIPTS;
+  const valuedCount = useMemo(() => all.filter((r) => r.valueTag != null).length, [all]);
   const countFor = (key: ValueFilter): number =>
     key === "valued" ? valuedCount : key === "unvalued" ? all.length - valuedCount : all.length;
-  const visible = all.filter((r) => matchesValueFilter(r, valueFilter));
+  const visible = useMemo(
+    () => all.filter((r) => matchesValueFilter(r, valueFilter)),
+    [all, valueFilter],
+  );
   const groups = useMemo(() => groupByDay(visible), [visible]);
   const totalCost = useMemo(() => visible.reduce((a, r) => a + (r.costUsd ?? 0), 0), [visible]);
 

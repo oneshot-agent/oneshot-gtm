@@ -4,6 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import type { MeetingOutcomeView, MeetingView } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { meetingsQueryOptions } from "../api/queries.ts";
 import { Button } from "../components/primitives/Button.tsx";
 import { EmptyNote } from "../components/primitives/EmptyNote.tsx";
 import { Field } from "../components/primitives/Field.tsx";
@@ -15,6 +16,9 @@ import { useMask } from "../lib/privacy.tsx";
 
 export const Route = createFileRoute("/meetings")({
   staticData: { title: "Meetings" },
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.prefetchQuery(meetingsQueryOptions());
+  },
   component: MeetingsPage,
 });
 

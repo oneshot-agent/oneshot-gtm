@@ -3,7 +3,7 @@ import { CallStepActions } from "../components/calls/CallStepActions.tsx";
 import { InviteQuotaLine } from "../components/InviteQuotaLine.tsx";
 import { ConnectOnLinkedIn } from "../components/ConnectOnLinkedIn.tsx";
 import { PersonPane } from "../components/person/PersonPane.tsx";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   ChevronDown,
@@ -21,6 +21,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { CadenceCounts, CadenceStopReason, OutcomeRequest } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { prefetchCadencesRoute } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
 import { EmptyNote } from "../components/primitives/EmptyNote.tsx";
@@ -100,6 +101,10 @@ export const Route = createFileRoute("/cadences")({
           : undefined,
     ...parseCadenceFilterSearch(search),
   }),
+  loaderDeps: ({ search }) => ({ sinceRun: search.sinceRun }),
+  loader: ({ context: { queryClient }, deps }) => {
+    prefetchCadencesRoute(queryClient, deps.sinceRun);
+  },
   component: CadencesPage,
 });
 
@@ -199,6 +204,7 @@ function CadencesPage() {
   const cadences = useQuery({
     queryKey: ["cadences", showAll, sinceRun],
     queryFn: () => api.cadences({ all: showAll, ...(sinceRun != null ? { sinceRun } : {}) }),
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
   const cadenceNavigate = Route.useNavigate();
@@ -1007,54 +1013,6 @@ function CadencesPage() {
                           : c.nextStepIsBreakup
                             ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
                             : `send next step — sends now${earlyNote}`;
-                // The reminder: why this person was written to in the first
-                // place. The intro's signal and fit sentence, off the sent
-                // queue row (#599). Freeform, so it drops under privacy mode.
-                const reminderSignal =
-                  !masked && c.queuePayload ? queueEvidence(c.playName, c.queuePayload) : null;
-                const fitReason = masked ? null : fitReasonFor(c.queuePayload);
-                const caseRows: CaseListRow[] = [
-                  {
-                    key: "progress",
-                    value: `Step ${Math.min(c.currentStep + 1, totalSteps)} of ${totalSteps}`,
-                  },
-                  ...(c.status === "replied"
-                    ? [
-                        {
-                          key: "replied",
-                          value: [
-                            c.replyChannel ? `on ${c.replyChannel}` : null,
-                            c.replyAt ? timeAgo(c.replyAt) : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · "),
-                        },
-                      ]
-                    : []),
-                  ...(c.status === "stopped"
-                    ? [
-                        {
-                          key: "stopped",
-                          value: `${c.stopReason ? END_REASON_LABELS[c.stopReason] : "reason unavailable"}${
-                            c.stoppedAt ? ` · ${timeAgo(c.stoppedAt)}` : ""
-                          }`,
-                          tone: "blocked" as const,
-                        },
-                      ]
-                    : []),
-                  ...(c.stopNote ? [{ key: "note", value: c.stopNote }] : []),
-                  ...(c.lastSendError && !c.isSending
-                    ? [
-                        {
-                          key: sendErrorLabel(c.lastSendError),
-                          value: `${c.lastSendError}${
-                            c.lastSendErrorAt ? ` · ${timeAgo(c.lastSendErrorAt)}` : ""
-                          }`,
-                          tone: "blocked" as const,
-                        },
-                      ]
-                    : []),
-                ];
                 const skipMailButton =
                   c.status === "active" && c.nextStepChannel === "direct_mail" ? (
                     <Button
@@ -1070,248 +1028,335 @@ function CadencesPage() {
                       <MailX size={11} /> Skip mail
                     </Button>
                   ) : null;
-                const stopButton =
-                  c.status === "active" ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      title={
-                        c.isSending
-                          ? "wait for the in-flight send to finish before stopping"
-                          : "stop cadence"
-                      }
-                      disabled={stop.isPending || c.isSending}
-                      onClick={() => openStopModal([c])}
-                    >
-                      <CircleStop size={11} /> Stop
-                    </Button>
-                  ) : null;
-                const regenerateButton =
-                  c.status === "active" &&
-                  c.nextStepLabel != null &&
-                  c.nextStepChannel !== "direct_mail" ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={pendingPreviewKey != null || offerWork != null}
-                      title={
-                        draft
-                          ? `regenerate next step (drafted ${timeAgo(draft.draftedAt)})`
-                          : "generate next-step draft — dry-run LLM, never sends"
-                      }
-                      onClick={() =>
-                        previewNext.mutate({ prospectId: c.prospectId, playName: c.playName })
-                      }
-                      {...readOnly}
-                    >
-                      {previewPending && !rotatingAngle ? (
-                        <Loader2 size={11} className="animate-spin" />
-                      ) : (
-                        <RotateCw size={11} />
-                      )}
-                      {previewPending && !rotatingAngle
-                        ? draft
-                          ? "Regenerating…"
-                          : "Generating…"
-                        : c.nextStepChannel === "call"
+                // Only build the expanded Sheet, LetterCard, DraftHistory, and
+                // action buttons when this row is actually open (avoids
+                // allocating full detail JSX for every collapsed row on every
+                // 15s poll / 30s clock tick / checkbox click).
+                const renderExpandedSheet = () => {
+                  // The reminder: why this person was written to in the first
+                  // place. The intro's signal and fit sentence, off the sent
+                  // queue row (#599). Freeform, so it drops under privacy mode.
+                  const reminderSignal =
+                    !masked && c.queuePayload ? queueEvidence(c.playName, c.queuePayload) : null;
+                  const fitReason = masked ? null : fitReasonFor(c.queuePayload);
+                  const caseRows: CaseListRow[] = [
+                    {
+                      key: "progress",
+                      value: `Step ${Math.min(c.currentStep + 1, totalSteps)} of ${totalSteps}`,
+                    },
+                    ...(c.status === "replied"
+                      ? [
+                          {
+                            key: "replied",
+                            value: [
+                              c.replyChannel ? `on ${c.replyChannel}` : null,
+                              c.replyAt ? timeAgo(c.replyAt) : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · "),
+                          },
+                        ]
+                      : []),
+                    ...(c.status === "stopped"
+                      ? [
+                          {
+                            key: "stopped",
+                            value: `${c.stopReason ? END_REASON_LABELS[c.stopReason] : "reason unavailable"}${
+                              c.stoppedAt ? ` · ${timeAgo(c.stoppedAt)}` : ""
+                            }`,
+                            tone: "blocked" as const,
+                          },
+                        ]
+                      : []),
+                    ...(c.stopNote ? [{ key: "note", value: c.stopNote }] : []),
+                    ...(c.lastSendError && !c.isSending
+                      ? [
+                          {
+                            key: sendErrorLabel(c.lastSendError),
+                            value: `${c.lastSendError}${
+                              c.lastSendErrorAt ? ` · ${timeAgo(c.lastSendErrorAt)}` : ""
+                            }`,
+                            tone: "blocked" as const,
+                          },
+                        ]
+                      : []),
+                  ];
+                  const stopButton =
+                    c.status === "active" ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={
+                          c.isSending
+                            ? "wait for the in-flight send to finish before stopping"
+                            : "stop cadence"
+                        }
+                        disabled={stop.isPending || c.isSending}
+                        onClick={() => openStopModal([c])}
+                      >
+                        <CircleStop size={11} /> Stop
+                      </Button>
+                    ) : null;
+                  const regenerateButton =
+                    c.status === "active" &&
+                    c.nextStepLabel != null &&
+                    c.nextStepChannel !== "direct_mail" ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={pendingPreviewKey != null || offerWork != null}
+                        title={
+                          draft
+                            ? `regenerate next step (drafted ${timeAgo(draft.draftedAt)})`
+                            : "generate next-step draft — dry-run LLM, never sends"
+                        }
+                        onClick={() =>
+                          previewNext.mutate({ prospectId: c.prospectId, playName: c.playName })
+                        }
+                        {...readOnly}
+                      >
+                        {previewPending && !rotatingAngle ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <RotateCw size={11} />
+                        )}
+                        {previewPending && !rotatingAngle
                           ? draft
-                            ? "Regenerate brief"
-                            : "Preview brief"
-                          : draft
-                            ? "Regenerate draft"
-                            : "Generate draft"}
-                    </Button>
-                  ) : null;
-                const sendButton =
-                  c.status === "active" &&
-                  c.nextStepLabel != null &&
-                  c.nextStepChannel !== "direct_mail" &&
-                  c.nextStepChannel !== "call" ? (
-                    <Button
-                      variant={sendDisabled ? "ghost" : "receipt"}
-                      size="sm"
-                      title={sendTitle}
-                      disabled={sendDisabled}
-                      onClick={() => {
-                        if (!draft) return;
-                        sendOrConfirm(c);
-                      }}
-                      {...readOnly}
-                    >
-                      {sendPending ? (
-                        <Loader2 size={11} className="animate-spin" />
-                      ) : (
-                        <Send size={11} />
-                      )}
-                      {sendPending
-                        ? "Sending…"
-                        : c.nextStepIsBreakup
-                          ? "Send breakup"
-                          : c.nextStepChannel === "linkedin" &&
-                              draft?.subject === "LinkedIn: already connected"
-                            ? "Skip request"
-                            : c.nextStepChannel === "linkedin" &&
-                                (c.nextStepLabel?.includes("request") ||
-                                  draft?.subject.startsWith("LinkedIn connection request"))
-                              ? "Send invite"
-                              : "Send now"}
-                    </Button>
-                  ) : null;
-                const sequenceKey = ["cadence-sequence", c.prospectId, c.playName, c.currentStep];
-                const loadSequence = () => api.cadenceSequence(c.prospectId, c.playName);
-                const letter =
-                  c.status === "active" && c.nextStepChannel === "direct_mail" ? (
-                    <LetterEmpty
-                      note={`Next step goes by post${c.nextStepLabel ? ` · ${c.nextStepLabel}` : ""}.`}
-                      actions={
-                        <>
-                          <Button size="sm" disabled={c.isSending} onClick={() => setMailKey(key)}>
-                            {c.businessAddress ? "Review mail" : "Add business address"}
-                          </Button>
-                          {skipMailButton}
-                          {stopButton}
-                        </>
-                      }
-                    />
-                  ) : c.status === "active" && c.nextStepChannel === "call" ? (
-                    // The founder places the call: no Send. The brief and the
-                    // outcome live on /calls.
-                    <LetterEmpty
-                      note={`Next step is a call${c.nextStepLabel ? ` · ${c.nextStepLabel}` : ""}.${draft ? " Brief ready." : ""}`}
-                      actions={
-                        <>
-                          <Button
-                            size="sm"
-                            onClick={() =>
-                              void navigate({
-                                to: "/calls",
-                                search: { prospect: c.prospectId, play: c.playName },
-                              })
-                            }
-                          >
-                            <Phone size={11} /> Open call
-                          </Button>
-                          {regenerateButton}
-                          {stopButton}
-                        </>
-                      }
-                    />
-                  ) : c.status === "active" && c.nextStepLabel != null ? (
-                    c.linkedinWaitingSince ? (
-                      // Nothing to draft until they accept: the note that went, and what follows.
-                      <WaitingLetterLoader
-                        queryKey={sequenceKey}
-                        load={loadSequence}
-                        waitingSince={c.linkedinWaitingSince}
-                        actions={stopButton}
-                      />
-                    ) : draft ? (
-                      <LetterCard
-                        meta={<span title={`Drafted ${timeAgo(draft.draftedAt)}`}>Draft</span>}
-                        subject={draft.subject}
-                        stateLine={
-                          draft.flags.length > 0 || draft.stale === true ? (
-                            <DraftStateLine
-                              sent={false}
-                              flags={draft.flags}
-                              hold={holdOptions}
-                              stale={draft.stale === true}
-                              staleNext="re-preview"
-                            />
-                          ) : undefined
-                        }
-                        body={draft.body}
-                        working={
-                          offerWork ??
-                          (rotatingAngle
-                            ? "Rotating to the next angle…"
-                            : previewPending
-                              ? "Rewriting the draft…"
-                              : null)
-                        }
-                        afterBody={
-                          <>
-                            {draft.angle && (
-                              <details className="mt-3 text-xs text-ink-muted">
-                                <summary className="cursor-pointer">
-                                  {`Angle ${draft.angle.index + 1} of ${draft.angle.count} · ${draft.angle.sameAsIntro ? "the intro's angle" : draft.angle.usedAtStep != null ? `used in step ${draft.angle.usedAtStep}` : "a different one from earlier emails"}`}
-                                </summary>
-                                <p className="mt-2">{draft.angle.text}</p>
-                              </details>
-                            )}
-                            <DraftHistory
-                              queryKey={["cadence-drafts", c.prospectId, c.playName, c.currentStep]}
-                              load={() => api.cadenceDrafts(c.prospectId, c.playName)}
-                            />
-                            {c.nextStepChannel === "linkedin" && (
-                              <LinkedInThreadLoader
-                                queryKey={sequenceKey}
-                                load={loadSequence}
-                                nextStep={c.currentStep + 1}
-                              />
-                            )}
-                          </>
-                        }
-                        foot={{
-                          left: (
-                            <>
-                              {regenerateButton}
-                              {regenerateButton && draft.angle && draft.angle.count > 1 && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  disabled={pendingPreviewKey != null || offerWork != null}
-                                  title="Try another angle from the current edge and generate a new preview"
-                                  onClick={() =>
-                                    previewNext.mutate({
-                                      prospectId: c.prospectId,
-                                      playName: c.playName,
-                                      rotateAngle: true,
-                                    })
-                                  }
-                                  {...readOnly}
-                                >
-                                  {rotatingAngle ? (
-                                    <Loader2 size={11} className="animate-spin" />
-                                  ) : (
-                                    <RotateCw size={11} />
-                                  )}
-                                  {rotatingAngle ? "Rotating…" : "Rotate angle"}
-                                </Button>
-                              )}
-                            </>
-                          ),
-                          right: (
-                            <>
-                              {sendButton}
-                              {stopButton}
-                            </>
-                          ),
+                            ? "Regenerating…"
+                            : "Generating…"
+                          : c.nextStepChannel === "call"
+                            ? draft
+                              ? "Regenerate brief"
+                              : "Preview brief"
+                            : draft
+                              ? "Regenerate draft"
+                              : "Generate draft"}
+                      </Button>
+                    ) : null;
+                  const sendButton =
+                    c.status === "active" &&
+                    c.nextStepLabel != null &&
+                    c.nextStepChannel !== "direct_mail" &&
+                    c.nextStepChannel !== "call" ? (
+                      <Button
+                        variant={sendDisabled ? "ghost" : "receipt"}
+                        size="sm"
+                        title={sendTitle}
+                        disabled={sendDisabled}
+                        onClick={() => {
+                          if (!draft) return;
+                          sendOrConfirm(c);
                         }}
-                        sendable={!sendDisabled}
-                      />
-                    ) : (
+                        {...readOnly}
+                      >
+                        {sendPending ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <Send size={11} />
+                        )}
+                        {sendPending
+                          ? "Sending…"
+                          : c.nextStepIsBreakup
+                            ? "Send breakup"
+                            : c.nextStepChannel === "linkedin" &&
+                                draft?.subject === "LinkedIn: already connected"
+                              ? "Skip request"
+                              : c.nextStepChannel === "linkedin" &&
+                                  (c.nextStepLabel?.includes("request") ||
+                                    draft?.subject.startsWith("LinkedIn connection request"))
+                                ? "Send invite"
+                                : "Send now"}
+                      </Button>
+                    ) : null;
+                  const sequenceKey = ["cadence-sequence", c.prospectId, c.playName, c.currentStep];
+                  const loadSequence = () => api.cadenceSequence(c.prospectId, c.playName);
+                  const letter =
+                    c.status === "active" && c.nextStepChannel === "direct_mail" ? (
                       <LetterEmpty
-                        note={`No draft yet for the ${c.nextStepLabel}.`}
+                        note={`Next step goes by post${c.nextStepLabel ? ` · ${c.nextStepLabel}` : ""}.`}
                         actions={
                           <>
+                            <Button
+                              size="sm"
+                              disabled={c.isSending}
+                              onClick={() => setMailKey(key)}
+                            >
+                              {c.businessAddress ? "Review mail" : "Add business address"}
+                            </Button>
+                            {skipMailButton}
+                            {stopButton}
+                          </>
+                        }
+                      />
+                    ) : c.status === "active" && c.nextStepChannel === "call" ? (
+                      // The founder places the call: no Send. The brief and the
+                      // outcome live on /calls.
+                      <LetterEmpty
+                        note={`Next step is a call${c.nextStepLabel ? ` · ${c.nextStepLabel}` : ""}.${draft ? " Brief ready." : ""}`}
+                        actions={
+                          <>
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                void navigate({
+                                  to: "/calls",
+                                  search: { prospect: c.prospectId, play: c.playName },
+                                })
+                              }
+                            >
+                              <Phone size={11} /> Open call
+                            </Button>
                             {regenerateButton}
                             {stopButton}
                           </>
                         }
                       />
-                    )
-                  ) : (
-                    <LetterEmpty
-                      note={
-                        c.status === "replied"
-                          ? "They replied — the conversation lives on /inbox."
-                          : c.status === "active"
-                            ? "No steps left in this cadence."
-                            : "Nothing left to send."
+                    ) : c.status === "active" && c.nextStepLabel != null ? (
+                      c.linkedinWaitingSince ? (
+                        // Nothing to draft until they accept: the note that went, and what follows.
+                        <WaitingLetterLoader
+                          queryKey={sequenceKey}
+                          load={loadSequence}
+                          waitingSince={c.linkedinWaitingSince}
+                          actions={stopButton}
+                        />
+                      ) : draft ? (
+                        <LetterCard
+                          meta={<span title={`Drafted ${timeAgo(draft.draftedAt)}`}>Draft</span>}
+                          subject={draft.subject}
+                          stateLine={
+                            draft.flags.length > 0 || draft.stale === true ? (
+                              <DraftStateLine
+                                sent={false}
+                                flags={draft.flags}
+                                hold={holdOptions}
+                                stale={draft.stale === true}
+                                staleNext="re-preview"
+                              />
+                            ) : undefined
+                          }
+                          body={draft.body}
+                          working={
+                            offerWork ??
+                            (rotatingAngle
+                              ? "Rotating to the next angle…"
+                              : previewPending
+                                ? "Rewriting the draft…"
+                                : null)
+                          }
+                          afterBody={
+                            <>
+                              {draft.angle && (
+                                <details className="mt-3 text-xs text-ink-muted">
+                                  <summary className="cursor-pointer">
+                                    {`Angle ${draft.angle.index + 1} of ${draft.angle.count} · ${draft.angle.sameAsIntro ? "the intro's angle" : draft.angle.usedAtStep != null ? `used in step ${draft.angle.usedAtStep}` : "a different one from earlier emails"}`}
+                                  </summary>
+                                  <p className="mt-2">{draft.angle.text}</p>
+                                </details>
+                              )}
+                              <DraftHistory
+                                queryKey={[
+                                  "cadence-drafts",
+                                  c.prospectId,
+                                  c.playName,
+                                  c.currentStep,
+                                ]}
+                                load={() => api.cadenceDrafts(c.prospectId, c.playName)}
+                              />
+                              {c.nextStepChannel === "linkedin" && (
+                                <LinkedInThreadLoader
+                                  queryKey={sequenceKey}
+                                  load={loadSequence}
+                                  nextStep={c.currentStep + 1}
+                                />
+                              )}
+                            </>
+                          }
+                          foot={{
+                            left: (
+                              <>
+                                {regenerateButton}
+                                {regenerateButton && draft.angle && draft.angle.count > 1 && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={pendingPreviewKey != null || offerWork != null}
+                                    title="Try another angle from the current edge and generate a new preview"
+                                    onClick={() =>
+                                      previewNext.mutate({
+                                        prospectId: c.prospectId,
+                                        playName: c.playName,
+                                        rotateAngle: true,
+                                      })
+                                    }
+                                    {...readOnly}
+                                  >
+                                    {rotatingAngle ? (
+                                      <Loader2 size={11} className="animate-spin" />
+                                    ) : (
+                                      <RotateCw size={11} />
+                                    )}
+                                    {rotatingAngle ? "Rotating…" : "Rotate angle"}
+                                  </Button>
+                                )}
+                              </>
+                            ),
+                            right: (
+                              <>
+                                {sendButton}
+                                {stopButton}
+                              </>
+                            ),
+                          }}
+                          sendable={!sendDisabled}
+                        />
+                      ) : (
+                        <LetterEmpty
+                          note={`No draft yet for the ${c.nextStepLabel}.`}
+                          actions={
+                            <>
+                              {regenerateButton}
+                              {stopButton}
+                            </>
+                          }
+                        />
+                      )
+                    ) : (
+                      <LetterEmpty
+                        note={
+                          c.status === "replied"
+                            ? "They replied — the conversation lives on /inbox."
+                            : c.status === "active"
+                              ? "No steps left in this cadence."
+                              : "Nothing left to send."
+                        }
+                      />
+                    );
+                  return (
+                    <Sheet
+                      colSpan={6}
+                      theCase={
+                        <CaseSection>
+                          <SequenceOffer cadence={c} locked={previewPending} />
+                          {reminderSignal && (
+                            <SignalLabel className="leading-5">{reminderSignal}</SignalLabel>
+                          )}
+                          {fitReason && (
+                            <p className="m-0 text-[13px] leading-5 text-ink-cream-2 [text-wrap:pretty]">
+                              {fitReason}
+                            </p>
+                          )}
+                          {(reminderSignal || fitReason) && <Rule />}
+                          <CaseList rows={caseRows} />
+                          <ConnectOnLinkedIn prospectId={c.prospectId} />
+                          <Rule />
+                          <PersonPane prospectId={c.prospectId} highlightPlay={c.playName} />
+                        </CaseSection>
                       }
+                      theLetter={letter}
                     />
                   );
+                };
                 return (
                   <Fragment key={`${c.prospectId}-${c.playName}`}>
                     <tr
@@ -1610,30 +1655,7 @@ function CadencesPage() {
                         </div>
                       </td>
                     </tr>
-                    {open && (
-                      <Sheet
-                        colSpan={6}
-                        theCase={
-                          <CaseSection>
-                            <SequenceOffer cadence={c} locked={previewPending} />
-                            {reminderSignal && (
-                              <SignalLabel className="leading-5">{reminderSignal}</SignalLabel>
-                            )}
-                            {fitReason && (
-                              <p className="m-0 text-[13px] leading-5 text-ink-cream-2 [text-wrap:pretty]">
-                                {fitReason}
-                              </p>
-                            )}
-                            {(reminderSignal || fitReason) && <Rule />}
-                            <CaseList rows={caseRows} />
-                            <ConnectOnLinkedIn prospectId={c.prospectId} />
-                            <Rule />
-                            <PersonPane prospectId={c.prospectId} highlightPlay={c.playName} />
-                          </CaseSection>
-                        }
-                        theLetter={letter}
-                      />
-                    )}
+                    {open && renderExpandedSheet()}
                   </Fragment>
                 );
               })}

@@ -8,6 +8,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
 import { IS_DEMO } from "../api/demo.ts";
+import { onboardingQueryOptions } from "../api/queries.ts";
 import { Button } from "../components/primitives/Button.tsx";
 import { Field, Input, Select, Textarea } from "../components/primitives/Field.tsx";
 import { LLM_DEFAULTS, LLM_KEY, LLM_PROVIDER_LABELS } from "../components/setup/constants.ts";
@@ -17,6 +18,9 @@ import { openStrategist } from "../lib/openStrategist.ts";
 
 export const Route = createFileRoute("/onboarding")({
   staticData: { title: "Get ready to plan" },
+  loader: ({ context: { queryClient } }) => {
+    if (!IS_DEMO) void queryClient.prefetchQuery(onboardingQueryOptions());
+  },
   component: OnboardingPage,
 });
 function OnboardingPage() {
