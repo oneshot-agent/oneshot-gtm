@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
   callLinkedInAs,
+  getLedger,
   getSharedDb,
   importLedgerInvites,
   importTouchedProfiles,
@@ -12,9 +13,25 @@ import {
 import {
   continueCadencesOntoLinkedIn,
   reconcileLinkedInSends,
+  stopCadencesForOptOut,
   type LinkedInCaller,
 } from "@oneshot-gtm/plays";
 import { c, header, note } from "../output.ts";
+
+export function commandLinkedInOptOut(prospectId: number): void {
+  const ledger = getLedger();
+  ledger.inTransaction(() => {
+    if (!ledger.getProspectById(prospectId)) throw new Error(`Unknown prospect #${prospectId}`);
+    ledger.recordLinkedInOptOut({
+      prospectId,
+      source: "operator",
+      externalEventId: `linkedin:opt-out:${prospectId}`,
+      occurredAt: new Date().toISOString(),
+    });
+    stopCadencesForOptOut(prospectId, ledger, "linkedin");
+  });
+  note(`Recorded do-not-contact for prospect #${prospectId} in this workspace.`);
+}
 
 export interface ImportTouchedOptions {
   source?: string;
