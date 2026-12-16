@@ -254,6 +254,16 @@ export async function sweepLinkedInInvitations(input: {
     else if (resolution.state === "result" && resolution.result.action === "completed") {
       out.stopped++;
       if (resolution.withdrewNow) out.withdrawn++;
+    } else if (
+      resolution.state === "result" &&
+      resolution.result.action === "waiting" &&
+      item.optedOut &&
+      item.invite.optOutWithdrawUnconfirmed
+    ) {
+      ledger.updateLinkedInInviteEvent({
+        id: item.invite.event.id,
+        metadata: { lastWithdrawAttemptAt: new Date(nowMs).toISOString() },
+      });
     }
     return resolution.state;
   };
