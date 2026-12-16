@@ -28,7 +28,7 @@ const queryClient = new QueryClient({
   ...(mutationCache ? { mutationCache } : {}),
   defaultOptions: {
     queries: {
-      staleTime: 5_000,
+      staleTime: 30_000,
       // Captured fixtures never go stale; background refetches only reread files.
       refetchOnWindowFocus: !IS_DEMO,
       // Missing fixtures cannot recover on retry; show the error immediately.

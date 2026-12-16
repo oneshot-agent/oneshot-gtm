@@ -1,5 +1,5 @@
 import { ChevronRight, ExternalLink } from "lucide-react";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn.ts";
 import { usePrivacy } from "../../lib/privacy.tsx";
 import type { CaseRow } from "../../lib/queueCase.ts";
@@ -96,16 +96,31 @@ export function Disclosure({
 }
 
 /** The row's raw payload, behind a disclosure at the foot of the case. */
-export function PayloadJson({ value }: { value: unknown }) {
+export function PayloadJson({
+  value,
+  onToggle,
+}: {
+  value: unknown;
+  onToggle?: (open: boolean) => void;
+}) {
   // The payload holds the person research and the finder's free text, which
   // the structured masking cannot reach: privacy mode hides it whole.
   const { masked } = usePrivacy();
+  const [open, setOpen] = useState(false);
   if (masked) return null;
   return (
-    <Disclosure label="payload json">
-      <pre className="mt-2 max-h-[300px] overflow-auto rounded-[var(--radius-sm)] border border-ink-rule bg-ink-bg-deep p-3 font-mono text-[11.5px] leading-[1.55] text-ink-cream-2">
-        {JSON.stringify(value, null, 2)}
-      </pre>
+    <Disclosure
+      label="payload json"
+      onToggle={(next) => {
+        setOpen(next);
+        onToggle?.(next);
+      }}
+    >
+      {open && (
+        <pre className="mt-2 max-h-[300px] overflow-auto rounded-[var(--radius-sm)] border border-ink-rule bg-ink-bg-deep p-3 font-mono text-[11.5px] leading-[1.55] text-ink-cream-2">
+          {JSON.stringify(value, null, 2)}
+        </pre>
+      )}
     </Disclosure>
   );
 }

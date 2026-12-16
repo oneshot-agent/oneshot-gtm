@@ -64,6 +64,25 @@ function stateDatabasePaths(): string[] {
 
 /** Trimmable receipt payload size above which doctor suggests compact-receipts. */
 const RECEIPT_PAYLOAD_WARN_BYTES = 20 * 1048576;
+const RECEIPT_TRIM_CACHE_TTL_MS = 10 * 60_000;
+const DOCTOR_EXTERNAL_TIMEOUT_MS = 5_000;
+let receiptTrimCache: { key: string; at: number; reclaimable: number } | null = null;
+
+function withDoctorTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 /** Section a check renders under in the dashboard's grouped Doctor panel. */
 type CheckGroup = "install" | "senders" | "deliverability" | "finders" | "spend";
@@ -1097,9 +1116,23 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
       message: `ok, ${sample.length === 0 ? "empty" : "has receipts"} (${join(configDir(), "ledger.sqlite")})`,
     });
     // Receipts written before payloads were slimmed at write time can hold
-    // whole scraped pages. Only worth a line once it's real disk.
-    const trim = ledger.compactReceiptPayloads({ apply: false });
-    const reclaimable = trim.bytesBefore - trim.bytesAfter;
+    // whole scraped pages. Only worth a line once it's real disk. Cached by
+    // ledger path + receipt count for 10m so polling /api/doctor doesn't
+    // synchronously JSON.parse every large receipt every 60s.
+    const trimKey = `${ledger.filePath}:${ledger.countReceipts()}`;
+    const trimNow = Date.now();
+    let reclaimable: number;
+    if (
+      receiptTrimCache &&
+      receiptTrimCache.key === trimKey &&
+      trimNow - receiptTrimCache.at < RECEIPT_TRIM_CACHE_TTL_MS
+    ) {
+      reclaimable = receiptTrimCache.reclaimable;
+    } else {
+      const trim = ledger.compactReceiptPayloads({ apply: false });
+      reclaimable = trim.bytesBefore - trim.bytesAfter;
+      receiptTrimCache = { key: trimKey, at: trimNow, reclaimable };
+    }
     if (reclaimable > RECEIPT_PAYLOAD_WARN_BYTES) {
       results.push({
         name: "receipt payloads",
@@ -1161,44 +1194,68 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
       groupSize.set(k, (groupSize.get(k) ?? 0) + 1);
     }
 
-    // Provisioned-domain pool, fetched once and only when it can matter (a
-    // wallet exists AND at least one OneShot identity to report on). Empty map =
-    // "couldn't enumerate" → skip the warmth report rather than cry wolf.
-    // We report warmth, not ownership: a pinned send (we always set from_domain)
-    // AUTO-PROVISIONS an unknown domain and BYPASSES the server's warmup gating,
-    // so there is no domain_not_owned failure to pre-empt. The deliverability
-    // risk is sending from a cold/warming domain with only the client cap as a
-    // throttle.
+    // Run external sender checks in parallel with a 5s cap on domain/Smartlead
+    // lists so /api/doctor never stalls for 60-80s on slow upstream endpoints.
+    type GmailProfileOutcome =
+      | { readonly ok: true; readonly emailAddress: string }
+      | { readonly ok: false; readonly error: string };
+    const missingGmail = missingGmailSecrets().filter((k) => k !== "GMAIL_REFRESH_TOKEN");
+    const gmailTasks = identities
+      .filter((i) => i.provider === "gmail")
+      .map((identity): Promise<readonly [string, GmailProfileOutcome]> | null => {
+        const account = missingGmail.length === 0 ? gmailAccountFor(identity) : null;
+        if (!account) return null;
+        return getGmailProfile(account)
+          .then((profile): readonly [string, GmailProfileOutcome] => [
+            identity.id,
+            { ok: true, emailAddress: profile.emailAddress },
+          ])
+          .catch((err: unknown): readonly [string, GmailProfileOutcome] => [
+            identity.id,
+            { ok: false, error: (err as Error).message },
+          ]);
+      })
+      .filter((t): t is Promise<readonly [string, GmailProfileOutcome]> => t !== null);
+
+    const domainTask =
+      oneshotEnvReady() && identities.some((i) => i.provider === "oneshot")
+        ? withDoctorTimeout(listSendingDomains(), DOCTOR_EXTERNAL_TIMEOUT_MS).catch(() => null)
+        : Promise.resolve(null);
+
+    const smartleadTask =
+      smartleadApiKey() && identities.some((i) => i.provider === "smartlead")
+        ? withDoctorTimeout(listSmartleadAccounts(), DOCTOR_EXTERNAL_TIMEOUT_MS)
+            .then((accounts) => ({ ok: true as const, accounts }))
+            .catch((err: unknown) => ({ ok: false as const, error: (err as Error).message }))
+        : Promise.resolve(null);
+
+    const [domainList, smartleadRes, gmailEntries] = await Promise.all([
+      domainTask,
+      smartleadTask,
+      Promise.all(gmailTasks),
+    ]);
+    const gmailProfileById = new Map(gmailEntries);
+
     let domainPool: Map<string, { warmupScore: number | null; status: string }> | null = null;
-    if (oneshotEnvReady() && identities.some((i) => i.provider === "oneshot")) {
-      try {
-        const pool = await listSendingDomains();
-        if (pool.length > 0) {
-          domainPool = new Map(
-            pool.map((d) => [
-              d.domain.toLowerCase(),
-              { warmupScore: d.warmup_score, status: d.pool_status },
-            ]),
-          );
-        }
-      } catch {
-        // Leave null: transient/auth failure shouldn't downgrade the check.
-      }
+    if (domainList && domainList.length > 0) {
+      domainPool = new Map(
+        domainList.map((d) => [
+          d.domain.toLowerCase(),
+          { warmupScore: d.warmup_score, status: d.pool_status },
+        ]),
+      );
     }
 
-    // Smartlead account list, fetched once and only when it can matter (a key
-    // exists AND at least one smartlead identity to report on). Null = the API
-    // was unreachable → per-identity lines say "unverified" rather than fail.
     let smartleadByAddress: Map<string, SmartleadAccount> | null = null;
-    if (smartleadApiKey() && identities.some((i) => i.provider === "smartlead")) {
-      try {
-        smartleadByAddress = new Map((await listSmartleadAccounts()).map((a) => [a.fromEmail, a]));
-      } catch (err) {
+    if (smartleadRes) {
+      if (smartleadRes.ok) {
+        smartleadByAddress = new Map(smartleadRes.accounts.map((a) => [a.fromEmail, a]));
+      } else {
         results.push({
           name: "smartlead",
           group: "senders",
           severity: "warn",
-          message: `could not verify Smartlead accounts: ${(err as Error).message}`,
+          message: `could not verify Smartlead accounts: ${smartleadRes.error}`,
         });
       }
     }
@@ -1225,33 +1282,34 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
         : `today ${c?.identitySentToday ?? 0}/${capStr}`;
       const name = `sender ${identity.id}`;
       if (identity.provider === "gmail") {
-        const missing = missingGmailSecrets().filter((k) => k !== "GMAIL_REFRESH_TOKEN");
         const account = gmailAccountFor(identity);
-        if (missing.length > 0 || !account) {
+        if (missingGmail.length > 0 || !account) {
           results.push({
             name,
             group: "senders",
             severity: "fail",
             message:
-              missing.length > 0 ? `missing: ${missing.join(", ")}` : "no refresh token stored",
+              missingGmail.length > 0
+                ? `missing: ${missingGmail.join(", ")}`
+                : "no refresh token stored",
             hint: GMAIL_AUTH_HINT,
           });
           continue;
         }
-        try {
-          const { emailAddress } = await getGmailProfile(account);
+        const profile = gmailProfileById.get(identity.id);
+        if (profile?.ok) {
           results.push({
             name,
             group: "senders",
             severity: "ok",
-            message: `sending as ${emailAddress} · ${usage}`,
+            message: `sending as ${profile.emailAddress} · ${usage}`,
           });
-        } catch (err) {
+        } else {
           results.push({
             name,
             group: "senders",
             severity: "fail",
-            message: `auth check failed: ${(err as Error).message}`,
+            message: `auth check failed: ${profile?.error ?? "unknown error"}`,
             hint: GMAIL_AUTH_HINT,
           });
         }

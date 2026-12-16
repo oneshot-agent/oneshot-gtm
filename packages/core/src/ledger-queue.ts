@@ -2863,6 +2863,11 @@ export class QueueStore {
       )
       .run(`expired: ${reason}`, `expired: ${reason}`, prospectId, `prospect:${prospectId}`);
   }
+
+  /** Run a read-only SQL query against the open ledger connection (used by live-read projection). */
+  queryReadOnly<T>(sql: string, ...args: unknown[]): T[] {
+    return this.db.query(sql).all(...(args as never[])) as T[];
+  }
 }
 
 /**

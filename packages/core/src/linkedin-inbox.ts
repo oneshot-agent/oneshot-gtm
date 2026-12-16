@@ -4,7 +4,7 @@ import { sqliteToIso } from "./time.ts";
 import { triggerAngleRefresh } from "./angle.ts";
 import { Database } from "bun:sqlite";
 import { openStateDatabase } from "./sqlite-open.ts";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { LinkedInAccount } from "@oneshot-agent/sdk";
 import {
@@ -164,10 +164,33 @@ export function replyWorkspaces() {
       all.findIndex((x) => x.name === w.name || resolve(x.home) === resolve(w.home)) === i,
   );
 }
+const linkedInMatchesCache = new Map<string, { fp: string; matches: LinkedInMatch[] }>();
+
+function ledgerFingerprint(dbPath: string): string {
+  const part = (p: string): string => {
+    try {
+      const st = statSync(p, { bigint: true });
+      return `${st.ino}:${st.size}:${st.mtimeNs}`;
+    } catch {
+      return "none";
+    }
+  };
+  return `${part(dbPath)}|${part(`${dbPath}-wal`)}`;
+}
+
 export function linkedInMatches(): LinkedInMatch[] {
   const matches: LinkedInMatch[] = [];
   for (const w of replyWorkspaces()) {
-    const db = openLedgerDatabase(join(w.home, "ledger.sqlite"), { readonly: true });
+    const dbPath = join(w.home, "ledger.sqlite");
+    const fp = ledgerFingerprint(dbPath);
+    const cacheKey = `${w.name}:${resolve(dbPath)}`;
+    const cached = linkedInMatchesCache.get(cacheKey);
+    if (cached && cached.fp === fp) {
+      matches.push(...cached.matches);
+      continue;
+    }
+    const workspaceMatches: LinkedInMatch[] = [];
+    const db = openLedgerDatabase(dbPath, { readonly: true });
     try {
       const rows = db
         .query<
@@ -185,7 +208,7 @@ export function linkedInMatches(): LinkedInMatch[] {
           canonicalLinkedInProfileKey(p.linkedin_url ?? "") ??
           canonicalLinkedInProfileKey(p.source_profile_url ?? "");
         if (profile)
-          matches.push({
+          workspaceMatches.push({
             workspace: w.name,
             home: w.home,
             prospectId: p.id,
@@ -196,6 +219,8 @@ export function linkedInMatches(): LinkedInMatch[] {
     } finally {
       db.close();
     }
+    linkedInMatchesCache.set(cacheKey, { fp, matches: workspaceMatches });
+    matches.push(...workspaceMatches);
   }
   return matches;
 }
@@ -2026,16 +2051,21 @@ export function linkedInHasConversationWith(
 export function linkedInConversationIndex(
   workspace: string,
   store: LinkedInInboxStore = getLinkedInInboxStore(),
+  accountKey?: string,
 ): (person: { prospectId: number; linkedinUrl: string | null }) => string | null {
   const byProspect = new Map<number, string>();
   const byProfile = new Map<string, string>();
   const live = new Set(
     store
       .accounts()
-      .filter((a) => !a.removedAt && a.account.status === "connected")
+      .filter(
+        (a) =>
+          !a.removedAt && a.account.status === "connected" && (!accountKey || a.key === accountKey),
+      )
       .map((a) => a.key),
   );
-  for (const t of store.threads()) {
+  if (live.size === 0) return () => null;
+  for (const t of store.threads(accountKey)) {
     if (!live.has(t.accountKey)) continue;
     // A carried owner lists a chat in Replies; it does not choose where outreach goes.
     if (
@@ -2054,6 +2084,16 @@ export function linkedInConversationIndex(
   };
 }
 
+/** Pre-indexed conversation lookup scoped to the selected LinkedIn outreach account. */
+export function selectedLinkedInConversationIndex(
+  workspace: string,
+  store: LinkedInInboxStore = getLinkedInInboxStore(),
+): (person: { prospectId: number; linkedinUrl: string | null }) => string | null {
+  const selected = selectedLinkedInAccount();
+  if (!selected) return () => null;
+  return linkedInConversationIndex(workspace, store, selected.key);
+}
+
 /**
  * The LinkedIn conversation a prospect has with a connected account, if one
  * has synced: the thread this workspace owns for the prospect, or a 1:1
@@ -2069,10 +2109,10 @@ export function linkedInConversationFor(input: {
   const store = getLinkedInInboxStore();
   const selected = selectedLinkedInAccount();
   if (!selected) return null;
+  const account = store.account(selected.key);
+  if (!account || account.removedAt || account.account.status !== "connected") return null;
   const key = input.linkedinUrl ? canonicalLinkedInProfileKey(input.linkedinUrl) : null;
   for (const t of store.threads(selected.key)) {
-    const account = store.account(t.accountKey);
-    if (!account || account.removedAt || account.account.status !== "connected") continue;
     let match =
       t.owner?.workspace === input.workspace &&
       !t.owner.carried &&

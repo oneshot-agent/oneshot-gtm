@@ -12,6 +12,7 @@ import {
   type DecisionReason,
 } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { prospectsQueryOptions } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
 import { EmptyNote } from "../components/primitives/EmptyNote.tsx";
@@ -53,6 +54,10 @@ export const Route = createFileRoute("/prospects")({
   // Filters live in the URL so a search is a link; defaults are dropped so
   // /prospects stays clean and the demo's fixture path stays stable.
   validateSearch: parseProspectsSearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient }, deps }) => {
+    void queryClient.prefetchQuery(prospectsQueryOptions(deps));
+  },
   component: ProspectsPage,
 });
 

@@ -117,12 +117,27 @@ function failure(req: Request, e: unknown) {
   );
 }
 
+const repliesInFlight = new Map<string, Promise<Awaited<ReturnType<typeof collectReplies>>>>();
+
+function viewerCacheKey(viewer: LinkedInViewer): string {
+  return viewer.onlyUser ? `u:${viewer.onlyUser}` : "owner";
+}
+
 export async function repliesRoute(req: Request) {
   void refreshLinkedInInbox().catch((e) =>
     logEvent("linkedin.capture.failed", { message: (e as Error).message }, "warn"),
   );
   try {
-    return jsonResponse(await collectReplies(req), 200, req);
+    const viewer = linkedInViewer(req);
+    const key = viewerCacheKey(viewer);
+    let pending = repliesInFlight.get(key);
+    if (!pending) {
+      pending = collectReplies(req, viewer).finally(() => {
+        if (repliesInFlight.get(key) === pending) repliesInFlight.delete(key);
+      });
+      repliesInFlight.set(key, pending);
+    }
+    return jsonResponse(await pending, 200, req);
   } catch (e) {
     return failure(req, e);
   }

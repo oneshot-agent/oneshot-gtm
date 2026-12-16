@@ -210,20 +210,35 @@ export function storedLinkedInConversation(
   return null;
 }
 
+/** Optional pre-indexed conversation lookup to avoid O(cadences × threads) scans on list views. */
+export type LinkedInConversationLookup = (person: {
+  prospectId: number;
+  linkedinUrl: string | null;
+}) => string | null;
+
 /** Whether a LinkedIn message may go out: accepted (recorded), already connected, or a conversation exists. */
 export function linkedInAcceptedLocally(input: {
   prospectId: number;
   playName: string;
   prospectLinkedinUrl: string | null;
+  conversationLookup?: LinkedInConversationLookup | null;
 }): boolean {
   if (inviteKnownAccepted(liveLinkedInInvite(input.prospectId, input.playName))) return true;
-  return Boolean(
-    linkedInConversationFor({
-      workspace: currentWorkspaceName(),
-      prospectId: input.prospectId,
-      linkedinUrl: input.prospectLinkedinUrl,
-    }) || storedLinkedInConversation(input.prospectId, input.playName),
-  );
+  const hasConv = input.conversationLookup
+    ? Boolean(
+        input.conversationLookup({
+          prospectId: input.prospectId,
+          linkedinUrl: input.prospectLinkedinUrl,
+        }),
+      )
+    : Boolean(
+        linkedInConversationFor({
+          workspace: currentWorkspaceName(),
+          prospectId: input.prospectId,
+          linkedinUrl: input.prospectLinkedinUrl,
+        }),
+      );
+  return Boolean(hasConv || storedLinkedInConversation(input.prospectId, input.playName));
 }
 
 /**
@@ -237,6 +252,7 @@ export function linkedInWaitingSince(input: {
   prospectId: number;
   playName: string;
   prospectLinkedinUrl: string | null;
+  conversationLookup?: LinkedInConversationLookup | null;
 }): string | null {
   if (linkedInAcceptedLocally(input)) return null;
   const invite = liveLinkedInInvite(input.prospectId, input.playName);

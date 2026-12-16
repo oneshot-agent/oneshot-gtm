@@ -83,16 +83,20 @@ export function insertFinderRun(db: Database, run: FinderRunInput): number {
 
 /** Runs that finished at or after `sinceIso`, oldest first. */
 export function listFinderRunsSince(db: Database, sinceIso: string): FinderRunRow[] {
+  // Date-prefix lower bound lets SQLite range-scan idx_finder_runs_finished
+  // across both ISO (`T`/`Z`) and space-separated timestamps while julianday()
+  // preserves exact comparison semantics.
+  const dateFloor = sinceIso.slice(0, 10);
   return db
     .query(
       `SELECT id, name, source, started_at, finished_at, date(finished_at, 'localtime') AS day,
               candidates, enqueued, dropped_dup, dropped_enrich, dropped_role, dropped_icp,
               cost_usd, halted
          FROM finder_runs
-        WHERE julianday(finished_at) >= julianday(?)
+        WHERE finished_at >= ? AND julianday(finished_at) >= julianday(?)
         ORDER BY finished_at ASC, id ASC`,
     )
-    .all(sinceIso) as FinderRunRow[];
+    .all(dateFloor, sinceIso) as FinderRunRow[];
 }
 
 const HUMAN = "decided_by IN ('human', 'human_bulk')";
@@ -126,15 +130,16 @@ export function approvedByDecisionDaySince(
   db: Database,
   sinceIso: string,
 ): Array<{ day: string; approved: number }> {
+  const dateFloor = sinceIso.slice(0, 10);
   return db
     .query(
       `SELECT date(decided_at, 'localtime') AS day, COUNT(*) AS approved
          FROM target_queue
-        WHERE decided_at IS NOT NULL AND julianday(decided_at) >= julianday(?)
+        WHERE decided_at IS NOT NULL AND decided_at >= ? AND julianday(decided_at) >= julianday(?)
           AND (status IN ('approved', 'sent') OR (status = 'expired' AND decision = 'approve'))
           AND ${HUMAN}
         GROUP BY day
         ORDER BY day ASC`,
     )
-    .all(sinceIso) as Array<{ day: string; approved: number }>;
+    .all(dateFloor, sinceIso) as Array<{ day: string; approved: number }>;
 }

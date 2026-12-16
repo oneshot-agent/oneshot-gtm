@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { toast } from "sonner";
 import type { TriggerView } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { prefetchSetupRoute } from "../api/queries.ts";
 import { Skeleton } from "../components/primitives/Skeleton.tsx";
 import { CredentialsSection } from "../components/setup/CredentialsSection.tsx";
 import { EmailTransportSection } from "../components/setup/EmailTransportSection.tsx";
@@ -47,6 +48,9 @@ export const Route = createFileRoute("/setup")({
     proposedIcp: typeof search["proposedIcp"] === "string" ? search["proposedIcp"] : undefined,
     packLabel: typeof search["packLabel"] === "string" ? search["packLabel"] : undefined,
   }),
+  loader: ({ context: { queryClient } }) => {
+    prefetchSetupRoute(queryClient);
+  },
   component: SetupPage,
 });
 

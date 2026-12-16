@@ -75,6 +75,7 @@ import type {
   MoveQueueRowResult,
   LogMeetingOutcomeRequest,
   MeetingsResult,
+  NavSummary,
   OutcomeByPlay,
   OutcomeRequest,
   PackApplyResult,
@@ -228,6 +229,7 @@ export const api = {
   deferOnboarding: () => postJson<OnboardingStatus>("/onboarding/defer", {}),
   verifyOnboardingAI: () => postJson<OnboardingStatus>("/onboarding/verify-ai", {}),
   home: () => getJson<HomeMetrics>("/home"),
+  navSummary: () => getJson<NavSummary>("/nav-summary"),
   cadences: (opts: { all?: boolean; sinceRun?: number } = {}) => {
     const qs: string[] = [];
     if (opts.all) qs.push("all=1");

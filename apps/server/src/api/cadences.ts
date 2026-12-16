@@ -1,12 +1,14 @@
 import {
   canonicalLinkedInProfileKey,
   CONTACT_TOUCH_WINDOW_MS,
+  currentWorkspaceName,
   getLedger,
   isDraining,
   linkedInInviteTimeoutDays,
   loadConfig,
   logEvent,
   recentTouchElsewhere,
+  selectedLinkedInConversationIndex,
   type CadencePlanStep,
 } from "@oneshot-gtm/core";
 import {
@@ -64,13 +66,22 @@ const MAX_SEND_AGE_MS = 5 * 60 * 1000;
 
 type CadenceRow = ReturnType<ReturnType<typeof getLedger>["listAllCadences"]>[number];
 
+type ConversationLookup = (person: {
+  prospectId: number;
+  linkedinUrl: string | null;
+}) => string | null;
+
 /** The date the invite behind a waiting LinkedIn step went out; null once accepted or on any read failure. */
-function safeWaitingSince(row: CadenceRow): string | null {
+function safeWaitingSince(
+  row: CadenceRow,
+  conversationLookup?: ConversationLookup | null,
+): string | null {
   try {
     return linkedInWaitingSince({
       prospectId: row.prospect_id,
       playName: row.play_name,
       prospectLinkedinUrl: row.prospect_linkedin_url,
+      conversationLookup,
     });
   } catch {
     return null;
@@ -85,13 +96,14 @@ function safeWaitingSince(row: CadenceRow): string | null {
 function waitingSinceFor(
   row: CadenceRow,
   next: ReturnType<typeof nextStepInfo> | undefined,
+  conversationLookup?: ConversationLookup | null,
 ): string | null {
   const step =
     next === undefined ? nextStepInfo(row.play_name, row.current_step, row.prospect_id) : next;
   return row.status === "active" &&
     step?.channel === "linkedin" &&
     step.stepId !== "linkedin:invite"
-    ? safeWaitingSince(row)
+    ? safeWaitingSince(row, conversationLookup)
     : null;
 }
 
@@ -115,6 +127,14 @@ interface PageReads {
   keyOf: ReturnType<typeof draftConfigKeyer> | null;
   /** Days an unaccepted invite stays out before it is withdrawn; null when the config can't be read. */
   inviteTimeoutDays: number | null;
+  /** Lazy page-level LinkedIn conversation index so active LinkedIn cadences never scan all threads per row. */
+  getConversationLookup: () => ConversationLookup | null;
+  /** Memoized per-prospect delivery map so multiple cadences for one prospect share a single DB read. */
+  deliveriesByProspect: Map<number, Map<string, SendDeliveryView>>;
+  /** Memoized per-prospect mail address lookup. */
+  mailAddressByProspect: Map<number, ReturnType<ReturnType<typeof getLedger>["getMailAddress"]>>;
+  /** Memoized cross-workspace hold lookup by normalized email. */
+  heldByEmail: Map<string, CadenceHeldElsewhere | null>;
 }
 
 /** The day an invite sent on `sentOn` (YYYY-MM-DD) is withdrawn if not accepted. */
@@ -160,13 +180,19 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
       }
     : undefined;
   const next = nextStepInfo(row.play_name, row.current_step, row.prospect_id, loaded);
-  const linkedinWaitingSince = waitingSinceFor(row, next);
+  const linkedinWaitingSince =
+    row.status === "active" && next?.channel === "linkedin" && next.stepId !== "linkedin:invite"
+      ? safeWaitingSince(row, page.getConversationLookup())
+      : null;
   const followupCount = playFollowupCount(row.play_name, row.prospect_id, loaded);
-  let deliveries: Map<string, SendDeliveryView>;
-  try {
-    deliveries = getLedger().sendDelivery.forProspectSteps(row.prospect_id);
-  } catch {
-    deliveries = new Map();
+  let deliveries = page.deliveriesByProspect.get(row.prospect_id);
+  if (!deliveries) {
+    try {
+      deliveries = getLedger().sendDelivery.forProspectSteps(row.prospect_id);
+    } catch {
+      deliveries = new Map();
+    }
+    page.deliveriesByProspect.set(row.prospect_id, deliveries);
   }
   const priorSteps = (priorByKey.get(cadenceKey(row)) ?? []).map((s) => ({
     stepIndex: s.stepIndex,
@@ -185,9 +211,24 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
   );
   // The offer the follow-ups restate: only an active cadence has more to send.
   const offer = row.status === "active" ? cadenceOfferFor(row) : undefined;
+  let businessAddress = page.mailAddressByProspect.get(row.prospect_id);
+  if (businessAddress === undefined) {
+    businessAddress = getLedger().getMailAddress(`prospect:${row.prospect_id}`);
+    page.mailAddressByProspect.set(row.prospect_id, businessAddress);
+  }
+  let heldElsewhere: CadenceHeldElsewhere | null = null;
+  if (row.status === "active" && row.prospect_email) {
+    const emailKey = row.prospect_email.trim().toLowerCase();
+    if (page.heldByEmail.has(emailKey)) {
+      heldElsewhere = page.heldByEmail.get(emailKey) ?? null;
+    } else {
+      heldElsewhere = heldElsewhereFor(row.prospect_email);
+      page.heldByEmail.set(emailKey, heldElsewhere);
+    }
+  }
   return {
     nextStepChannel: mailDraft ? "direct_mail" : (next?.channel ?? null),
-    businessAddress: getLedger().getMailAddress(`prospect:${row.prospect_id}`),
+    businessAddress,
     mailDraftId: mailDraft?.id ?? null,
     prospectId: row.prospect_id,
     prospectEmail: row.prospect_email,
@@ -220,7 +261,7 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     isSending: row.sending_started_at != null,
     lastSendError: row.last_send_error,
     lastSendErrorAt: row.last_send_error_at,
-    heldElsewhere: row.status === "active" ? heldElsewhereFor(row.prospect_email) : null,
+    heldElsewhere,
     queuePayload: payloadByKey.get(cadenceKey(row)) ?? null,
     ...(offer ? { offer } : {}),
     ...autoFieldsOf(row),
@@ -346,7 +387,31 @@ export function viewsForRows(rows: ReadonlyArray<CadenceRow>): CadenceView[] {
   } catch {
     inviteTimeoutDays = null;
   }
-  const page: PageReads = { priorByKey, payloadByKey, plans, cfg, keyOf, inviteTimeoutDays };
+  let conversationLookupBuilt = false;
+  let conversationLookup: ConversationLookup | null = null;
+  const getConversationLookup = (): ConversationLookup | null => {
+    if (!conversationLookupBuilt) {
+      conversationLookupBuilt = true;
+      try {
+        conversationLookup = selectedLinkedInConversationIndex(currentWorkspaceName());
+      } catch {
+        conversationLookup = null;
+      }
+    }
+    return conversationLookup;
+  };
+  const page: PageReads = {
+    priorByKey,
+    payloadByKey,
+    plans,
+    cfg,
+    keyOf,
+    inviteTimeoutDays,
+    getConversationLookup,
+    deliveriesByProspect: new Map(),
+    mailAddressByProspect: new Map(),
+    heldByEmail: new Map(),
+  };
   return rows.map((r) => toView(r, page));
 }
 

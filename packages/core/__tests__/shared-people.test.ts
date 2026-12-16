@@ -425,4 +425,31 @@ describe("shared person identity with workspace memberships", () => {
       raw.close();
     }
   });
+
+  it("unrelated shared.sqlite writes do not bump SharedPeople.version(), while shared_people edits do", () => {
+    const sharedPath = join(root, "shared-ver.sqlite");
+    const shared = new SharedDb(sharedPath);
+    const people = new SharedPeople(sharedPath);
+    try {
+      const p = people.resolve({ email: "ada@example.test", name: "Ada" });
+      const v1 = people.version();
+      // Unrelated table writes on another connection to shared.sqlite must not
+      // force every workspace ledger to rescan its prospects table.
+      shared.recordTouch({
+        email: "ada@example.test",
+        workspace: "alpha",
+        playName: "post-funding",
+      });
+      expect(people.version()).toBe(v1);
+
+      // Actual shared_people mutations must bump the version immediately.
+      people.setRole(p.id, { title: "CTO" });
+      const v2 = people.version();
+      expect(v2).not.toBe(v1);
+      expect(people.getMany([p.id]).get(p.id)?.title).toBe("CTO");
+    } finally {
+      people.close();
+      shared.close();
+    }
+  });
 });

@@ -14,7 +14,19 @@ function parseValueTag(raw: string | null): ReceiptValueTag | null {
   }
 }
 
-function toView(row: ReceiptRecord): ReceiptView {
+type ReceiptSummaryRow = Pick<
+  ReceiptRecord,
+  | "id"
+  | "play_name"
+  | "call_type"
+  | "cost_usd"
+  | "oneshot_request_id"
+  | "created_at"
+  | "memo"
+  | "value_tag"
+>;
+
+function toView(row: ReceiptSummaryRow): ReceiptView {
   return {
     id: row.id,
     playName: row.play_name,
@@ -37,11 +49,15 @@ export function listReceipts(req: Request): Response {
     : undefined;
 
   const ledger = getLedger();
-  const rows = ledger.listReceipts({
+  const queryOpts = {
     ...(playName ? { playName } : {}),
     ...(sinceIso ? { sinceIso } : {}),
     limit,
-  });
+  };
+  const rows =
+    typeof ledger.listReceiptSummaries === "function"
+      ? ledger.listReceiptSummaries(queryOpts)
+      : ledger.listReceipts(queryOpts);
   return jsonResponse({ receipts: rows.map(toView) }, 200, req);
 }
 

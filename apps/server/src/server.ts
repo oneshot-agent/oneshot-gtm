@@ -36,6 +36,7 @@ import { fileURLToPath } from "node:url";
 import { configDir, demoMode, scrubDemoPaths } from "@oneshot-gtm/core";
 import { health } from "./api/health.ts";
 import { homeMetrics } from "./api/home.ts";
+import { navSummaryRoute } from "./api/nav-summary.ts";
 import {
   listCadences,
   getCadence,
@@ -220,6 +221,7 @@ const routes: RouteEntry[] = [
   route("POST", "/api/direct-mail/:action", directMailRoute),
   route("GET", "/api/health", health),
   route("GET", "/api/home", homeMetrics),
+  route("GET", "/api/nav-summary", navSummaryRoute),
   route("GET", "/api/cadences", listCadences),
   route("GET", "/api/cadences/:id", getCadence),
   route("POST", "/api/cadences/:id/stop", stopCadence),

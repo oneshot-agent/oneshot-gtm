@@ -1744,8 +1744,13 @@ export function isTriggerRunning(name: string): boolean {
   return getTriggerRunningSince(name) !== null;
 }
 
-export function getTriggerRunningSince(name: string): number | null {
-  return freshRunningStartedAtMs(getLedger().getTrigger(name)?.running_started_at, Date.now());
+export function getTriggerRunningSince(
+  name: string,
+  row?: Pick<TriggerRow, "running_started_at"> | null,
+): number | null {
+  const startedAt =
+    row !== undefined ? row?.running_started_at : getLedger().getTrigger(name)?.running_started_at;
+  return freshRunningStartedAtMs(startedAt, Date.now());
 }
 
 /**

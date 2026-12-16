@@ -60,6 +60,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { ProspectMetricSelects } from "../components/ProspectMetricSelects.tsx";
 import { api } from "../api/client.ts";
+import { prefetchQueueRoute } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
 import { EmptyNote } from "../components/primitives/EmptyNote.tsx";
@@ -178,6 +179,10 @@ import {
 export const Route = createFileRoute("/queue")({
   staticData: { title: "Queue" },
   validateSearch: validateQueueSearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient }, deps }) => {
+    prefetchQueueRoute(queryClient, deps);
+  },
   component: QueuePage,
 });
 
@@ -486,6 +491,8 @@ function QueuePage() {
     // Held a page can come back short (a request reads a bounded number of
     // rows) and still have more after it.
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
+    enabled: settled,
+    placeholderData: keepPreviousData,
     refetchInterval: QUEUE_POLL_MS,
   });
   // Counts, order and totals from the first page; every page is refetched together.
@@ -837,7 +844,11 @@ function QueuePage() {
       </section>
 
       <IcpBanner />
-      <LearningProposalsCard kind={search.learning} prospectId={search.prospectId} />
+      <LearningProposalsCard
+        kind={search.learning}
+        prospectId={search.prospectId}
+        onShowAll={() => void queueNavigate({ search: {} })}
+      />
       <TriggersCard queueEmpty={queueQuery.isLoading ? null : rows.length === 0} />
 
       <section>
@@ -1444,50 +1455,54 @@ export function QueueRow({
       ? heldSummary(row.lastDraft.flags, { offerSkipped: !masked && !!row.offerSkip })
       : null;
   const detail = sourceDetail(row.source);
-  const researchRows = masked ? [] : personResearchRows(row.payload);
-  const profileHistory = researchRows.filter((r) => r.key === "listed as" || r.key === "formerly");
-  const scoreReasons = !masked && row.priority ? caseRows(row.priority.reasons) : [];
+  const researchRows = expanded && !masked ? personResearchRows(row.payload) : [];
+  const profileHistory = expanded
+    ? researchRows.filter((r) => r.key === "listed as" || r.key === "formerly")
+    : [];
+  const scoreReasons = expanded && !masked && row.priority ? caseRows(row.priority.reasons) : [];
   const thread =
-    row.playName === "community-reply" && row.payload && typeof row.payload === "object"
+    expanded && row.playName === "community-reply" && row.payload && typeof row.payload === "object"
       ? (row.payload as Record<string, unknown>)
       : null;
   const classification =
     thread?.classification && typeof thread.classification === "object"
       ? (thread.classification as Record<string, unknown>)
       : null;
-  const sheetRows: CaseListRow[] = [
-    ...(thread && !masked
-      ? [
-          {
-            key: "thread",
-            value: String(thread.postTitle ?? ""),
-            href: String(thread.postUrl ?? ""),
-          },
-          { key: "posted", value: String(thread.publishedAt ?? "") },
-          { key: "evidence", value: String(thread.supportingText ?? "") },
-          {
-            key: "intent",
-            value: `${String(classification?.relevance ?? "uncertain")} · ${String(classification?.intent ?? "uncertain")}`,
-          },
-          { key: "reason", value: String(classification?.reason ?? "Needs review") },
-        ]
-      : []),
-    ...researchRows.filter((r) => r.key !== "listed as" && r.key !== "formerly"),
-    ...(eventTitle
-      ? [{ key: "event", value: eventRole ? `${eventTitle} · ${eventRole}` : eventTitle }]
-      : []),
-    ...(eventCity ? [{ key: "where", value: eventCity }] : []),
-    ...(eventDate
-      ? [
-          {
-            key: "when",
-            value: `${humanizeEventDate(eventDate)} (${timeAgo(eventDate)})${eventPassed ? " · passed" : ""}`,
-            ...(eventPassed ? { tone: "blocked" as const } : {}),
-          },
-        ]
-      : []),
-    ...(eventUrl ? [{ key: "link", value: "event page", href: eventUrl }] : []),
-  ];
+  const sheetRows: CaseListRow[] = expanded
+    ? [
+        ...(thread && !masked
+          ? [
+              {
+                key: "thread",
+                value: String(thread.postTitle ?? ""),
+                href: String(thread.postUrl ?? ""),
+              },
+              { key: "posted", value: String(thread.publishedAt ?? "") },
+              { key: "evidence", value: String(thread.supportingText ?? "") },
+              {
+                key: "intent",
+                value: `${String(classification?.relevance ?? "uncertain")} · ${String(classification?.intent ?? "uncertain")}`,
+              },
+              { key: "reason", value: String(classification?.reason ?? "Needs review") },
+            ]
+          : []),
+        ...researchRows.filter((r) => r.key !== "listed as" && r.key !== "formerly"),
+        ...(eventTitle
+          ? [{ key: "event", value: eventRole ? `${eventTitle} · ${eventRole}` : eventTitle }]
+          : []),
+        ...(eventCity ? [{ key: "where", value: eventCity }] : []),
+        ...(eventDate
+          ? [
+              {
+                key: "when",
+                value: `${humanizeEventDate(eventDate)} (${timeAgo(eventDate)})${eventPassed ? " · passed" : ""}`,
+                ...(eventPassed ? { tone: "blocked" as const } : {}),
+              },
+            ]
+          : []),
+        ...(eventUrl ? [{ key: "link", value: "event page", href: eventUrl }] : []),
+      ]
+    : [];
   return (
     <>
       <tr
@@ -1820,8 +1835,9 @@ export function rowDetailQuery(row: QueueRowView) {
  */
 export function RowPayloadJson({ row }: { row: QueueRowView }) {
   const { masked } = usePrivacy();
-  const detail = useQuery({ ...rowDetailQuery(row), enabled: !masked });
-  return <PayloadJson value={detail.data?.row.payload ?? row.payload} />;
+  const [open, setOpen] = useState(false);
+  const detail = useQuery({ ...rowDetailQuery(row), enabled: open && !masked });
+  return <PayloadJson value={detail.data?.row.payload ?? row.payload} onToggle={setOpen} />;
 }
 
 /** What a sent LinkedIn row shows in place of Withdraw once its invite is no longer pending. */

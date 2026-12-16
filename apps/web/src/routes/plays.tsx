@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AtSign, Check, Clock, Copy, Mail, MessageSquare, Phone, Play } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { isRunnablePlay, type PlayDescriptor } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
+import { IS_DEMO } from "../api/demo.ts";
+import { playsQueryOptions } from "../api/queries.ts";
 import { Button } from "../components/primitives/Button.tsx";
 import { Input, Select } from "../components/primitives/Field.tsx";
 import { SkeletonRow } from "../components/primitives/Skeleton.tsx";
@@ -14,6 +16,9 @@ import { readOnly } from "../lib/readOnly.ts";
 
 export const Route = createFileRoute("/plays")({
   staticData: { title: "Plays" },
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.prefetchQuery(playsQueryOptions());
+  },
   component: PlaysPage,
 });
 
@@ -36,14 +41,17 @@ const DASHBOARD_PLAYS = new Set(["profile-intro", "community-reply"]);
 function PlaysPage() {
   const plays = useQuery({ queryKey: ["plays"], queryFn: api.plays });
 
-  // Pull a wide window of receipts once and group them client-side so we can
-  // show per-play receipt counts without an API change.
+  // Live servers include per-play `receiptCount` directly in GET /api/plays.
+  // Only fall back to fetching 500 receipts in demo mode or against older servers.
+  const needsFallbackCounts =
+    IS_DEMO || (plays.data != null && plays.data.plays.some((p) => p.receiptCount === undefined));
   const receipts = useQuery({
     queryKey: ["receipts", "plays-catalogue"],
     queryFn: () => api.receipts({ limit: 500 }),
+    enabled: needsFallbackCounts,
     staleTime: 60_000,
   });
-  const receiptCounts = groupByPlay(receipts.data?.receipts ?? []);
+  const receiptCounts = useMemo(() => groupByPlay(receipts.data?.receipts ?? []), [receipts.data]);
 
   const [copiedName, setCopiedName] = useState<string | null>(null);
 
@@ -95,7 +103,7 @@ function PlaysPage() {
             {plays.data?.plays.map((p, i) => {
               const description = p.description;
               const runnable = isRunnablePlay(p.name);
-              const count = receiptCounts.get(p.name) ?? 0;
+              const count = p.receiptCount ?? receiptCounts.get(p.name) ?? 0;
               return (
                 <div
                   key={p.name}

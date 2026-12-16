@@ -49,27 +49,45 @@ const INVITED_PROSPECTS = `
                   THEN json_extract(metadata_json, '$.kind') END = ?)`;
 
 export function readLinkedInFunnelSource(db: Database): LinkedInFunnelSource {
-  const events = db
-    .query(
-      `SELECT id, prospect_id, play_name, step_index, channel, status, metadata_json, created_at
-         FROM sequence_events
-        WHERE prospect_id IN (${INVITED_PROSPECTS})
-        ORDER BY id ASC`,
-    )
-    .all(LINKEDIN_INVITE_KIND) as FunnelEventRow[];
-  const prospects = db
-    .query(
-      `SELECT id, name, linkedin_url FROM prospects WHERE id IN (${INVITED_PROSPECTS}) ORDER BY id ASC`,
-    )
-    .all(LINKEDIN_INVITE_KIND) as FunnelProspectRow[];
-  const replies = db
-    .query(
-      `SELECT id, prospect_id, source, occurred_at, body
-         FROM channel_events
-        WHERE channel = 'linkedin' AND event_type = 'reply'
-          AND prospect_id IN (${INVITED_PROSPECTS})
-        ORDER BY occurred_at ASC, id ASC`,
-    )
-    .all(LINKEDIN_INVITE_KIND) as FunnelReplyRow[];
+  const invitedIds = (
+    db.query(INVITED_PROSPECTS).all(LINKEDIN_INVITE_KIND) as Array<{ prospect_id: number }>
+  ).map((r) => r.prospect_id);
+  if (invitedIds.length === 0) return { events: [], prospects: [], replies: [] };
+
+  const events: FunnelEventRow[] = [];
+  const prospects: FunnelProspectRow[] = [];
+  const replies: FunnelReplyRow[] = [];
+  const chunk = 400;
+  for (let i = 0; i < invitedIds.length; i += chunk) {
+    const slice = invitedIds.slice(i, i + chunk);
+    const placeholders = slice.map(() => "?").join(",");
+    events.push(
+      ...(db
+        .query(
+          `SELECT id, prospect_id, play_name, step_index, channel, status, metadata_json, created_at
+             FROM sequence_events
+            WHERE prospect_id IN (${placeholders})`,
+        )
+        .all(...slice) as FunnelEventRow[]),
+    );
+    prospects.push(
+      ...(db
+        .query(`SELECT id, name, linkedin_url FROM prospects WHERE id IN (${placeholders})`)
+        .all(...slice) as FunnelProspectRow[]),
+    );
+    replies.push(
+      ...(db
+        .query(
+          `SELECT id, prospect_id, source, occurred_at, body
+             FROM channel_events
+            WHERE channel = 'linkedin' AND event_type = 'reply'
+              AND prospect_id IN (${placeholders})`,
+        )
+        .all(...slice) as FunnelReplyRow[]),
+    );
+  }
+  events.sort((a, b) => a.id - b.id);
+  prospects.sort((a, b) => a.id - b.id);
+  replies.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.id - b.id);
   return { events, prospects, replies };
 }

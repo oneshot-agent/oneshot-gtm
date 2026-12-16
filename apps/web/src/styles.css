@@ -405,3 +405,75 @@ main :has(+ [data-foot-bar]) {
 *::-webkit-scrollbar-thumb:hover {
   background: var(--ink-rule-2);
 }
+
+/* Ledge SVG mascot animations (replaces ~130 KB motion/react runtime) */
+@keyframes ledge-hop {
+  0% {
+    transform: translateY(0) rotate(0deg);
+  }
+  18% {
+    transform: translateY(2px) rotate(-4deg);
+  }
+  40% {
+    transform: translateY(-8px) rotate(3deg);
+  }
+  65% {
+    transform: translateY(-3px) rotate(-2deg);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+}
+
+@keyframes ledge-wave {
+  0% {
+    transform: rotate(0deg);
+  }
+  18% {
+    transform: rotate(-85deg);
+  }
+  40% {
+    transform: rotate(-60deg);
+  }
+  65% {
+    transform: rotate(-85deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes ledge-bob {
+  0%,
+  29%,
+  100% {
+    transform: translateY(0);
+  }
+  14% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes ledge-blink {
+  0%,
+  95%,
+  100% {
+    transform: scaleY(1);
+  }
+  97.2% {
+    transform: scaleY(0.08);
+  }
+}
+
+.ledge-hop {
+  animation: ledge-hop 1.6s ease-in-out;
+}
+.ledge-wave {
+  animation: ledge-wave 1.6s ease-in-out;
+}
+.ledge-bob {
+  animation: ledge-bob 4.9s ease-in-out infinite;
+}
+.ledge-blink {
+  animation: ledge-blink 6.85s ease-in-out 3s infinite;
+}

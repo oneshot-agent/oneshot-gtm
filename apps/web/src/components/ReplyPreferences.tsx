@@ -12,7 +12,13 @@ import type { ReplyLearningUpdate } from "@oneshot-gtm/shared-types";
  * reviewed, disabled and rolled back in the Learning strip on /queue, so
  * they are not listed twice.
  */
-export function ReplyPreferences({ workspace }: { workspace: string }) {
+export function ReplyPreferences({
+  workspace,
+  onOpenQueue,
+}: {
+  workspace: string;
+  onOpenQueue?: () => void;
+}) {
   const client = useQueryClient();
   const key = ["reply-learning", workspace];
   const query = useQuery({
@@ -52,7 +58,16 @@ export function ReplyPreferences({ workspace }: { workspace: string }) {
       {status && (
         <>
           {note && <span className="text-ink-faint">{note}</span>}
-          <a href="/queue?learning=preference" className="underline hover:text-ink-cream">
+          <a
+            href="/queue?learning=preference"
+            className="underline hover:text-ink-cream"
+            onClick={(e) => {
+              if (onOpenQueue && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                onOpenQueue();
+              }
+            }}
+          >
             {status.pendingProposals ? "Review on queue" : "Manage on queue"}
           </a>
           <Button

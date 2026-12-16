@@ -1422,6 +1422,20 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "calls", "bridge_wallet", "TEXT");
     },
   },
+  {
+    version: 66,
+    name: "dashboard-query-indexes",
+    up: (db) => {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_target_queue_source_reviewed ON target_queue(source, reviewed_at);
+        CREATE INDEX IF NOT EXISTS idx_target_queue_found_at ON target_queue(found_at);
+        CREATE INDEX IF NOT EXISTS idx_target_queue_decided_at ON target_queue(decided_at);
+        CREATE INDEX IF NOT EXISTS idx_sequence_events_created ON sequence_events(created_at);
+        CREATE INDEX IF NOT EXISTS idx_sequence_events_channel ON sequence_events(channel);
+        CREATE INDEX IF NOT EXISTS idx_sequence_events_status ON sequence_events(status);
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

@@ -74,6 +74,33 @@ function portTakenError(name: string, port: number, answeredAs: string): string 
   return `port ${port} is registered to workspace "${name}" but workspace "${answeredAs}" is answering on it — stop that server, then try again`;
 }
 
+const PROBE_CACHE_TTL_MS = 8_000;
+const probeCache = new Map<string, { value: WorkspaceProbe; expiresAt: number }>();
+const probeInFlight = new Map<string, Promise<WorkspaceProbe>>();
+
+export function clearWorkspaceProbeCache(): void {
+  probeCache.clear();
+  probeInFlight.clear();
+}
+
+function cachedProbeWorkspace(name: string, port: number): Promise<WorkspaceProbe> {
+  const key = `${name}:${port}`;
+  const hit = probeCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value);
+  const pending = probeInFlight.get(key);
+  if (pending) return pending;
+  const run = probeWorkspace(name, port)
+    .then((value) => {
+      probeCache.set(key, { value, expiresAt: Date.now() + PROBE_CACHE_TTL_MS });
+      return value;
+    })
+    .finally(() => {
+      probeInFlight.delete(key);
+    });
+  probeInFlight.set(key, run);
+  return run;
+}
+
 export async function workspaceInfo(req: Request): Promise<Response> {
   const name = currentWorkspaceName();
   const current = { name, home: configDir(), port: boundPort() };
@@ -87,7 +114,9 @@ export async function workspaceInfo(req: Request): Promise<Response> {
         const isCurrent = wsName === name;
         // An unnamed answer (older build) still counts as running; a
         // different workspace on the port means this one is not.
-        const state = isCurrent ? "verified" : (await probeWorkspace(wsName, entry.port)).state;
+        const state = isCurrent
+          ? "verified"
+          : (await cachedProbeWorkspace(wsName, entry.port)).state;
         return {
           name: wsName,
           home: entry.home,
@@ -152,6 +181,7 @@ let spawnFn: LaunchSpawn = realSpawn;
 /** Test hook. Pass nothing to restore the real spawn. */
 export function _setLaunchSpawn(fn?: LaunchSpawn): void {
   spawnFn = fn ?? realSpawn;
+  clearWorkspaceProbeCache();
 }
 
 /** POST /api/workspaces: provision an independent home and start its dashboard. */
@@ -293,6 +323,7 @@ export async function workspaceLaunch(req: Request): Promise<Response> {
     return jsonResponse({ status: "already-running", port: entry.port }, 200, req);
   }
 
+  clearWorkspaceProbeCache();
   spawnWorkspace(name, entry);
 
   return jsonResponse({ status: "starting", port: entry.port }, 200, req);

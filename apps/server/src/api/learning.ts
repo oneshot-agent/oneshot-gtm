@@ -62,13 +62,13 @@ function parseKind(v: string | null): LearningKind | undefined {
  * an account another member connected (`evidenceFor`).
  */
 function withScopeLabel(
-  req: Request,
-  ledger: ReturnType<typeof getLedger>,
+  viewer: ReturnType<typeof linkedInViewer>,
+  prospects: Map<number, { name: string | null; company: string | null }>,
   stored: LearningProposalView,
 ): LearningProposalView {
-  const p = { ...stored, evidence: evidenceFor(linkedInViewer(req), stored.evidence, stored) };
+  const p = { ...stored, evidence: evidenceFor(viewer, stored.evidence, stored) };
   if (p.kind === "prospect_angle" && p.scope.prospectId != null) {
-    const prospect = ledger.getProspectById(p.scope.prospectId);
+    const prospect = prospects.get(p.scope.prospectId);
     const label = [prospect?.name, prospect?.company].filter(Boolean).join(" · ");
     return { ...p, scopeLabel: label || null };
   }
@@ -78,7 +78,8 @@ function withScopeLabel(
 
 /** GET /api/learning/proposals?kind&status&prospectId&playName&limit — `status` defaults to pending; `all` for history. */
 export function listLearningProposalsRoute(req: Request): Response {
-  recoverLearningApplications(getLedger());
+  const ledger = getLedger();
+  recoverLearningApplications(ledger);
   const url = new URL(req.url);
   const statusParam = url.searchParams.get("status");
   const status =
@@ -89,19 +90,31 @@ export function listLearningProposalsRoute(req: Request): Response {
         : "pending";
   const prospectId = Number.parseInt(url.searchParams.get("prospectId") ?? "", 10);
   const limit = Number.parseInt(url.searchParams.get("limit") ?? "", 10);
-  const ledger = getLedger();
+  const raw = ledger.learning.list({
+    kind: parseKind(url.searchParams.get("kind")),
+    status,
+    ...(Number.isFinite(prospectId) ? { prospectId } : {}),
+    ...(url.searchParams.get("playName") ? { playName: url.searchParams.get("playName")! } : {}),
+    limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 500) : 200,
+  });
+  // Resolve viewer once and batch-load prospect names/companies instead of N+1 per proposal.
+  const viewer = linkedInViewer(req);
+  const ids = raw
+    .filter((p) => p.kind === "prospect_angle" && p.scope.prospectId != null)
+    .map((p) => p.scope.prospectId!);
+  const prospects = new Map<number, { name: string | null; company: string | null }>();
+  if (ids.length > 0) {
+    if (typeof ledger.listProspectsByIds === "function") {
+      for (const [id, p] of ledger.listProspectsByIds(ids)) prospects.set(id, p);
+    } else {
+      for (const id of new Set(ids)) {
+        const p = ledger.getProspectById(id);
+        if (p) prospects.set(id, p);
+      }
+    }
+  }
   const body: LearningProposalsResult = {
-    proposals: ledger.learning
-      .list({
-        kind: parseKind(url.searchParams.get("kind")),
-        status,
-        ...(Number.isFinite(prospectId) ? { prospectId } : {}),
-        ...(url.searchParams.get("playName")
-          ? { playName: url.searchParams.get("playName")! }
-          : {}),
-        limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 500) : 200,
-      })
-      .map((p) => withScopeLabel(req, ledger, p)),
+    proposals: raw.map((p) => withScopeLabel(viewer, prospects, p)),
   };
   return notStored(jsonResponse(body, 200, req));
 }
@@ -134,11 +147,13 @@ function decisionResponse(
   if (demoMode()) return jsonResponse(READ_ONLY, 403, req);
   try {
     const ledger = getLedger();
-    const proposal = withScopeLabel(
-      req,
-      ledger,
-      decideLearning(ledger, params["id"] ?? "", action, value),
-    );
+    const decided = decideLearning(ledger, params["id"] ?? "", action, value);
+    const prospects = new Map<number, { name: string | null; company: string | null }>();
+    if (decided.kind === "prospect_angle" && decided.scope.prospectId != null) {
+      const p = ledger.getProspectById(decided.scope.prospectId);
+      if (p) prospects.set(decided.scope.prospectId, p);
+    }
+    const proposal = withScopeLabel(linkedInViewer(req), prospects, decided);
     return notStored(
       jsonResponse({ ok: true, proposal } satisfies LearningDecisionResult, 200, req),
     );

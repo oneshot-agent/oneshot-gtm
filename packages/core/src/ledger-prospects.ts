@@ -54,6 +54,7 @@ export interface ProspectMailAddress {
  */
 export interface ProspectSharedIdentity {
   get(id: string): SharedPerson | null;
+  getMany?(ids: readonly string[]): Map<string, SharedPerson>;
   resolve(input: Partial<ProspectRecord>, knownId?: string): SharedPerson;
   membership(prospectId: number): string | undefined;
   link(prospectId: number, personId: string): void;
@@ -295,29 +296,78 @@ export class ProspectStore {
     if (!this.sharedIdentity) return;
     const identity = this.sharedIdentity;
     if (this.peopleVersion === identity.version()) return;
-    const rows = this.listAllProspects();
-    this.db
-      .transaction(() => {
-        for (const row of rows) {
-          const person = row.shared_person_id
-            ? identity.get(row.shared_person_id)
-            : this.bindSharedPerson(row);
-          if (!person) throw Error(`Missing shared person for prospect ${row.id}`);
-          for (const field of SHARED_IDENTITY_FIELDS) {
-            if (row[field] === person[field]) continue;
-            // Legacy aliases can have separate historical IDs in one workspace.
-            // Keep their unique email keys; both still resolve to the same shared identity.
-            if (
-              field === "email" &&
-              person.email &&
-              this.hasOtherProspectWithEmail(person.email, row.id)
-            )
-              continue;
-            this.setSharedIdentityField(row.id, field, person[field]);
-          }
+    // Project only identity columns: avoids loading multi-KB dossier_json /
+    // angle_json blobs for every prospect during a shared-identity sync.
+    const rows = this.db
+      .query(
+        `SELECT id, shared_person_id, name, email, phone, company, linkedin_url, source_profile_url, title
+           FROM prospects
+          ORDER BY id ASC`,
+      )
+      .all() as Array<
+      Pick<
+        ProspectRecord,
+        | "id"
+        | "shared_person_id"
+        | "name"
+        | "email"
+        | "phone"
+        | "company"
+        | "linkedin_url"
+        | "source_profile_url"
+        | "title"
+      >
+    >;
+    const existingIds = rows
+      .map((r) => r.shared_person_id)
+      .filter((id): id is string => Boolean(id));
+    const peopleById = identity.getMany ? identity.getMany(existingIds) : null;
+    const lookup = (id: string): SharedPerson | null =>
+      peopleById ? (peopleById.get(id) ?? null) : identity.get(id);
+
+    // Check whether anything actually needs binding or updating before taking
+    // a BEGIN IMMEDIATE write lock on ledger.sqlite.
+    let needsWrite = false;
+    for (const row of rows) {
+      if (!row.shared_person_id) {
+        needsWrite = true;
+        break;
+      }
+      const person = lookup(row.shared_person_id);
+      if (!person) throw Error(`Missing shared person for prospect ${row.id}`);
+      for (const field of SHARED_IDENTITY_FIELDS) {
+        if (row[field] !== person[field]) {
+          needsWrite = true;
+          break;
         }
-      })
-      .immediate();
+      }
+      if (needsWrite) break;
+    }
+
+    if (needsWrite) {
+      this.db
+        .transaction(() => {
+          for (const row of rows) {
+            const person = row.shared_person_id
+              ? lookup(row.shared_person_id)
+              : this.bindSharedPerson(row as ProspectRecord);
+            if (!person) throw Error(`Missing shared person for prospect ${row.id}`);
+            for (const field of SHARED_IDENTITY_FIELDS) {
+              if (row[field] === person[field]) continue;
+              // Legacy aliases can have separate historical IDs in one workspace.
+              // Keep their unique email keys; both still resolve to the same shared identity.
+              if (
+                field === "email" &&
+                person.email &&
+                this.hasOtherProspectWithEmail(person.email, row.id)
+              )
+                continue;
+              this.setSharedIdentityField(row.id, field, person[field]);
+            }
+          }
+        })
+        .immediate();
+    }
     this.peopleVersion = identity.version();
   }
 

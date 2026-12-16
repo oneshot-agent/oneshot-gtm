@@ -19,7 +19,6 @@ import {
   fireTriggerNow,
   finderApprovalHealth,
   getTriggerRunningSince,
-  isTriggerRunning,
   LOCAL_ENGINE_COUNTS,
   listPageSourceErrors,
   storedTriggerConfig,
@@ -78,7 +77,7 @@ export function toView(
   }
   const defaultEnabled = spec ? spec.enabledByDefault !== false : true;
   const intervalMs = spec ? effectiveIntervalMs(spec, config) : defaultIntervalMs;
-  const runningSinceMs = getTriggerRunningSince(name);
+  const runningSinceMs = getTriggerRunningSince(name, row);
   // Explicit annotation keeps the discriminated-union narrowing intact
   // (the literal { ready: true } branch would otherwise widen the union).
   const readiness: Readiness = spec
@@ -105,7 +104,7 @@ export function toView(
     lastPolledAt: row?.last_polled_at ?? null,
     retryAfter: row?.retry_after ?? null,
     lastRunSummary: lastSummary,
-    running: isTriggerRunning(name),
+    running: runningSinceMs !== null,
     runningSince: runningSinceMs != null ? new Date(runningSinceMs).toISOString() : null,
     ready: readiness.ready,
     notReadyReason: readiness.ready ? null : readiness.reason,

@@ -375,6 +375,61 @@ export class ReceiptStore {
     return this.db.query(sql).all(...(args as never[])) as ReceiptRecord[];
   }
 
+  /** List projection omitting signed_receipt and decision_context JSON blobs for dashboard list views. */
+  listReceiptSummaries(
+    opts: { playName?: string; sinceIso?: string; limit?: number } = {},
+  ): Array<
+    Pick<
+      ReceiptRecord,
+      | "id"
+      | "play_name"
+      | "call_type"
+      | "cost_usd"
+      | "oneshot_request_id"
+      | "created_at"
+      | "memo"
+      | "value_tag"
+    >
+  > {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (opts.playName) {
+      where.push("play_name = ?");
+      args.push(opts.playName);
+    }
+    if (opts.sinceIso) {
+      where.push("created_at >= ?");
+      args.push(toSqliteUtc(opts.sinceIso));
+    }
+    const sql = `SELECT id, play_name, call_type, cost_usd, oneshot_request_id, created_at, memo, value_tag
+      FROM receipts ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ?`;
+    args.push(opts.limit ?? 200);
+    return this.db.query(sql).all(...(args as never[])) as Array<
+      Pick<
+        ReceiptRecord,
+        | "id"
+        | "play_name"
+        | "call_type"
+        | "cost_usd"
+        | "oneshot_request_id"
+        | "created_at"
+        | "memo"
+        | "value_tag"
+      >
+    >;
+  }
+
+  /** Per-play receipt count & spend rollup for the /plays catalogue without loading full receipt rows. */
+  receiptCountsByPlay(): Array<{ play_name: string; count: number; total_usd: number }> {
+    return this.db
+      .query(
+        `SELECT play_name, COUNT(*) AS count, COALESCE(SUM(cost_usd), 0) AS total_usd
+           FROM receipts
+          GROUP BY play_name`,
+      )
+      .all() as Array<{ play_name: string; count: number; total_usd: number }>;
+  }
+
   /** Persist the RoCS value tag (JSON `{type,amount?,label?}`) on a single receipt. */
   setReceiptValueTag(receiptId: number, valueTagJson: string): void {
     this.db
@@ -506,7 +561,7 @@ export class ReceiptStore {
     const sql = `
       SELECT play_name, date(created_at) AS day, COALESCE(SUM(cost_usd), 0) AS total_usd
       FROM receipts
-      WHERE cost_usd IS NOT NULL AND date(created_at) >= date('now', ?)
+      WHERE cost_usd IS NOT NULL AND created_at >= date('now', ?)
       GROUP BY play_name, day
       ORDER BY day ASC
     `;
