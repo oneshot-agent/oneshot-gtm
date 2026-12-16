@@ -844,9 +844,11 @@ async function holdStep(
         statusReason:
           state.answered === "machine"
             ? VOICEMAIL
-            : state.status === "failed"
-              ? "your phone did not pick up (busy, declined or unanswered)"
-              : ENDED_BEFORE_DIAL,
+            : state.reason
+              ? state.reason
+              : state.status === "failed"
+                ? "your phone did not pick up (busy, declined or unanswered)"
+                : ENDED_BEFORE_DIAL,
       });
       discardMemberOnly(id);
     });

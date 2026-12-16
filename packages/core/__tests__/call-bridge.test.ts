@@ -154,9 +154,20 @@ describe("OneShot bridge", () => {
     result.person = leg;
     result.status = "ringing";
     expect(await bridge.status(id)).toMatchObject({ answerPending: true });
-    result.person = { ...leg, answered_by: null };
+    result.person = {
+      ...leg,
+      answered_by: null,
+      joined_at: new Date(Date.now() - 1_000).toISOString(),
+    };
     result.status = "holding";
-    expect(await bridge.status(id)).toMatchObject({ answerPending: true });
+    expect(await bridge.status(id)).toMatchObject({ answerPending: true, answered: "unknown" });
+    // If OneShot leaves answered_by unset past the 3s AMD grace window, connect rather than timing out.
+    result.person = {
+      ...leg,
+      answered_by: null,
+      joined_at: new Date(Date.now() - 4_000).toISOString(),
+    };
+    expect(await bridge.status(id)).toMatchObject({ answerPending: false, answered: "human" });
     result.person = leg;
     expect(await bridge.status(id)).toMatchObject({ answerPending: false, answered: "human" });
     await bridge.connect(id);
@@ -204,6 +215,18 @@ describe("OneShot bridge", () => {
       status: "failed",
       prospectAnswered: false,
       reason: expect.stringMatching(/refused/),
+    });
+  });
+
+  it("reports person_unconfirmed clearly instead of claiming the caller did not answer", async () => {
+    const { bridge, result } = fixture();
+    result.status = "ended";
+    result.ended_reason = "person_unconfirmed";
+    result.person = { ...leg, answered_by: null, answered_at: null };
+    expect(await bridge.status(result.id)).toMatchObject({
+      status: "failed",
+      prospectAnswered: false,
+      reason: expect.stringMatching(/hold timed out/),
     });
   });
 
