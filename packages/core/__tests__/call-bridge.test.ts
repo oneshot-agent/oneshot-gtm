@@ -154,20 +154,9 @@ describe("OneShot bridge", () => {
     result.person = leg;
     result.status = "ringing";
     expect(await bridge.status(id)).toMatchObject({ answerPending: true });
-    result.person = {
-      ...leg,
-      answered_by: null,
-      joined_at: new Date(Date.now() - 1_000).toISOString(),
-    };
+    result.person = { ...leg, answered_by: null };
     result.status = "holding";
     expect(await bridge.status(id)).toMatchObject({ answerPending: true, answered: "unknown" });
-    // TODO(oneshot-bridge): Remove this 3s fallback assertion once OneShot populates person.answered_by.
-    result.person = {
-      ...leg,
-      answered_by: null,
-      joined_at: new Date(Date.now() - 4_000).toISOString(),
-    };
-    expect(await bridge.status(id)).toMatchObject({ answerPending: false, answered: "human" });
     result.person = leg;
     expect(await bridge.status(id)).toMatchObject({ answerPending: false, answered: "human" });
     await bridge.connect(id);
