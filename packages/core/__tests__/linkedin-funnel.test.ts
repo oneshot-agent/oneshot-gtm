@@ -432,6 +432,22 @@ describe("invite listing rows", () => {
     });
   });
 
+  it.each(["sender_gone", "attempts_exhausted"])(
+    "clears the manual withdrawal for %s when a conversation syncs",
+    (withdrawStatus) => {
+      const prospect = person("Late accept");
+      invite(prospect, LUMA, at(25), { withdrawStatus });
+      expect(byName("Late accept").state).toBe("needs_manual_withdraw");
+
+      conversations.set(prospect, "late-conversation");
+      expect(byName("Late accept")).toMatchObject({
+        state: "accepted",
+        acceptedVia: "conversation",
+      });
+      expect(compute().view.funnel.withdrawn.needsManualWithdraw).toBe(0);
+    },
+  );
+
   it("reads a sent first message as accepted even with no conversation known", () => {
     message(ids.C!, LUMA, 1, at(1));
     expect(byName("Cy Fixture")).toMatchObject({

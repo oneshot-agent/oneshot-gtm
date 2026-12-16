@@ -198,11 +198,6 @@ function buildUnits(input: LinkedInFunnelInput): Unit[] {
         acceptedVia = "invitation";
       } else if (withdrawnAt !== undefined) {
         state = "withdrawn";
-      } else if (
-        meta["withdrawStatus"] === "sender_gone" ||
-        meta["withdrawStatus"] === "attempts_exhausted"
-      ) {
-        state = "needs_manual_withdraw";
       } else if (meta["inviteStatus"] === "already_connected") {
         state = "already_connected";
       } else if (conversationId || firstMessage !== undefined) {
@@ -210,6 +205,11 @@ function buildUnits(input: LinkedInFunnelInput): Unit[] {
         // message is as good as a conversation for this heuristic.
         state = "accepted";
         acceptedVia = "conversation";
+      } else if (
+        meta["withdrawStatus"] === "sender_gone" ||
+        meta["withdrawStatus"] === "attempts_exhausted"
+      ) {
+        state = "needs_manual_withdraw";
       } else {
         state = "pending";
       }
