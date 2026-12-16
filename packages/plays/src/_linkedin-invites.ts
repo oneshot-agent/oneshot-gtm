@@ -96,7 +96,7 @@ export interface LiveLinkedInInvite {
   knownConnection: boolean;
   /** The last status OneShot reported for it, once read. */
   invitationStatus: string | null;
-  /** The invite was closed out (timed out undeclared, or its cadence ended): nothing left to poll. */
+  /** A timeout handoff ends ordinary retries, not the recipient's right to opt out. */
   endedAt: string | null;
   invitedAtMs: number;
   /** The queue row that sent it; null for a continuation or friend invite, or one recorded before rows were. */
@@ -725,6 +725,12 @@ export async function withdrawInviteForOptOut(input: {
     : "not_pending";
   if (attempt === "failed" || attempt === "running") return attempt;
   const withdrawn = typeof attempt !== "string" && isWithdrawnStatus(attempt.status);
+  if (input.invite.endedAt && attempt === "not_pending") {
+    getLedger().updateLinkedInInviteEvent({
+      id: input.invite.event.id,
+      metadata: { invitationStatus: "not_pending" },
+    });
+  }
   endLinkedInInvite({
     prospectId: input.prospectId,
     playName: input.playName,

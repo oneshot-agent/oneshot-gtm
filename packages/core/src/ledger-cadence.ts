@@ -1839,8 +1839,8 @@ const inviteRowSql = (alias: string): string => `${alias}.channel = 'linkedin'
  * ends the cadence, not the invite, so an accept is still recorded and a
  * timed-out invite still withdrawn. Friend invites (#791) have no cadence and
  * are listed the same way. Only the newest invite of each prospect and play
- * counts, and one already accepted, already connected, ended or withdrawn is
- * left out; the sweep checks the events again (liveLinkedInInvite).
+ * counts. A timeout handoff ends the cadence but leaves the invite outstanding
+ * on LinkedIn, so a later opt-out must still reach it.
  *
  * `opted_out` is 1 when the person asked not to be contacted (an unsubscribe
  * on any channel, or a cadence stopped as do-not-contact): the sweep then
@@ -1871,7 +1871,8 @@ export function listLinkedInInviteCadences(
                AND s2.status = 'sent' AND ${invite("s2")}
           )
           AND ${meta("acceptedAt")} IS NULL
-          AND ${meta("endedAt")} IS NULL
+          AND (${meta("endedAt")} IS NULL
+               OR ${meta("withdrawStatus")} IN ('sender_gone', 'attempts_exhausted'))
           AND COALESCE(${meta("inviteStatus")}, '') != 'already_connected'
           AND NOT EXISTS (
             SELECT 1 FROM sequence_events w
