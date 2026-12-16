@@ -2500,6 +2500,34 @@ describe("invites whose cadence already ended", () => {
     },
   );
 
+  it("checks a declined_or_unknown invite only daily after an unconfirmed opt-out", async () => {
+    inviteSent();
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const linkedIn = caller({
+      invitations: () => ({ invitations: [] }),
+      invitation: ({ invitationId }) => ({
+        invitation_id: invitationId,
+        status: "declined_or_unknown",
+      }),
+      withdraw: () => ({ status: "unknown" }),
+    });
+    const start = Date.now();
+    const sweep = (hours: number) =>
+      sweepLinkedInInvitations({ linkedIn, now: new Date(start + hours * 3600_000) });
+    const perInvite = () => kinds().filter((kind) => kind !== "invitations");
+    await sweep(0);
+    await sweep(24);
+    expect(perInvite()).toEqual(["withdraw", "invitation"]);
+    ledger.close();
+    ledger = new Ledger(dbPath);
+    await sweep(24.5);
+    await sweep(47.5);
+    expect(perInvite()).toEqual(["withdraw", "invitation"]);
+    await sweep(48);
+    await sweep(48.5);
+    expect(perInvite()).toEqual(["withdraw", "invitation", "invitation"]);
+  });
+
   it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
     await handOff("sender_gone");
     ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
