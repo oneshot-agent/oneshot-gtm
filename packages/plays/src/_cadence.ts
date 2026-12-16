@@ -3,6 +3,7 @@ import type {
   CadenceSequenceView,
   CadenceUpcomingStep,
   CallBrief,
+  CallTechnique,
   DraftAngleChoice,
 } from "@oneshot-gtm/shared-types";
 import {
@@ -205,6 +206,7 @@ export interface CadenceContext {
    * builder reads it from the cadence (`sequenceOffer`).
    */
   sequenceOffer?: SequenceOfferValue | null;
+  callTechnique?: CallTechnique;
 }
 
 /**
@@ -2837,6 +2839,7 @@ export async function previewCadenceStep(input: {
   rotateAngle?: boolean;
   /** Calls OneShot as the LinkedIn account's workspace: the live profile read for a LinkedIn step. */
   linkedIn?: LinkedInCaller;
+  callTechnique?: CallTechnique;
 }): Promise<CadenceStepPreview | CadenceStepWaiting | CadenceStepSkipped> {
   const ledger = getLedger();
   const cfg = loadConfig();
@@ -3037,6 +3040,7 @@ export async function previewCadenceStep(input: {
         maxBodyWords: step.maxBodyWords ?? 100,
         stepIndex: nextIndex,
         ...(seqOffer ? { sequenceOffer: seqOffer.offer } : {}),
+        ...(input.callTechnique ? { callTechnique: input.callTechnique } : {}),
         ...(step.channel === "linkedin"
           ? liveReadOf(input.linkedIn, prospect, input.playName)
           : {}),

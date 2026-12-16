@@ -38,11 +38,13 @@ export function CallScript({
   live,
   lastNote,
   prospectFirstName,
+  hideTechnique = false,
 }: {
   brief: CallBrief;
   live: boolean;
   lastNote?: string | null | undefined;
   prospectFirstName?: string | null | undefined;
+  hideTechnique?: boolean;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
   const technique = brief.technique;
@@ -147,9 +149,9 @@ export function CallScript({
 
   return (
     <div className="space-y-4 [overflow-wrap:anywhere]">
-      {!live && (highlight || brief.objective || technique) && (
+      {!live && (highlight || brief.objective || (technique && !hideTechnique)) && (
         <div className="space-y-1 border-l-2 border-ink-rule-2 pl-3 font-prose text-[14px] text-ink-cream-2">
-          {technique && (
+          {technique && !hideTechnique && (
             <p className="font-mono text-[11px] text-ink-muted">
               Technique · <span className="text-ink-cream">{callTechniqueLabel(technique)}</span>
             </p>

@@ -187,6 +187,10 @@ describe("POST /api/calls/brief", () => {
     expect((await callBriefRoute(post("/api/calls/brief", { prospectId: id }))).status).toBe(409);
     cfg = { calls: { enabled: true } };
     expect((await callBriefRoute(post("/api/calls/brief", {}))).status).toBe(400);
+    expect(
+      (await callBriefRoute(post("/api/calls/brief", { prospectId: id, technique: "bogus" })))
+        .status,
+    ).toBe(400);
     expect((await callBriefRoute(post("/api/calls/brief", { prospectId: 999 }))).status).toBe(404);
     ledger.saveCallBrief({ prospectId: id, playName: null, brief: BRIEF });
     const res = await callBriefRoute(post("/api/calls/brief", { prospectId: id }));

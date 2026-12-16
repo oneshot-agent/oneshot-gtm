@@ -1389,4 +1389,32 @@ describe("call script techniques", () => {
     });
     expect(explicit.scriptTechnique).toBe("callout");
   });
+
+  it("lets a caller switch technique per prospect and keeps the manual pick on reopen", async () => {
+    callsOn(undefined, { scriptStyle: "dos" });
+    const id = ledger.upsertProspect({ name: "Melisa Reed", email: "melisa@acme.test" });
+    responses.push(BRIEF_JSON, BRIEF_JSON, BRIEF_JSON);
+
+    const initial = await callBriefFor({ prospectId: id });
+    expect(initial.technique).toBe("dos");
+    expect(initial.techniqueOverride).toBeUndefined();
+    expect(prompts).toHaveLength(1);
+
+    const switched = await callBriefFor({ prospectId: id, technique: "callout" });
+    expect(switched.technique).toBe("callout");
+    expect(switched.techniqueOverride).toBe(true);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("TECHNIQUE: callout");
+
+    const reopened = await callBriefFor({ prospectId: id });
+    expect(reopened.technique).toBe("callout");
+    expect(reopened.techniqueOverride).toBe(true);
+    expect(prompts).toHaveLength(2);
+    expect(recordCall(id, { outcome: "interested" }).scriptTechnique).toBe("callout");
+
+    const backToDefault = await callBriefFor({ prospectId: id, technique: "dos" });
+    expect(backToDefault.technique).toBe("dos");
+    expect(backToDefault.techniqueOverride).toBeUndefined();
+    expect(prompts).toHaveLength(3);
+  });
 });

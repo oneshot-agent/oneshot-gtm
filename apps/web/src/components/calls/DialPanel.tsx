@@ -1,13 +1,15 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type {
-  CallListResponse,
-  CallListRow,
-  CallRecordMode,
-  CallRecordView,
-  CallTechnique,
-  CurrentMember,
-  LogCallRequest,
+import {
+  CALL_TECHNIQUES,
+  callTechniqueLabel,
+  type CallListResponse,
+  type CallListRow,
+  type CallRecordMode,
+  type CallRecordView,
+  type CallTechnique,
+  type CurrentMember,
+  type LogCallRequest,
 } from "@oneshot-gtm/shared-types";
 import { Loader2, Phone, PhoneOff, RotateCw, X } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
@@ -184,10 +186,16 @@ export function DialPanel({
     retry: false,
   });
   const regenerate = useMutation({
-    mutationFn: () => api.callBrief(row.prospectId, { playName: row.playName, regenerate: true }),
+    mutationFn: (opts: { regenerate?: boolean; technique?: CallTechnique } = {}) =>
+      api.callBrief(row.prospectId, {
+        playName: row.playName,
+        ...(opts.regenerate ? { regenerate: true } : {}),
+        ...(opts.technique ? { technique: opts.technique } : {}),
+      }),
     onSuccess: (r) => qc.setQueryData(briefKey(row), r.brief),
     onError: (err) => toast.error(`couldn't write the brief · ${err.message}`),
   });
+  const pendingTechnique = regenerate.isPending ? regenerate.variables?.technique : undefined;
   const history = useQuery({
     queryKey: ["prospect-calls", row.prospectId],
     queryFn: () => api.prospectCalls(row.prospectId),
@@ -579,7 +587,12 @@ export function DialPanel({
                 variant="ghost"
                 size="sm"
                 disabled={brief.isFetching || regenerate.isPending}
-                onClick={() => regenerate.mutate()}
+                onClick={() =>
+                  regenerate.mutate({
+                    regenerate: true,
+                    ...(brief.data?.technique ? { technique: brief.data.technique } : {}),
+                  })
+                }
                 title="Write the brief again (an LLM call)"
                 {...readOnly}
               >
@@ -589,10 +602,42 @@ export function DialPanel({
           )}
         </div>
         {tab === "Script" && (
-          <section>
+          <section className="space-y-3">
+            {!talking && !masked && (
+              <div
+                className="flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label="Call script technique"
+              >
+                <span className="mr-1 font-mono text-[11px] text-ink-muted">Technique</span>
+                {CALL_TECHNIQUES.map((t) => {
+                  const active = (pendingTechnique ?? brief.data?.technique) === t.id;
+                  return (
+                    <Button
+                      key={t.id}
+                      size="sm"
+                      variant={active ? "primary" : "ghost"}
+                      aria-pressed={active}
+                      title={t.label}
+                      disabled={brief.isFetching || regenerate.isPending}
+                      onClick={() => {
+                        if (brief.data?.technique === t.id) return;
+                        regenerate.mutate({ technique: t.id });
+                      }}
+                      {...readOnly}
+                    >
+                      {t.shortLabel}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
             {brief.isLoading || regenerate.isPending ? (
               <div className="flex items-center gap-2 text-[12px] text-ink-muted">
-                <Loader2 size={12} className="animate-spin" /> Writing the brief…
+                <Loader2 size={12} className="animate-spin" />{" "}
+                {pendingTechnique
+                  ? `Writing ${callTechniqueLabel(pendingTechnique)} brief…`
+                  : "Writing the brief…"}
               </div>
             ) : brief.error ? (
               <div className="font-mono text-[12px] text-[color:var(--ink-blocked-2)]">
@@ -606,6 +651,7 @@ export function DialPanel({
                   key={brief.data.contextKey}
                   brief={brief.data}
                   live={talking}
+                  hideTechnique={!talking}
                   prospectFirstName={row.name?.trim() ? firstName(row.name) : null}
                   lastNote={
                     history.data?.calls.find(
