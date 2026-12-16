@@ -376,18 +376,16 @@ export async function resolveLinkedInInvite(input: ResolveInviteInput): Promise<
         },
       });
     }
+    if (info.status === "not_sent" && !input.dryRun) {
+      ledger.updateLinkedInInviteEvent({
+        id: invite.event.id,
+        status: "failed",
+        metadata: { failureReason: "not_sent", invitationStatus: "not_sent" },
+      });
+    }
     if (input.mode === "sweep" && invite.endedAt) return { state: "ended" };
     if (info.status === "withdrawn") return ends("LinkedIn invite was withdrawn");
-    if (info.status === "not_sent") {
-      if (!input.dryRun) {
-        ledger.updateLinkedInInviteEvent({
-          id: invite.event.id,
-          status: "failed",
-          metadata: { failureReason: "not_sent", invitationStatus: "not_sent" },
-        });
-      }
-      return ends("LinkedIn invite was never sent (not_sent)");
-    }
+    if (info.status === "not_sent") return ends("LinkedIn invite was never sent (not_sent)");
     const pending = info.status === "pending";
     if (!pending && !input.dryRun && invite.invitationStatus !== info.status) {
       // Remembered, so the sweep never withdraws an invite OneShot calls declined.

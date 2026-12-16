@@ -2364,6 +2364,16 @@ describe("invites whose cadence already ended", () => {
     },
   );
 
+  it("marks an invite failed when OneShot reports not_sent after handoff", async () => {
+    await handOff("sender_gone");
+    const linkedIn = pendingList("not_sent");
+    expect(await sweepLinkedInInvitations({ linkedIn })).toMatchObject({ stopped: 0 });
+    const events = ledger.listLinkedInInviteEvents(prospectId, PLAY);
+    expect(events.map((event) => event.status)).toEqual(["failed"]);
+    expect(inviteMeta()).toMatchObject({ failureReason: "not_sent", invitationStatus: "not_sent" });
+    expect((await sweepLinkedInInvitations({ linkedIn })).calls).toBe(0);
+  });
+
   it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
     await handOff("sender_gone");
     ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
