@@ -2459,6 +2459,47 @@ describe("invites whose cadence already ended", () => {
     },
   );
 
+  it.each([true, false])(
+    "rechecks the invite despite a replayed unconfirmed opt-out (handoff: %s)",
+    async (handedOff) => {
+      if (handedOff) await handOff("sender_gone");
+      else inviteSent();
+      ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+      const keys = new Set<unknown>();
+      let status = "pending";
+      const linkedIn = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: ({ invitationId }) => ({ invitation_id: invitationId, status }),
+        withdraw: ({ idempotencyKey }) => {
+          if (keys.has(idempotencyKey)) {
+            throw Object.assign(new Error("Duplicate request"), {
+              statusCode: 409,
+              code: "duplicate_request",
+              requestId: "original",
+            });
+          }
+          keys.add(idempotencyKey);
+          return { status: "pending", request_id: "original" };
+        },
+        wait: () => ({ status: "unknown" }),
+      });
+      const start = Date.now();
+      const sweep = (hours: number) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(start + hours * 3600_000) });
+      await sweep(0);
+      await sweep(24);
+      expect(withdrawals()).toEqual([]);
+      expect(kinds().filter((kind) => kind === "wait")).toHaveLength(2);
+      status = "withdrawn";
+      calls = [];
+      expect(await sweep(48)).toMatchObject({ withdrawn: 0, optedOut: 0 });
+      expect(kinds()).toEqual(["invitations", "invitation"]);
+      expect(keys.size).toBe(1);
+      expect(withdrawals()).toEqual([expect.objectContaining({ withdrawnBy: "manual" })]);
+      expect((await sweep(72)).calls).toBe(0);
+    },
+  );
+
   it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
     await handOff("sender_gone");
     ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
