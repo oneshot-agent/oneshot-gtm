@@ -1393,7 +1393,7 @@ describe("call script techniques", () => {
   it("lets a caller switch technique per prospect and keeps the manual pick on reopen", async () => {
     callsOn(undefined, { scriptStyle: "dos" });
     const id = ledger.upsertProspect({ name: "Melisa Reed", email: "melisa@acme.test" });
-    responses.push(BRIEF_JSON, BRIEF_JSON, BRIEF_JSON);
+    responses.push(BRIEF_JSON, BRIEF_JSON, BRIEF_JSON, BRIEF_JSON);
 
     const initial = await callBriefFor({ prospectId: id });
     expect(initial.technique).toBe("dos");
@@ -1412,9 +1412,24 @@ describe("call script techniques", () => {
     expect(prompts).toHaveLength(2);
     expect(recordCall(id, { outcome: "interested" }).scriptTechnique).toBe("callout");
 
+    // Inheriting an override across an automatic rebuild keeps techniqueOverride even if the
+    // workspace default temporarily matches it.
+    callsOn(undefined, { scriptStyle: "callout" });
+    ledger.upsertProspect({ name: "Melisa Reed", email: "melisa@acme.test", title: "VP Ops" });
+    const rebuilt = await callBriefFor({ prospectId: id });
+    expect(rebuilt.technique).toBe("callout");
+    expect(rebuilt.techniqueOverride).toBe(true);
+    expect(prompts).toHaveLength(3);
+
+    callsOn(undefined, { scriptStyle: "dos" });
+    const stillOverridden = await callBriefFor({ prospectId: id });
+    expect(stillOverridden.technique).toBe("callout");
+    expect(stillOverridden.techniqueOverride).toBe(true);
+    expect(prompts).toHaveLength(3);
+
     const backToDefault = await callBriefFor({ prospectId: id, technique: "dos" });
     expect(backToDefault.technique).toBe("dos");
     expect(backToDefault.techniqueOverride).toBeUndefined();
-    expect(prompts).toHaveLength(3);
+    expect(prompts).toHaveLength(4);
   });
 });

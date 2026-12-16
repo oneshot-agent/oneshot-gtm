@@ -299,6 +299,7 @@ type BriefInput = {
   cfg: OneShotConfig;
   sequenceOffer?: SequenceOfferValue | null;
   technique?: CallTechnique;
+  techniqueOverride?: boolean;
 };
 
 /** One local read of the evidence for the prompt, its cache key and the research tab. */
@@ -402,7 +403,8 @@ function briefInputs(input: BriefInput) {
   const prospectKey = prospect.email?.trim().toLowerCase() || `prospect:${prospect.id}`;
   const defaultTechnique = callTechniqueFor(cfg, prospectKey);
   const technique = input.technique ?? defaultTechnique;
-  const techniqueOverride = input.technique != null && input.technique !== defaultTechnique;
+  const techniqueOverride =
+    input.techniqueOverride ?? (input.technique != null && input.technique !== defaultTechnique);
   const user = [
     `FOUNDER: ${cfg.founderName ?? "(unknown)"}`,
     `PRODUCT: ${cfg.productOneLiner ?? "(unknown)"}`,
@@ -491,6 +493,7 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
     cfg: ctx.cfg,
     sequenceOffer: offer,
     ...(ctx.callTechnique ? { technique: ctx.callTechnique } : {}),
+    ...(ctx.callTechniqueOverride != null ? { techniqueOverride: ctx.callTechniqueOverride } : {}),
   });
   const offerKey = offerKeyOf(offer);
   const phone = phoneForCall(ctx.prospect.id, ctx.cfg).phone;
@@ -523,14 +526,16 @@ export async function callBriefFor(input: {
     const draft = ledger.getCadenceDraft({ prospectId: input.prospectId, playName: step });
     const stored = draft?.payload as StepPayload | undefined;
     const prospect = ledger.getProspectById(input.prospectId);
-    const effectiveTechnique =
-      input.technique ??
-      (!input.regenerate &&
+    const inheritedTechnique =
+      !input.technique &&
+      !input.regenerate &&
       stored?.kind === "call" &&
       stored.brief?.techniqueOverride &&
       isCallTechnique(stored.brief.technique)
         ? stored.brief.technique
-        : undefined);
+        : undefined;
+    const effectiveTechnique = input.technique ?? inheritedTechnique;
+    const inheritedOverride = inheritedTechnique != null;
     if (
       !input.regenerate &&
       prospect &&
@@ -544,6 +549,7 @@ export async function callBriefFor(input: {
             playName: step,
             cfg: loadConfig(),
             ...(effectiveTechnique ? { technique: effectiveTechnique } : {}),
+            ...(inheritedOverride ? { techniqueOverride: true } : {}),
           }).contextKey
         : !input.technique &&
           (stored.offerKey ?? null) === offerKeyOf(sequenceOffer(prospect, step)))
@@ -559,6 +565,7 @@ export async function callBriefFor(input: {
       prospectId: input.prospectId,
       playName: step,
       ...(effectiveTechnique ? { callTechnique: effectiveTechnique } : {}),
+      ...(inheritedOverride ? { callTechniqueOverride: true } : {}),
     });
     if ("waiting" in preview || "skipped" in preview) throw new Error(preview.message);
     if (preview.payload.kind !== "call") throw new Error("the next step is no longer a call");
@@ -579,21 +586,23 @@ export async function callBriefFor(input: {
   const offer = playName ? sequenceOffer(prospect, playName) : null;
   const offerKey = offerKeyOf(offer);
   const cached = ledger.getCallBrief(input.prospectId);
-  const effectiveTechnique =
-    input.technique ??
-    (!input.regenerate &&
+  const inheritedTechnique =
+    !input.technique &&
+    !input.regenerate &&
     cached &&
     cached.playName === playName &&
     cached.brief.techniqueOverride &&
     isCallTechnique(cached.brief.technique)
       ? cached.brief.technique
-      : undefined);
+      : undefined;
+  const effectiveTechnique = input.technique ?? inheritedTechnique;
   const request: BriefInput = {
     prospect,
     playName,
     cfg: loadConfig(),
     sequenceOffer: offer,
     ...(effectiveTechnique ? { technique: effectiveTechnique } : {}),
+    ...(inheritedTechnique != null ? { techniqueOverride: true } : {}),
   };
   const prepared = briefInputs(request);
   if (!input.regenerate) {

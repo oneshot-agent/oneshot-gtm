@@ -239,6 +239,7 @@ export function DialPanel({
   // is resumed for it, even one the history has not shown yet. After a
   // bridged one, a blank draft, so a save never reuses its id or duration.
   const startTel = (phone: string | null) => {
+    if (regenerate.isPending) return;
     setNoResume(true);
     if (call) {
       setStartedId(null);
@@ -485,9 +486,14 @@ export function DialPanel({
                   now={now}
                   onStart={startTel}
                   onRefresh={onRefresh}
-                  onRing={() => ring.mutate()}
+                  onRing={() => {
+                    if (!regenerate.isPending) ring.mutate();
+                  }}
                   ringing={starting}
-                  blockedReason={blockedReason}
+                  blockedReason={
+                    blockedReason ??
+                    (regenerate.isPending ? "Wait for the script to finish switching" : null)
+                  }
                   noDial={noDial}
                   className="h-8 px-3 text-[13px]"
                 />
@@ -586,7 +592,7 @@ export function DialPanel({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={brief.isFetching || regenerate.isPending}
+                disabled={brief.isFetching || regenerate.isPending || starting}
                 onClick={() =>
                   regenerate.mutate({
                     regenerate: true,
@@ -619,7 +625,7 @@ export function DialPanel({
                       variant={active ? "primary" : "ghost"}
                       aria-pressed={active}
                       title={t.label}
-                      disabled={brief.isFetching || regenerate.isPending}
+                      disabled={brief.isFetching || regenerate.isPending || starting}
                       onClick={() => {
                         if (brief.data?.technique === t.id) return;
                         regenerate.mutate({ technique: t.id });
