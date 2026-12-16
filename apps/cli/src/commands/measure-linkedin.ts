@@ -22,7 +22,7 @@ export interface LinkedInInvitesOptions {
 }
 
 const STEP_KINDS = new Set<string>(["first-touch", "continuation", "friend"]);
-const STATUSES = ["pending", "accepted", "withdrawn"] as const;
+const STATUSES = ["pending", "accepted", "withdrawn", "needs_manual_withdraw"] as const;
 type InviteStatusFilter = (typeof STATUSES)[number];
 
 function stepKindOf(value: string | undefined): LinkedInStepKind | undefined {
@@ -41,7 +41,7 @@ function renderFunnel(label: string, f: LinkedInFunnel): void {
   note(`  invites sent                  ${f.invitesSent}`);
   note(`  pending                       ${f.pending}`);
   note(
-    `  withdrawn                     ${f.withdrawn.total} (timeout ${f.withdrawn.timeout}, manual ${f.withdrawn.manual}, opted out ${f.withdrawn.optOut}, unrecorded ${f.withdrawn.unknown})`,
+    `  withdrawn                     ${f.withdrawn.total} (timeout ${f.withdrawn.timeout}, manual ${f.withdrawn.manual}, opted out ${f.withdrawn.optOut}, unrecorded ${f.withdrawn.unknown}) · needs manual withdraw ${f.withdrawn.needsManualWithdraw}`,
   );
   const days =
     f.accepted.medianDaysToAccept === null
@@ -152,6 +152,7 @@ function statusOf(value: string | undefined): InviteStatusFilter | null {
 function stateLabel(r: LinkedInInviteRow): string {
   if (r.state === "accepted") return `accepted (${r.acceptedVia})`;
   if (r.state === "withdrawn") return `withdrawn (${r.withdrawnBy})`;
+  if (r.state === "needs_manual_withdraw") return "needs manual withdraw";
   return r.state;
 }
 

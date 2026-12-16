@@ -10,7 +10,7 @@ One thing runs unattended, and only while the dashboard server is up (`find watc
 - **Timeout.** It withdraws an invite still pending 21 days after it was sent (`config linkedin-invite-timeout <days>`, `off` for the default). The cadence ends with reason `invite_timeout`, counted on Cadences apart from your stops. A declined invite is not withdrawn; its cadence just ends.
 - **Opt-out.** When the person unsubscribes or you stop them as do-not-contact, it withdraws their pending invite on the next check. A plain reply or another stop reason withdraws nothing.
 
-Withdrawing is an action on your LinkedIn account. A withdrawal that fails is tried again a day later. A withdrawn person is never invited again, from any workspace.
+Withdrawing is an action on your LinkedIn account. A failed withdrawal is normally tried again a day later. At the timeout, only the connection that sent the invite can withdraw it. If OneShot lists that connection as no longer connected, reports a revoked grant, or the withdrawal fails three times, the cadence ends with `invite_timeout` and retries stop. Withdraw the invite by hand on LinkedIn. A withdrawn person is never invited again, from any workspace.
 
 ## Connecting
 
@@ -216,7 +216,7 @@ What Replies learns from your edits is a proposal you approve; see [learning](./
 
 - **Each person once.** A person counts by their newest invite.
 - **Accepted.** Counted from the recorded acceptance, else from a one-to-one conversation with the person, else from a first message having gone out. An accept nobody has messaged can be missed, so read the acceptance rate as a floor. "Already connected" is shown apart; people a profile read showed as connected got no invite and are not counted as invites sent.
-- **Withdrawn.** `timeout` when oneshot-gtm withdrew it after the wait, `opt_out` when it withdrew it because they opted out, `manual` when you did, `unknown` when no cause was recorded.
+- **Withdrawn.** `timeout` when oneshot-gtm withdrew it after the wait, `opt_out` when it withdrew it because they opted out, `manual` when you did, `unknown` when no cause was recorded. **Needs manual withdraw** is separate from completed withdrawals and pending invites. Run `oneshot-gtm linkedin invites --status needs_manual_withdraw` to see which invites to withdraw on LinkedIn.
 - **Replies.** Shown two ways: to the first message, and at any point after the invite. The same reply from two sources counts once.
 - **Evidence clause.** The funnel splits by whether the note carried an evidence clause.
 - **Friend invites.** Invites to people who replied by email are their own row, outside the cold funnel.

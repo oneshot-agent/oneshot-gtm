@@ -50,7 +50,12 @@ export interface LinkedInFriendSendView {
  * profile read that got no invite: nobody accepted it, so it is not counted
  * as an acceptance.
  */
-export type LinkedInInviteState = "pending" | "accepted" | "withdrawn" | "already_connected";
+export type LinkedInInviteState =
+  | "pending"
+  | "accepted"
+  | "withdrawn"
+  | "needs_manual_withdraw"
+  | "already_connected";
 
 /** `invitation`: the invite event's `acceptedAt`. `conversation`: a synced 1:1 conversation appeared. */
 export type LinkedInAcceptedVia = "invitation" | "conversation";
@@ -93,7 +98,15 @@ export interface LinkedInFunnel {
   /** Each person once: their newest sent invite. */
   invitesSent: number;
   pending: number;
-  withdrawn: { total: number; timeout: number; manual: number; optOut: number; unknown: number };
+  withdrawn: {
+    total: number;
+    timeout: number;
+    manual: number;
+    optOut: number;
+    unknown: number;
+    /** Still outstanding on LinkedIn, so excluded from the withdrawn total. */
+    needsManualWithdraw: number;
+  };
   accepted: {
     total: number;
     /** By the invite event's `acceptedAt`. */

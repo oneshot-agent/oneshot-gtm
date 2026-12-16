@@ -112,7 +112,9 @@ describe("measure --json", () => {
   });
 
   it("prints the funnel for a person", async () => {
+    invite("Sol", 25, { withdrawStatus: "sender_gone" });
     await commandMeasure({});
+    expect(out).toMatch(/withdrawn\s+1 .*needs manual withdraw 1/);
     expect(out).toContain("replied to the first message");
     expect(out).toContain("note with an evidence clause");
   });
@@ -167,6 +169,12 @@ describe("linkedin invites", () => {
   it("filters by --since", async () => {
     await commandLinkedInInvites({ json: true, since: iso(10).slice(0, 10) });
     expect(rows().map((r) => r["prospect"])).toEqual(["Pia"]);
+  });
+
+  it("identifies the invites that need manual withdrawal", async () => {
+    invite("Sol", 25, { withdrawStatus: "attempts_exhausted" });
+    await commandLinkedInInvites({ json: true, status: "needs_manual_withdraw" });
+    expect(rows().map((row) => row["prospect"])).toEqual(["Sol"]);
   });
 
   it("rejects a status or a date it does not know", async () => {

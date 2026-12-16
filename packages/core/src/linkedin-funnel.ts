@@ -198,6 +198,11 @@ function buildUnits(input: LinkedInFunnelInput): Unit[] {
         acceptedVia = "invitation";
       } else if (withdrawnAt !== undefined) {
         state = "withdrawn";
+      } else if (
+        meta["withdrawStatus"] === "sender_gone" ||
+        meta["withdrawStatus"] === "attempts_exhausted"
+      ) {
+        state = "needs_manual_withdraw";
       } else if (meta["inviteStatus"] === "already_connected") {
         state = "already_connected";
       } else if (conversationId || firstMessage !== undefined) {
@@ -313,6 +318,7 @@ function funnelOf(units: Unit[], replies: PersonReplies): LinkedInFunnel {
       manual: withdrawn.filter((u) => u.row.withdrawnBy === "manual").length,
       optOut: withdrawn.filter((u) => u.row.withdrawnBy === "opt_out").length,
       unknown: withdrawn.filter((u) => u.row.withdrawnBy === "unknown").length,
+      needsManualWithdraw: count("needs_manual_withdraw"),
     },
     accepted: {
       total: accepted.length,
