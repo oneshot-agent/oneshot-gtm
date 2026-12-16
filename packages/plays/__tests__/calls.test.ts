@@ -1322,3 +1322,71 @@ describe("demo briefs", () => {
     expect(prompts).toHaveLength(0);
   });
 });
+
+describe("call script techniques", () => {
+  it("deterministically splits prospects across scriptArms and honors a pinned scriptStyle", async () => {
+    const { callTechniqueFor } = await import("../src/_call-technique.ts");
+    const splitCfg = { calls: { enabled: true, scriptStyle: "split" as const } };
+    const seen = new Set<string>();
+    for (let i = 0; i < 60; i++) {
+      const key = `person-${i}@example.test`;
+      const arm = callTechniqueFor(splitCfg, key);
+      expect(callTechniqueFor(splitCfg, key)).toBe(arm);
+      seen.add(arm);
+    }
+    expect(seen.size).toBe(6);
+    expect(
+      callTechniqueFor({ calls: { enabled: true, scriptStyle: "dos" } }, "any@example.test"),
+    ).toBe("dos");
+    const subset = new Set<string>();
+    for (let i = 0; i < 30; i++) {
+      subset.add(
+        callTechniqueFor(
+          { calls: { enabled: true, scriptStyle: "split", scriptArms: ["dos", "callout"] } },
+          `sub-${i}@example.test`,
+        ),
+      );
+    }
+    expect([...subset].toSorted()).toEqual(["callout", "dos"]);
+  });
+
+  it("parses DOS beats, does not flag 'mind if I' on phone openers, and attributes logged calls", async () => {
+    callsOn(undefined, { scriptStyle: "dos" });
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    responses.push(
+      JSON.stringify({
+        ...JSON.parse(BRIEF_JSON),
+        opener:
+          "Hey Dana, it's Sam over at Widgets. I know I'm catching you out of the blue, do you mind if I grab half a minute?",
+        interrupt: "Remind me, are renewals still in your swim lane?",
+        contract: "Feel free to cut me off if this isn't in your wheelhouse.",
+        background: "Quick background on us, we automate renewal checks.",
+        postBookQuestion: "Last thing so we make that chat useful, what breaks most today?",
+      }),
+    );
+    const brief = await callBriefFor({ prospectId: id });
+    expect(brief.technique).toBe("dos");
+    expect(brief.interrupt).toContain("swim lane");
+    expect(brief.contract).toContain("cut me off");
+    expect(brief.background).toContain("Quick background");
+    expect(brief.postBookQuestion).toContain("make that chat useful");
+    expect(prompts[0]).toContain("TECHNIQUE: dos");
+    expect(callBriefFlags(brief)).not.toContain("banned-cta:mind-if-i");
+
+    // Logging without an explicit scriptTechnique inherits the cached brief's technique for the same play.
+    const logged = recordCall(id, { outcome: "interested", durationSec: 120 });
+    expect(logged.scriptTechnique).toBe("dos");
+
+    // A different play does not inherit another play's cached brief technique.
+    const otherPlay = recordCall(id, { outcome: "interested", playName: "other-play" });
+    expect(otherPlay.scriptTechnique).toBeUndefined();
+
+    // Explicit scriptTechnique overrides cache when supplied.
+    const explicit = recordCall(id, {
+      outcome: "meeting_booked",
+      durationSec: 210,
+      scriptTechnique: "callout",
+    });
+    expect(explicit.scriptTechnique).toBe("callout");
+  });
+});

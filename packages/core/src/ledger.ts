@@ -159,6 +159,7 @@ import {
 import {
   callAllowed as callsCallAllowed,
   callByClientKey as callsCallByClientKey,
+  callTechniqueStats as callsCallTechniqueStats,
   updateCallStepEvent as callsUpdateCallStepEvent,
   callAllowedIds as callsCallAllowedIds,
   clearProspectPhone as callsClearProspectPhone,
@@ -2126,6 +2127,11 @@ export class Ledger {
   /** @see ledger-calls.ts#callByClientKey */
   callByClientKey(clientKey: string): CallRecordView | null {
     return callsCallByClientKey(this.db, clientKey);
+  }
+
+  /** @see ledger-calls.ts#callTechniqueStats */
+  callTechniqueStats(opts?: Parameters<typeof callsCallTechniqueStats>[1]) {
+    return callsCallTechniqueStats(this.db, opts);
   }
 
   /** @see ledger-calls.ts#updateCallStepEvent */

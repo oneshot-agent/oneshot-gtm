@@ -1,5 +1,5 @@
 import type { DecisionReason } from "./learning.ts";
-import type { CallOutcome, CallRecordMode } from "./calls.ts";
+import type { CallOutcome, CallRecordMode, CallScriptStyle, CallTechnique } from "./calls.ts";
 import type { LinkedInTemplateStep } from "./linkedin-template.ts";
 export * from "./reply-email-view.ts";
 export * from "./linkedin-reads.ts";
@@ -740,6 +740,8 @@ export interface SetupRequest {
     window?: { start: string; end: string; weekdays?: boolean };
     record?: CallRecordMode | true;
     maxMinutes?: number;
+    scriptStyle?: CallScriptStyle;
+    scriptArms?: CallTechnique[];
   };
   /** When true, signature appends a literal "Sent from my iPhone" line. */
   mobileSignature?: boolean;

@@ -7,6 +7,7 @@ import {
   isSizeBucket,
   type CallListResponse,
   type CallListRow,
+  type CallTechnique,
   type LiveCallView,
   type RoleGroup,
   type SizeBucket,
@@ -174,7 +175,11 @@ export function CallsView({
   // When Call was pressed, the number it dialled and the step the row was
   // on, per row (`rowId`), until that row's call is logged.
   const [started, setStarted] = useState<Record<string, CallTimer>>({});
-  const start = (row: CallListRow, phone: string | null) => {
+  const start = (
+    row: CallListRow,
+    phone: string | null,
+    scriptTechnique?: CallTechnique | null,
+  ) => {
     saveKeys.current.delete(rowId(row));
     setStarted((s) => ({
       ...s,
@@ -184,6 +189,7 @@ export function CallsView({
         phone,
         currentStep: row.currentStep,
         enrolledAt: row.enrolledAt,
+        ...(scriptTechnique ? { scriptTechnique } : {}),
       },
     }));
   };
@@ -374,7 +380,7 @@ export function CallsView({
               onRefresh={refresh}
               started={started[rowId(row)] ?? null}
               saveKey={saveKeyOf(saveKeys.current, row)}
-              onStart={(phone) => start(row, phone)}
+              onStart={(phone, scriptTechnique) => start(row, phone, scriptTechnique)}
               onLogged={(logged, at, key) => {
                 setStarted((s) => timersAfterLog(s, { row: logged, at }));
                 if (saveKeys.current.get(rowId(logged)) === key)

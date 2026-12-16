@@ -1,8 +1,16 @@
-import type { SetupRequest } from "@oneshot-gtm/shared-types";
+import {
+  CALL_TECHNIQUES,
+  DEFAULT_SPLIT_CALL_TECHNIQUES,
+  isCallScriptStyle,
+  isCallTechnique,
+  type CallScriptStyle,
+  type CallTechnique,
+  type SetupRequest,
+} from "@oneshot-gtm/shared-types";
 import type { CallsSettingsView } from "../api/client.ts";
 import type { SetupStatus } from "../components/setup/types.ts";
 
-/** The Calls section's draft, flattened to primitives (numbers as text). */
+/** The Calls section's draft, flattened to primitives (numbers and arm list as text). */
 export type CallSectionValues = {
   enabled: boolean;
   /** The call step in new email cadences: off, or at a position. */
@@ -17,6 +25,9 @@ export type CallSectionValues = {
   phoneOnApprove: boolean;
   record: "ask" | "always" | "off";
   maxMinutes: string;
+  scriptStyle: CallScriptStyle;
+  /** Canonical comma-separated techniques randomized in `split` mode. */
+  scriptArms: string;
 };
 
 /** What `POST /api/setup` merges under `calls`. Only edited bridge preferences are sent. */
@@ -26,6 +37,24 @@ export interface CallsSettingsPatch {
   window: { start: string; end: string; weekdays: boolean };
   record?: "ask" | "always" | false;
   maxMinutes?: number;
+  scriptStyle?: CallScriptStyle;
+  scriptArms?: CallTechnique[];
+}
+
+export function normalizeScriptArms(arms: readonly CallTechnique[] | undefined): CallTechnique[] {
+  const set = new Set((arms ?? []).filter((a): a is CallTechnique => isCallTechnique(a)));
+  const ordered = CALL_TECHNIQUES.map((t) => t.id).filter((id) => set.has(id));
+  return ordered.length > 0 ? ordered : [...DEFAULT_SPLIT_CALL_TECHNIQUES];
+}
+
+export function parseScriptArms(csv: string): CallTechnique[] {
+  const set = new Set(
+    csv
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s): s is CallTechnique => isCallTechnique(s)),
+  );
+  return CALL_TECHNIQUES.map((t) => t.id).filter((id) => set.has(id));
 }
 
 export const DEFAULT_CALL_WINDOW = { start: "09:00", end: "17:00", weekdays: true };
@@ -42,6 +71,8 @@ export function callsSettings(status: Pick<SetupStatus, "calls" | "cfg">): Calls
     cadenceStep: raw.cadenceStep ?? null,
     window: { ...DEFAULT_CALL_WINDOW, ...raw.window },
     bridge: raw.bridge ?? null,
+    scriptStyle: isCallScriptStyle(raw.scriptStyle) ? raw.scriptStyle : "split",
+    scriptArms: normalizeScriptArms(raw.scriptArms),
   };
 }
 
@@ -63,6 +94,8 @@ export function callSectionValues(
     record:
       calls.bridge?.record === false ? "off" : calls.bridge?.record === "always" ? "always" : "ask",
     maxMinutes: String(calls.bridge?.maxMinutes ?? 10),
+    scriptStyle: isCallScriptStyle(calls.scriptStyle) ? calls.scriptStyle : "split",
+    scriptArms: normalizeScriptArms(calls.scriptArms).join(","),
   };
 }
 
@@ -74,12 +107,17 @@ export function callSectionRequest(
   const { phoneOnApprove, ...callKeys } = sent;
   const lookup = phoneOnApprove === undefined ? {} : { phoneOnApprove };
   if (Object.keys(callKeys).length === 0) return lookup;
+  const parsedArms = sent.scriptArms !== undefined ? parseScriptArms(values.scriptArms) : [];
   return {
     ...lookup,
     calls: {
       enabled: values.enabled,
       ...(sent.record !== undefined ? { record: sent.record === "off" ? false : sent.record } : {}),
       ...(sent.maxMinutes !== undefined ? { maxMinutes: Number(sent.maxMinutes) } : {}),
+      ...(sent.scriptStyle !== undefined ? { scriptStyle: values.scriptStyle } : {}),
+      ...(sent.scriptArms !== undefined && (values.scriptStyle === "split" || parsedArms.length > 0)
+        ? { scriptArms: parsedArms }
+        : {}),
       cadenceStep: values.stepOn
         ? {
             position: Number(values.position),
@@ -115,5 +153,9 @@ export function callSectionErrors(
     // fields, and moving just one end past the other must still block Save.
     start: !TIME.test(values.start) ? "A time like 09:00." : misordered ? "Before the end." : null,
     end: !TIME.test(values.end) ? "A time like 17:00." : misordered ? "After the start." : null,
+    scriptArms:
+      values.scriptStyle === "split" && parseScriptArms(values.scriptArms).length < 2
+        ? "Pick at least two techniques to compare."
+        : null,
   };
 }

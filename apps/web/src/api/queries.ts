@@ -219,6 +219,17 @@ export const measureLinkedInQueryOptions = (sinceDays?: number, play?: string, s
     staleTime: 30_000,
   });
 
+export const measureCallsQueryOptions = (sinceDays?: number, play?: string) =>
+  queryOptions({
+    queryKey: ["measure", "calls", sinceDays, play] as const,
+    queryFn: () =>
+      api.measureCalls({
+        ...(sinceDays !== undefined ? { sinceDays } : {}),
+        ...(play ? { play } : {}),
+      }),
+    staleTime: 30_000,
+  });
+
 /**
  * Resolve the effective filters `/queue` will render on arrival (including
  * restored localStorage filters when the link itself carried no search params).
@@ -265,6 +276,7 @@ export function prefetchMeasureRoute(qc: QueryClient): void {
   void qc.prefetchQuery(measureSpendSeriesQueryOptions(30));
   void qc.prefetchQuery(measureFunnelQueryOptions(7));
   void qc.prefetchQuery(measureLinkedInQueryOptions(undefined, undefined, undefined));
+  if (!IS_DEMO) void qc.prefetchQuery(measureCallsQueryOptions(undefined, undefined));
 }
 
 export function prefetchCadencesRoute(qc: QueryClient, sinceRun?: number): void {

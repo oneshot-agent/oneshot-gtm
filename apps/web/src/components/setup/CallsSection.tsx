@@ -1,5 +1,10 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { estimateBridgeCost } from "@oneshot-gtm/shared-types";
+import {
+  CALL_TECHNIQUES,
+  estimateBridgeCost,
+  type CallScriptStyle,
+  type CallTechnique,
+} from "@oneshot-gtm/shared-types";
 import type { CallsSettingsView } from "../../api/client.ts";
 import { Checkbox, Field, Input, Select } from "../primitives/Field.tsx";
 import { YourPhone } from "./YourPhone.tsx";
@@ -7,6 +12,7 @@ import {
   callSectionErrors,
   callSectionRequest,
   callSectionValues,
+  parseScriptArms,
 } from "../../lib/callSettings.ts";
 import { SectionShell } from "./SectionShell.tsx";
 import { useConfigSection } from "./useConfigSection.ts";
@@ -100,6 +106,54 @@ export function CallsSection({
         checked={v.weekdays}
         onChange={(e) => s.set("weekdays", e.target.checked)}
       />
+      <div className="space-y-2">
+        <Field
+          label="Call script style"
+          hint={
+            v.scriptStyle === "split"
+              ? "Assigns a stable technique per prospect so Measure can compare conversion rates and talk time."
+              : "Uses this opener and flow on every cold call brief."
+          }
+        >
+          <Select
+            value={v.scriptStyle}
+            onChange={(e) => s.set("scriptStyle", e.target.value as CallScriptStyle)}
+          >
+            <option value="split">Randomized (measure techniques)</option>
+            {CALL_TECHNIQUES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {v.scriptStyle === "split" && (
+          <Field label="Techniques in split" error={s.errors.scriptArms}>
+            <div className="flex flex-wrap gap-x-4 gap-y-2 pt-1">
+              {CALL_TECHNIQUES.map((t) => {
+                const active = parseScriptArms(v.scriptArms);
+                const checked = active.includes(t.id);
+                const toggle = (on: boolean) => {
+                  const next: CallTechnique[] = on
+                    ? CALL_TECHNIQUES.map((c) => c.id).filter(
+                        (id) => id === t.id || active.includes(id),
+                      )
+                    : active.filter((id) => id !== t.id);
+                  s.set("scriptArms", next.join(","));
+                };
+                return (
+                  <Checkbox
+                    key={t.id}
+                    label={t.label}
+                    checked={checked}
+                    onChange={(e) => toggle(e.target.checked)}
+                  />
+                );
+              })}
+            </div>
+          </Field>
+        )}
+      </div>
       <div>
         <Checkbox
           checked={v.phoneOnApprove}

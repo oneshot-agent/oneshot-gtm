@@ -10,6 +10,9 @@ import type {
   CallBrief,
   CallListResponse,
   CallRecordView,
+  CallScriptStyle,
+  CallTechnique,
+  CallTechniqueMeasureView,
   LiveCallsResponse,
   CallsMeResponse,
   LogCallRequest,
@@ -222,6 +225,8 @@ export interface CallsSettingsView {
     record?: "ask" | "always" | boolean;
     maxMinutes?: number;
   } | null;
+  scriptStyle?: CallScriptStyle;
+  scriptArms?: CallTechnique[];
 }
 
 export const api = {
@@ -412,6 +417,13 @@ export const api = {
     if (opts.stepKind) q.set("stepKind", opts.stepKind);
     const qs = q.toString();
     return getJson<LinkedInMeasureView>(`/measure/linkedin${qs ? `?${qs}` : ""}`);
+  },
+  measureCalls: (opts: { sinceDays?: number; play?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.sinceDays != null) q.set("sinceDays", String(opts.sinceDays));
+    if (opts.play) q.set("play", opts.play);
+    const qs = q.toString();
+    return getJson<CallTechniqueMeasureView>(`/measure/calls${qs ? `?${qs}` : ""}`);
   },
   measureSpendSeries: (sinceDays?: number) =>
     getJson<SpendSeries>(

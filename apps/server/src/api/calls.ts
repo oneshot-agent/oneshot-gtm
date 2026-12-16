@@ -28,6 +28,7 @@ import {
 } from "@oneshot-gtm/plays";
 import {
   isCallOutcome,
+  isCallTechnique,
   isRoleGroup,
   isSizeBucket,
   type LogCallRequest,
@@ -194,6 +195,13 @@ export async function logCallRoute(
     (typeof clientKey !== "string" || !CLIENT_KEY_RE.test(clientKey))
   )
     return jsonResponse({ error: "clientKey must be 8–64 letters, digits, - or _" }, 400, req);
+  const scriptTechnique = body["scriptTechnique"];
+  if (
+    scriptTechnique !== undefined &&
+    scriptTechnique !== null &&
+    !isCallTechnique(scriptTechnique)
+  )
+    return jsonResponse({ error: "unknown scriptTechnique" }, 400, req);
   const request: LogCallRequest = {
     outcome: body["outcome"],
     ...(typeof note === "string" ? { note } : {}),
@@ -208,6 +216,7 @@ export async function logCallRoute(
     ...(currentStep !== undefined ? { currentStep: currentStep as number | null } : {}),
     ...(typeof enrolledAt === "string" ? { enrolledAt } : {}),
     ...(typeof clientKey === "string" ? { clientKey } : {}),
+    ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
   };
   try {
     const member = currentMember(req)?.email ?? null;
@@ -296,11 +305,19 @@ export async function startCallRoute(req: Request): Promise<Response> {
   const playName = body["playName"];
   if (playName !== undefined && playName !== null && typeof playName !== "string")
     return jsonResponse({ error: "playName must be a string" }, 400, req);
+  const scriptTechnique = body["scriptTechnique"];
+  if (
+    scriptTechnique !== undefined &&
+    scriptTechnique !== null &&
+    !isCallTechnique(scriptTechnique)
+  )
+    return jsonResponse({ error: "unknown scriptTechnique" }, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
       playName: typeof playName === "string" ? playName : null,
       member: member.email,
+      ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
     });
     return jsonResponse(call, 200, req);
   } catch (err) {

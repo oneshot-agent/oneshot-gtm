@@ -1,5 +1,7 @@
 import {
+  DEFAULT_WORKSPACE,
   cadenceRocs,
+  configDir,
   getLedger,
   loadConfig,
   logEvent,
@@ -7,8 +9,10 @@ import {
   readLinkedInMeasure,
   tagOutcomeValue,
   volumeGoalPerDayOf,
+  workspaceNameForHome,
 } from "@oneshot-gtm/core";
 import type {
+  CallTechniqueMeasureView,
   EventsByPlay,
   FunnelDay,
   FunnelFinderDay,
@@ -110,6 +114,44 @@ export function measureLinkedIn(req: Request): Response {
     ...(stepKind ? { stepKind } : {}),
   });
   return jsonResponse(view, 200, req);
+}
+
+/**
+ * Call funnel split by script technique (`GET /api/measure/calls`).
+ * Filters: `sinceDays`, `play`.
+ */
+export function measureCalls(req: Request): Response {
+  const url = new URL(req.url);
+  const sinceDays = readPeriodDays(req);
+  if (sinceDays != null && sinceDays <= 0) {
+    return jsonResponse({ error: "sinceDays must be a positive number" }, 400, req);
+  }
+  let sinceIso: string | undefined;
+  if (sinceDays != null) {
+    const sinceDate = new Date(Date.now() - sinceDays * 24 * 3600 * 1000);
+    if (!Number.isFinite(sinceDate.getTime())) {
+      return jsonResponse({ error: "sinceDays is out of range" }, 400, req);
+    }
+    sinceIso = sinceDate.toISOString();
+  }
+  const playName = url.searchParams.get("play")?.trim() || undefined;
+  const stats = getLedger().callTechniqueStats({
+    ...(sinceIso ? { sinceIso } : {}),
+    ...(playName ? { playName } : {}),
+  });
+  let workspace = DEFAULT_WORKSPACE;
+  try {
+    workspace = workspaceNameForHome(configDir()) ?? DEFAULT_WORKSPACE;
+  } catch {
+    // Fallback to default label if registry cannot be read.
+  }
+  const payload: CallTechniqueMeasureView = {
+    workspace,
+    plays: stats.plays,
+    total: stats.total,
+    arms: stats.arms,
+  };
+  return jsonResponse(payload, 200, req);
 }
 
 /**

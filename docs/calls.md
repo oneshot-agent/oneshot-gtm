@@ -10,14 +10,18 @@ You call prospects yourself, from the dashboard. Nothing here dials unattended a
 oneshot-gtm config calls on
 oneshot-gtm config calls step 3 5     # a call at position 3 of new email cadences, 5 days after the touch before it
 oneshot-gtm config calls window 09:00-17:00 weekdays
+oneshot-gtm config calls script split # randomize across script techniques (or pin dos|pbo|context|value|question|callout)
+oneshot-gtm config calls arms dos,pbo,context,value,question,callout
 ```
 
-| Setting                | Default               | What it does                                                                                       |
-| ---------------------- | --------------------- | -------------------------------------------------------------------------------------------------- |
-| `enabled`              | off                   | Shows the Calls page and allows the call step.                                                     |
-| `cadenceStep`          | none                  | Puts a call in **new** email cadences. Positions count the first email as 1.                       |
-| `cadenceStep.holdDays` | 3                     | Days a due call waits for you before it is skipped and the emails carry on.                        |
-| `window`               | 09:00–17:00, weekdays | The prospect's local hours. Outside them the Call button is hidden and the row says when it opens. |
+| Setting                | Default               | What it does                                                                                                  |
+| ---------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `enabled`              | off                   | Shows the Calls page and allows the call step.                                                                |
+| `cadenceStep`          | none                  | Puts a call in **new** email cadences. Positions count the first email as 1.                                  |
+| `cadenceStep.holdDays` | 3                     | Days a due call waits for you before it is skipped and the emails carry on.                                   |
+| `window`               | 09:00–17:00, weekdays | The prospect's local hours. Outside them the Call button is hidden and the row says when it opens.            |
+| `scriptStyle`          | `split`               | `split` deterministically assigns one technique per prospect; a technique key pins one style.                 |
+| `scriptArms`           | all 6 techniques      | Techniques randomized when `scriptStyle` is `split`: `dos`, `pbo`, `context`, `value`, `question`, `callout`. |
 
 A cadence that is already running keeps its plan: turning calls on never adds a call to it.
 
@@ -36,7 +40,17 @@ The local time comes from the number's prefix (libphonenumber's time-zone data).
 
 ## The brief
 
-Open a row to see the last relevant exchange, the goal and a suggested opening. **Script** has short spoken lines separated by delivery cues. Choose a response such as an existing solution, a request for email or a timing concern. You can also switch to qualification, closing, a switchboard request or voicemail. **Take notes** keeps your draft in the panel while you talk. Save it before leaving the prospect.
+Open a row to see the assigned script technique, the last relevant exchange, the goal and a suggested opening. **Script** has short spoken lines separated by delivery cues (including, for the Door Opener Sequence `dos`, a name-check cue, permission opener with control handoff, pattern-interrupt check, upfront contract, grounded background, two-tier offer and low-pressure close). Choose a response such as an existing solution, a request for email (tentative calendar invite pivot) or a timing concern. You can also switch to qualification, closing (with a post-booking prep question), a switchboard/call-screener request or voicemail. **Take notes** keeps your draft in the panel while you talk. Save it before leaving the prospect.
+
+### Comparing script techniques
+
+By default (`calls.scriptStyle: "split"`), each prospect is deterministically assigned one technique (`dos`, `pbo`, `context`, `value`, `question`, or `callout`) so regenerations never switch arms mid-test. Every logged call records the technique shown on its brief. Compare dials, pickups, ICP conversations, positive rate, booked rate (true conversion), dials per booking, rejection rate, and median talk duration on **Measure → Call techniques** or via:
+
+```sh
+oneshot-gtm measure calls [--since-days 30] [--play NAME] [--json]
+```
+
+Once you see what converts best for your audience, pin a winner in **Setup → Calls** or with `oneshot-gtm config calls script <technique>`.
 
 **Research** shows the saved evidence, including human email and LinkedIn replies, the offer and any supporting excerpt from the product brief. A hypothesis is a question to check. **History** shows prior touches, calls, confirmed commitments and available transcripts. Opening a row buys no new research.
 

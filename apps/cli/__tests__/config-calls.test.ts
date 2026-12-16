@@ -93,4 +93,18 @@ describe("config calls", () => {
     await expect(configCalls("record", ["always"])).rejects.toThrow(/off for this workspace/);
     expect(loadConfig().calls?.bridge).toEqual(other);
   });
+
+  it("configures call script style and split arms", async () => {
+    saveConfig({ ...loadConfig(), calls: { enabled: true } });
+    await configCalls("script", ["dos"]);
+    expect(loadConfig().calls?.scriptStyle).toBe("dos");
+    await configCalls("script", ["split"]);
+    expect(loadConfig().calls?.scriptStyle).toBe("split");
+    await expect(configCalls("script", ["unknown"])).rejects.toThrow(/invalid script style/);
+
+    await configCalls("arms", ["dos,pbo,callout"]);
+    expect(loadConfig().calls?.scriptArms).toEqual(["dos", "pbo", "callout"]);
+    await expect(configCalls("arms", ["dos"])).rejects.toThrow(/at least two/);
+    await expect(configCalls("arms", ["dos,bogus"])).rejects.toThrow(/unknown technique/);
+  });
 });

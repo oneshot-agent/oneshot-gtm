@@ -1,4 +1,4 @@
-import type { CallBrief } from "@oneshot-gtm/shared-types";
+import { callTechniqueLabel, type CallBrief } from "@oneshot-gtm/shared-types";
 import { useState } from "react";
 import { humanizeFlag } from "../../lib/flagLabels.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -28,25 +28,75 @@ export function CallContext({ brief }: { brief: CallBrief }) {
   );
 }
 
+interface BranchLine {
+  text: string;
+  cueAfter?: string;
+}
+
 export function CallScript({
   brief,
   live,
   lastNote,
+  prospectFirstName,
 }: {
   brief: CallBrief;
   live: boolean;
   lastNote?: string | null | undefined;
+  prospectFirstName?: string | null | undefined;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
-  const options = [
-    ...brief.objections.map((o) => ({ label: o.objection, lines: [o.answer, o.followUp] })),
-    ...(brief.gatekeeper ? [{ label: "Gatekeeper", lines: [brief.gatekeeper] }] : []),
-    { label: "Voicemail", lines: [brief.voicemail] },
-    ...(brief.questions.length > 1 ? [{ label: "Qualify", lines: brief.questions.slice(1) }] : []),
-    ...(brief.close || brief.confirmation
-      ? [{ label: "Close", lines: [brief.close, brief.confirmation] }]
+  const technique = brief.technique;
+  const hasWarmReply = Boolean(brief.context?.some((c) => c.label.includes("reply")));
+  const directCloseInMain =
+    Boolean(brief.close) && technique != null && technique !== "pbo" && !hasWarmReply;
+  const firstQuestionInMain = !directCloseInMain && Boolean(brief.questions[0]);
+  const qualifyQuestions = firstQuestionInMain ? brief.questions.slice(1) : brief.questions;
+
+  const closeLines: BranchLine[] = [];
+  if (brief.close) {
+    closeLines.push({
+      text: brief.close,
+      ...(brief.confirmation
+        ? { cueAfter: "Check your calendar and offer 2–3 slots in their time zone" }
+        : {}),
+    });
+  }
+  if (brief.confirmation) {
+    closeLines.push({
+      text: brief.confirmation,
+      ...(brief.postBookQuestion ? { cueAfter: "Once agreed, ask before hanging up" } : {}),
+    });
+  }
+  if (brief.postBookQuestion) {
+    closeLines.push({ text: brief.postBookQuestion });
+  }
+
+  const options: Array<{ label: string; lines: BranchLine[] }> = [
+    ...brief.objections.map((o) => ({
+      label: o.objection,
+      lines: [
+        { text: o.answer, ...(o.followUp ? { cueAfter: "Pause and listen" } : {}) },
+        ...(o.followUp ? [{ text: o.followUp }] : []),
+      ],
+    })),
+    ...(brief.gatekeeper ? [{ label: "Gatekeeper", lines: [{ text: brief.gatekeeper }] }] : []),
+    { label: "Voicemail", lines: [{ text: brief.voicemail }] },
+    ...(qualifyQuestions.length > 0
+      ? [
+          {
+            label: "Qualify",
+            lines: qualifyQuestions.map(
+              (q, idx): BranchLine =>
+                idx < qualifyQuestions.length - 1
+                  ? { text: q, cueAfter: "Pause and listen" }
+                  : { text: q },
+            ),
+          },
+        ]
       : []),
+    ...(closeLines.length > 0 ? [{ label: "Close", lines: closeLines }] : []),
   ];
+
   const branch = picked == null ? null : options[picked];
   const cue = "mt-1 mb-3 text-[13px] italic text-ink-receipt-2";
   const spoken = "space-y-2 font-prose text-[17px] leading-[1.5] text-ink-cream sm:text-[18px]";
@@ -73,10 +123,37 @@ export function CallScript({
       : brief.context?.find((c) =>
           ["Last email sent", "Company", "Fit assessment", "Research angle"].includes(c.label),
         ));
+
+  const openerCue =
+    technique === "question"
+      ? "Listen for their answer"
+      : technique === "context" || technique === "value"
+        ? "Pause briefly"
+        : "Pause for permission";
+
+  const pitchLines = [
+    brief.background,
+    brief.relevance,
+    brief.problem,
+    brief.offer,
+    directCloseInMain ? brief.close : brief.questions[0],
+  ].filter((line): line is string => Boolean(line));
+
+  const closingCue = directCloseInMain
+    ? "Pause for their reaction"
+    : technique === "question"
+      ? "Pause and follow their thread"
+      : "Listen for what they do today";
+
   return (
     <div className="space-y-4 [overflow-wrap:anywhere]">
-      {!live && (highlight || brief.objective) && (
+      {!live && (highlight || brief.objective || technique) && (
         <div className="space-y-1 border-l-2 border-ink-rule-2 pl-3 font-prose text-[14px] text-ink-cream-2">
+          {technique && (
+            <p className="font-mono text-[11px] text-ink-muted">
+              Technique · <span className="text-ink-cream">{callTechniqueLabel(technique)}</span>
+            </p>
+          )}
           {highlight && (
             <p className="line-clamp-2">
               <span className="mr-2 text-[12px] text-ink-muted">{highlight.label}</span>
@@ -105,26 +182,40 @@ export function CallScript({
               Back to opening
             </Button>
           </div>
-          {branch.lines.map(
-            (line, i) =>
-              line && (
-                <div key={line}>
-                  <p className={spoken}>{line}</p>
-                  {branch.lines[i + 1] && <p className={cue}>Pause and listen</p>}
-                </div>
-              ),
-          )}
+          {branch.lines.map((line) => (
+            <div key={line.text}>
+              <p className={spoken}>{line.text}</p>
+              {line.cueAfter && <p className={cue}>{line.cueAfter}</p>}
+            </div>
+          ))}
         </div>
       ) : (
         <div>
-          <p className={spoken}>{brief.opener}</p>
-          <p className={cue}>Pause for permission</p>
-          <div className={spoken}>
-            {[brief.relevance, brief.problem, brief.offer, brief.questions[0]].map(
-              (line) => line && <p key={line}>{line}</p>,
+          {!hasWarmReply &&
+            prospectFirstName &&
+            (technique === "dos" || technique === "callout") && (
+              <p className={cue}>Confirm name first: &ldquo;Hey {prospectFirstName}?&rdquo;</p>
             )}
+          <p className={spoken}>{brief.opener}</p>
+          <p className={cue}>{openerCue}</p>
+          {brief.interrupt && (
+            <>
+              <p className={spoken}>{brief.interrupt}</p>
+              <p className={cue}>Pause for their answer</p>
+            </>
+          )}
+          {brief.contract && (
+            <>
+              <p className={spoken}>{brief.contract}</p>
+              <p className={cue}>Quick beat, then pitch</p>
+            </>
+          )}
+          <div className={spoken}>
+            {pitchLines.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
           </div>
-          <p className={cue}>Listen for what they do today</p>
+          <p className={cue}>{closingCue}</p>
         </div>
       )}
       {!live && choices}

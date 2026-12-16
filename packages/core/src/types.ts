@@ -1,4 +1,9 @@
-import type { DecisionReason, QueueShow } from "@oneshot-gtm/shared-types";
+import type {
+  CallScriptStyle,
+  CallTechnique,
+  DecisionReason,
+  QueueShow,
+} from "@oneshot-gtm/shared-types";
 export interface ReceiptRecord {
   id: number;
   play_name: string;
@@ -952,6 +957,17 @@ export interface CallsConfig {
     /** Whole minutes from the member's answer. Defaults to 10. */
     maxMinutes?: number;
   } | null;
+  /**
+   * Call script opener/flow style: `"split"` (default) deterministically
+   * randomizes across `scriptArms` per prospect so `/measure` can compare
+   * conversion rates side by side; a single technique pins that style.
+   */
+  scriptStyle?: CallScriptStyle;
+  /**
+   * Techniques included when `scriptStyle` is `"split"`. Defaults to all six
+   * techniques (`dos`, `pbo`, `context`, `value`, `question`, `callout`).
+   */
+  scriptArms?: CallTechnique[];
 }
 
 export type QueueStatus = "pending" | "approved" | "rejected" | "sent" | "expired";

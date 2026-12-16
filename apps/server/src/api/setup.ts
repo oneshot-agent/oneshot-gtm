@@ -1,10 +1,13 @@
 import { currentMember } from "../members.ts";
 import { saveServerConfig } from "./_config-save.ts";
 import {
+  isCallScriptStyle,
+  isCallTechnique,
   LINKEDIN_TEMPLATE_FIELDS,
   normalizeWebsite,
   renderLinkedInTemplate,
   templateProblems,
+  type CallTechnique,
   type LinkedInTemplateStep,
 } from "@oneshot-gtm/shared-types";
 import { aiFingerprint, invalidateOnboardingAI } from "./onboarding.ts";
@@ -1122,6 +1125,24 @@ export function mergeCalls(
       ...(record !== undefined ? { record: record === true ? "ask" : record } : {}),
       ...(maxMinutes !== undefined ? { maxMinutes } : {}),
     };
+  }
+  if (incoming.scriptStyle !== undefined) {
+    if (!isCallScriptStyle(incoming.scriptStyle))
+      throw new SetupValidationError(
+        "calls.scriptStyle must be split, dos, pbo, context, value, question or callout",
+      );
+    next.scriptStyle = incoming.scriptStyle;
+  }
+  if (incoming.scriptArms !== undefined) {
+    if (
+      !Array.isArray(incoming.scriptArms) ||
+      incoming.scriptArms.length === 0 ||
+      incoming.scriptArms.some((a) => !isCallTechnique(a))
+    )
+      throw new SetupValidationError(
+        "calls.scriptArms must be a non-empty list of call techniques",
+      );
+    next.scriptArms = [...new Set(incoming.scriptArms as CallTechnique[])];
   }
   return next;
 }
