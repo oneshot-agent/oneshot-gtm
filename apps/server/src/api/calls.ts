@@ -101,6 +101,9 @@ export async function callBriefRoute(req: Request): Promise<Response> {
   const playName = body["playName"];
   if (playName !== undefined && playName !== null && typeof playName !== "string")
     return jsonResponse({ error: "playName must be a string" }, 400, req);
+  const technique = body["technique"];
+  if (technique !== undefined && technique !== null && !isCallTechnique(technique))
+    return jsonResponse({ error: "technique must be a valid call technique" }, 400, req);
   const regenerate =
     body["regenerate"] === true || new URL(req.url).searchParams.get("regenerate") === "1";
   if (!getLedger().getProspectById(prospectId))
@@ -109,6 +112,7 @@ export async function callBriefRoute(req: Request): Promise<Response> {
     const brief = await callBriefFor({
       prospectId,
       ...(typeof playName === "string" && playName ? { playName } : {}),
+      ...(isCallTechnique(technique) ? { technique } : {}),
       regenerate,
     });
     return jsonResponse({ brief }, 200, req);

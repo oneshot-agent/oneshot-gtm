@@ -298,6 +298,8 @@ type BriefInput = {
   playName: string | null;
   cfg: OneShotConfig;
   sequenceOffer?: SequenceOfferValue | null;
+  technique?: CallTechnique;
+  techniqueOverride?: boolean;
 };
 
 /** One local read of the evidence for the prompt, its cache key and the research tab. */
@@ -399,7 +401,10 @@ function briefInputs(input: BriefInput) {
   const postsBlock = callPostsBlock(prospect);
   const voice = voiceBlock("call");
   const prospectKey = prospect.email?.trim().toLowerCase() || `prospect:${prospect.id}`;
-  const technique = callTechniqueFor(cfg, prospectKey);
+  const defaultTechnique = callTechniqueFor(cfg, prospectKey);
+  const technique = input.technique ?? defaultTechnique;
+  const techniqueOverride =
+    input.techniqueOverride ?? (input.technique != null && input.technique !== defaultTechnique);
   const user = [
     `FOUNDER: ${cfg.founderName ?? "(unknown)"}`,
     `PRODUCT: ${cfg.productOneLiner ?? "(unknown)"}`,
@@ -421,14 +426,15 @@ function briefInputs(input: BriefInput) {
   const contextKey = createHash("sha256")
     .update(JSON.stringify([3, system, user, context, playName]))
     .digest("hex");
-  return { user, system, contextKey, context, prior, offer, technique };
+  return { user, system, contextKey, context, prior, offer, technique, techniqueOverride };
 }
 
 export async function buildCallBrief(
   input: BriefInput,
   prepared = briefInputs(input),
 ): Promise<CallBrief> {
-  const { user, system, contextKey, context, prior, offer, technique } = prepared;
+  const { user, system, contextKey, context, prior, offer, technique, techniqueOverride } =
+    prepared;
   const { prospect, cfg } = input;
   const res = await complete({
     messages: [
@@ -448,7 +454,14 @@ export async function buildCallBrief(
     proofSource: cfg.productBrief,
     emailed: prior.length > 0,
   });
-  return { ...brief, technique, context, contextKey, flags: callBriefFlags(brief) };
+  return {
+    ...brief,
+    technique,
+    ...(techniqueOverride ? { techniqueOverride: true } : {}),
+    context,
+    contextKey,
+    flags: callBriefFlags(brief),
+  };
 }
 
 /** The technique recorded on this prospect's stored brief (cadence preview or on-demand), if any. */
@@ -479,6 +492,8 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
     playName,
     cfg: ctx.cfg,
     sequenceOffer: offer,
+    ...(ctx.callTechnique ? { technique: ctx.callTechnique } : {}),
+    ...(ctx.callTechniqueOverride != null ? { techniqueOverride: ctx.callTechniqueOverride } : {}),
   });
   const offerKey = offerKeyOf(offer);
   const phone = phoneForCall(ctx.prospect.id, ctx.cfg).phone;
@@ -502,6 +517,7 @@ export async function callBriefFor(input: {
   prospectId: number;
   playName?: string | null;
   regenerate?: boolean;
+  technique?: CallTechnique;
 }): Promise<CallBrief> {
   const ledger = getLedger();
   const step =
@@ -510,23 +526,47 @@ export async function callBriefFor(input: {
     const draft = ledger.getCadenceDraft({ prospectId: input.prospectId, playName: step });
     const stored = draft?.payload as StepPayload | undefined;
     const prospect = ledger.getProspectById(input.prospectId);
+    const inheritedTechnique =
+      !input.technique &&
+      !input.regenerate &&
+      stored?.kind === "call" &&
+      stored.brief?.techniqueOverride &&
+      isCallTechnique(stored.brief.technique)
+        ? stored.brief.technique
+        : undefined;
+    const effectiveTechnique = input.technique ?? inheritedTechnique;
+    const inheritedOverride = inheritedTechnique != null;
     if (
       !input.regenerate &&
       prospect &&
       stored?.kind === "call" &&
       stored.brief &&
+      (!input.technique || stored.brief.technique === input.technique) &&
       (stored.brief.contextKey
         ? stored.brief.contextKey ===
-          briefInputs({ prospect, playName: step, cfg: loadConfig() }).contextKey
-        : (stored.offerKey ?? null) === offerKeyOf(sequenceOffer(prospect, step)))
+          briefInputs({
+            prospect,
+            playName: step,
+            cfg: loadConfig(),
+            ...(effectiveTechnique ? { technique: effectiveTechnique } : {}),
+            ...(inheritedOverride ? { techniqueOverride: true } : {}),
+          }).contextKey
+        : !input.technique &&
+          (stored.offerKey ?? null) === offerKeyOf(sequenceOffer(prospect, step)))
     )
       return stored.brief;
     // The demo serves what was saved, stale or not, and never writes a new one.
     if (process.env["ONESHOT_GTM_DEMO"] === "1") {
-      if (!input.regenerate && stored?.kind === "call" && stored.brief) return stored.brief;
+      if (!input.regenerate && !input.technique && stored?.kind === "call" && stored.brief)
+        return stored.brief;
       throw new Error("No saved call brief in this demo.");
     }
-    const preview = await previewCadenceStep({ prospectId: input.prospectId, playName: step });
+    const preview = await previewCadenceStep({
+      prospectId: input.prospectId,
+      playName: step,
+      ...(effectiveTechnique ? { callTechnique: effectiveTechnique } : {}),
+      ...(inheritedOverride ? { callTechniqueOverride: true } : {}),
+    });
     if ("waiting" in preview || "skipped" in preview) throw new Error(preview.message);
     if (preview.payload.kind !== "call") throw new Error("the next step is no longer a call");
     return preview.payload.brief;
@@ -545,21 +585,39 @@ export async function callBriefFor(input: {
   // the cadence or its queue row since makes the cached brief stale.
   const offer = playName ? sequenceOffer(prospect, playName) : null;
   const offerKey = offerKeyOf(offer);
-  const request = { prospect, playName, cfg: loadConfig(), sequenceOffer: offer };
+  const cached = ledger.getCallBrief(input.prospectId);
+  const inheritedTechnique =
+    !input.technique &&
+    !input.regenerate &&
+    cached &&
+    cached.playName === playName &&
+    cached.brief.techniqueOverride &&
+    isCallTechnique(cached.brief.technique)
+      ? cached.brief.technique
+      : undefined;
+  const effectiveTechnique = input.technique ?? inheritedTechnique;
+  const request: BriefInput = {
+    prospect,
+    playName,
+    cfg: loadConfig(),
+    sequenceOffer: offer,
+    ...(effectiveTechnique ? { technique: effectiveTechnique } : {}),
+    ...(inheritedTechnique != null ? { techniqueOverride: true } : {}),
+  };
   const prepared = briefInputs(request);
   if (!input.regenerate) {
-    const cached = ledger.getCallBrief(input.prospectId);
     if (
       cached &&
       cached.playName === playName &&
+      (!input.technique || cached.brief.technique === input.technique) &&
       (cached.brief.contextKey
         ? cached.brief.contextKey === prepared.contextKey
-        : cached.offerKey === offerKey)
+        : !input.technique && cached.offerKey === offerKey)
     )
       return cached.brief;
   }
   if (process.env["ONESHOT_GTM_DEMO"] === "1") {
-    const saved = input.regenerate ? null : ledger.getCallBrief(input.prospectId);
+    const saved = input.regenerate || input.technique ? null : cached;
     if (saved && saved.playName === playName) return saved.brief;
     throw new Error("No saved call brief in this demo.");
   }

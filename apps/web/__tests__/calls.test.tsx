@@ -753,6 +753,9 @@ describe("calls page: review fixes", () => {
     };
     client.setQueryData(briefKey({ prospectId: 2, playName: null }), dosBrief);
     const html = page(data(), 2);
+    expect(html).toContain('aria-label="Call script technique"');
+    expect(html).toContain('aria-pressed="true" title="Door opener (DOS)"');
+    expect(html).toContain("Call out");
     expect(html).toContain("Door opener (DOS)");
     expect(html).toContain("Confirm name first");
     expect(html).toContain("swim lane");

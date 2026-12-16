@@ -3,6 +3,7 @@ import type {
   CadenceSequenceView,
   CadenceUpcomingStep,
   CallBrief,
+  CallTechnique,
   DraftAngleChoice,
 } from "@oneshot-gtm/shared-types";
 import {
@@ -10,6 +11,7 @@ import {
   CADENCE_SEND_UNRESOLVED,
   CALL_OUTCOMES,
   LINKEDIN_SEND_PENDING,
+  isCallTechnique,
   isFounderOrCeoTitle,
   replyIntentMeta,
   templatePlaceholders,
@@ -205,6 +207,8 @@ export interface CadenceContext {
    * builder reads it from the cadence (`sequenceOffer`).
    */
   sequenceOffer?: SequenceOfferValue | null;
+  callTechnique?: CallTechnique;
+  callTechniqueOverride?: boolean;
 }
 
 /**
@@ -2837,6 +2841,8 @@ export async function previewCadenceStep(input: {
   rotateAngle?: boolean;
   /** Calls OneShot as the LinkedIn account's workspace: the live profile read for a LinkedIn step. */
   linkedIn?: LinkedInCaller;
+  callTechnique?: CallTechnique;
+  callTechniqueOverride?: boolean;
 }): Promise<CadenceStepPreview | CadenceStepWaiting | CadenceStepSkipped> {
   const ledger = getLedger();
   const cfg = loadConfig();
@@ -3028,6 +3034,20 @@ export async function previewCadenceStep(input: {
   const builder = reinvite
     ? (ctx: CadenceContext) => buildLinkedInInvite(ctx, input.playName)
     : step.builder;
+  const storedCallBrief =
+    step.channel === "call" && !input.callTechnique
+      ? (ledger.getCadenceDraft({ prospectId: input.prospectId, playName: input.playName })
+          ?.payload as StepPayload | undefined)
+      : undefined;
+  const inheritedCallTechnique =
+    storedCallBrief?.kind === "call" &&
+    storedCallBrief.brief?.techniqueOverride &&
+    isCallTechnique(storedCallBrief.brief.technique)
+      ? storedCallBrief.brief.technique
+      : undefined;
+  const resolvedCallTechnique = input.callTechnique ?? inheritedCallTechnique;
+  const resolvedCallTechniqueOverride =
+    input.callTechniqueOverride ?? (inheritedCallTechnique != null ? true : undefined);
   const drafted: StepPayload | null = mailDraft
     ? { kind: "direct_mail", draftId: mailDraft.id }
     : await builder({
@@ -3037,6 +3057,10 @@ export async function previewCadenceStep(input: {
         maxBodyWords: step.maxBodyWords ?? 100,
         stepIndex: nextIndex,
         ...(seqOffer ? { sequenceOffer: seqOffer.offer } : {}),
+        ...(resolvedCallTechnique ? { callTechnique: resolvedCallTechnique } : {}),
+        ...(resolvedCallTechniqueOverride != null
+          ? { callTechniqueOverride: resolvedCallTechniqueOverride }
+          : {}),
         ...(step.channel === "linkedin"
           ? liveReadOf(input.linkedIn, prospect, input.playName)
           : {}),

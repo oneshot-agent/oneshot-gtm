@@ -613,9 +613,9 @@ export const api = {
   },
   callBrief: (
     prospectId: number,
-    opts: { playName?: string | null; regenerate?: boolean } = {},
+    opts: { playName?: string | null; regenerate?: boolean; technique?: CallTechnique } = {},
   ) => {
-    if (IS_DEMO && !opts.regenerate) {
+    if (IS_DEMO && !opts.regenerate && !opts.technique) {
       const q = new URLSearchParams({ prospectId: String(prospectId) });
       if (opts.playName) q.set("playName", opts.playName);
       return demoGet<{ brief: CallBrief }>(`/calls/brief?${q}`);
@@ -624,6 +624,7 @@ export const api = {
       prospectId,
       ...(opts.playName ? { playName: opts.playName } : {}),
       ...(opts.regenerate ? { regenerate: true } : {}),
+      ...(opts.technique ? { technique: opts.technique } : {}),
     });
   },
   logCall: (prospectId: number, req: LogCallRequest) =>
