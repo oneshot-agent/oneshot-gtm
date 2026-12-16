@@ -727,15 +727,23 @@ export async function withdrawInviteForOptOut(input: {
   prospectId: number;
   playName: string;
   invite: LiveLinkedInInvite;
+  nowMs: number;
   account: { workspace: string; accountId: string };
   linkedIn: LinkedInCaller;
   jobDeadlineAt?: number;
-}): Promise<"withdrawn" | "ended" | "failed" | "running"> {
+}): Promise<"withdrawn" | "ended" | "failed" | "running" | "unconfirmed"> {
   const attempt = input.invite.invitationId
     ? await attemptWithdraw({ ...input, withdrawnBy: "opt_out" })
     : "not_pending";
   if (attempt === "failed" || attempt === "running") return attempt;
   const withdrawn = typeof attempt !== "string" && isWithdrawnStatus(attempt.status);
+  if (!withdrawn && attempt !== "not_pending") {
+    getLedger().updateLinkedInInviteEvent({
+      id: input.invite.event.id,
+      metadata: { lastWithdrawAttemptAt: new Date(input.nowMs).toISOString() },
+    });
+    return "unconfirmed";
+  }
   if (input.invite.endedAt && attempt === "not_pending") {
     getLedger().updateLinkedInInviteEvent({
       id: input.invite.event.id,

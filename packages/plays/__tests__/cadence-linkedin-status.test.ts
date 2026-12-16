@@ -2425,6 +2425,40 @@ describe("invites whose cadence already ended", () => {
     expect(kinds()).toEqual(["invitations"]);
   });
 
+  it.each([true, false])(
+    "backs off an unconfirmed opt-out without blocking other withdrawals (handoff: %s)",
+    async (handedOff) => {
+      if (handedOff) await handOff("sender_gone");
+      else inviteSent();
+      const second = anotherInvite("sam-roe", 4);
+      for (const id of [prospectId, second]) {
+        ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "unsubscribed" });
+      }
+      const linkedIn = caller({
+        invitations: () => {
+          throw new Error("list unavailable");
+        },
+        withdraw: ({ invitationId }) =>
+          invitationId !== `inv-${prospectId}`
+            ? { status: "withdrawn" }
+            : handedOff
+              ? {}
+              : { status: "unknown" },
+      });
+      const start = Date.now();
+      const sweep = (hours: number) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(start + hours * 3600_000) });
+      expect(await sweep(0)).toMatchObject({ stopped: 1, withdrawn: 1, optedOut: 1 });
+      expect(withdrawals()).toEqual([]);
+      expect(inviteMeta().invitationStatus).not.toBe("not_pending");
+      expect(Boolean(inviteMeta().endedAt)).toBe(handedOff);
+      await sweep(23);
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(2);
+      await sweep(24);
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(3);
+    },
+  );
+
   it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
     await handOff("sender_gone");
     ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });

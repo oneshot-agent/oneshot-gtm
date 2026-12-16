@@ -197,6 +197,7 @@ export async function sweepLinkedInInvitations(input: {
       }),
     );
   };
+  const nowMs = (input.now ?? new Date()).getTime();
   const withdrawOptOut = async (account: Account, item: SweepItem, ahead = false) => {
     out.calls++;
     lookedAhead ||= ahead;
@@ -204,6 +205,7 @@ export async function sweepLinkedInInvitations(input: {
       prospectId: item.prospectId,
       playName: item.playName,
       invite: item.invite,
+      nowMs,
       account,
       linkedIn: ahead ? lookAhead : input.linkedIn,
       // Ahead, the job gets one look.
@@ -218,7 +220,6 @@ export async function sweepLinkedInInvitations(input: {
     if (outcome === "failed") optOutFailed.add(accountKey(account));
     return outcome;
   };
-  const nowMs = (input.now ?? new Date()).getTime();
   const noteHandoffCheck = (item: SweepItem) => {
     if (!item.invite.endedAt) return;
     ledger.updateLinkedInInviteEvent({
