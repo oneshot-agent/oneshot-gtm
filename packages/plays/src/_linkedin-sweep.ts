@@ -280,7 +280,8 @@ export async function sweepLinkedInInvitations(input: {
     out.chatsLinked = linkInviteChats();
   };
   const timeoutMs = linkedInInviteTimeoutDays() * DAY_MS;
-  const overdue = (item: SweepItem) => nowMs - item.invite.invitedAtMs >= timeoutMs;
+  const needsStatusRead = (item: SweepItem) =>
+    !!item.invite.endedAt || nowMs - item.invite.invitedAtMs >= timeoutMs;
 
   // Pending invites, grouped by the account that sent them.
   const byAccount = new Map<string, { account: Account; items: SweepItem[] }>();
@@ -433,7 +434,7 @@ export async function sweepLinkedInInvitations(input: {
     const queue = [...items];
     if (holding && !listDown) {
       for (const prior of earlier) {
-        if (prior.optedOut || !overdue(prior)) continue;
+        if (prior.optedOut || !needsStatusRead(prior)) continue;
         if (changed.get(prior.invite.invitationId!)?.status !== "accepted") queue.push(prior);
       }
     }
@@ -479,12 +480,12 @@ export async function sweepLinkedInInvitations(input: {
         continue;
       }
       if (listDown || item.optOutOnly) continue;
-      if (!invitation && !overdue(item) && !truncated) continue;
+      if (!invitation && !needsStatusRead(item) && !truncated) continue;
       // A withdrawal that failed waits a day before the next try, unless the
       // invitation changed since. The retry reads its status first, so an
       // accept hidden past a full page is still caught then.
       if (!invitation && !item.invite.endedAt && nowMs - lastTry < DAY_MS) continue;
-      // Overdue, or the list was a full page: the resolver asks for that one
+      // Due for a check, or the list was full: the resolver asks for that one
       // invitation (before withdrawing anything), so neither an accept past
       // the page nor one that slipped past the watermark is skipped.
       const deferred = retryReserved && index === 0 && !invitation;

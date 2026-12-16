@@ -2473,6 +2473,32 @@ describe("invites whose cadence already ended", () => {
     expect(withdrawals()).toEqual([]);
   });
 
+  it("recovers a withdrawal missed during handoff cooldown after the timeout increases", async () => {
+    await handOff("sender_gone");
+    const core = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const saved = core.loadConfig();
+    core.saveConfig({ ...saved, linkedin: { inviteTimeoutDays: 30 } });
+    try {
+      anotherInvite("sam-roe", 2);
+      const start = Date.now();
+      await sweepLinkedInInvitations({ linkedIn: pendingList(), now: new Date(start) });
+      await sweepLinkedInInvitations({
+        linkedIn: pendingList("withdrawn"),
+        now: new Date(start + 3600_000),
+      });
+      expect(withdrawals()).toEqual([]);
+      const linkedIn = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: ({ invitationId }) => ({ invitation_id: invitationId, status: "withdrawn" }),
+      });
+      await sweepLinkedInInvitations({ linkedIn, now: new Date(start + 24 * 3600_000) });
+      expect(kinds()).toEqual(["invitations", "invitations", "invitations", "invitation"]);
+      expect(withdrawals()).toEqual([expect.objectContaining({ withdrawnBy: "manual" })]);
+    } finally {
+      core.saveConfig(saved);
+    }
+  });
+
   it.each(["sender_gone", "attempts_exhausted"] as const)(
     "reconciles an external withdrawal after the %s handoff without another timeout",
     async (reason) => {
