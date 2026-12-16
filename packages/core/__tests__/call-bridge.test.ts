@@ -161,7 +161,7 @@ describe("OneShot bridge", () => {
     };
     result.status = "holding";
     expect(await bridge.status(id)).toMatchObject({ answerPending: true, answered: "unknown" });
-    // If OneShot leaves answered_by unset past the 3s AMD grace window, connect rather than timing out.
+    // TODO(oneshot-bridge): Remove this 3s fallback assertion once OneShot populates person.answered_by.
     result.person = {
       ...leg,
       answered_by: null,

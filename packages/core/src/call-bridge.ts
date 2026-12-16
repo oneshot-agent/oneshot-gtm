@@ -127,9 +127,12 @@ function duration(result: BridgeCallResult): number | null {
 }
 
 /**
- * How long a joined caller may sit in `holding` with no AMD classification
- * (`answered_by: null`) before assuming the provider did not run AMD on the
- * person leg and letting the bridge connect.
+ * TODO(oneshot-bridge): Temporary workaround while OneShot's `bridgeCall`
+ * (`connect: "on_confirm"`) leaves `person.answered_by` and `person.answered_at`
+ * null during `status: "holding"` (setting only `person.joined_at`), causing
+ * 40s `person_unconfirmed` timeouts. Remove `UNCLASSIFIED_HOLD_GRACE_MS` and
+ * `unclassifiedHoldReady` once OneShot populates `person.answered_by` on the
+ * person leg; keep the `person_unconfirmed` reason mapping.
  */
 const UNCLASSIFIED_HOLD_GRACE_MS = 3_000;
 
@@ -141,6 +144,7 @@ function mapStatus(result: BridgeCallResult, nowMs: number = Date.now()): Bridge
     : Number.NaN;
   const personJoined = Number.isFinite(personJoinedAt);
   const personAnswered = !!(result.person?.answered_at || personJoined);
+  // TODO(oneshot-bridge): Remove fallback once OneShot populates `person.answered_by`.
   const unclassifiedHoldReady =
     result.status === "holding" &&
     !human &&
