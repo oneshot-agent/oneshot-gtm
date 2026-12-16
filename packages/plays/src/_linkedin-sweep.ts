@@ -90,7 +90,9 @@ function pendingInvites(): Array<{ account: Account; item: SweepItem }> {
   for (const c of getLedger().listLinkedInInviteCadences()) {
     const invite = liveLinkedInInvite(c.prospect_id, c.play_name);
     if (!invite || invite.withdrawn || !invite.invitationId) continue;
-    if (invite.acceptedAt || invite.alreadyConnected || invite.endedAt) continue;
+    if (invite.acceptedAt || invite.alreadyConnected) continue;
+    const optedOut = c.opted_out === 1 && invite.invitationStatus !== "not_pending";
+    if (invite.endedAt && !optedOut) continue;
     const account = invite.sentBy ?? fallback;
     if (!account) continue;
     pending.push({
@@ -99,7 +101,7 @@ function pendingInvites(): Array<{ account: Account; item: SweepItem }> {
         prospectId: c.prospect_id,
         playName: c.play_name,
         invite,
-        optedOut: c.opted_out === 1,
+        optedOut,
       },
     });
   }

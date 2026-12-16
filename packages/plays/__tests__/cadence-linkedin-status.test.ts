@@ -2326,6 +2326,56 @@ describe("invites whose cadence already ended", () => {
       .filter((e) => e.status === "withdrawn")
       .map((e) => JSON.parse(e.metadata_json ?? "{}") as Record<string, unknown>);
 
+  async function handOff(reason: "sender_gone" | "attempts_exhausted") {
+    inviteSent({ daysAgo: 22 });
+    const linkedIn = caller({
+      invitations: () => ({
+        invitations: [{ invitation_id: `inv-${prospectId}`, status: "pending" }],
+      }),
+      accounts: () => ({
+        accounts: [{ id: "acct-1", status: reason === "sender_gone" ? "revoked" : "connected" }],
+      }),
+      withdraw: failedWithdrawal,
+    });
+    for (let day = 0; day < (reason === "sender_gone" ? 1 : 3); day++) {
+      await sweepLinkedInInvitations({ linkedIn, now: new Date(Date.now() + day * 25 * 3600_000) });
+    }
+    expect(inviteMeta()).toMatchObject({ withdrawStatus: reason, endedAt: expect.any(String) });
+    calls = [];
+  }
+
+  it.each(["sender_gone", "attempts_exhausted"] as const)(
+    "honors a later opt-out after the %s handoff without resuming timeout withdrawals",
+    async (reason) => {
+      await handOff(reason);
+      const sweep = () =>
+        sweepLinkedInInvitations({
+          linkedIn: pendingList(),
+          now: new Date(Date.now() + 25 * 3600_000),
+        });
+      await sweep();
+      expect(kinds()).not.toContain("withdraw");
+      ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+      expect(await sweep()).toMatchObject({ withdrawn: 1, optedOut: 1 });
+      await sweep();
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(1);
+      expect(withdrawals()).toEqual([expect.objectContaining({ withdrawnBy: "opt_out" })]);
+    },
+  );
+
+  it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
+    await handOff("sender_gone");
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const linkedIn = caller({
+      invitations: () => ({ invitations: [] }),
+      withdraw: () => ({ status: "not_pending" }),
+    });
+    await sweepLinkedInInvitations({ linkedIn });
+    await sweepLinkedInInvitations({ linkedIn });
+    expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(1);
+    expect(withdrawals()).toEqual([]);
+  });
+
   it("still records an accept after a reply ended the cadence, and advances nothing", async () => {
     inviteSent();
     ledger.recordProspectReply(prospectId);
