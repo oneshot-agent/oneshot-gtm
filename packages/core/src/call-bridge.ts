@@ -126,14 +126,7 @@ function duration(result: BridgeCallResult): number | null {
   return Number.isFinite(startsAt) ? Math.max(0, Math.round((endsAt - startsAt) / 1000)) : null;
 }
 
-/**
- * TODO(oneshot-bridge): Temporary workaround while OneShot's `bridgeCall`
- * (`connect: "on_confirm"`) leaves `person.answered_by` and `person.answered_at`
- * null during `status: "holding"` (setting only `person.joined_at`), causing
- * 40s `person_unconfirmed` timeouts. Remove `UNCLASSIFIED_HOLD_GRACE_MS` and
- * `unclassifiedHoldReady` once OneShot populates `person.answered_by` on the
- * person leg; keep the `person_unconfirmed` reason mapping.
- */
+// TODO(oneshot-bridge): Remove once OneShot populates person.answered_by during holding; keep person_unconfirmed mapping.
 const UNCLASSIFIED_HOLD_GRACE_MS = 3_000;
 
 function mapStatus(result: BridgeCallResult, nowMs: number = Date.now()): BridgeCallState {
@@ -144,7 +137,6 @@ function mapStatus(result: BridgeCallResult, nowMs: number = Date.now()): Bridge
     : Number.NaN;
   const personJoined = Number.isFinite(personJoinedAt);
   const personAnswered = !!(result.person?.answered_at || personJoined);
-  // TODO(oneshot-bridge): Remove fallback once OneShot populates `person.answered_by`.
   const unclassifiedHoldReady =
     result.status === "holding" &&
     !human &&
@@ -169,8 +161,6 @@ function mapStatus(result: BridgeCallResult, nowMs: number = Date.now()): Bridge
     prospectAnswered,
     durationSec: duration(result),
     answered: machine ? "machine" : human || unclassifiedHoldReady ? "human" : "unknown",
-    // Prefer confirmed AMD; fall back after the brief grace window if the provider
-    // leaves `person.answered_by` unset while the caller is joined on hold.
     answerPending: result.status !== "holding" || (!human && !machine && !unclassifiedHoldReady),
     record: result.recording.mode === "off" ? false : result.recording.mode,
     ...(refused
