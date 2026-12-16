@@ -92,7 +92,6 @@ function pendingInvites(): Array<{ account: Account; item: SweepItem }> {
     if (!invite || invite.withdrawn || !invite.invitationId) continue;
     if (invite.acceptedAt || invite.alreadyConnected) continue;
     const optedOut = c.opted_out === 1 && invite.invitationStatus !== "not_pending";
-    if (invite.endedAt && !optedOut) continue;
     const account = invite.sentBy ?? fallback;
     if (!account) continue;
     pending.push({
@@ -277,7 +276,7 @@ export async function sweepLinkedInInvitations(input: {
     group.items.push(item);
     byAccount.set(key, group);
     swept.add(sweptKey(account, item));
-    out.pending++;
+    if (!item.invite.endedAt) out.pending++;
   }
   const logSwept = (): void =>
     logEvent("linkedin.invitation_sweep", {
@@ -289,7 +288,7 @@ export async function sweepLinkedInInvitations(input: {
       opted_out: out.optedOut,
       chats_linked: out.chatsLinked,
     });
-  if (out.pending === 0) {
+  if (byAccount.size === 0) {
     await finish();
     if (out.stopped > 0) logSwept();
     return out;
@@ -467,7 +466,7 @@ export async function sweepLinkedInInvitations(input: {
       // A withdrawal that failed waits a day before the next try, unless the
       // invitation changed since. The retry reads its status first, so an
       // accept hidden past a full page is still caught then.
-      if (!invitation && nowMs - lastTry < DAY_MS) continue;
+      if (!invitation && !item.invite.endedAt && nowMs - lastTry < DAY_MS) continue;
       // Overdue, or the list was a full page: the resolver asks for that one
       // invitation (before withdrawing anything), so neither an accept past
       // the page nor one that slipped past the watermark is skipped.

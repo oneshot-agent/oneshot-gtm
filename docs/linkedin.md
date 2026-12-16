@@ -216,7 +216,7 @@ What Replies learns from your edits is a proposal you approve; see [learning](./
 
 - **Each person once.** A person counts by their newest invite.
 - **Accepted.** Counted from the recorded acceptance, else from a one-to-one conversation with the person, else from a first message having gone out. An accept nobody has messaged can be missed, so read the acceptance rate as a floor. "Already connected" is shown apart; people a profile read showed as connected got no invite and are not counted as invites sent.
-- **Withdrawn.** `timeout` when oneshot-gtm withdrew it after the wait, `opt_out` when it withdrew it because they opted out, `manual` when you did, `unknown` when no cause was recorded. **Needs manual withdraw** is separate from completed withdrawals and pending invites. Run `oneshot-gtm linkedin invites --status needs_manual_withdraw` to see which invites to withdraw on LinkedIn.
+- **Withdrawn.** `timeout` when oneshot-gtm withdrew it after the wait, `opt_out` when it withdrew it because they opted out, `manual` when you did, `unknown` when no cause was recorded. **Needs manual withdraw** is separate from completed withdrawals and pending invites. Run `oneshot-gtm linkedin invites --status needs_manual_withdraw` to see which invites to withdraw on LinkedIn. Once the dashboard's status check sees OneShot confirm the withdrawal, the invite moves from this list to `manual`.
 - **Replies.** Shown two ways: to the first message, and at any point after the invite. The same reply from two sources counts once.
 - **Evidence clause.** The funnel splits by whether the note carried an evidence clause.
 - **Friend invites.** Invites to people who replied by email are their own row, outside the cold funnel.
