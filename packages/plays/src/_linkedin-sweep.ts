@@ -19,6 +19,7 @@ import {
   type LinkedInSweepBudget,
 } from "./_linkedin-pending.ts";
 import {
+  handoffCheckDue,
   liveLinkedInInvite,
   parseLinkedInInvitations,
   resolveLinkedInInvite,
@@ -84,7 +85,7 @@ const accountKey = (a: Account): string => `${a.workspace}:${a.accountId}`;
 const watermarkKey = (a: Account): string => `linkedin.invitations.since:${accountKey(a)}`;
 
 /** Every invite still waiting on an answer, with the account that sent it. */
-function pendingInvites(): Array<{ account: Account; item: SweepItem }> {
+function pendingInvites(nowMs: number): Array<{ account: Account; item: SweepItem }> {
   const fallback = linkedInOutreachAccount();
   const pending: Array<{ account: Account; item: SweepItem }> = [];
   for (const c of getLedger().listLinkedInInviteCadences()) {
@@ -92,6 +93,7 @@ function pendingInvites(): Array<{ account: Account; item: SweepItem }> {
     if (!invite || invite.withdrawn || !invite.invitationId) continue;
     if (invite.acceptedAt || invite.alreadyConnected) continue;
     const optedOut = c.opted_out === 1 && invite.invitationStatus !== "not_pending";
+    if (invite.endedAt && !handoffCheckDue(invite, optedOut, nowMs)) continue;
     const account = invite.sentBy ?? fallback;
     if (!account) continue;
     pending.push({
@@ -216,6 +218,17 @@ export async function sweepLinkedInInvitations(input: {
     if (outcome === "failed") optOutFailed.add(accountKey(account));
     return outcome;
   };
+  const nowMs = (input.now ?? new Date()).getTime();
+  const noteHandoffCheck = (item: SweepItem) => {
+    if (!item.invite.endedAt) return;
+    ledger.updateLinkedInInviteEvent({
+      id: item.invite.event.id,
+      metadata: {
+        lastHandoffCheckAt: new Date(nowMs).toISOString(),
+        handoffCheckedOptOut: item.optedOut,
+      },
+    });
+  };
   const resolveInvite = async (item: SweepItem, invitation: LinkedInInvitationInfo | undefined) => {
     if (!invitation) out.calls++;
     const resolution = await resolveLinkedInInvite({
@@ -234,6 +247,7 @@ export async function sweepLinkedInInvitations(input: {
       jobDeadlineAt: budget.jobDeadlineAt(),
       ...(invitation ? { invitation } : {}),
     });
+    if (resolution.state === "ended" || resolution.state === "unknown") noteHandoffCheck(item);
     if (resolution.state === "accepted") out.accepted++;
     else if (resolution.state === "result" && resolution.result.action === "completed") {
       out.stopped++;
@@ -254,7 +268,7 @@ export async function sweepLinkedInInvitations(input: {
     // one to someone who opted out would stay open until the next run. Any
     // send asked counts: a record can outlast a failure in the bookkeeping after it.
     const asked = out.pendingSends.checked - out.pendingSends.unreached;
-    const late = invitesFirst && asked > 0 ? pendingInvites() : [];
+    const late = invitesFirst && asked > 0 ? pendingInvites(nowMs) : [];
     for (const { account, item } of late) {
       if (!item.optedOut || swept.has(sweptKey(account, item)) || down(account)) continue;
       const invitation = listedByAccount.get(accountKey(account))?.get(item.invite.invitationId!);
@@ -264,13 +278,12 @@ export async function sweepLinkedInInvitations(input: {
     }
     out.chatsLinked = linkInviteChats();
   };
-  const nowMs = (input.now ?? new Date()).getTime();
   const timeoutMs = linkedInInviteTimeoutDays() * DAY_MS;
   const overdue = (item: SweepItem) => nowMs - item.invite.invitedAtMs >= timeoutMs;
 
   // Pending invites, grouped by the account that sent them.
   const byAccount = new Map<string, { account: Account; items: SweepItem[] }>();
-  for (const { account, item } of pendingInvites()) {
+  for (const { account, item } of pendingInvites(nowMs)) {
     const key = accountKey(account);
     const group = byAccount.get(key) ?? { account, items: [] };
     group.items.push(item);
@@ -399,6 +412,9 @@ export async function sweepLinkedInInvitations(input: {
       // opt-out withdrawals are still tried: an invite left to someone who
       // opted out could be accepted.
       listFailed.add(accountKey(account));
+      for (const item of items) {
+        if (!item.optedOut) noteHandoffCheck(item);
+      }
       logEvent(
         "linkedin.invitation_sweep.list_failed",
         {

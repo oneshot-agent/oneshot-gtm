@@ -118,6 +118,20 @@ function parseMeta(json: string | null): Record<string, unknown> {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
+export function handoffCheckDue(
+  invite: LiveLinkedInInvite,
+  optedOut: boolean,
+  nowMs: number,
+): boolean {
+  const meta = parseMeta(invite.event.metadata_json);
+  if (optedOut) {
+    if (nowMs - Date.parse(invite.lastWithdrawAttemptAt ?? "") < DAY_MS) return false;
+    if (meta.handoffCheckedOptOut !== true) return true;
+  }
+  const lastCheck = Date.parse(str(meta.lastHandoffCheckAt) ?? "");
+  return Number.isNaN(lastCheck) || nowMs - lastCheck >= DAY_MS;
+}
+
 /**
  * The newest sent invite for a prospect and play: an earlier one may have
  * been withdrawn by hand and the person invited again.

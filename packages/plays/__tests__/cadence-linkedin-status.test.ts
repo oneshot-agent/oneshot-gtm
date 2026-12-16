@@ -2374,6 +2374,57 @@ describe("invites whose cadence already ended", () => {
     expect((await sweepLinkedInInvitations({ linkedIn })).calls).toBe(0);
   });
 
+  it.each(["pending", "declined_or_unknown"])(
+    "checks a handed-off invite still reported as %s only once a day",
+    async (status) => {
+      await handOff("attempts_exhausted");
+      const linkedIn = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: () => ({ invitation_id: `inv-${prospectId}`, status }),
+      });
+      const start = Date.now() + 75 * 3600_000;
+      const sweep = (minutes: number) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(start + minutes * 60_000) });
+      await sweep(0);
+      expect(kinds()).toEqual(["invitations", "invitation"]);
+      ledger.close();
+      ledger = new Ledger(dbPath);
+      expect((await sweep(30)).calls).toBe(0);
+      expect((await sweep(24 * 60 - 1)).calls).toBe(0);
+      await sweep(24 * 60);
+      expect(kinds()).toEqual(["invitations", "invitation", "invitations", "invitation"]);
+      expect((await sweep(24 * 60 + 30)).calls).toBe(0);
+    },
+  );
+
+  it("backs off a revoked sender's failed list without delaying a new opt-out", async () => {
+    await handOff("sender_gone");
+    const linkedIn = caller({
+      invitations: () => {
+        throw new Error("LinkedIn grant was revoked");
+      },
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    const start = Date.now();
+    const sweep = (minutes: number) =>
+      sweepLinkedInInvitations({ linkedIn, now: new Date(start + minutes * 60_000) });
+    await sweep(0);
+    expect((await sweep(30)).calls).toBe(0);
+    expect(kinds()).toEqual(["invitations"]);
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    expect(await sweep(60)).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    expect(kinds()).toEqual(["invitations", "invitations", "withdraw"]);
+  });
+
+  it("does not keep bypassing the daily check after a declined opt-out handoff", async () => {
+    await handOff("sender_gone");
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const linkedIn = pendingList("declined_or_unknown");
+    await sweepLinkedInInvitations({ linkedIn });
+    await sweepLinkedInInvitations({ linkedIn, now: new Date(Date.now() + 30 * 60_000) });
+    expect(kinds()).toEqual(["invitations"]);
+  });
+
   it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
     await handOff("sender_gone");
     ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
@@ -2399,8 +2450,9 @@ describe("invites whose cadence already ended", () => {
           now: new Date(),
           conversationFor: () => null,
         });
+      let now = new Date(Date.now() + 75 * 3600_000);
       const sweep = (linkedIn: ReturnType<typeof caller>) =>
-        sweepLinkedInInvitations({ linkedIn, now: new Date(Date.now() + 25 * 3600_000) });
+        sweepLinkedInInvitations({ linkedIn, now });
       expect(await sweep(pendingList())).toMatchObject({ pending: 0, stopped: 0, withdrawn: 0 });
       expect(report().rows[0]?.state).toBe("needs_manual_withdraw");
       const confirmation =
@@ -2410,12 +2462,16 @@ describe("invites whose cadence already ended", () => {
               invitations: () => ({ invitations: [] }),
               invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "withdrawn" }),
             });
+      expect((await sweep(confirmation)).calls).toBe(0);
+      now = new Date(now.getTime() + 24 * 3600_000);
       expect(await sweep(confirmation)).toMatchObject({ stopped: 0, withdrawn: 0 });
       expect(report().rows[0]).toMatchObject({ state: "withdrawn", withdrawnBy: "manual" });
       expect(report().view.funnel.withdrawn).toMatchObject({ manual: 1, needsManualWithdraw: 0 });
       expect(ledger.getCadence(prospectId, PLAY)!.stop_reason).toBe("invite_timeout");
       expect(kinds()).not.toContain("accounts");
       expect(kinds()).not.toContain("withdraw");
+      expect((await sweep(confirmation)).calls).toBe(0);
+      now = new Date(now.getTime() + 24 * 3600_000);
       expect((await sweep(confirmation)).calls).toBe(0);
       expect(withdrawals()).toHaveLength(1);
     },
