@@ -46,6 +46,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
 });
 
 const {
+  computeLinkedInFunnel,
   SendDeferredError,
   LINKEDIN_WORKER_READ_TIMEOUT_MS,
   LINKEDIN_WORKER_TIMEOUT_MS,
@@ -2368,6 +2369,7 @@ describe("invites whose cadence already ended", () => {
     ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
     const linkedIn = caller({
       invitations: () => ({ invitations: [] }),
+      invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "declined_or_unknown" }),
       withdraw: () => ({ status: "not_pending" }),
     });
     await sweepLinkedInInvitations({ linkedIn });
@@ -2375,6 +2377,39 @@ describe("invites whose cadence already ended", () => {
     expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(1);
     expect(withdrawals()).toEqual([]);
   });
+
+  it.each(["sender_gone", "attempts_exhausted"] as const)(
+    "reconciles an external withdrawal after the %s handoff without another timeout",
+    async (reason) => {
+      await handOff(reason);
+      const report = () =>
+        computeLinkedInFunnel({
+          source: ledger.readLinkedInFunnelSource(),
+          workspace: "alpha",
+          now: new Date(),
+          conversationFor: () => null,
+        });
+      const sweep = (linkedIn: ReturnType<typeof caller>) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(Date.now() + 25 * 3600_000) });
+      expect(await sweep(pendingList())).toMatchObject({ pending: 0, stopped: 0, withdrawn: 0 });
+      expect(report().rows[0]?.state).toBe("needs_manual_withdraw");
+      const confirmation =
+        reason === "sender_gone"
+          ? pendingList("withdrawn")
+          : caller({
+              invitations: () => ({ invitations: [] }),
+              invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "withdrawn" }),
+            });
+      expect(await sweep(confirmation)).toMatchObject({ stopped: 0, withdrawn: 0 });
+      expect(report().rows[0]).toMatchObject({ state: "withdrawn", withdrawnBy: "manual" });
+      expect(report().view.funnel.withdrawn).toMatchObject({ manual: 1, needsManualWithdraw: 0 });
+      expect(ledger.getCadence(prospectId, PLAY)!.stop_reason).toBe("invite_timeout");
+      expect(kinds()).not.toContain("accounts");
+      expect(kinds()).not.toContain("withdraw");
+      expect((await sweep(confirmation)).calls).toBe(0);
+      expect(withdrawals()).toHaveLength(1);
+    },
+  );
 
   it("still records an accept after a reply ended the cadence, and advances nothing", async () => {
     inviteSent();

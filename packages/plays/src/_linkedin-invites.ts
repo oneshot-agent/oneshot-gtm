@@ -289,6 +289,7 @@ async function fetchInvitation(
 
 export type InviteResolution =
   | { state: "accepted" }
+  | { state: "ended" }
   /** No status could be read (sweep mode only). */
   | { state: "unknown" }
   /** `withdrewNow`: this call withdrew the invite at the timeout. */
@@ -362,22 +363,21 @@ export async function resolveLinkedInInvite(input: ResolveInviteInput): Promise<
       }
       return { state: "accepted" };
     }
-    if (info.status === "withdrawn") {
-      if (!invite.withdrawn && !input.dryRun) {
-        ledger.recordLinkedInInviteEvent({
-          prospectId: input.prospectId,
-          playName: input.playName,
-          stepIndex: invite.event.step_index,
-          status: "withdrawn",
-          metadata: {
-            invitationId: info.invitationId,
-            withdrawStatus: "withdrawn",
-            withdrawnBy: "manual",
-          },
-        });
-      }
-      return ends("LinkedIn invite was withdrawn");
+    if (info.status === "withdrawn" && !invite.withdrawn && !input.dryRun) {
+      ledger.recordLinkedInInviteEvent({
+        prospectId: input.prospectId,
+        playName: input.playName,
+        stepIndex: invite.event.step_index,
+        status: "withdrawn",
+        metadata: {
+          invitationId: info.invitationId,
+          withdrawStatus: "withdrawn",
+          withdrawnBy: "manual",
+        },
+      });
     }
+    if (input.mode === "sweep" && invite.endedAt) return { state: "ended" };
+    if (info.status === "withdrawn") return ends("LinkedIn invite was withdrawn");
     if (info.status === "not_sent") {
       if (!input.dryRun) {
         ledger.updateLinkedInInviteEvent({
@@ -414,9 +414,8 @@ export async function resolveLinkedInInvite(input: ResolveInviteInput): Promise<
 }
 
 /**
- * Ends the invite's cadence and closes the invite out. A friend invite (#791)
- * has no cadence row, so stopping does nothing for it: the `endedAt` mark is
- * what takes it off the unattended sweep's list.
+ * A friend invite has no cadence row, so the sweep relies on `endedAt` to
+ * stop timeout retries even when a handoff still needs a status check.
  */
 function endInvite(
   input: ResolveInviteInput,
