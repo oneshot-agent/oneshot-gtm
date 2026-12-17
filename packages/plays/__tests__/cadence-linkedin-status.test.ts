@@ -46,6 +46,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
 });
 
 const {
+  computeLinkedInFunnel,
   SendDeferredError,
   LINKEDIN_WORKER_READ_TIMEOUT_MS,
   LINKEDIN_WORKER_TIMEOUT_MS,
@@ -2325,6 +2326,285 @@ describe("invites whose cadence already ended", () => {
       .listLinkedInInviteEvents(prospectId, PLAY)
       .filter((e) => e.status === "withdrawn")
       .map((e) => JSON.parse(e.metadata_json ?? "{}") as Record<string, unknown>);
+
+  async function handOff(reason: "sender_gone" | "attempts_exhausted") {
+    inviteSent({ daysAgo: 22 });
+    const linkedIn = caller({
+      invitations: () => ({
+        invitations: [{ invitation_id: `inv-${prospectId}`, status: "pending" }],
+      }),
+      accounts: () => ({
+        accounts: [{ id: "acct-1", status: reason === "sender_gone" ? "revoked" : "connected" }],
+      }),
+      withdraw: failedWithdrawal,
+    });
+    for (let day = 0; day < (reason === "sender_gone" ? 1 : 3); day++) {
+      await sweepLinkedInInvitations({ linkedIn, now: new Date(Date.now() + day * 25 * 3600_000) });
+    }
+    expect(inviteMeta()).toMatchObject({ withdrawStatus: reason, endedAt: expect.any(String) });
+    calls = [];
+  }
+
+  it.each(["sender_gone", "attempts_exhausted"] as const)(
+    "honors a later opt-out after the %s handoff without resuming timeout withdrawals",
+    async (reason) => {
+      await handOff(reason);
+      const sweep = () =>
+        sweepLinkedInInvitations({
+          linkedIn: pendingList(),
+          now: new Date(Date.now() + 25 * 3600_000),
+        });
+      await sweep();
+      expect(kinds()).not.toContain("withdraw");
+      ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+      expect(await sweep()).toMatchObject({ withdrawn: 1, optedOut: 1 });
+      await sweep();
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(1);
+      expect(withdrawals()).toEqual([expect.objectContaining({ withdrawnBy: "opt_out" })]);
+    },
+  );
+
+  it("marks an invite failed when OneShot reports not_sent after handoff", async () => {
+    await handOff("sender_gone");
+    const linkedIn = pendingList("not_sent");
+    expect(await sweepLinkedInInvitations({ linkedIn })).toMatchObject({ stopped: 0 });
+    const events = ledger.listLinkedInInviteEvents(prospectId, PLAY);
+    expect(events.map((event) => event.status)).toEqual(["failed"]);
+    expect(inviteMeta()).toMatchObject({ failureReason: "not_sent", invitationStatus: "not_sent" });
+    expect((await sweepLinkedInInvitations({ linkedIn })).calls).toBe(0);
+  });
+
+  it.each(["pending", "declined_or_unknown"])(
+    "checks a handed-off invite still reported as %s only once a day",
+    async (status) => {
+      await handOff("attempts_exhausted");
+      const linkedIn = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: () => ({ invitation_id: `inv-${prospectId}`, status }),
+      });
+      const start = Date.now() + 75 * 3600_000;
+      const sweep = (minutes: number) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(start + minutes * 60_000) });
+      await sweep(0);
+      expect(kinds()).toEqual(["invitations", "invitation"]);
+      ledger.close();
+      ledger = new Ledger(dbPath);
+      expect((await sweep(30)).calls).toBe(0);
+      expect((await sweep(24 * 60 - 1)).calls).toBe(0);
+      await sweep(24 * 60);
+      expect(kinds()).toEqual(["invitations", "invitation", "invitations", "invitation"]);
+      expect((await sweep(24 * 60 + 30)).calls).toBe(0);
+    },
+  );
+
+  it("backs off a revoked sender's failed list without delaying a new opt-out", async () => {
+    await handOff("sender_gone");
+    const linkedIn = caller({
+      invitations: () => {
+        throw new Error("LinkedIn grant was revoked");
+      },
+      withdraw: () => ({ status: "withdrawn" }),
+    });
+    const start = Date.now();
+    const sweep = (minutes: number) =>
+      sweepLinkedInInvitations({ linkedIn, now: new Date(start + minutes * 60_000) });
+    await sweep(0);
+    expect((await sweep(30)).calls).toBe(0);
+    expect(kinds()).toEqual(["invitations"]);
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    expect(await sweep(60)).toMatchObject({ withdrawn: 1, optedOut: 1 });
+    expect(kinds()).toEqual(["invitations", "invitations", "withdraw"]);
+  });
+
+  it("does not keep bypassing the daily check after a declined opt-out handoff", async () => {
+    await handOff("sender_gone");
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const linkedIn = pendingList("declined_or_unknown");
+    await sweepLinkedInInvitations({ linkedIn });
+    await sweepLinkedInInvitations({ linkedIn, now: new Date(Date.now() + 30 * 60_000) });
+    expect(kinds()).toEqual(["invitations"]);
+  });
+
+  it.each([true, false])(
+    "backs off an unconfirmed opt-out without blocking other withdrawals (handoff: %s)",
+    async (handedOff) => {
+      if (handedOff) await handOff("sender_gone");
+      else inviteSent();
+      const second = anotherInvite("sam-roe", 4);
+      for (const id of [prospectId, second]) {
+        ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "unsubscribed" });
+      }
+      const linkedIn = caller({
+        invitations: () => {
+          throw new Error("list unavailable");
+        },
+        withdraw: ({ invitationId }) =>
+          invitationId !== `inv-${prospectId}`
+            ? { status: "withdrawn" }
+            : handedOff
+              ? {}
+              : { status: "unknown" },
+      });
+      const start = Date.now();
+      const sweep = (hours: number) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(start + hours * 3600_000) });
+      expect(await sweep(0)).toMatchObject({ stopped: 1, withdrawn: 1, optedOut: 1 });
+      expect(withdrawals()).toEqual([]);
+      expect(inviteMeta().invitationStatus).not.toBe("not_pending");
+      expect(Boolean(inviteMeta().endedAt)).toBe(handedOff);
+      await sweep(23);
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(2);
+      await sweep(24);
+      expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(3);
+    },
+  );
+
+  it.each([true, false])(
+    "rechecks the invite despite a replayed unconfirmed opt-out (handoff: %s)",
+    async (handedOff) => {
+      if (handedOff) await handOff("sender_gone");
+      else inviteSent();
+      ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+      const keys = new Set<unknown>();
+      let status = "pending";
+      const linkedIn = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: ({ invitationId }) => ({ invitation_id: invitationId, status }),
+        withdraw: ({ idempotencyKey }) => {
+          if (keys.has(idempotencyKey)) {
+            throw Object.assign(new Error("Duplicate request"), {
+              statusCode: 409,
+              code: "duplicate_request",
+              requestId: "original",
+            });
+          }
+          keys.add(idempotencyKey);
+          return { status: "pending", request_id: "original" };
+        },
+        wait: () => ({ status: "unknown" }),
+      });
+      const start = Date.now();
+      const sweep = (hours: number) =>
+        sweepLinkedInInvitations({ linkedIn, now: new Date(start + hours * 3600_000) });
+      await sweep(0);
+      await sweep(24);
+      expect(withdrawals()).toEqual([]);
+      expect(kinds().filter((kind) => kind === "wait")).toHaveLength(2);
+      status = "withdrawn";
+      calls = [];
+      expect(await sweep(48)).toMatchObject({ withdrawn: 0, optedOut: 0 });
+      expect(kinds()).toEqual(["invitations", "invitation"]);
+      expect(keys.size).toBe(1);
+      expect(withdrawals()).toEqual([expect.objectContaining({ withdrawnBy: "manual" })]);
+      expect((await sweep(72)).calls).toBe(0);
+    },
+  );
+
+  it("checks a declined_or_unknown invite only daily after an unconfirmed opt-out", async () => {
+    inviteSent();
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const linkedIn = caller({
+      invitations: () => ({ invitations: [] }),
+      invitation: ({ invitationId }) => ({
+        invitation_id: invitationId,
+        status: "declined_or_unknown",
+      }),
+      withdraw: () => ({ status: "unknown" }),
+    });
+    const start = Date.now();
+    const sweep = (hours: number) =>
+      sweepLinkedInInvitations({ linkedIn, now: new Date(start + hours * 3600_000) });
+    const perInvite = () => kinds().filter((kind) => kind !== "invitations");
+    await sweep(0);
+    await sweep(24);
+    expect(perInvite()).toEqual(["withdraw", "invitation"]);
+    ledger.close();
+    ledger = new Ledger(dbPath);
+    await sweep(24.5);
+    await sweep(47.5);
+    expect(perInvite()).toEqual(["withdraw", "invitation"]);
+    await sweep(48);
+    await sweep(48.5);
+    expect(perInvite()).toEqual(["withdraw", "invitation", "invitation"]);
+  });
+
+  it("does not repeat a late opt-out withdrawal that found nothing pending", async () => {
+    await handOff("sender_gone");
+    ledger.setCadenceStatus({ prospectId, playName: PLAY, status: "unsubscribed" });
+    const linkedIn = caller({
+      invitations: () => ({ invitations: [] }),
+      invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "declined_or_unknown" }),
+      withdraw: () => ({ status: "not_pending" }),
+    });
+    await sweepLinkedInInvitations({ linkedIn });
+    await sweepLinkedInInvitations({ linkedIn });
+    expect(kinds().filter((kind) => kind === "withdraw")).toHaveLength(1);
+    expect(withdrawals()).toEqual([]);
+  });
+
+  it("recovers a withdrawal missed during handoff cooldown after the timeout increases", async () => {
+    await handOff("sender_gone");
+    const core = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const saved = core.loadConfig();
+    core.saveConfig({ ...saved, linkedin: { inviteTimeoutDays: 30 } });
+    try {
+      anotherInvite("sam-roe", 2);
+      const start = Date.now();
+      await sweepLinkedInInvitations({ linkedIn: pendingList(), now: new Date(start) });
+      await sweepLinkedInInvitations({
+        linkedIn: pendingList("withdrawn"),
+        now: new Date(start + 3600_000),
+      });
+      expect(withdrawals()).toEqual([]);
+      const linkedIn = caller({
+        invitations: () => ({ invitations: [] }),
+        invitation: ({ invitationId }) => ({ invitation_id: invitationId, status: "withdrawn" }),
+      });
+      await sweepLinkedInInvitations({ linkedIn, now: new Date(start + 24 * 3600_000) });
+      expect(kinds()).toEqual(["invitations", "invitations", "invitations", "invitation"]);
+      expect(withdrawals()).toEqual([expect.objectContaining({ withdrawnBy: "manual" })]);
+    } finally {
+      core.saveConfig(saved);
+    }
+  });
+
+  it.each(["sender_gone", "attempts_exhausted"] as const)(
+    "reconciles an external withdrawal after the %s handoff without another timeout",
+    async (reason) => {
+      await handOff(reason);
+      const report = () =>
+        computeLinkedInFunnel({
+          source: ledger.readLinkedInFunnelSource(),
+          workspace: "alpha",
+          now: new Date(),
+          conversationFor: () => null,
+        });
+      let now = new Date(Date.now() + 75 * 3600_000);
+      const sweep = (linkedIn: ReturnType<typeof caller>) =>
+        sweepLinkedInInvitations({ linkedIn, now });
+      expect(await sweep(pendingList())).toMatchObject({ pending: 0, stopped: 0, withdrawn: 0 });
+      expect(report().rows[0]?.state).toBe("needs_manual_withdraw");
+      const confirmation =
+        reason === "sender_gone"
+          ? pendingList("withdrawn")
+          : caller({
+              invitations: () => ({ invitations: [] }),
+              invitation: () => ({ invitation_id: `inv-${prospectId}`, status: "withdrawn" }),
+            });
+      expect((await sweep(confirmation)).calls).toBe(0);
+      now = new Date(now.getTime() + 24 * 3600_000);
+      expect(await sweep(confirmation)).toMatchObject({ stopped: 0, withdrawn: 0 });
+      expect(report().rows[0]).toMatchObject({ state: "withdrawn", withdrawnBy: "manual" });
+      expect(report().view.funnel.withdrawn).toMatchObject({ manual: 1, needsManualWithdraw: 0 });
+      expect(ledger.getCadence(prospectId, PLAY)!.stop_reason).toBe("invite_timeout");
+      expect(kinds()).not.toContain("accounts");
+      expect(kinds()).not.toContain("withdraw");
+      expect((await sweep(confirmation)).calls).toBe(0);
+      now = new Date(now.getTime() + 24 * 3600_000);
+      expect((await sweep(confirmation)).calls).toBe(0);
+      expect(withdrawals()).toHaveLength(1);
+    },
+  );
 
   it("still records an accept after a reply ended the cadence, and advances nothing", async () => {
     inviteSent();

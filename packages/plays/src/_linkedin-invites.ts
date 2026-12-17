@@ -96,13 +96,14 @@ export interface LiveLinkedInInvite {
   knownConnection: boolean;
   /** The last status OneShot reported for it, once read. */
   invitationStatus: string | null;
-  /** The invite was closed out (timed out undeclared, or its cadence ended): nothing left to poll. */
+  /** A timeout handoff ends ordinary retries, not the recipient's right to opt out. */
   endedAt: string | null;
   invitedAtMs: number;
   /** The queue row that sent it; null for a continuation or friend invite, or one recorded before rows were. */
   queueId: number | null;
   /** When an unattended withdrawal last failed, so the sweep waits a day before trying again. */
   lastWithdrawAttemptAt: string | null;
+  optOutWithdrawUnconfirmed: boolean;
 }
 
 function parseMeta(json: string | null): Record<string, unknown> {
@@ -117,6 +118,20 @@ function parseMeta(json: string | null): Record<string, unknown> {
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+export function handoffCheckDue(
+  invite: LiveLinkedInInvite,
+  optedOut: boolean,
+  nowMs: number,
+): boolean {
+  const meta = parseMeta(invite.event.metadata_json);
+  if (optedOut) {
+    if (nowMs - Date.parse(invite.lastWithdrawAttemptAt ?? "") < DAY_MS) return false;
+    if (meta.handoffCheckedOptOut !== true) return true;
+  }
+  const lastCheck = Date.parse(str(meta.lastHandoffCheckAt) ?? "");
+  return Number.isNaN(lastCheck) || nowMs - lastCheck >= DAY_MS;
+}
 
 /**
  * The newest sent invite for a prospect and play: an earlier one may have
@@ -152,6 +167,7 @@ export function liveInviteFromEvents(events: SequenceEventRecord[]): LiveLinkedI
     invitedAtMs: Date.parse(sqliteToIso(event.created_at)),
     queueId: typeof meta.queueId === "number" ? meta.queueId : null,
     lastWithdrawAttemptAt: str(meta.lastWithdrawAttemptAt),
+    optOutWithdrawUnconfirmed: meta.optOutWithdrawUnconfirmed === true,
   };
 }
 
@@ -263,7 +279,7 @@ export function linkedInWaitingSince(input: {
   return new Date(at).toISOString().slice(0, 10);
 }
 
-async function fetchInvitation(
+export async function fetchInvitation(
   linkedIn: LinkedInCaller | undefined,
   invite: LiveLinkedInInvite | null,
   account: { workspace: string; accountId: string } | null,
@@ -289,6 +305,7 @@ async function fetchInvitation(
 
 export type InviteResolution =
   | { state: "accepted" }
+  | { state: "ended" }
   /** No status could be read (sweep mode only). */
   | { state: "unknown" }
   /** `withdrewNow`: this call withdrew the invite at the timeout. */
@@ -362,32 +379,29 @@ export async function resolveLinkedInInvite(input: ResolveInviteInput): Promise<
       }
       return { state: "accepted" };
     }
-    if (info.status === "withdrawn") {
-      if (!invite.withdrawn && !input.dryRun) {
-        ledger.recordLinkedInInviteEvent({
-          prospectId: input.prospectId,
-          playName: input.playName,
-          stepIndex: invite.event.step_index,
-          status: "withdrawn",
-          metadata: {
-            invitationId: info.invitationId,
-            withdrawStatus: "withdrawn",
-            withdrawnBy: "manual",
-          },
-        });
-      }
-      return ends("LinkedIn invite was withdrawn");
+    if (info.status === "withdrawn" && !invite.withdrawn && !input.dryRun) {
+      ledger.recordLinkedInInviteEvent({
+        prospectId: input.prospectId,
+        playName: input.playName,
+        stepIndex: invite.event.step_index,
+        status: "withdrawn",
+        metadata: {
+          invitationId: info.invitationId,
+          withdrawStatus: "withdrawn",
+          withdrawnBy: "manual",
+        },
+      });
     }
-    if (info.status === "not_sent") {
-      if (!input.dryRun) {
-        ledger.updateLinkedInInviteEvent({
-          id: invite.event.id,
-          status: "failed",
-          metadata: { failureReason: "not_sent", invitationStatus: "not_sent" },
-        });
-      }
-      return ends("LinkedIn invite was never sent (not_sent)");
+    if (info.status === "not_sent" && !input.dryRun) {
+      ledger.updateLinkedInInviteEvent({
+        id: invite.event.id,
+        status: "failed",
+        metadata: { failureReason: "not_sent", invitationStatus: "not_sent" },
+      });
     }
+    if (input.mode === "sweep" && invite.endedAt) return { state: "ended" };
+    if (info.status === "withdrawn") return ends("LinkedIn invite was withdrawn");
+    if (info.status === "not_sent") return ends("LinkedIn invite was never sent (not_sent)");
     const pending = info.status === "pending";
     if (!pending && !input.dryRun && invite.invitationStatus !== info.status) {
       // Remembered, so the sweep never withdraws an invite OneShot calls declined.
@@ -414,9 +428,8 @@ export async function resolveLinkedInInvite(input: ResolveInviteInput): Promise<
 }
 
 /**
- * Ends the invite's cadence and closes the invite out. A friend invite (#791)
- * has no cadence row, so stopping does nothing for it: the `endedAt` mark is
- * what takes it off the unattended sweep's list.
+ * A friend invite has no cadence row, so the sweep relies on `endedAt` to
+ * stop timeout retries even when a handoff still needs a status check.
  */
 function endInvite(
   input: ResolveInviteInput,
@@ -680,7 +693,7 @@ async function attemptWithdraw(input: {
     }
     return { status };
   } catch (err) {
-    ledger.linkedInSendAttempts.noteFailed(withdrawKey, err);
+    const keyAdvanced = ledger.linkedInSendAttempts.noteFailed(withdrawKey, err);
     const message = (err as Error)?.message ?? "";
     if (
       timeout &&
@@ -695,6 +708,9 @@ async function attemptWithdraw(input: {
       metadata: {
         lastWithdrawAttemptAt: new Date().toISOString(),
         withdrawAttempts: attempts + 1,
+        ...(keyAdvanced && invite.optOutWithdrawUnconfirmed
+          ? { optOutWithdrawUnconfirmed: false }
+          : {}),
       },
     });
     return timeout && attempts + 1 >= MAX_TIMEOUT_WITHDRAW_ATTEMPTS
@@ -716,15 +732,32 @@ export async function withdrawInviteForOptOut(input: {
   prospectId: number;
   playName: string;
   invite: LiveLinkedInInvite;
+  nowMs: number;
   account: { workspace: string; accountId: string };
   linkedIn: LinkedInCaller;
   jobDeadlineAt?: number;
-}): Promise<"withdrawn" | "ended" | "failed" | "running"> {
+}): Promise<"withdrawn" | "ended" | "failed" | "running" | "unconfirmed"> {
   const attempt = input.invite.invitationId
     ? await attemptWithdraw({ ...input, withdrawnBy: "opt_out" })
     : "not_pending";
   if (attempt === "failed" || attempt === "running") return attempt;
   const withdrawn = typeof attempt !== "string" && isWithdrawnStatus(attempt.status);
+  if (!withdrawn && attempt !== "not_pending") {
+    getLedger().updateLinkedInInviteEvent({
+      id: input.invite.event.id,
+      metadata: {
+        lastWithdrawAttemptAt: new Date(input.nowMs).toISOString(),
+        optOutWithdrawUnconfirmed: true,
+      },
+    });
+    return "unconfirmed";
+  }
+  if (input.invite.endedAt && attempt === "not_pending") {
+    getLedger().updateLinkedInInviteEvent({
+      id: input.invite.event.id,
+      metadata: { invitationStatus: "not_pending" },
+    });
+  }
   endLinkedInInvite({
     prospectId: input.prospectId,
     playName: input.playName,

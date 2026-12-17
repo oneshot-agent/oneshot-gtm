@@ -1336,20 +1336,29 @@ export function setChannelEventIntent(
 }
 
 /**
- * A LinkedIn opt-out for a prospect who holds no reply row of their own (the
- * thread was reassigned to them): an `opt_out` event, not a reply, so it
+ * A LinkedIn opt-out without a reply row: an `opt_out` event, not a reply, so it
  * counts in no reply stats yet blocks contact like an unsubscribe label.
  */
 export function recordLinkedInOptOut(
   db: Database,
-  input: { prospectId: number; externalEventId: string; occurredAt: string },
+  input: {
+    prospectId: number;
+    externalEventId: string;
+    occurredAt: string;
+    source?: "operator" | "oneshot-linkedin";
+  },
 ): boolean {
   db.prepare(
     `INSERT INTO channel_events
        (source, external_event_id, prospect_id, channel, event_type, occurred_at, intent, intent_review)
-     VALUES ('oneshot-linkedin', ?, ?, 'linkedin', 'opt_out', ?, 'unsubscribe', 0)
+     VALUES (?, ?, ?, 'linkedin', 'opt_out', ?, 'unsubscribe', 0)
      ON CONFLICT(source, external_event_id) DO UPDATE SET intent = 'unsubscribe'`,
-  ).run(input.externalEventId, input.prospectId, input.occurredAt);
+  ).run(
+    input.source ?? "oneshot-linkedin",
+    input.externalEventId,
+    input.prospectId,
+    input.occurredAt,
+  );
   return true;
 }
 
@@ -1839,8 +1848,8 @@ const inviteRowSql = (alias: string): string => `${alias}.channel = 'linkedin'
  * ends the cadence, not the invite, so an accept is still recorded and a
  * timed-out invite still withdrawn. Friend invites (#791) have no cadence and
  * are listed the same way. Only the newest invite of each prospect and play
- * counts, and one already accepted, already connected, ended or withdrawn is
- * left out; the sweep checks the events again (liveLinkedInInvite).
+ * counts. A timeout handoff ends the cadence but leaves the invite outstanding
+ * on LinkedIn, so a later opt-out must still reach it.
  *
  * `opted_out` is 1 when the person asked not to be contacted (an unsubscribe
  * on any channel, or a cadence stopped as do-not-contact): the sweep then
@@ -1871,7 +1880,8 @@ export function listLinkedInInviteCadences(
                AND s2.status = 'sent' AND ${invite("s2")}
           )
           AND ${meta("acceptedAt")} IS NULL
-          AND ${meta("endedAt")} IS NULL
+          AND (${meta("endedAt")} IS NULL
+               OR ${meta("withdrawStatus")} IN ('sender_gone', 'attempts_exhausted'))
           AND COALESCE(${meta("inviteStatus")}, '') != 'already_connected'
           AND NOT EXISTS (
             SELECT 1 FROM sequence_events w

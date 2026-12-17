@@ -1241,11 +1241,7 @@ export class Ledger {
   }
 
   /** @see ledger-cadence.ts#recordLinkedInOptOut */
-  recordLinkedInOptOut(input: {
-    prospectId: number;
-    externalEventId: string;
-    occurredAt: string;
-  }): boolean {
+  recordLinkedInOptOut(input: Parameters<typeof cadRecordLinkedInOptOut>[1]): boolean {
     return cadRecordLinkedInOptOut(this.db, input);
   }
 

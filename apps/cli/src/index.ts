@@ -3,6 +3,7 @@ import { registerDirectMailCommand } from "./commands/direct-mail.ts";
 import {
   commandLinkedInContinueCadences,
   commandLinkedInImportTouched,
+  commandLinkedInOptOut,
   commandLinkedInReattribute,
   commandLinkedInReconcile,
 } from "./commands/linkedin.ts";
@@ -480,6 +481,13 @@ linkedin
   .option("--status <status>", "pending, accepted, withdrawn or needs_manual_withdraw")
   .option("--json", "output as JSON")
   .action(runOrFail((opts: LinkedInInvitesOptions) => commandLinkedInInvites(opts)));
+linkedin
+  .command("opt-out")
+  .argument("<prospect-id>", "prospectId from linkedin invites --json", positiveInt("prospect-id"))
+  .description(
+    "Record do-not-contact across channels in this workspace, even after an invite timeout. Stops live cadences and flags outstanding invites for withdrawal.",
+  )
+  .action(runOrFail(commandLinkedInOptOut));
 linkedin
   .command("import-touched [file]")
   .description(

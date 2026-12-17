@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Database } from "bun:sqlite";
 import { getLedger } from "@oneshot-gtm/core";
+import { commandLinkedInOptOut } from "../src/commands/linkedin.ts";
 import { commandLinkedInInvites, commandMeasure } from "../src/commands/measure-linkedin.ts";
 import { setJsonMode } from "../src/output.ts";
 
@@ -135,6 +136,26 @@ describe("measure --json", () => {
     expect(out).not.toContain("No LinkedIn invites sent in this view.");
     expect(out).toMatch(/invites sent\s+0/);
     expect(out).toMatch(/already connected\s+1/);
+  });
+});
+
+describe("linkedin opt-out", () => {
+  it("flags a handed-off invitation for withdrawal without replacing the timeout stop", () => {
+    const ledger = getLedger();
+    const prospectId = invite("Sol", 25, { withdrawStatus: "sender_gone", endedAt: iso(2) });
+    const cadence = { prospectId, playName: "luma-events" };
+    ledger.enrollCadence({ ...cadence, channel: "linkedin", nextDueAt: iso(2) });
+    ledger.stopCadence({ ...cadence, reason: "invite_timeout" });
+    const invitation = () =>
+      ledger.listLinkedInInviteCadences().find((row) => row.prospect_id === prospectId);
+    expect(invitation()?.opted_out).toBe(0);
+    commandLinkedInOptOut(prospectId);
+    commandLinkedInOptOut(prospectId);
+    expect(invitation()?.opted_out).toBe(1);
+    expect(ledger.getCadence(prospectId, cadence.playName)?.stop_reason).toBe("invite_timeout");
+    expect(ledger.listChannelEventsForProspect(prospectId)).toEqual([
+      expect.objectContaining({ event_type: "opt_out", intent: "unsubscribe" }),
+    ]);
   });
 });
 
