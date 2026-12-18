@@ -3,9 +3,15 @@ import { Ledger } from "../../../packages/core/src/ledger.ts";
 import type { MailboxMessage } from "../../../packages/core/src/mailbox-store.ts";
 
 let ledger: Ledger;
+const syncMock = vi.fn(async () => {});
+const verifyMock = vi.fn(async () => {});
+const saveMock = vi.fn();
+const invalidateDoctorCacheMock = vi.fn();
 vi.mock("@oneshot-gtm/core", async (original) => ({
   ...(await original<typeof import("@oneshot-gtm/core")>()),
   getLedger: () => ledger,
+  syncSmartleadMailboxes: syncMock,
+  verifyMailboxConnection: verifyMock,
   mailboxHealth: () => [
     {
       identityId: "smartlead:me@example.com",
@@ -18,8 +24,21 @@ vi.mock("@oneshot-gtm/core", async (original) => ({
     },
   ],
 }));
-const { mailboxInboxView, mailboxStateRoute, mailboxMatchRoute } =
-  await import("../src/api/mailboxes.ts");
+vi.mock("../../../packages/core/src/mailbox-config.ts", async (original) => ({
+  ...(await original<typeof import("../../../packages/core/src/mailbox-config.ts")>()),
+  saveMailboxConnection: saveMock,
+}));
+vi.mock("../src/api/doctor.ts", async (original) => ({
+  ...(await original<typeof import("../src/api/doctor.ts")>()),
+  invalidateDoctorCache: invalidateDoctorCacheMock,
+}));
+const {
+  mailboxInboxView,
+  mailboxStateRoute,
+  mailboxMatchRoute,
+  mailboxRefreshRoute,
+  mailboxConnectRoute,
+} = await import("../src/api/mailboxes.ts");
 const message: MailboxMessage = {
   id: "mailbox:message",
   identityId: "smartlead:me@example.com",
@@ -48,6 +67,10 @@ function request(body: unknown, origin = "http://localhost:4031") {
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   ledger.mailboxes.put(message);
+  syncMock.mockClear();
+  verifyMock.mockClear();
+  saveMock.mockClear();
+  invalidateDoctorCacheMock.mockClear();
 });
 afterEach(() => ledger.close());
 
@@ -126,4 +149,27 @@ it("matches a thread to an existing workspace prospect and rejects unknown prosp
       )
     ).status,
   ).toBe(400);
+});
+
+it("invalidates the doctor cache after mailbox refresh and connect", async () => {
+  const refresh = await mailboxRefreshRoute(
+    new Request("http://localhost/api/inbox/mailboxes/refresh", {
+      method: "POST",
+      headers: { origin: "http://localhost:4031" },
+    }),
+  );
+  expect(refresh.status).toBe(200);
+  expect(invalidateDoctorCacheMock).toHaveBeenCalledTimes(1);
+
+  const connect = await mailboxConnectRoute(
+    request({
+      identityId: "smartlead:me@example.com",
+      address: "me@example.com",
+      imap: { host: "imap.example.com", port: 993, secure: true, user: "me", pass: "pw-1" },
+      smtp: { host: "smtp.example.com", port: 587, secure: false, user: "me", pass: "pw-2" },
+    }),
+  );
+  expect(connect.status).toBe(200);
+  expect(saveMock).toHaveBeenCalledTimes(1);
+  expect(invalidateDoctorCacheMock).toHaveBeenCalledTimes(2);
 });

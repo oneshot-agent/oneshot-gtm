@@ -19,6 +19,7 @@ import type {
 import { isAllowedOrigin } from "../members.ts";
 import { jsonResponse } from "../server.ts";
 import { autoReplyViewOf } from "./_auto-reply-view.ts";
+import { invalidateDoctorCache } from "./doctor.ts";
 
 /** Build the workspace-local mailbox health and threaded inbox view. */
 export function mailboxInboxView(): Pick<InboxResult, "mailboxes" | "mailboxThreads"> {
@@ -193,6 +194,7 @@ export async function mailboxHistoryRoute(req: Request): Promise<Response> {
 export async function mailboxRefreshRoute(req: Request): Promise<Response> {
   if (!allowed(req)) return jsonResponse({ error: "forbidden origin" }, 403, req);
   await syncSmartleadMailboxes(true);
+  invalidateDoctorCache();
   return jsonResponse(mailboxInboxView(), 200, req);
 }
 
@@ -210,6 +212,7 @@ export async function mailboxConnectRoute(req: Request): Promise<Response> {
     saveMailboxConnection(b.identityId, connection);
     getLedger().clearMailboxCredentialsWaiting?.(b.identityId);
     await syncSmartleadMailboxes(true);
+    invalidateDoctorCache();
     return jsonResponse({ ok: true }, 200, req);
   } catch {
     // Never forward credential-bearing transport errors or arbitrary input to the browser.
