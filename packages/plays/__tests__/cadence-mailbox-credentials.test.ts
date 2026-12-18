@@ -99,8 +99,8 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
       identityId: SL_SMTP.id,
       status: "credentials_missing",
       defaults: {
-        imap: { host: "", port: 993, secure: true, user: "founder@acme.example" },
-        smtp: { host: "", port: 587, secure: false, user: "founder@acme.example" },
+        imap: { host: "imap.gmail.com", port: 993, secure: true, user: "founder@acme.example" },
+        smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "founder@acme.example" },
       },
     });
     expect(core.hasAnySendCapacity()).toBe(false);
@@ -471,5 +471,86 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
     expect(persistedRes.action).toBe("skipped");
     expect(persistedRes.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
     expect(ledger.getSenderAssignment(email)).toBeNull();
+  });
+
+  it("advanceCadence records CADENCE_MAILBOX_CREDENTIALS_MISSING for an unassigned follow-up when every identity is credentials_missing", async () => {
+    const allMissingPlay = "test-creds-missing-unassigned-due-all-missing";
+    const stepBuilder = vi.fn(async () => ({
+      kind: "email" as const,
+      subject: "Follow up",
+      body: "Body",
+    }));
+    registerSequence({
+      playName: allMissingPlay,
+      threadsLastEmail: true,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "follow-up",
+          builder: stepBuilder,
+        },
+      ],
+    });
+    core.saveConfig({
+      ...core.loadConfig(),
+      productBrief: null,
+      productOneLiner: "",
+      noOfferPlays: [allMissingPlay],
+      emailIdentities: [SL_SMTP],
+    });
+    const ledger = core.getLedger();
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    const email = "unassigned-all-missing@target.example";
+    const prospectId = ledger.upsertProspect({ email, name: "Pat" });
+    const introReceiptId = ledger.recordReceipt({
+      playName: allMissingPlay,
+      callType: "email.send",
+      senderIdentity: SL_SMTP.id,
+      signedReceipt: {
+        provider: "smartlead",
+        transport: "smtp",
+        message_id: "<intro-all-missing@acme.example>",
+      },
+    });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: allMissingPlay,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: introReceiptId,
+      metadata: { subject: "Intro from missing mailbox" },
+    });
+    ledger.enrollCadence({
+      prospectId,
+      playName: allMissingPlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+    expect(core.hasAnySendCapacity()).toBe(false);
+
+    const beforeWaiting = ledger.countCadencesWaitingForMailboxCredentials();
+    const out = await advanceCadence({ dryRun: false });
+    const detail = out.details.find(
+      (d) => d.prospectEmail === email && d.playName === allMissingPlay,
+    );
+    expect(detail?.action).toBe("skipped");
+    expect(detail?.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(stepBuilder).not.toHaveBeenCalled();
+    expect(ledger.getCadence(prospectId, allMissingPlay)?.last_send_error).toBe(
+      CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    );
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(beforeWaiting + 1);
   });
 });

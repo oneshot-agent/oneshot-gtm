@@ -491,6 +491,24 @@ export async function introThreadFor(
   }
 }
 
+/** Synchronously read the step-0 email's sender identity id from the ledger, when recorded. */
+function introSenderIdentityId(prospectId: number, playName: string): string | null {
+  try {
+    const ledger = getLedger();
+    const intro = ledger
+      .listSequenceEventsForProspectPlay(prospectId, playName)
+      .find((e) => e.step_index === 0 && e.channel === "email");
+    if (!intro) return null;
+    const receiptId = (intro as { receipt_id?: unknown }).receipt_id;
+    if (typeof receiptId !== "number") return null;
+    const sent = ledger.outboundSends?.forReceipt?.(receiptId);
+    const receipt = ledger.getReceipt?.(receiptId);
+    return sent?.identityId ?? stringField(receipt?.sender_identity);
+  } catch {
+    return null;
+  }
+}
+
 /** The first email's thread for a step that threads, else null (see `threadsIntoIntro`). */
 async function introThreadForStep(
   seq: Sequence,
@@ -1785,11 +1803,28 @@ export async function advanceCadence(
     return channel === "linkedin" || channel === "call";
   };
   const cfg = loadConfig();
-  const cadenceMailboxCredentialsMissing = (cad: (typeof due)[number]): boolean => {
-    if (!cad.prospect_email) return false;
-    const assigned = ledger.getSenderAssignment?.(cad.prospect_email);
-    if (!assigned) return false;
-    const sender = resolveIdentities(cfg).find((i) => i.id === assigned);
+  const identities = resolveIdentities(cfg);
+  const hasHealthyIdentity = identities.some((i) => !isMailboxCredentialsMissingFor(i));
+  const cadenceMailboxCredentialsMissing = (
+    cad: (typeof due)[number],
+    seq: Sequence | null,
+  ): boolean => {
+    const assigned = cad.prospect_email
+      ? (ledger.getSenderAssignment?.(cad.prospect_email) ?? null)
+      : null;
+    let senderId = assigned;
+    if (!senderId) {
+      const introSender = introSenderIdentityId(cad.prospect_id, cad.play_name);
+      if (introSender) {
+        const requiresThread = Boolean(seq && playSequences.get(seq.playName)?.threadRequired);
+        const threads = Boolean(seq && threadsIntoIntro(seq, cad.current_step));
+        if ((requiresThread && threads) || !hasHealthyIdentity) {
+          senderId = introSender;
+        }
+      }
+    }
+    if (!senderId) return false;
+    const sender = identities.find((i) => i.id === senderId);
     return sender ? isMailboxCredentialsMissingFor(sender) : false;
   };
   const canRunWithoutCapacity = (cad: (typeof due)[number]): boolean => {
@@ -1799,8 +1834,8 @@ export async function advanceCadence(
     // A step with its send on record is only acknowledged: it advances and sends nothing.
     if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, cad.current_step + 1))
       return true;
-    // A follow-up pinned to a credentials_missing mailbox still records its waiting state without drafting.
-    if (cadenceMailboxCredentialsMissing(cad)) return true;
+    // A follow-up bound to a credentials_missing mailbox still records its waiting state without drafting.
+    if (cadenceMailboxCredentialsMissing(cad, seq)) return true;
     if (!seq.threadRequired) return false;
     const prior = ledger.outboundSends.get(
       outboundSendKey({
