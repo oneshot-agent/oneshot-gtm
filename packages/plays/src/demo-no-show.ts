@@ -47,11 +47,10 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
   const outcomes: DemoNoShowResult["outcomes"] = [];
 
   for (const t of opts.targets) {
+    const receiptIds: number[] = [];
+    let smsResult: DemoNoShowResult["outcomes"][number]["sms"] = null;
     try {
-      const receiptIds: number[] = [];
-
       // SMS first (same-day)
-      let smsResult: DemoNoShowResult["outcomes"][number]["sms"] = null;
       if (!opts.skipSms && t.phone) {
         const sms = await draftSmsBody(cfg.founderName, cfg.productOneLiner, t);
         let sent = false;
@@ -123,9 +122,9 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
       const stub = errorDraft((err as Error)?.message);
       outcomes.push({
         target: t,
-        sms: null,
+        sms: smsResult,
         email: { subject: stub.subject, body: stub.body, sent: stub.sent, flags: stub.flags },
-        receiptIds: stub.receiptIds,
+        receiptIds: [...receiptIds, ...stub.receiptIds],
       });
     }
   }

@@ -3,6 +3,7 @@ import { SendDeferredError } from "@oneshot-gtm/core";
 
 const mocks = vi.hoisted(() => ({
   sendEmail: vi.fn(),
+  sendSms: vi.fn(),
 }));
 
 vi.mock("@oneshot-gtm/core", async () => {
@@ -20,6 +21,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       clientId: "test",
     }),
     sendEmail: (input: { to: string }) => mocks.sendEmail(input),
+    sendSms: (input: { to: string; message: string }) => mocks.sendSms(input),
     logEvent: () => {},
     recentTouchElsewhere: () => null,
     liveCadenceElsewhere: () => null,
@@ -52,6 +54,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
     loadPrompt: () => "system prompt",
     complete: async () => ({
       content: JSON.stringify({
+        message: "Missed you on our call — happy to reschedule.",
         subject: "Quick note on your pipeline",
         body: "Saw your update and thought this could help.\n\nWorth a quick look?",
       }),
@@ -61,6 +64,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
 
 const { runEmailPlay } = await import("../src/_run-play.ts");
 const { runBreakupRevive } = await import("../src/breakup-revive.ts");
+const { runDemoNoShow } = await import("../src/demo-no-show.ts");
 
 interface SimpleTarget {
   email: string;
@@ -85,6 +89,7 @@ const simplePlayDef = {
 
 beforeEach(() => {
   mocks.sendEmail.mockReset();
+  mocks.sendSms.mockReset();
 });
 
 describe("play runner handling of per-target credentials_missing deferrals", () => {
@@ -196,5 +201,34 @@ describe("play runner handling of per-target credentials_missing deferrals", () 
         targets: [{ email: "pinned-missing@target.example", name: "Alex", company: "MissingCo" }],
       }),
     ).rejects.toBe(perTarget);
+  });
+
+  it("runDemoNoShow preserves an already-sent SMS and its receiptIds when the follow-up email defers on per-target credentials_missing", async () => {
+    mocks.sendSms.mockResolvedValueOnce({ receiptId: 77 });
+    mocks.sendEmail.mockRejectedValueOnce(
+      new SendDeferredError(
+        "sender identity 'smartlead:missing@acme.example' is missing direct mailbox credentials",
+        { reason: "credentials_missing", identityId: "smartlead:missing@acme.example" },
+      ),
+    );
+
+    const out = await runDemoNoShow({
+      dryRun: false,
+      targets: [
+        {
+          name: "Alex",
+          email: "pinned-missing@target.example",
+          phone: "+15551234567",
+          company: "MissingCo",
+          missedAt: "2026-10-01T15:00:00Z",
+          rescheduleLink: "https://cal.example/reschedule",
+        },
+      ],
+    });
+
+    expect(out.outcomes).toHaveLength(1);
+    expect(out.outcomes[0]?.sms).toMatchObject({ sent: true });
+    expect(out.outcomes[0]?.email.sent).toBe(false);
+    expect(out.outcomes[0]?.receiptIds).toEqual([77]);
   });
 });
