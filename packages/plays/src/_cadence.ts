@@ -1823,7 +1823,7 @@ export async function advanceCadence(
         }
       }
     }
-    if (!senderId) return false;
+    if (!senderId) return identities.length > 0 && !hasHealthyIdentity;
     const sender = identities.find((i) => i.id === senderId);
     return sender ? isMailboxCredentialsMissingFor(sender) : false;
   };
@@ -2550,17 +2550,18 @@ export async function runCadenceStepForProspect(
   };
   const requiresThread = Boolean(playSequences.get(seq.playName)?.threadRequired);
   const stepThreadsIntoIntro = threadsIntoIntro(seq, stepEntryIndex);
+  const allIdentities = resolveIdentities(cfg);
+  const allEmailIdentitiesMissing =
+    allIdentities.length > 0 && allIdentities.every((i) => isMailboxCredentialsMissingFor(i));
   const selectedSenderIdForThread = (
     threadIdentityId?: string | null,
     threads = stepThreadsIntoIntro,
   ): string | null => {
     if (assignedSenderId) return assignedSenderId;
-    if (!threadIdentityId) return null;
+    if (!threadIdentityId) return allEmailIdentitiesMissing ? allIdentities[0]!.id : null;
     if (requiresThread && threads) return threadIdentityId;
     // Unassigned non-thread-required steps route to a healthy identity when one exists.
-    return resolveIdentities(cfg).some((i) => !isMailboxCredentialsMissingFor(i))
-      ? null
-      : threadIdentityId;
+    return allEmailIdentitiesMissing ? threadIdentityId : null;
   };
   // Before offer checks or LLM drafting: wait when the sender this email will
   // actually use is missing direct credentials (including an unassigned step

@@ -642,4 +642,62 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
     );
     expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(beforeWaiting + 1);
   });
+
+  it("records CADENCE_MAILBOX_CREDENTIALS_MISSING without drafting when all identities are credentials_missing and an email cadence has no pin or intro receipt", async () => {
+    const unboundPlay = "test-unbound-all-missing-creds";
+    const stepBuilder = vi.fn(async () => ({ subject: "Should not run", body: "unused" }));
+    registerSequence({
+      playName: unboundPlay,
+      threadRequired: false,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "unbound follow-up",
+          builder: stepBuilder,
+        },
+      ],
+    });
+    core.saveConfig({
+      ...core.loadConfig(),
+      emailIdentities: [SL_SMTP],
+    });
+    const ledger = core.getLedger();
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    const email = "unbound-all-missing@target.example";
+    const prospectId = ledger.upsertProspect({ email, name: "Jordan" });
+    ledger.enrollCadence({
+      prospectId,
+      playName: unboundPlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+
+    const adv = await advanceCadence({ dryRun: false, playName: unboundPlay });
+    const detail = adv.details.find((d) => d.prospectEmail === email);
+    expect(detail).toMatchObject({
+      action: "skipped",
+      note: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+    expect(stepBuilder).not.toHaveBeenCalled();
+    expect(ledger.getCadence(prospectId, unboundPlay)?.last_send_error).toBe(
+      CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    );
+    expect(
+      ledger.countCadencesWaitingForMailboxCredentials({
+        missingIdentityIds: new Set([SL_SMTP.id]),
+        allIdentitiesMissing: true,
+      }),
+    ).toBeGreaterThanOrEqual(1);
+  });
 });
