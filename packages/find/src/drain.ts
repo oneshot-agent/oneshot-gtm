@@ -151,6 +151,30 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
 
   if (rows.length === 0) return outcome;
 
+  const isEmailRowBlocked = (row: QueueRow, emailCapacity?: boolean): boolean => {
+    if (channelOf(row.channel) !== "email") return false;
+    if (!(emailCapacity ?? hasAnySendCapacity())) return true;
+    const email = queueRowEmail(row);
+    return Boolean(email && isPinnedSenderCredentialsMissing(email));
+  };
+
+  // Defer blocked email rows before reserving daily spend so they do not consume
+  // reservation slots or truncate healthy rows out of the batch.
+  if (!opts.dryRun && rows.some((row) => channelOf(row.channel) === "email")) {
+    const emailCapacity = hasAnySendCapacity();
+    let keep = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (isEmailRowBlocked(row, emailCapacity)) {
+        outcome.deferred++;
+        continue;
+      }
+      rows[keep++] = row;
+    }
+    rows.length = keep;
+    if (rows.length === 0) return outcome;
+  }
+
   // Install-wide daily spend ceiling (issue #481): a drain is an AUTOMATED
   // paid path (whether fired by the button, `find drain`, or a cron-driven
   // `--once`), so it's bound by the same ceiling as finder trigger runs.
@@ -180,29 +204,27 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     const affordableRows = Math.max(0, Math.floor((remainingUsd - 1e-9) / rowCost));
     if (affordableRows > 0 && affordableRows < rows.length) {
       rows.length = affordableRows;
-      outcome.drained = rows.length;
+      outcome.drained = outcome.deferred + rows.length;
       reservation = tryReserveDailySpend(rows.length * rowCost);
     }
     if (!reservation.granted) {
-      return { drained: 0, sent: 0, deferred: 0, errors: [], haltedReason: reservation.reason };
+      return {
+        drained: outcome.deferred,
+        sent: 0,
+        deferred: outcome.deferred,
+        errors: [],
+        haltedReason: reservation.reason,
+      };
     }
   }
 
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
-      // Capacity and pinned-credential gate before claiming/drafting: defer
-      // blocked email rows without burning LLM tokens or stomping reviewed drafts.
-      if (!opts.dryRun && channelOf(row.channel) === "email") {
-        if (!hasAnySendCapacity()) {
-          outcome.deferred++;
-          continue;
-        }
-        const email = queueRowEmail(row);
-        if (email && isPinnedSenderCredentialsMissing(email)) {
-          outcome.deferred++;
-          continue;
-        }
+      // Re-check before claiming/drafting in case capacity or credentials changed mid-batch.
+      if (!opts.dryRun && isEmailRowBlocked(row)) {
+        outcome.deferred++;
+        continue;
       }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is

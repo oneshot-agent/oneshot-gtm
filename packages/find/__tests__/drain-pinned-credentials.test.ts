@@ -95,6 +95,7 @@ beforeEach(() => {
   }
   core.saveConfig({
     ...core.loadConfig(),
+    dailySpendCeilingUsd: null,
     emailProvider: "oneshot",
     emailIdentities: [SL_MISSING, GMAIL_GOOD],
   });
@@ -202,6 +203,60 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
       expect(out).toEqual({ drained: 2, sent: 0, deferred: 2, errors: [] });
       expect(claimSpy).not.toHaveBeenCalled();
       expect(runMock).not.toHaveBeenCalled();
+    } finally {
+      claimSpy.mockRestore();
+    }
+  });
+
+  it("filters credential-blocked email rows before daily spend reservation so healthy rows are not truncated, while leaving dry-run unchanged", async () => {
+    const ledger = core.getLedger();
+    // Ceiling fits strictly one row reservation, not two.
+    core.saveConfig({
+      ...core.loadConfig(),
+      dailySpendCeilingUsd: core.DEFAULT_DRAIN_ROW_RESERVATION_USD + 0.5,
+      emailProvider: "oneshot",
+      emailIdentities: [SL_MISSING, GMAIL_GOOD],
+    });
+    const pinnedEmail = "tight-pinned@target.example";
+    const healthyEmail = "tight-healthy@target.example";
+    ledger.assignSender(pinnedEmail, SL_MISSING.id);
+
+    const pinnedId = enqueueApproved(pinnedEmail, {
+      reviewedDraft: { subject: "Keep reviewed subject", body: "Keep reviewed body" },
+    });
+    const healthyId = enqueueApproved(healthyEmail);
+    const originalDraftJson = ledger.getQueueRow(pinnedId)!.last_draft_json;
+
+    const claimSpy = vi.spyOn(ledger, "claimQueueSendingMarker");
+    runMock.mockImplementation(async (o: { queueId: number }) => ({
+      drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+    }));
+
+    try {
+      const out = await drainQueue({ playName: PLAY, dryRun: false });
+
+      expect(out).toEqual({ drained: 2, sent: 1, deferred: 1, errors: [] });
+      expect(out.haltedReason).toBeUndefined();
+      expect(claimSpy.mock.calls.map(([c]) => c.id)).toEqual([healthyId]);
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect((runMock.mock.calls[0]![0] as { queueId: number }).queueId).toBe(healthyId);
+
+      const pinnedRow = ledger.getQueueRow(pinnedId)!;
+      expect(pinnedRow.status).toBe("approved");
+      expect(pinnedRow.send_started_at).toBeNull();
+      expect(pinnedRow.last_draft_json).toBe(originalDraftJson);
+      expect(ledger.getQueueRow(healthyId)!.status).toBe("sent");
+
+      // Dry-run behavior stays unchanged: blocked rows are still dry-run drafted without filtering.
+      vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+      runMock.mockReset();
+      runMock.mockResolvedValue({
+        drafted: [{ subject: "dry", body: "b", flags: [], sent: false, receiptIds: [] }],
+      });
+      const dryOut = await drainQueue({ playName: PLAY, dryRun: true });
+      expect(dryOut).toEqual({ drained: 1, sent: 1, deferred: 0, errors: [] });
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect((runMock.mock.calls[0]![0] as { queueId: number }).queueId).toBe(pinnedId);
     } finally {
       claimSpy.mockRestore();
     }
