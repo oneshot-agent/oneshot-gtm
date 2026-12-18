@@ -38,6 +38,7 @@ export interface MailboxHealth {
   backfillRemaining: boolean;
   messages: number;
   defaults?: MailboxConnectionDefaults | null;
+  sendVia?: "api" | "smtp";
 }
 
 export interface MailboxCheckpoint {

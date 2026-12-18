@@ -99,6 +99,34 @@ describe("mailbox credentials_missing UI and connect form prefill", () => {
     expect(html).toContain('value="587"');
   });
 
+  it("connectMailbox=missing prefers a direct-SMTP mailbox over a preceding provider-API mailbox", () => {
+    const apiMailbox: MailboxHealthView = {
+      ...missingMailbox,
+      identityId: "smartlead:api@acme.example",
+      address: "api@acme.example",
+      sendVia: "api",
+      defaults: {
+        imap: { host: "imap.api.example", port: 993, secure: true, user: "api@acme.example" },
+        smtp: { host: "smtp.api.example", port: 587, secure: false, user: "api@acme.example" },
+      },
+    };
+    const smtpMailbox: MailboxHealthView = {
+      ...missingMailbox,
+      identityId: "smartlead:smtp@acme.example",
+      address: "smtp@acme.example",
+      sendVia: "smtp",
+      defaults: {
+        imap: { host: "imap.smtp.example", port: 993, secure: true, user: "smtp@acme.example" },
+        smtp: { host: "smtp.smtp.example", port: 587, secure: false, user: "smtp@acme.example" },
+      },
+    };
+    const html = renderToStaticMarkup(
+      wrap(<MailboxConnections mailboxes={[apiMailbox, smtpMailbox]} initialConnect="missing" />),
+    );
+    expect(html).toContain('value="smtp.smtp.example"');
+    expect(html).not.toContain('value="smtp.api.example"');
+  });
+
   it("renders the status bar pill linking directly to the mailbox connect form", () => {
     const html = renderToStaticMarkup(
       <MailboxCredentialsPill

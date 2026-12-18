@@ -493,18 +493,18 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
 /** Return persisted connection and sync health for active mailbox identities. */
 export function mailboxHealth(): MailboxHealth[] {
   const store = getLedger().mailboxes;
-  return smartleadMailboxIdentities().map(
-    (i) =>
-      store.state<MailboxHealth>(`health:${i.id}`) ?? {
-        identityId: i.id,
-        address: i.address ?? "",
-        lastSyncAt: null,
-        status: "disconnected",
-        error: null,
-        backfillRemaining: true,
-        messages: 0,
-      },
-  );
+  return smartleadMailboxIdentities().map((i) => {
+    const base = store.state<MailboxHealth>(`health:${i.id}`) ?? {
+      identityId: i.id,
+      address: i.address ?? "",
+      lastSyncAt: null,
+      status: "disconnected",
+      error: null,
+      backfillRemaining: true,
+      messages: 0,
+    };
+    return i.sendVia ? { ...base, sendVia: i.sendVia } : base;
+  });
 }
 
 /**
