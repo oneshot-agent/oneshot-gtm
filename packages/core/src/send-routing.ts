@@ -467,6 +467,30 @@ function resolveAssigned(
 }
 
 /**
+ * The existing pin for `to`, resolved for a send. A pin whose first send is
+ * still in flight is shared: this send holds it too (`assignedFresh`), so the
+ * pin outlives whichever holder defers first and goes only with the last.
+ */
+function resolvePinned(
+  to: string,
+  byId: Map<string, EmailIdentity>,
+): { identity: EmailIdentity; reservationId: null; assignedFresh: boolean } | null {
+  const ledger = getLedger();
+  const joined = ledger.joinSenderAssignment?.(to);
+  const pin =
+    joined !== undefined
+      ? joined
+      : ((id) => (id ? { identityId: id, held: false } : null))(ledger.getSenderAssignment(to));
+  if (!pin) return null;
+  try {
+    return { ...resolveAssigned(to, pin.identityId, byId), assignedFresh: pin.held };
+  } catch (err) {
+    if (pin.held && isSendDeferred(err)) ledger.clearSenderAssignment(to, pin.identityId);
+    throw err;
+  }
+}
+
+/**
  * Which identity sends to this address. Resolution order:
  *  1. Existing pin → that identity (error if removed from the pool;
  *     SendDeferredError if missing direct credentials. Never silently re-route
@@ -487,7 +511,9 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
  * its own reservation under one BEGIN IMMEDIATE, so concurrent pickers, in
  * this process or another, can't all see the same remaining cap (#794).
  * `reservationId` is null when nothing was reserved (pinned sender, uncapped
- * group). The caller consumes it by passing it to the receipt write and frees
+ * group). `assignedFresh` means the caller holds a pin no email has gone out
+ * on: it calls `clearSenderAssignment` when its send defers before an attempt
+ * and `settleSenderAssignment` on any other outcome. The caller consumes it by passing it to the receipt write and frees
  * it with `releaseSendReservation` on a failed or deferred send.
  */
 export function resolveSenderSlot(
@@ -503,8 +529,8 @@ export function resolveSenderSlot(
   // bypass the capacity picker BY DESIGN: a live thread must keep its From
   // address, so no cap check or reservation happens here. Missing direct
   // credentials still defer without altering thread affinity.
-  const assigned = ledger.getSenderAssignment(to);
-  if (assigned) return resolveAssigned(to, assigned, byId);
+  const pinned = resolvePinned(to, byId);
+  if (pinned) return pinned;
 
   if (ledger.hasPriorEmailSend(to)) {
     const legacyId = cfg.emailProvider === "gmail" ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
@@ -524,8 +550,8 @@ export function resolveSenderSlot(
   }
 
   return ledger.withSendCapacityLock(() => {
-    const raced = ledger.getSenderAssignment(to);
-    if (raced) return resolveAssigned(to, raced, byId);
+    const raced = resolvePinned(to, byId);
+    if (raced) return raced;
     const eligible = routableIdentities(identities);
     const pool = computeCapacities(identities, now);
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
@@ -556,7 +582,7 @@ export function resolveSenderSlot(
         { reason: allMissingCreds ? "credentials_missing" : "daily_cap" },
       );
     }
-    const winner = ledger.assignSender(to, picked.id);
+    const winner = ledger.assignSender(to, picked.id, { firstSendHold: true });
     if (winner !== picked.id) return resolveAssigned(to, winner, byId);
     // Uncapped groups have no budget to hold; a lost first-touch race means
     // the winner's own pick already holds its slot.

@@ -2335,6 +2335,8 @@ export function migrateLedgerSchema(db: Database): void {
       CREATE INDEX IF NOT EXISTS idx_receipts_calltype_sender
         ON receipts(call_type, sender_identity, created_at);
     `);
+  // First sends still in flight on a pin no email has gone out on yet; NULL once settled.
+  addColumnIfMissing(db, "sender_assignments", "first_send_holds", "INTEGER");
   // v13: inbox reply persistence. thread_key = Gmail thread_id (else email
   // id). inbox_drafts = single mutable draft per thread (cleared on send);
   // inbox_sent = append-only history of replies actually sent.

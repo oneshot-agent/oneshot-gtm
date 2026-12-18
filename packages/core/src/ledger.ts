@@ -257,6 +257,8 @@ import {
   countEmailSendsSince as sendCountEmailSendsSince,
   firstEmailSendAt as sendFirstEmailSendAt,
   getSenderAssignment as sendGetSenderAssignment,
+  joinSenderAssignment as sendJoinSenderAssignment,
+  settleSenderAssignment as sendSettleSenderAssignment,
   hasPriorEmailSend as sendHasPriorEmailSend,
   liveSendReservations as sendLiveSendReservations,
   releaseSendReservation as sendReleaseSendReservation,
@@ -1581,13 +1583,23 @@ export class Ledger {
   }
 
   /** @see ledger-sending.ts#assignSender */
-  assignSender(email: string, identityId: string): string {
-    return sendAssignSender(this.db, email, identityId);
+  assignSender(email: string, identityId: string, opts?: { firstSendHold?: boolean }): string {
+    return sendAssignSender(this.db, email, identityId, opts);
+  }
+
+  /** @see ledger-sending.ts#joinSenderAssignment */
+  joinSenderAssignment(email: string): { identityId: string; held: boolean } | null {
+    return sendJoinSenderAssignment(this.db, email);
+  }
+
+  /** @see ledger-sending.ts#settleSenderAssignment */
+  settleSenderAssignment(email: string): void {
+    sendSettleSenderAssignment(this.db, email);
   }
 
   /** @see ledger-sending.ts#clearSenderAssignment */
   clearSenderAssignment(email: string, identityId: string): boolean {
-    return this.withSendCapacityLock(() => sendClearSenderAssignment(this.db, email, identityId));
+    return sendClearSenderAssignment(this.db, email, identityId);
   }
 
   /** @see ledger-sending.ts#countEmailSendsSince */

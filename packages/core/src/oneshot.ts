@@ -1147,18 +1147,31 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       dispatchViaIdentity(input, ctx, identity),
     );
     releaseSendReservation(reservationId);
+    if (assignedFresh) settleSenderPin(input.to);
     return out;
   } catch (err) {
-    if (!(err instanceof UncertainSendError)) {
-      releaseSendReservation(reservationId);
-      // Roll back a brand-new sender pin when pre-dispatch deferral stopped
-      // the send before any attempt, so the prospect is not stranded on a
-      // credentials_missing mailbox while another healthy mailbox can send.
-      if (assignedFresh && isSendDeferred(err)) {
+    if (!(err instanceof UncertainSendError)) releaseSendReservation(reservationId);
+    if (assignedFresh) {
+      // Give back this send's hold on a brand-new sender pin when pre-dispatch
+      // deferral stopped it before any attempt, so the prospect is not stranded
+      // on a credentials_missing mailbox while another healthy mailbox can send.
+      // The pin itself goes only once no other first send still holds it.
+      if (isSendDeferred(err) && !(err instanceof UncertainSendError)) {
         getLedger().clearSenderAssignment?.(input.to, identity.id);
+      } else {
+        settleSenderPin(input.to);
       }
     }
     throw err;
+  }
+}
+
+/** Best effort: an unsettled hold only keeps the pin, it never removes one. */
+function settleSenderPin(to: string): void {
+  try {
+    getLedger().settleSenderAssignment?.(to);
+  } catch {
+    // the send's own outcome stands
   }
 }
 

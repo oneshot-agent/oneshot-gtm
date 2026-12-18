@@ -30,37 +30,93 @@ export function getSenderAssignment(db: Database, email: string): string | null 
  * Pin a prospect email to a sending identity. INSERT OR IGNORE + read-back
  * makes concurrent first-touches race-safe: both callers end up using the
  * single winning assignment instead of splitting the thread across senders.
+ * `firstSendHold` marks a pin created for a first send that is still in
+ * flight: the creator holds it until `clearSenderAssignment` or
+ * `settleSenderAssignment`.
  */
-export function assignSender(db: Database, email: string, identityId: string): string {
+export function assignSender(
+  db: Database,
+  email: string,
+  identityId: string,
+  opts: { firstSendHold?: boolean } = {},
+): string {
   const canon = canonEmail(email);
-  db.prepare("INSERT OR IGNORE INTO sender_assignments(email, identity_id) VALUES(?, ?)").run(
-    canon,
-    identityId,
-  );
+  db.prepare(
+    "INSERT OR IGNORE INTO sender_assignments(email, identity_id, first_send_holds) VALUES(?, ?, ?)",
+  ).run(canon, identityId, opts.firstSendHold ? 1 : null);
   return getSenderAssignment(db, canon) ?? identityId;
 }
 
 /**
- * Remove a freshly created sender assignment when a first send defers before
- * attempting delivery (e.g. direct mailbox credentials are missing). Never
- * clears an assignment if the prospect already has a sent email or a live
+ * The pin a send resolves through. While first sends still hold it, this send
+ * takes a hold too (`held`), read and counted in one write transaction, so a
+ * deferring holder in any process cannot roll the pin back under a send that
+ * has not written its outbound_sends row yet.
+ */
+export function joinSenderAssignment(
+  db: Database,
+  email: string,
+): { identityId: string; held: boolean } | null {
+  const canon = canonEmail(email);
+  const read = () =>
+    db
+      .query("SELECT identity_id, first_send_holds FROM sender_assignments WHERE email = ?")
+      .get(canon) as { identity_id: string; first_send_holds: number | null } | undefined;
+  const settled = read();
+  if (!settled) return null;
+  if (!settled.first_send_holds) return { identityId: settled.identity_id, held: false };
+  return db
+    .transaction(() => {
+      const live = read();
+      if (!live) return null;
+      if (!live.first_send_holds) return { identityId: live.identity_id, held: false };
+      db.prepare(
+        "UPDATE sender_assignments SET first_send_holds = first_send_holds + 1 WHERE email = ?",
+      ).run(canon);
+      return { identityId: live.identity_id, held: true };
+    })
+    .immediate();
+}
+
+/** A first send on this pin reached a provider attempt: the pin is permanent. */
+export function settleSenderAssignment(db: Database, email: string): void {
+  db.prepare(
+    "UPDATE sender_assignments SET first_send_holds = NULL WHERE email = ? AND first_send_holds IS NOT NULL",
+  ).run(canonEmail(email));
+}
+
+/**
+ * Give back one first-send hold when that send defers before attempting
+ * delivery (e.g. direct mailbox credentials are missing), and remove the pin
+ * once no hold is left. Never clears a settled pin, one another first send
+ * still holds, or one whose prospect already has a sent email or a live
  * outbound send record on this identity.
  */
 export function clearSenderAssignment(db: Database, email: string, identityId: string): boolean {
   const canon = canonEmail(email);
-  if (hasPriorEmailSend(db, canon)) return false;
-  const outbound = db
-    .query(
-      `SELECT 1 FROM outbound_sends
-       WHERE lower(trim(recipient)) = ? AND identity_id = ? AND status != 'failed'
-       LIMIT 1`,
-    )
-    .get(canon, identityId);
-  if (outbound) return false;
-  const res = db
-    .prepare("DELETE FROM sender_assignments WHERE email = ? AND identity_id = ?")
-    .run(canon, identityId);
-  return res.changes > 0;
+  return db
+    .transaction(() => {
+      db.prepare(
+        `UPDATE sender_assignments SET first_send_holds = first_send_holds - 1
+         WHERE email = ? AND identity_id = ? AND first_send_holds > 0`,
+      ).run(canon, identityId);
+      if (hasPriorEmailSend(db, canon)) return false;
+      const outbound = db
+        .query(
+          `SELECT 1 FROM outbound_sends
+           WHERE lower(trim(recipient)) = ? AND identity_id = ? AND status != 'failed'
+           LIMIT 1`,
+        )
+        .get(canon, identityId);
+      if (outbound) return false;
+      const res = db
+        .prepare(
+          "DELETE FROM sender_assignments WHERE email = ? AND identity_id = ? AND first_send_holds = 0",
+        )
+        .run(canon, identityId);
+      return res.changes > 0;
+    })
+    .immediate();
 }
 
 /**

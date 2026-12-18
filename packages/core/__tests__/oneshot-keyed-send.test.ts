@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { simpleParser } from "mailparser";
 import { Ledger } from "../src/ledger.ts";
 import type { EmailIdentity } from "../src/types.ts";
@@ -12,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   identities: [] as EmailIdentity[],
   creds: true as boolean | "missing",
   missingIds: new Set<string>(),
+  connectionGate: null as null | (() => Promise<"ok" | "missing">),
   smtp: { verify: vi.fn(), sendMail: vi.fn(), close: vi.fn() },
   fetch: vi.fn(),
 }));
@@ -43,7 +47,11 @@ vi.mock("../src/mailbox-config.ts", async () => {
     hasMailboxConnectionOverride: () => false,
     mailboxConnection: async (id: string) => {
       const identity = mocks.identities.find((i) => i.id === id);
-      if (identity?.address && (mocks.creds === "missing" || mocks.missingIds.has(id))) {
+      const gated = mocks.connectionGate ? await mocks.connectionGate() : "ok";
+      if (
+        identity?.address &&
+        (gated === "missing" || mocks.creds === "missing" || mocks.missingIds.has(id))
+      ) {
         throw new actual.MailboxCredentialsMissingError(
           "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
           {
@@ -102,6 +110,7 @@ beforeEach(() => {
   ledger = new Ledger(":memory:");
   mocks.identities = [SMTP_ID];
   mocks.creds = true;
+  mocks.connectionGate = null;
   vi.clearAllMocks();
   mocks.smtp.verify.mockResolvedValue(true);
   mocks.smtp.sendMail.mockResolvedValue({ accepted: ["x"] });
@@ -727,6 +736,86 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
       });
     } finally {
       mocks.missingIds.clear();
+    }
+  });
+
+  // Two first sends to one never-contacted prospect, each held at its credential
+  // lookup: the await between sender selection and the outbound_sends claim.
+  function heldFirstSends() {
+    const gates: Array<(verdict: "ok" | "missing") => void> = [];
+    mocks.connectionGate = () => new Promise((resolve) => gates.push(resolve));
+    const start = (step: string) =>
+      sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: keyFor(step) }, ctx).then(
+        () => null,
+        (err: unknown) => err,
+      );
+    return { gates, start };
+  }
+
+  it("keeps the pin a concurrent first send resolved through when the send that created it defers", async () => {
+    const { gates, start } = heldFirstSends();
+    const creator = start("a");
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const reuser = start("b");
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+
+    // The creator finds no credentials; they are saved before the reuser's lookup returns.
+    gates[0]!("missing");
+    expect(isCredentialsMissingDeferred(await creator)).toBe(true);
+    expect(ledger.outboundSends.get(keyFor("b"))).toBeNull();
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+
+    gates[1]!("ok");
+    expect(await reuser).toBeNull();
+    expect(ledger.outboundSends.get(keyFor("b"))).toMatchObject({
+      identityId: SMTP_ID.id,
+      status: "submitted",
+    });
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+  });
+
+  it("rolls the pin back once the last of two concurrent first sends has deferred", async () => {
+    const { gates, start } = heldFirstSends();
+    const creator = start("a");
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const reuser = start("b");
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+
+    gates[0]!("missing");
+    expect(isCredentialsMissingDeferred(await creator)).toBe(true);
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+    gates[1]!("missing");
+    expect(isCredentialsMissingDeferred(await reuser)).toBe(true);
+    expect(ledger.getSenderAssignment(to)).toBeNull();
+  });
+
+  it("counts first-send holds in the ledger file, so another process's reuse blocks the rollback", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "pin-holds-")), "ledger.db");
+    const one = new Ledger(file);
+    const two = new Ledger(file);
+    try {
+      expect(one.assignSender(to, SMTP_ID.id, { firstSendHold: true })).toBe(SMTP_ID.id);
+      expect(two.joinSenderAssignment(to)).toEqual({ identityId: SMTP_ID.id, held: true });
+      expect(one.clearSenderAssignment(to, SMTP_ID.id)).toBe(false);
+      expect(two.getSenderAssignment(to)).toBe(SMTP_ID.id);
+      // The picker's raced re-read joins and releases inside its capacity lock.
+      expect(one.withSendCapacityLock(() => one.joinSenderAssignment(to))).toMatchObject({
+        held: true,
+      });
+      expect(one.withSendCapacityLock(() => one.clearSenderAssignment(to, SMTP_ID.id))).toBe(false);
+      expect(two.clearSenderAssignment(to, SMTP_ID.id)).toBe(true);
+      expect(one.getSenderAssignment(to)).toBeNull();
+
+      // A settled pin is never rolled back, and reusing it takes no hold.
+      one.assignSender(to, SMTP_ID.id, { firstSendHold: true });
+      two.settleSenderAssignment(to);
+      expect(one.joinSenderAssignment(to)).toEqual({ identityId: SMTP_ID.id, held: false });
+      expect(one.clearSenderAssignment(to, SMTP_ID.id)).toBe(false);
+      expect(two.getSenderAssignment(to)).toBe(SMTP_ID.id);
+    } finally {
+      one.close();
+      two.close();
     }
   });
 

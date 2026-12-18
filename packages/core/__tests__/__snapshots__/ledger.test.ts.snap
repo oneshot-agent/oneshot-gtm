@@ -1354,7 +1354,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         email TEXT PRIMARY KEY,
         identity_id TEXT NOT NULL,
         assigned_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )",
+      , first_send_holds INTEGER)",
       "tbl_name": "sender_assignments",
       "type": "table",
     },
