@@ -95,19 +95,28 @@ export function clearSenderAssignment(db: Database, email: string, identityId: s
   const canon = canonEmail(email);
   return db
     .transaction(() => {
-      db.prepare(
-        `UPDATE sender_assignments SET first_send_holds = first_send_holds - 1
-         WHERE email = ? AND identity_id = ? AND first_send_holds > 0`,
-      ).run(canon, identityId);
-      if (hasPriorEmailSend(db, canon)) return false;
-      const outbound = db
-        .query(
-          `SELECT 1 FROM outbound_sends
-           WHERE lower(trim(recipient)) = ? AND identity_id = ? AND status != 'failed'
-           LIMIT 1`,
+      const dec = db
+        .prepare(
+          `UPDATE sender_assignments SET first_send_holds = first_send_holds - 1
+           WHERE email = ? AND identity_id = ? AND first_send_holds > 0`,
         )
-        .get(canon, identityId);
-      if (outbound) return false;
+        .run(canon, identityId);
+      if (dec.changes === 0) return false;
+      const keepPin =
+        hasPriorEmailSend(db, canon) ||
+        db
+          .query(
+            `SELECT 1 FROM outbound_sends
+             WHERE lower(trim(recipient)) = ? AND identity_id = ? AND status != 'failed'
+             LIMIT 1`,
+          )
+          .get(canon, identityId) != null;
+      if (keepPin) {
+        db.prepare(
+          "UPDATE sender_assignments SET first_send_holds = NULL WHERE email = ? AND identity_id = ? AND first_send_holds = 0",
+        ).run(canon, identityId);
+        return false;
+      }
       const res = db
         .prepare(
           "DELETE FROM sender_assignments WHERE email = ? AND identity_id = ? AND first_send_holds = 0",

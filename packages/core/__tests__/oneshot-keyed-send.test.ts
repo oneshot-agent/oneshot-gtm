@@ -861,6 +861,25 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
       expect(one.joinSenderAssignment(to)).toEqual({ identityId: SMTP_ID.id, held: false });
       expect(one.clearSenderAssignment(to, SMTP_ID.id)).toBe(false);
       expect(two.getSenderAssignment(to)).toBe(SMTP_ID.id);
+
+      // Releasing the last hold while an outbound_sends row exists settles first_send_holds to NULL
+      // instead of leaving 0 behind, so a later stray clear cannot delete the pin.
+      const guarded = "guarded@target.example";
+      one.assignSender(guarded, SMTP_ID.id, { firstSendHold: true });
+      one.outboundSends.claim({
+        key: "guarded-send",
+        identityId: SMTP_ID.id,
+        transport: "smtp",
+        recipient: guarded,
+        subject: "hi",
+        body: "hello",
+        messageId: "<guarded@example.com>",
+        sentEvidence: true,
+      });
+      expect(one.clearSenderAssignment(guarded, SMTP_ID.id)).toBe(false);
+      one.outboundSends.mark("guarded-send", "failed", { error: "definite reject" });
+      expect(one.clearSenderAssignment(guarded, SMTP_ID.id)).toBe(false);
+      expect(one.getSenderAssignment(guarded)).toBe(SMTP_ID.id);
     } finally {
       one.close();
       two.close();
