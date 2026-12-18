@@ -425,6 +425,72 @@ describe("per-domain capping (OneShot mailboxes share a domain budget)", () => {
     expect(resolveSenderIdentity("fresh4@x.com").id).toBe(slMissing.id);
   });
 
+  it("counts recorded sends today from a credentials_missing mailbox while keeping its remaining capacity and cap at zero", () => {
+    const slMissing: EmailIdentity = {
+      id: "smartlead:sent-then-missing@mail.example",
+      provider: "smartlead",
+      address: "sent-then-missing@mail.example",
+      maxPerDay: null,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const gmailA: EmailIdentity = {
+      id: "gmail:healthy@mail.example",
+      provider: "gmail",
+      address: "healthy@mail.example",
+      maxPerDay: 10,
+      warmup: null,
+    };
+    for (let i = 0; i < 3; i++) {
+      ledger.recordReceipt({
+        playName: "p",
+        callType: "email.send",
+        senderIdentity: slMissing.id,
+      });
+    }
+    ledger.recordReceipt({
+      playName: "p",
+      callType: "email.send",
+      senderIdentity: gmailA.id,
+    });
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    mockCfg = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(false);
+    expect(poolSendCapacity()).toEqual({ sentToday: 3, capToday: 0 });
+    expect(identityCapacities().get(slMissing.id)).toEqual({
+      capToday: 0,
+      domainSentToday: 3,
+      identitySentToday: 3,
+      remaining: 0,
+    });
+
+    mockCfg = { emailIdentities: [slMissing, gmailA], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(poolSendCapacity()).toEqual({ sentToday: 4, capToday: 10 });
+    expect(identityCapacities().get(slMissing.id)).toEqual({
+      capToday: 0,
+      domainSentToday: 3,
+      identitySentToday: 3,
+      remaining: 0,
+    });
+    expect(identityCapacities().get(gmailA.id)).toEqual({
+      capToday: 10,
+      domainSentToday: 1,
+      identitySentToday: 1,
+      remaining: 9,
+    });
+    expect(resolveSenderIdentity("fresh-after-sends@x.com").id).toBe(gmailA.id);
+  });
+
   it("defers a pre-existing assignment to a credentials_missing Smartlead SMTP identity in a mixed pool without changing affinity or spending a reservation", () => {
     const slMissing: EmailIdentity = {
       id: "smartlead:missing@mail.example",

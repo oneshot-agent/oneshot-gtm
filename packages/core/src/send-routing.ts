@@ -256,9 +256,15 @@ function computeCapacities(
   const todayStart = todayStartSqliteUtc(now);
   const reserved = getLedger().liveSendReservations(now);
   for (const [key, group] of members) {
-    const uncapped = group.some((i) => i.maxPerDay == null && i.warmup == null);
+    const eligible = routableIdentities(group);
+    const uncapped = eligible.some((i) => i.maxPerDay == null && i.warmup == null);
     if (uncapped && !opts.countUncapped) {
       byGroup.set(key, { cap: Infinity, sent: 0, remaining: Infinity });
+      for (const i of group) identitySent.set(i.id, 0);
+      continue;
+    }
+    if (eligible.length === 0 && !opts.countUncapped) {
+      byGroup.set(key, { cap: 0, sent: 0, remaining: 0 });
       for (const i of group) identitySent.set(i.id, 0);
       continue;
     }
@@ -276,7 +282,12 @@ function computeCapacities(
       identitySent.set(i.id, confirmed + (reserved.byIdentity.get(i.id) ?? 0));
       sent += confirmed;
     }
-    const cap = uncapped ? Infinity : Math.max(...group.map((i) => warmupCap(i, firstSendAt, now)));
+    const cap =
+      eligible.length === 0
+        ? 0
+        : uncapped
+          ? Infinity
+          : Math.max(...eligible.map((i) => warmupCap(i, firstSendAt, now)));
     byGroup.set(key, {
       cap,
       sent,
@@ -305,7 +316,7 @@ function routableIdentities(identities: EmailIdentity[]): EmailIdentity[] {
 
 export function remainingToday(identity: EmailIdentity, now = new Date()): number {
   if (isMailboxCredentialsMissingFor(identity)) return 0;
-  const identities = routableIdentities(resolveIdentities(loadConfig()));
+  const identities = resolveIdentities(loadConfig());
   const pool = computeCapacities(identities, now);
   if (pool.groupOf.has(identity.id)) return capacityFor(pool, identity).remaining;
   // Identity not in the active pool: evaluate it as its own group.
@@ -314,7 +325,7 @@ export function remainingToday(identity: EmailIdentity, now = new Date()): numbe
 
 /** True when at least one cap-group can still send today: lets the cadence engine skip LLM drafting on fully capped days. */
 export function hasAnySendCapacity(now = new Date()): boolean {
-  const pool = computeCapacities(routableIdentities(resolveIdentities(loadConfig())), now);
+  const pool = computeCapacities(resolveIdentities(loadConfig()), now);
   for (const g of pool.byGroup.values()) if (g.remaining > 0) return true;
   return false;
 }
@@ -333,21 +344,17 @@ export interface IdentityCapacityView {
 
 export function identityCapacities(now = new Date()): Map<string, IdentityCapacityView> {
   const identities = resolveIdentities(loadConfig());
-  const routable = routableIdentities(identities);
-  const pool = computeCapacities(routable, now, { countUncapped: true });
+  const pool = computeCapacities(identities, now, { countUncapped: true });
   const out = new Map<string, IdentityCapacityView>();
   for (const identity of identities) {
-    const key = pool.groupOf.get(identity.id);
-    const g = key ? pool.byGroup.get(key) : undefined;
-    if (!g) {
-      out.set(identity.id, { capToday: 0, domainSentToday: 0, identitySentToday: 0, remaining: 0 });
-      continue;
-    }
+    const key = pool.groupOf.get(identity.id)!;
+    const g = pool.byGroup.get(key)!;
+    const missing = isMailboxCredentialsMissingFor(identity);
     out.set(identity.id, {
-      capToday: g.cap,
+      capToday: missing ? 0 : g.cap,
       domainSentToday: g.sent,
       identitySentToday: pool.identitySent.get(identity.id) ?? 0,
-      remaining: g.remaining,
+      remaining: missing ? 0 : g.remaining,
     });
   }
   return out;
@@ -360,7 +367,7 @@ export function identityCapacities(now = new Date()): Map<string, IdentityCapaci
  * total; render as "X/∞".
  */
 export function poolSendCapacity(now = new Date()): { sentToday: number; capToday: number | null } {
-  const pool = computeCapacities(routableIdentities(resolveIdentities(loadConfig())), now, {
+  const pool = computeCapacities(resolveIdentities(loadConfig()), now, {
     countUncapped: true,
   });
   let sent = 0;
@@ -469,7 +476,7 @@ export function resolveSenderSlot(
     const raced = ledger.getSenderAssignment(to);
     if (raced) return resolveAssigned(to, raced, byId);
     const eligible = routableIdentities(identities);
-    const pool = computeCapacities(eligible, now);
+    const pool = computeCapacities(identities, now);
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
     let overflow: EmailIdentity | null = null;
     for (const identity of eligible) {
