@@ -28,7 +28,11 @@ import type { AnnotatedInboxListResult, BounceListResult } from "./oneshot.ts";
 import type { EmailIdentity } from "./types.ts";
 
 export type { MailboxMessage, MailboxHealth, MailboxConnectionDefaults } from "./mailbox-store.ts";
-export { isMailboxCredentialsMissing, MailboxCredentialsMissingError } from "./mailbox-config.ts";
+export {
+  hasMailboxConnectionOverride,
+  isMailboxCredentialsMissing,
+  MailboxCredentialsMissingError,
+} from "./mailbox-config.ts";
 const DAY = 86_400_000;
 const syncs = new Map<string, { finished: number; pending: Promise<void> | null }>();
 const reclassifiedStores = new WeakSet<object>();

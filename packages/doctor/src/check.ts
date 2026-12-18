@@ -14,6 +14,7 @@ import {
   sharedDir,
   gmailAccountFor,
   hasCalendarScope,
+  hasMailboxConnectionOverride,
   identityCapacities,
   listSendingDomains,
   listSmartleadAccounts,
@@ -1264,10 +1265,17 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
     // flip to keyed SMTP right away or needs its IMAP/SMTP connected first.
     const mailboxConnected = new Set<string>();
     const mailboxCredentialsMissing = new Set<string>();
+    const identityById = new Map(identities.map((i) => [i.id, i]));
     try {
       for (const h of mailboxHealth()) {
         if (h.status === "connected" || h.status === "syncing") mailboxConnected.add(h.identityId);
-        if (h.status === "credentials_missing") mailboxCredentialsMissing.add(h.identityId);
+        const address = identityById.get(h.identityId)?.address ?? h.address;
+        if (
+          h.status === "credentials_missing" &&
+          !hasMailboxConnectionOverride(h.identityId, address || undefined)
+        ) {
+          mailboxCredentialsMissing.add(h.identityId);
+        }
       }
     } catch {
       // no ledger yet: every hint falls back to "connect first"

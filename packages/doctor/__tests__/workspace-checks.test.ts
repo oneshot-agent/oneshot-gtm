@@ -49,7 +49,7 @@ vi.mock("@oneshot-gtm/core", async () => {
 });
 
 const { runDoctor } = await import("../src/check.ts");
-const { createWorkspace, secretsPath } = await import("@oneshot-gtm/core");
+const { configDir, createWorkspace, secretsPath } = await import("@oneshot-gtm/core");
 
 let wsDir: string;
 beforeEach(() => {
@@ -355,6 +355,26 @@ describe("smartlead identities in doctor", () => {
       cfgOverride = { emailIdentities: [SL] };
       mailboxHealthRows = [{ identityId: SL.id, status: "credentials_missing" }];
       const checks = await runDoctor();
+      expect(checks.find((c) => c.name === "mailbox credentials")).toBeUndefined();
+    });
+
+    it("clears missing-credential and rotation-exclusion failures when a valid local override exists", async () => {
+      cfgOverride = { emailIdentities: [{ ...SL, sendVia: "smtp" }] };
+      mailboxHealthRows = [{ identityId: SL.id, status: "credentials_missing" }];
+      writeFileSync(
+        join(configDir(), "mailbox-connections.json"),
+        JSON.stringify({
+          [SL.id]: {
+            address: SL.address,
+            imap: { host: "imap.acme.com", port: 993, secure: true, user: SL.address, pass: "pw" },
+            smtp: { host: "smtp.acme.com", port: 587, secure: false, user: SL.address, pass: "pw" },
+          },
+        }),
+      );
+      const checks = await runDoctor();
+      const line = checks.find((c) => c.name === "sender smartlead:jane@acme.com");
+      expect(line?.severity).toBe("ok");
+      expect(line?.message).not.toContain("missing direct SMTP/IMAP credentials");
       expect(checks.find((c) => c.name === "mailbox credentials")).toBeUndefined();
     });
   });
