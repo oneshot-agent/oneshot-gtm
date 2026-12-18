@@ -117,4 +117,20 @@ describe("cadence tiles", () => {
       "invite_expired",
     ]);
   });
+
+  it("counts rows waiting for mailbox credentials and leaves them out of overdue", async () => {
+    const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+    listAllCadencesMock.mockReturnValue([
+      row(10, "active", { last_send_error: CADENCE_MAILBOX_CREDENTIALS_MISSING }),
+      row(11, "active", { last_send_error: null }),
+    ]);
+    const body = (await listCadences(req("/api/cadences")).json()) as {
+      counts: { active: number; overdue: number; waitingForMailboxCredentials: number };
+    };
+    expect(body.counts).toMatchObject({
+      active: 2,
+      overdue: 1,
+      waitingForMailboxCredentials: 1,
+    });
+  });
 });

@@ -17,20 +17,60 @@ import { autoReplyLabel } from "../lib/autoReplyLabel.ts";
 import { readOnly } from "../lib/readOnly.ts";
 import { IS_DEMO } from "../api/demo.ts";
 
+/** Initial IMAP/SMTP form values, prefilled from Smartlead's non-secret host/port hints when present. */
+export function initialMailboxConnectionForm(mailbox: MailboxHealthView): MailboxConnectionRequest {
+  return {
+    identityId: mailbox.identityId,
+    address: mailbox.address,
+    imap: {
+      host: mailbox.defaults?.imap.host ?? "",
+      port: mailbox.defaults?.imap.port ?? 993,
+      secure: mailbox.defaults?.imap.secure ?? true,
+      user: mailbox.defaults?.imap.user || mailbox.address,
+      pass: "",
+    },
+    smtp: {
+      host: mailbox.defaults?.smtp.host ?? "",
+      port: mailbox.defaults?.smtp.port ?? 587,
+      secure: mailbox.defaults?.smtp.secure ?? false,
+      user: mailbox.defaults?.smtp.user || mailbox.address,
+      pass: "",
+    },
+  };
+}
+
 /** Render connection health and settings for the workspace's receiving mailboxes. */
-export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView[] }) {
-  const [editing, setEditing] = useState<string | null>(null);
+export function MailboxConnections({
+  mailboxes,
+  initialConnect,
+}: {
+  mailboxes: MailboxHealthView[];
+  initialConnect?: string | undefined;
+}) {
+  const autoTargetId = initialConnect
+    ? ((initialConnect === "missing"
+        ? mailboxes.find((m) => m.status === "credentials_missing")?.identityId
+        : mailboxes.find((m) => m.identityId === initialConnect)?.identityId) ?? null)
+    : null;
+  const [editing, setEditing] = useState<string | null>(autoTargetId);
+  useEffect(() => {
+    if (autoTargetId) setEditing(autoTargetId);
+  }, [autoTargetId, initialConnect]);
   if (!mailboxes.length) return null;
+  const needsAttention = mailboxes.some(
+    (m) => m.status === "error" || m.status === "credentials_missing",
+  );
   return (
     <details
       className="border-b border-ink-rule/60 px-6 py-3"
-      open={mailboxes.some((m) => m.status === "error")}
+      open={needsAttention || Boolean(initialConnect)}
     >
       <summary className="cursor-pointer text-[12px] text-ink-muted">
         Email{" "}
         <span className="ml-2">
           {mailboxes.filter((m) => m.status === "connected").length} of {mailboxes.length} connected
         </span>
+        {mailboxes.some((m) => m.status === "credentials_missing") ? " · credentials missing" : ""}
         {mailboxes.some((m) => m.backfillRemaining) ? " · importing history" : ""}
       </summary>
       <div className="mt-3 space-y-3">
@@ -38,7 +78,13 @@ export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView
           <div key={m.identityId} className="text-[12px] text-ink-muted">
             <div className="flex flex-wrap items-center gap-2">
               <span>{m.address}</span>
-              <Badge tone={m.status === "error" ? "blocked" : "neutral"}>{m.status}</Badge>
+              <Badge
+                tone={
+                  m.status === "error" || m.status === "credentials_missing" ? "blocked" : "neutral"
+                }
+              >
+                {m.status === "credentials_missing" ? "credentials missing" : m.status}
+              </Badge>
               <span>
                 {m.lastSyncAt ? `synced ${timeAgo(m.lastSyncAt)}` : "waiting for first sync"}
               </span>
@@ -49,7 +95,7 @@ export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView
                 onClick={() => setEditing(editing === m.identityId ? null : m.identityId)}
                 {...readOnly}
               >
-                Connection settings
+                {m.status === "credentials_missing" ? "Connect mailbox" : "Connection settings"}
               </Button>
             </div>
             {m.error && <p className="mt-1 text-[color:var(--ink-blocked-2)]">{m.error}</p>}
@@ -64,7 +110,7 @@ export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView
 }
 
 /** Collect and submit IMAP/SMTP credentials for one mailbox identity. */
-function MailboxConnectionForm({
+export function MailboxConnectionForm({
   mailbox,
   onDone,
 }: {
@@ -72,17 +118,20 @@ function MailboxConnectionForm({
   onDone: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState<MailboxConnectionRequest>({
-    identityId: mailbox.identityId,
-    address: mailbox.address,
-    imap: { host: "", port: 993, secure: true, user: mailbox.address, pass: "" },
-    smtp: { host: "", port: 587, secure: false, user: mailbox.address, pass: "" },
-  });
+  const [form, setForm] = useState<MailboxConnectionRequest>(() =>
+    initialMailboxConnectionForm(mailbox),
+  );
   const save = useMutation({
     mutationFn: () => api.mailboxConnect(form),
     onSuccess: () => {
       toast.success("Mailbox connected");
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
+      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void queryClient.invalidateQueries({ queryKey: ["doctor"] });
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
+      void queryClient.invalidateQueries({ queryKey: ["cadences"] });
+      void queryClient.invalidateQueries({ queryKey: ["queue"] });
+      void queryClient.invalidateQueries({ queryKey: ["measure"] });
       onDone();
     },
     onError: (e: Error) => toast.error(e.message),

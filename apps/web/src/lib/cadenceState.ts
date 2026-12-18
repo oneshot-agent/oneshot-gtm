@@ -6,6 +6,7 @@
  * the row, so the text here is plain case.
  */
 import {
+  CADENCE_MAILBOX_CREDENTIALS_MISSING,
   CADENCE_SEND_UNCONFIRMED,
   CADENCE_SEND_UNRESOLVED,
   LINKEDIN_SEND_PENDING,
@@ -22,14 +23,21 @@ import { timeAgo } from "./cn.ts";
  * until then), "outcome pending" while LinkedIn has not finished a send
  * OneShot accepted (the LinkedIn sweep records it; Send checks it again and
  * never sends twice), "not confirmed" once those checks ran out without an
- * answer (Send never resends it), "send failed" for everything else (Send
- * retries).
+ * answer (Send never resends it), "waiting for mailbox credentials" while its
+ * thread's SMTP mailbox needs credentials, "send failed" for everything else.
  */
 export function sendErrorLabel(
   lastSendError: string,
-): "checking sent" | "outcome pending" | "not confirmed" | "send failed" {
+):
+  | "checking sent"
+  | "outcome pending"
+  | "not confirmed"
+  | "waiting for mailbox credentials"
+  | "send failed" {
   if (lastSendError === CADENCE_SEND_UNCONFIRMED) return "checking sent";
   if (lastSendError === CADENCE_SEND_UNRESOLVED) return "not confirmed";
+  if (lastSendError === CADENCE_MAILBOX_CREDENTIALS_MISSING)
+    return "waiting for mailbox credentials";
   return lastSendError === LINKEDIN_SEND_PENDING ? "outcome pending" : "send failed";
 }
 

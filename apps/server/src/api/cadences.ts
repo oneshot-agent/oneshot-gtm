@@ -35,17 +35,18 @@ import {
   type LoadedCadence,
   type PriorStepRow,
 } from "@oneshot-gtm/plays";
-import type {
-  CadenceHeldElsewhere,
-  CadenceCounts,
-  CadenceNextStepDraft,
-  CadenceEndReason,
-  CadenceStatus,
-  CadenceStopReason,
-  CadenceView,
-  CadencesResult,
-  DraftAngleChoice,
-  SendDeliveryView,
+import {
+  CADENCE_MAILBOX_CREDENTIALS_MISSING,
+  type CadenceHeldElsewhere,
+  type CadenceCounts,
+  type CadenceNextStepDraft,
+  type CadenceEndReason,
+  type CadenceStatus,
+  type CadenceStopReason,
+  type CadenceView,
+  type CadencesResult,
+  type DraftAngleChoice,
+  type SendDeliveryView,
 } from "@oneshot-gtm/shared-types";
 import { jsonResponse } from "../server.ts";
 import { callLinkedIn } from "../linkedin-client.ts";
@@ -481,6 +482,7 @@ function tallyCounts(
     inviteTimedOut: 0,
     bounced: 0,
     overdue: 0,
+    waitingForMailboxCredentials: 0,
   };
   for (const r of rows) {
     if (r.status === "stopped" && r.stop_reason === "invite_timeout") {
@@ -497,11 +499,16 @@ function tallyCounts(
       r.status === "bounced"
     ) {
       counts[r.status]++;
+      const waitingCreds =
+        r.status === "active" && r.last_send_error === CADENCE_MAILBOX_CREDENTIALS_MISSING;
+      if (waitingCreds)
+        counts.waitingForMailboxCredentials = (counts.waitingForMailboxCredentials ?? 0) + 1;
       if (
         r.status === "active" &&
         r.next_due_at &&
         new Date(r.next_due_at).getTime() <= now &&
-        !waitingOnAcceptance(r)
+        !waitingOnAcceptance(r) &&
+        !waitingCreds
       ) {
         counts.overdue++;
       }

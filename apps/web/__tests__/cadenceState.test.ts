@@ -1,4 +1,5 @@
 import {
+  CADENCE_MAILBOX_CREDENTIALS_MISSING,
   CADENCE_SEND_UNCONFIRMED,
   LINKEDIN_SEND_PENDING,
   type CadenceView,
@@ -98,6 +99,18 @@ describe("cadenceStateLabel", () => {
       tone: "blocked",
     });
     expect(sendErrorLabel(LINKEDIN_SEND_PENDING)).toBe("outcome pending");
+  });
+
+  it("a follow-up waiting on mailbox credentials reads as waiting, not a generic failure", () => {
+    expect(
+      cadenceStateLabel(cadence({ lastSendError: CADENCE_MAILBOX_CREDENTIALS_MISSING }), now),
+    ).toEqual({
+      text: "step 2 of 4 · sent 3d ago · next in 1d · waiting for mailbox credentials",
+      tone: "blocked",
+    });
+    expect(sendErrorLabel(CADENCE_MAILBOX_CREDENTIALS_MISSING)).toBe(
+      "waiting for mailbox credentials",
+    );
   });
 
   it("sending in flight", () => {

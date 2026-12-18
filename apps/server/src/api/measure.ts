@@ -305,7 +305,12 @@ export function measureFunnel(req: Request): Response {
       (a, b) => b.queued - a.queued || a.name.localeCompare(b.name),
     ),
   }));
-  const payload: FunnelView = { days: out, goalPerDay: volumeGoalPerDayOf(loadConfig()) };
+  const waitingForMailboxCredentials = ledger.countCadencesWaitingForMailboxCredentials();
+  const payload: FunnelView = {
+    days: out,
+    goalPerDay: volumeGoalPerDayOf(loadConfig()),
+    waitingForMailboxCredentials,
+  };
   return jsonResponse(payload, 200, req);
 }
 

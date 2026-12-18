@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { api } from "../api/client.ts";
 import { cn, formatCount, formatUsd } from "../lib/cn.ts";
 import { EmptyNote } from "./primitives/EmptyNote.tsx";
@@ -33,6 +34,7 @@ export function ProspectsPerDaySection() {
   });
   const today = q.data?.days[0];
   const goal = q.data?.goalPerDay ?? null;
+  const waitingForCreds = q.data?.waitingForMailboxCredentials ?? 0;
   const empty = rows.every((r) => r.found + r.queued + r.spend === 0) && !today?.approvedOnDay;
 
   return (
@@ -45,6 +47,15 @@ export function ProspectsPerDaySection() {
               ? `today ${formatCount(today.approvedOnDay)} / ${formatCount(goal)} approved`
               : `today ${formatCount(today.approvedOnDay)} approved`
             : `last ${DAYS}d`}
+          {waitingForCreds > 0 && (
+            <Link
+              to="/inbox"
+              search={{ connectMailbox: "missing" }}
+              className="ml-2 text-[color:var(--ink-blocked-2)] underline underline-offset-2"
+            >
+              · {formatCount(waitingForCreds)} waiting for mailbox credentials
+            </Link>
+          )}
           {q.isError && q.data && (
             // A failed refresh keeps the last numbers; say they may be old.
             <span className="ml-2 text-[color:var(--ink-blocked-2)]" role="alert">

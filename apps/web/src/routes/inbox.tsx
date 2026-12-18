@@ -49,6 +49,10 @@ import { linkedinUrlFor } from "../lib/payloadIdentity.ts";
 
 export const Route = createFileRoute("/inbox")({
   staticData: { title: "Replies" },
+  validateSearch: (search: Record<string, unknown>): { connectMailbox?: string } => {
+    const raw = search["connectMailbox"];
+    return typeof raw === "string" && raw.trim() ? { connectMailbox: raw.trim() } : {};
+  },
   loader: ({ context: { queryClient } }) => {
     void queryClient.prefetchQuery(repliesQueryOptions());
   },
@@ -59,6 +63,7 @@ const EMPTY_THREADS: ReplyThread[] = [];
 
 function InboxPage() {
   const navigate = useNavigate();
+  const { connectMailbox } = Route.useSearch();
   const [view, setView] = useState<ReplyTab>("inbox");
   const [channel, setChannel] = useState("all");
   const [match, setMatch] = useState("matched");
@@ -66,7 +71,10 @@ function InboxPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(Boolean(connectMailbox));
+  useEffect(() => {
+    if (connectMailbox) setSettingsOpen(true);
+  }, [connectMailbox]);
   const inbox = useQuery({ queryKey: ["replies"], queryFn: api.replies, refetchInterval: 60_000 });
   const threads = inbox.data?.threads ?? EMPTY_THREADS;
   const searchLower = search.toLowerCase();
@@ -186,6 +194,7 @@ function InboxPage() {
         </header>
         <details
           className="replies-settings"
+          open={settingsOpen}
           onToggle={(e) => setSettingsOpen(e.currentTarget.open)}
         >
           <summary>
@@ -193,14 +202,19 @@ function InboxPage() {
             <span className="replies-settings-count">
               {inbox.data?.mailboxes.filter((m) => m.status === "connected").length ?? 0} email ·{" "}
               {inbox.data?.accounts.length ?? 0} LinkedIn
-              {inbox.data?.accounts.some((a) => linkedInConnectionView(a).attention)
-                ? " · needs attention"
-                : ""}
+              {inbox.data?.mailboxes.some((m) => m.status === "credentials_missing")
+                ? " · credentials missing"
+                : inbox.data?.accounts.some((a) => linkedInConnectionView(a).attention)
+                  ? " · needs attention"
+                  : ""}
             </span>
           </summary>
           {settingsOpen && (
             <>
-              <MailboxConnections mailboxes={inbox.data?.mailboxes ?? []} />
+              <MailboxConnections
+                mailboxes={inbox.data?.mailboxes ?? []}
+                initialConnect={connectMailbox}
+              />
               <LinkedInConnections accounts={inbox.data?.accounts ?? []} />
               {inbox.data && (
                 <ReplyPreferences

@@ -1,4 +1,4 @@
-import type { CadenceView } from "@oneshot-gtm/shared-types";
+import { CADENCE_MAILBOX_CREDENTIALS_MISSING, type CadenceView } from "@oneshot-gtm/shared-types";
 
 /**
  * /cadences filters: which step a cadence is on, and when it is due. They live
@@ -62,9 +62,14 @@ function dueMs(c: CadenceView): number {
   return c.nextDueAt === null ? Number.NaN : Date.parse(c.nextDueAt);
 }
 
-/** Past due and sendable. A row waiting for acceptance is never overdue: nothing can send. */
+/** Past due and sendable. A row waiting for acceptance or mailbox credentials is never overdue. */
 export function isOverdueCadence(c: CadenceView, nowIso: string): boolean {
-  return c.status === "active" && c.linkedinWaitingSince == null && dueMs(c) <= Date.parse(nowIso);
+  return (
+    c.status === "active" &&
+    c.linkedinWaitingSince == null &&
+    c.lastSendError !== CADENCE_MAILBOX_CREDENTIALS_MISSING &&
+    dueMs(c) <= Date.parse(nowIso)
+  );
 }
 
 export function matchesCadenceDue(c: CadenceView, due: CadenceDueFilter, nowIso: string): boolean {

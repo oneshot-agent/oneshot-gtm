@@ -203,4 +203,29 @@ describe("measureFunnel", () => {
     saveConfig({ ...loadConfig(), volumeGoalPerDay: 50 });
     expect((await view()).goalPerDay).toBe(50);
   });
+
+  it("counts active threaded follow-ups waiting for mailbox credentials", async () => {
+    const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+    const ledger = getLedger();
+    const p1 = ledger.upsertProspect({ email: "wait1@acme.example" });
+    const p2 = ledger.upsertProspect({ email: "wait2@acme.example" });
+    const due = new Date().toISOString();
+    ledger.enrollCadence({ prospectId: p1, playName: "show-hn", nextDueAt: due });
+    ledger.enrollCadence({ prospectId: p2, playName: "show-hn", nextDueAt: due });
+    ledger.recordCadenceSendError({
+      prospectId: p1,
+      playName: "show-hn",
+      error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+    ledger.recordCadenceSendError({
+      prospectId: p2,
+      playName: "show-hn",
+      error: "generic error",
+    });
+
+    expect((await view()).waitingForMailboxCredentials).toBe(1);
+    const db = raw();
+    db.exec("DELETE FROM cadence_state; DELETE FROM prospects;");
+    db.close();
+  });
 });

@@ -83,6 +83,7 @@ const TILE_GRID_COLS: Record<number, string> = {
   6: "md:grid-cols-6",
   7: "md:grid-cols-7",
   8: "md:grid-cols-8",
+  9: "md:grid-cols-9",
 };
 
 export const Route = createFileRoute("/cadences")({
@@ -658,6 +659,7 @@ function CadencesPage() {
             5 +
               (counts.bounced > 0 ? 1 : 0) +
               (counts.inviteTimedOut > 0 ? 1 : 0) +
+              ((counts.waitingForMailboxCredentials ?? 0) > 0 ? 1 : 0) +
               (cadences.data?.sendsToday ? 1 : 0)
           ],
         )}
@@ -720,6 +722,18 @@ function CadencesPage() {
             value={counts.bounced}
             caption="address dead · suppressed"
             tone="blocked"
+          />
+        )}
+        {(counts.waitingForMailboxCredentials ?? 0) > 0 && (
+          <CadenceSummary
+            label="Waiting for mailbox credentials"
+            value={counts.waitingForMailboxCredentials ?? 0}
+            caption="connect mailbox"
+            tone="blocked"
+            onCaptionClick={() =>
+              void navigate({ to: "/inbox", search: { connectMailbox: "missing" } })
+            }
+            captionTitle="Open mailbox connection form in Replies"
           />
         )}
       </section>

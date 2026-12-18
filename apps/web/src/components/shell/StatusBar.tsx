@@ -34,14 +34,41 @@ export function StatusBar() {
   const llm = pickCheck(checks, (c) => c.name.startsWith("llm "));
   const ledger = pickCheck(checks, (c) => c.name === "ledger");
   const delivery = pickCheck(checks, (c) => c.name === "send delivery");
+  const mailboxCreds = pickCheck(checks, (c) => c.name === "mailbox credentials");
 
   return (
     <div className="flex items-center gap-1.5">
       <WalletPill checks={checks} loading={doctor.isLoading} />
       <HealthPill label="llm" check={llm} loading={doctor.isLoading} />
       <HealthPill label="ledger" check={ledger} loading={doctor.isLoading} />
+      {mailboxCreds && mailboxCreds.severity !== "ok" && (
+        <MailboxCredentialsPill check={mailboxCreds} />
+      )}
       {delivery && delivery.severity !== "ok" && <DeliveryPill check={delivery} />}
     </div>
+  );
+}
+
+/**
+ * Shown when any direct-SMTP Smartlead mailbox is in `credentials_missing`.
+ * Opens Replies straight to the mailbox connect form.
+ */
+export function MailboxCredentialsPill({ check }: { check: DoctorCheck }) {
+  const count = /(\d+) SMTP mailbox/.exec(check.message)?.[1];
+  return (
+    <Link
+      to="/inbox"
+      search={{ connectMailbox: "missing" }}
+      aria-label="mailbox credentials missing — open mailbox connection form"
+      className="inline-flex"
+    >
+      <StatusPill
+        label="mailboxes"
+        value={count ? `${count} missing creds` : "missing creds"}
+        tone="blocked"
+        title={check.message}
+      />
+    </Link>
   );
 }
 
