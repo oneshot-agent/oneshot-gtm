@@ -84,7 +84,6 @@ import { mailboxConnection, type MailboxConnection } from "./mailbox-config.ts";
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
-  isSendDeferred,
   isTransientToolError,
   RecentlyContactedError,
   releaseSendReservation,
@@ -769,6 +768,7 @@ async function sendEmailViaMailboxSmtp(
   identity: EmailIdentity,
   key: string,
   thread: EmailThread | null = null,
+  onAttempt?: () => void,
 ) {
   const cfg = loadConfig();
   const fromEmail = identity.address?.trim().toLowerCase();
@@ -805,6 +805,7 @@ async function sendEmailViaMailboxSmtp(
     isDefinite: (err) => !accepted && (err instanceof MailboxSubmitError ? err.definite : true),
     settledStatus: "submitted",
     send: async (messageId, content) => {
+      onAttempt?.();
       const sent = await sendMailboxInitial({
         identityId: identity.id,
         connection,
@@ -930,6 +931,7 @@ async function sendEmailViaGmail(
   identity: EmailIdentity,
   key: string,
   thread: EmailThread | null = null,
+  onAttempt?: () => void,
 ) {
   // The Gmail API rewrites a supplied Message-ID, so the key is the guard and
   // the API's own message id is what the confirm sweep looks up.
@@ -966,6 +968,7 @@ async function sendEmailViaGmail(
               ...(threadId ? { threadId } : {}),
             }
           : null,
+        onAttempt,
       );
       return { ...out, messageId: out.result.request_id ?? null };
     },
@@ -978,6 +981,7 @@ async function sendEmailViaGmailOnce(
   identity: EmailIdentity,
   /** Into an earlier email's thread: its headers and, in the sender's mailbox, its thread id. */
   thread: { inReplyTo: string; references: string[]; threadId?: string } | null = null,
+  onAttempt?: () => void,
 ) {
   const cfg = loadConfig();
   const account = gmailAccountFor(identity);
@@ -992,6 +996,7 @@ async function sendEmailViaGmailOnce(
   const { emailAddress } = await getGmailProfile(account);
   // The profile read awaited: ask again, right at the send.
   assertSendClaim(`email to ${input.to}`);
+  onAttempt?.();
   const sent = await sendGmailMessage(
     {
       to: input.to,
@@ -1038,6 +1043,7 @@ async function sendEmailViaSmartlead(
   input: SendEmailInput,
   ctx: CallContext,
   identity: EmailIdentity,
+  onAttempt?: () => void,
 ) {
   const cfg = loadConfig();
   const fromEmail = identity.address?.trim().toLowerCase();
@@ -1049,6 +1055,7 @@ async function sendEmailViaSmartlead(
   if (!smartleadApiKey()) {
     throw new Error("SMARTLEAD_API_KEY not set — store it with: bun run cli -- smartlead connect");
   }
+  onAttempt?.();
   const sent = await sendViaSmartlead({
     to: input.to,
     subject: input.subject,
@@ -1138,13 +1145,17 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   // The last check before the provider, synchronous with the dispatch below.
   assertSendClaim(`email to ${input.to}`);
   const { identity, reservationId, assignedFresh } = resolveSenderSlot(input.to);
+  let attempted = false;
+  const markAttempt = () => {
+    attempted = true;
+  };
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
   // that ends the attempt frees it here. An UncertainSendError keeps it: the
   // email may be out, so it holds its slot until the TTL or the sweep settles.
   try {
     const out = await sendReservation.run({ id: reservationId }, () =>
-      dispatchViaIdentity(input, ctx, identity),
+      dispatchViaIdentity(input, ctx, identity, markAttempt),
     );
     releaseSendReservation(reservationId);
     if (assignedFresh) settleSenderPin(input.to);
@@ -1152,13 +1163,13 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   } catch (err) {
     if (!(err instanceof UncertainSendError)) releaseSendReservation(reservationId);
     if (assignedFresh) {
-      // A deferral before any attempt gives back this send's hold on the new pin,
-      // so the prospect is not stranded on a credentials_missing mailbox. The pin
-      // itself goes only once no other first send still holds it.
-      if (isSendDeferred(err) && !(err instanceof UncertainSendError)) {
-        getLedger().clearSenderAssignment?.(input.to, identity.id);
-      } else {
+      // Only a provider attempt (or an uncertain outcome) settles the pin.
+      // Any pre-attempt error gives back this send's hold so a concurrent
+      // first send that defers on credentials_missing can still roll it back.
+      if (attempted || err instanceof UncertainSendError) {
         settleSenderPin(input.to);
+      } else {
+        getLedger().clearSenderAssignment?.(input.to, identity.id);
       }
     }
     throw err;
@@ -1178,17 +1189,18 @@ async function dispatchViaIdentity(
   requested: SendEmailInput,
   ctx: CallContext,
   identity: EmailIdentity,
+  onAttempt?: () => void,
 ): Promise<KeyedOut> {
   const { input, thread } = threadForSender(requested, identity);
   const key = input.idempotencyKey ?? contentSendKey(identity.id, input);
   if (identity.provider === "gmail") {
-    return sendEmailViaGmail(input, ctx, identity, key, thread);
+    return sendEmailViaGmail(input, ctx, identity, key, thread, onAttempt);
   }
   if (identity.provider === "smartlead") {
     if (identity.sendVia === "smtp")
-      return sendEmailViaMailboxSmtp(input, ctx, identity, key, thread);
+      return sendEmailViaMailboxSmtp(input, ctx, identity, key, thread, onAttempt);
     return {
-      ...(await sendEmailViaSmartlead(input, ctx, identity)),
+      ...(await sendEmailViaSmartlead(input, ctx, identity, onAttempt)),
       subject: input.subject,
       to: input.to,
     };
@@ -1259,6 +1271,7 @@ async function dispatchViaIdentity(
         const replyTo = isReply ? content.threadKey : null;
         if (isReply && !replyTo) throw new ThreadUnavailableError("transport");
         const subject = replyTo ? content.subject : withoutReplyPrefix(content.subject);
+        onAttempt?.();
         const result = await withPaymentOperation(key, () =>
           agent.email({
             ...opts,

@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   identities: [] as EmailIdentity[],
   creds: true as boolean | "missing",
   missingIds: new Set<string>(),
-  connectionGate: null as null | (() => Promise<"ok" | "missing">),
+  connectionGate: null as null | (() => Promise<"ok" | "missing" | "lookup_error">),
   smtp: { verify: vi.fn(), sendMail: vi.fn(), close: vi.fn() },
   fetch: vi.fn(),
 }));
@@ -48,6 +48,9 @@ vi.mock("../src/mailbox-config.ts", async () => {
     mailboxConnection: async (id: string) => {
       const identity = mocks.identities.find((i) => i.id === id);
       const gated = mocks.connectionGate ? await mocks.connectionGate() : "ok";
+      if (gated === "lookup_error") {
+        throw new actual.MailboxLookupError("Smartlead connection lookup failed (HTTP 503).");
+      }
       if (
         identity?.address &&
         (gated === "missing" || mocks.creds === "missing" || mocks.missingIds.has(id))
@@ -742,10 +745,13 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
   // Two first sends to one never-contacted prospect, each held at its credential
   // lookup: the await between sender selection and the outbound_sends claim.
   function heldFirstSends() {
-    const gates: Array<(verdict: "ok" | "missing") => void> = [];
+    const gates: Array<(verdict: "ok" | "missing" | "lookup_error") => void> = [];
     mocks.connectionGate = () => new Promise((resolve) => gates.push(resolve));
-    const start = (step: string) =>
-      sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: keyFor(step) }, ctx).then(
+    const start = (step: string, extra?: { requireThread?: boolean }) =>
+      sendEmail(
+        { to, subject: "hi", body: "hello", idempotencyKey: keyFor(step), ...extra },
+        ctx,
+      ).then(
         () => null,
         (err: unknown) => err,
       );
@@ -788,6 +794,48 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
     gates[1]!("missing");
     expect(isCredentialsMissingDeferred(await reuser)).toBe(true);
     expect(ledger.getSenderAssignment(to)).toBeNull();
+  });
+
+  it("does not settle an unsettled pin when a concurrent send fails pre-attempt with MailboxLookupError or ThreadUnavailableError", async () => {
+    const { gates, start } = heldFirstSends();
+    const creator = start("creator");
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+
+    // Concurrent send fails pre-attempt at threadForSender (ThreadUnavailableError) before any lookup.
+    const threadedErr = await start("threaded", { requireThread: true });
+    expect((threadedErr as Error)?.name).toBe("ThreadUnavailableError");
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+
+    // Another concurrent send reaches mailboxConnection and fails with MailboxLookupError.
+    const { MailboxLookupError } = await import("../src/mailbox-config.ts");
+    const lookupReuser = start("lookup");
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    gates[1]!("lookup_error");
+    expect(await lookupReuser).toBeInstanceOf(MailboxLookupError);
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+
+    // Creator now defers on credentials_missing: neither pre-attempt error settled the pin, so it rolls back.
+    gates[0]!("missing");
+    expect(isCredentialsMissingDeferred(await creator)).toBe(true);
+    expect(ledger.getSenderAssignment(to)).toBeNull();
+  });
+
+  it("settles an unsettled pin once a concurrent send actually attempts provider delivery even if SMTP rejects", async () => {
+    const { gates, start } = heldFirstSends();
+    const creator = start("creator-attempt");
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const reuser = start("reuser-attempt");
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+
+    mocks.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error("550 rejected"), { responseCode: 550 }));
+    gates[1]!("ok");
+    expect(await reuser).toBeInstanceOf(Error);
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
+
+    // Provider delivery was attempted, so the pin is now settled and survives the creator's deferral.
+    gates[0]!("missing");
+    expect(isCredentialsMissingDeferred(await creator)).toBe(true);
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
   });
 
   it("counts first-send holds in the ledger file, so another process's reuse blocks the rollback", () => {
