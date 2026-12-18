@@ -1152,10 +1152,9 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   } catch (err) {
     if (!(err instanceof UncertainSendError)) releaseSendReservation(reservationId);
     if (assignedFresh) {
-      // Give back this send's hold on a brand-new sender pin when pre-dispatch
-      // deferral stopped it before any attempt, so the prospect is not stranded
-      // on a credentials_missing mailbox while another healthy mailbox can send.
-      // The pin itself goes only once no other first send still holds it.
+      // A deferral before any attempt gives back this send's hold on the new pin,
+      // so the prospect is not stranded on a credentials_missing mailbox. The pin
+      // itself goes only once no other first send still holds it.
       if (isSendDeferred(err) && !(err instanceof UncertainSendError)) {
         getLedger().clearSenderAssignment?.(input.to, identity.id);
       } else {

@@ -30,9 +30,8 @@ export function getSenderAssignment(db: Database, email: string): string | null 
  * Pin a prospect email to a sending identity. INSERT OR IGNORE + read-back
  * makes concurrent first-touches race-safe: both callers end up using the
  * single winning assignment instead of splitting the thread across senders.
- * `firstSendHold` marks a pin created for a first send that is still in
- * flight: the creator holds it until `clearSenderAssignment` or
- * `settleSenderAssignment`.
+ * `firstSendHold`: the creator's first send is in flight and holds the pin
+ * until `clearSenderAssignment` or `settleSenderAssignment`.
  */
 export function assignSender(
   db: Database,
