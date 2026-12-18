@@ -88,6 +88,7 @@ import {
   RecentlyContactedError,
   releaseSendReservation,
   resolveSenderSlot,
+  SendDeferredError,
   SuppressedRecipientError,
 } from "./send-routing.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -781,6 +782,10 @@ async function sendEmailViaMailboxSmtp(
   } catch (err) {
     if (isMailboxCredentialsMissing(err)) {
       recordMailboxCredentialsMissing(identity.id, fromEmail, err);
+      throw new SendDeferredError(err.message, {
+        reason: "credentials_missing",
+        identityId: identity.id,
+      });
     }
     throw err;
   }

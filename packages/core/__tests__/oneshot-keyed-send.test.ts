@@ -10,7 +10,7 @@ import type { EmailIdentity } from "../src/types.ts";
 
 const mocks = vi.hoisted(() => ({
   identities: [] as EmailIdentity[],
-  creds: true,
+  creds: true as boolean | "missing",
   smtp: { verify: vi.fn(), sendMail: vi.fn(), close: vi.fn() },
   fetch: vi.fn(),
 }));
@@ -42,6 +42,15 @@ vi.mock("../src/mailbox-config.ts", async () => {
     hasMailboxConnectionOverride: () => false,
     mailboxConnection: async (id: string) => {
       const identity = mocks.identities.find((i) => i.id === id);
+      if (identity?.address && mocks.creds === "missing") {
+        throw new actual.MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+          {
+            imap: { host: "imap.gmail.com", port: 993, secure: true, user: identity.address },
+            smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: identity.address },
+          },
+        );
+      }
       if (!identity?.address || !mocks.creds) {
         throw new Error(
           "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
@@ -72,7 +81,7 @@ const { sendEmail, replyEmail, outboundSendKey, contentSendKey, UncertainSendErr
 const { outboundMessageId, STALE_PENDING_MS } = await import("../src/ledger-outbound.ts");
 const { parseMailboxMessage } = await import("../src/mailbox.ts");
 const { currentWorkspaceName } = await import("../src/shared-db.ts");
-const { isSendDeferred } = await import("../src/send-routing.ts");
+const { isSendDeferred, isCredentialsMissingDeferred } = await import("../src/send-routing.ts");
 const { getSharedDb } = await import("../src/shared-db.ts");
 
 const SMTP_ID: EmailIdentity = {
@@ -673,5 +682,26 @@ describe("mailbox replies", () => {
     const row = ledger.outboundSends.get(replyKey("req-2"))!;
     expect(row.status).toBe("uncertain");
     expect(row.messageId).toBe(await sentMessageId());
+  });
+});
+
+describe("first-send MailboxCredentialsMissingError deferral", () => {
+  it("records credentials_missing health and throws a credentials_missing SendDeferredError before claiming outbound_sends", async () => {
+    mocks.creds = "missing";
+    const key = keyFor();
+    let caught: unknown;
+    try {
+      await sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: key }, ctx);
+    } catch (err) {
+      caught = err;
+    }
+    expect(isSendDeferred(caught)).toBe(true);
+    expect(isCredentialsMissingDeferred(caught)).toBe(true);
+    expect(ledger.outboundSends.get(key)).toBeNull();
+    expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+    expect(ledger.mailboxes.state(`health:${SMTP_ID.id}`)).toMatchObject({
+      identityId: SMTP_ID.id,
+      status: "credentials_missing",
+    });
   });
 });

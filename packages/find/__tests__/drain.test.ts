@@ -586,6 +586,29 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(10, expect.any(String));
   });
 
+  it("mid-dispatch credentials_missing deferral with no other capacity preserves the reviewed draft and defers remaining rows", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+    const missingCredsDeferred = Object.assign(
+      new Error("Direct mailbox credentials are unavailable."),
+      { name: "SendDeferredError", reason: "credentials_missing" },
+    );
+    runStackConsolidationMock.mockImplementationOnce(async () => {
+      hasAnySendCapacityMock.mockReturnValue(false);
+      throw missingCredsDeferred;
+    });
+    try {
+      const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+
+      expect(out).toEqual({ drained: 2, sent: 0, deferred: 2, errors: [] });
+      expect(runStackConsolidationMock).toHaveBeenCalledTimes(1);
+      expect(ledgerStub.setQueueDraft).not.toHaveBeenCalled();
+      expect(ledgerStub.setQueueStatus).not.toHaveBeenCalled();
+      expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(10, expect.any(String));
+    } finally {
+      hasAnySendCapacityMock.mockReturnValue(true);
+    }
+  });
+
   it("a throw on one target persists an error flag, the rest of the batch keeps going", async () => {
     ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20), row(30)]);
     runStackConsolidationMock
