@@ -2485,6 +2485,9 @@ export async function runCadenceStepForProspect(
       note: "Direct mail awaits individual review",
     };
   }
+  const assignedSenderId = cadence.prospect_email
+    ? (ledger.getSenderAssignment?.(cadence.prospect_email) ?? null)
+    : null;
   const checkMissingMailboxCredentials = (
     identityId: string | null | undefined,
   ): RunCadenceStepResult | null => {
@@ -2510,11 +2513,20 @@ export async function runCadenceStepForProspect(
       note: CADENCE_MAILBOX_CREDENTIALS_MISSING,
     };
   };
-  // Before offer checks or LLM drafting: a follow-up pinned to a mailbox
-  // missing direct credentials waits with a clear error.
+  const selectedSenderIdForThread = (threadIdentityId?: string | null): string | null => {
+    if (assignedSenderId) return assignedSenderId;
+    if (!threadIdentityId) return null;
+    // Unassigned prospects route to a healthy identity when one exists, discarding the old thread.
+    return resolveIdentities(cfg).some((i) => !isMailboxCredentialsMissingFor(i))
+      ? null
+      : threadIdentityId;
+  };
+  // Before offer checks or LLM drafting: wait when the sender this email will
+  // actually use is missing direct credentials.
   const pinnedCredsWait = checkMissingMailboxCredentials(
-    (opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread?.identityId : null) ??
-      (cadence.prospect_email ? ledger.getSenderAssignment?.(cadence.prospect_email) : null),
+    selectedSenderIdForThread(
+      opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread?.identityId : null,
+    ),
   );
   if (pinnedCredsWait) return pinnedCredsWait;
   // An email touch of an offer-making play restates the sequence's offer. The
@@ -2560,7 +2572,9 @@ export async function runCadenceStepForProspect(
     mailDraft || opts.persistedPayload
       ? null
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
-  const introCredsWait = checkMissingMailboxCredentials(intro?.identityId);
+  const introCredsWait = checkMissingMailboxCredentials(
+    selectedSenderIdForThread(intro?.identityId),
+  );
   if (introCredsWait) return introCredsWait;
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.

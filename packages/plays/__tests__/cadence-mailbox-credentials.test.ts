@@ -24,7 +24,8 @@ vi.mock("@oneshot-gtm/core", async () => {
 
 const core = await import("@oneshot-gtm/core");
 const { resetMailboxConnections } = await import("../../core/src/mailbox-config.ts");
-const { advanceCadence, registerSequence } = await import("../src/_cadence.ts");
+const { advanceCadence, registerSequence, runCadenceStepForProspect } =
+  await import("../src/_cadence.ts");
 
 const PLAY = "smartlead-null-password-test";
 registerSequence({
@@ -221,5 +222,143 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
     expect(ledger.getSenderAssignment("race-buyer@target.example")).toBe(SL_SMTP.id);
     expect(ledger.liveSendReservations().byGroup.size).toBe(0);
     expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(1);
+  });
+
+  it("checks the selected sender instead of a discarded thread on persistedPayload and intro preflights", async () => {
+    const gmailGood: EmailIdentity = {
+      id: "gmail:good@acme.example",
+      provider: "gmail",
+      address: "good@acme.example",
+      maxPerDay: 10,
+      warmup: null,
+    };
+    const reassignedPlay = "smartlead-reassigned-sender-test";
+    const reassignedBuilder = vi.fn(async () => ({
+      kind: "email" as const,
+      subject: "follow up",
+      body: "checking in",
+    }));
+    registerSequence({
+      playName: reassignedPlay,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "value follow-up",
+          builder: reassignedBuilder,
+        },
+      ],
+    });
+    core.saveConfig({
+      ...core.loadConfig(),
+      productBrief: null,
+      productOneLiner: "",
+      noOfferPlays: [reassignedPlay],
+      emailIdentities: [SL_SMTP, gmailGood],
+    });
+    const ledger = core.getLedger();
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    // Prospect's step-0 intro came from SL_SMTP (now credentials_missing),
+    // but the prospect is now assigned to healthy gmailGood.
+    const prospectId = ledger.upsertProspect({ email: "reassigned@target.example", name: "Alex" });
+    ledger.assignSender("reassigned@target.example", gmailGood.id);
+    const introReceiptId = ledger.recordReceipt({
+      playName: reassignedPlay,
+      callType: "email.send",
+      senderIdentity: SL_SMTP.id,
+      signedReceipt: {
+        provider: "smartlead",
+        transport: "smtp",
+        message_id: "<intro-1@acme.example>",
+      },
+    });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: reassignedPlay,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: introReceiptId,
+      metadata: { subject: "Original intro" },
+    });
+    ledger.enrollCadence({
+      prospectId,
+      playName: reassignedPlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    // Persisted preview carries the stale SL_SMTP thread, but selected sender is healthy gmailGood:
+    // preflight must NOT hold for missing credentials.
+    const persistedRes = await runCadenceStepForProspect({
+      prospectId,
+      playName: reassignedPlay,
+      dryRun: true,
+      persistedPayload: {
+        kind: "email",
+        subject: "Re: Original intro",
+        body: "follow up body",
+        thread: {
+          identityId: SL_SMTP.id,
+          inReplyTo: "<intro-1@acme.example>",
+          references: ["<intro-1@acme.example>"],
+        },
+      },
+    });
+    expect(persistedRes.note).not.toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(persistedRes.action).not.toBe("skipped");
+
+    // Non-persisted path loads intro thread from SL_SMTP, but selected sender is healthy gmailGood:
+    // intro preflight must NOT hold for missing credentials.
+    const introRes = await runCadenceStepForProspect({
+      prospectId,
+      playName: reassignedPlay,
+      dryRun: true,
+    });
+    expect(introRes.note).not.toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(introRes.action).not.toBe("skipped");
+    expect(reassignedBuilder).toHaveBeenCalledTimes(1);
+
+    // Reverse: persisted preview carries a healthy gmailGood thread, while the prospect is
+    // actually pinned to SL_SMTP (credentials_missing): preflight MUST hold the step.
+    const pinnedMissingId = ledger.upsertProspect({
+      email: "reassigned-to-missing@target.example",
+      name: "Jordan",
+    });
+    ledger.assignSender("reassigned-to-missing@target.example", SL_SMTP.id);
+    ledger.enrollCadence({
+      prospectId: pinnedMissingId,
+      playName: reassignedPlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const heldRes = await runCadenceStepForProspect({
+      prospectId: pinnedMissingId,
+      playName: reassignedPlay,
+      dryRun: false,
+      persistedPayload: {
+        kind: "email",
+        subject: "Re: Healthy intro",
+        body: "follow up body",
+        thread: {
+          identityId: gmailGood.id,
+          inReplyTo: "<good-1@acme.example>",
+          references: ["<good-1@acme.example>"],
+        },
+      },
+    });
+    expect(heldRes.action).toBe("skipped");
+    expect(heldRes.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(ledger.getCadence(pinnedMissingId, reassignedPlay)?.last_send_error).toBe(
+      CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    );
   });
 });
