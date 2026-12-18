@@ -20,31 +20,38 @@ vi.mock("../src/ledger.ts", async (original) => ({
   ...(await original<typeof import("../src/ledger.ts")>()),
   getLedger: () => ledger,
 }));
-vi.mock("../src/mailbox-config.ts", () => ({
-  smartleadMailboxIdentities: () => mocks.identities,
-  resetMailboxConnections: vi.fn(),
-  mailboxConnection: async (id: string) => {
-    const identity = mocks.identities.find((i) => i.id === id);
-    if (!identity) throw new Error("This mailbox was removed.");
-    return {
-      address: identity.address,
-      imap: {
-        host: "imap.gmail.com",
-        port: 993,
-        secure: true,
-        user: identity.address,
-        pass: "secret",
-      },
-      smtp: {
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        user: identity.address,
-        pass: "secret",
-      },
-    };
-  },
-}));
+vi.mock("../src/mailbox-config.ts", async () => {
+  const actual = await vi.importActual<typeof import("../src/mailbox-config.ts")>(
+    "../src/mailbox-config.ts",
+  );
+  return {
+    ...actual,
+    smartleadMailboxIdentities: () => mocks.identities,
+    resetMailboxConnections: vi.fn(),
+    hasMailboxConnectionOverride: () => false,
+    mailboxConnection: async (id: string) => {
+      const identity = mocks.identities.find((i) => i.id === id);
+      if (!identity) throw new Error("This mailbox was removed.");
+      return {
+        address: identity.address,
+        imap: {
+          host: "imap.gmail.com",
+          port: 993,
+          secure: true,
+          user: identity.address,
+          pass: "secret",
+        },
+        smtp: {
+          host: "smtp.gmail.com",
+          port: 465,
+          secure: true,
+          user: identity.address,
+          pass: "secret",
+        },
+      };
+    },
+  };
+});
 vi.mock("imapflow", () => ({
   ImapFlow: class {
     constructor(private options: { auth: { user: string } }) {}
@@ -594,6 +601,68 @@ describe("mailbox sync", () => {
     ];
     await syncSmartleadMailboxes(true);
     expect(mailboxHealth()[0]?.address).toBe("new@another.org");
+  });
+  it("records credentials_missing with Smartlead prefill defaults and clears waiting cadences on connect", async () => {
+    const { MailboxCredentialsMissingError } = await import("../src/mailbox-config.ts");
+    const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+    const missingId = "smartlead:nullpass@example.com";
+    mocks.identities = [{ id: missingId, address: "nullpass@example.com", provider: "smartlead" }];
+    const origConn = (await import("../src/mailbox-config.ts")).mailboxConnection;
+    const connSpy = vi
+      .spyOn(await import("../src/mailbox-config.ts"), "mailboxConnection")
+      .mockRejectedValueOnce(
+        new MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+          {
+            imap: {
+              host: "imap.fastmail.com",
+              port: 993,
+              secure: true,
+              user: "nullpass@example.com",
+            },
+            smtp: {
+              host: "smtp.fastmail.com",
+              port: 465,
+              secure: true,
+              user: "nullpass@example.com",
+            },
+          },
+        ),
+      );
+
+    await syncSmartleadMailboxes(true);
+    const [h] = mailboxHealth();
+    expect(h?.status).toBe("credentials_missing");
+    expect(h?.defaults).toEqual({
+      imap: { host: "imap.fastmail.com", port: 993, secure: true, user: "nullpass@example.com" },
+      smtp: { host: "smtp.fastmail.com", port: 465, secure: true, user: "nullpass@example.com" },
+    });
+
+    // A non-forced sync within the 60s window does not re-resolve credentials.
+    await syncSmartleadMailboxes(false);
+    expect(connSpy).toHaveBeenCalledTimes(1);
+
+    // A cadence waiting on this mailbox clears once credentials resolve and sync connects.
+    const pid = ledger.upsertProspect({ email: "lead@acme.example" });
+    ledger.assignSender("lead@acme.example", missingId);
+    ledger.enrollCadence({
+      prospectId: pid,
+      playName: "show-hn",
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    ledger.recordCadenceSendError({
+      prospectId: pid,
+      playName: "show-hn",
+      error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(1);
+
+    connSpy.mockImplementation(origConn);
+    await syncSmartleadMailboxes(true);
+    expect(mailboxHealth()[0]?.status).toBe("connected");
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(0);
+    expect(ledger.getCadence(pid, "show-hn")?.last_send_error).toBeNull();
+    connSpy.mockRestore();
   });
 });
 

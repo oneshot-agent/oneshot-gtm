@@ -31,33 +31,40 @@ vi.mock("../src/ledger.ts", async (original) => ({
   ...(await original<typeof import("../src/ledger.ts")>()),
   getLedger: () => ledger,
 }));
-vi.mock("../src/mailbox-config.ts", () => ({
-  MailboxLookupError: mocks.LookupError,
-  smartleadMailboxIdentities: () => mocks.pool.filter((i) => i.provider === "smartlead"),
-  resetMailboxConnections: vi.fn(),
-  mailboxConnection: async (id: string) => {
-    const identity = mocks.pool.find((i) => i.id === id);
-    if (!identity?.address || !mocks.creds)
-      throw new Error("Direct mailbox credentials are unavailable.");
-    const box = { user: identity.address, pass: "x", secure: true, port: 465 };
-    return {
-      address: identity.address,
-      imap: { ...box, host: "imap.gmail.com", port: 993 },
-      smtp: { ...box, host: "smtp.gmail.com" },
-    };
-  },
-  mailboxConnectionForAddress: async (address: string) => {
-    if (mocks.lookupDown)
-      throw new mocks.LookupError("Could not reach Smartlead to resolve mailbox connections.");
-    if (!mocks.creds) throw new Error("Connect IMAP and SMTP for this Smartlead mailbox.");
-    const box = { user: address, pass: "x", secure: true };
-    return {
-      address,
-      imap: { ...box, host: "imap.gmail.com", port: 993 },
-      smtp: { ...box, host: "smtp.gmail.com", port: 465 },
-    };
-  },
-}));
+vi.mock("../src/mailbox-config.ts", async () => {
+  const actual = await vi.importActual<typeof import("../src/mailbox-config.ts")>(
+    "../src/mailbox-config.ts",
+  );
+  return {
+    ...actual,
+    MailboxLookupError: mocks.LookupError,
+    smartleadMailboxIdentities: () => mocks.pool.filter((i) => i.provider === "smartlead"),
+    resetMailboxConnections: vi.fn(),
+    hasMailboxConnectionOverride: () => false,
+    mailboxConnection: async (id: string) => {
+      const identity = mocks.pool.find((i) => i.id === id);
+      if (!identity?.address || !mocks.creds)
+        throw new Error("Direct mailbox credentials are unavailable.");
+      const box = { user: identity.address, pass: "x", secure: true, port: 465 };
+      return {
+        address: identity.address,
+        imap: { ...box, host: "imap.gmail.com", port: 993 },
+        smtp: { ...box, host: "smtp.gmail.com" },
+      };
+    },
+    mailboxConnectionForAddress: async (address: string) => {
+      if (mocks.lookupDown)
+        throw new mocks.LookupError("Could not reach Smartlead to resolve mailbox connections.");
+      if (!mocks.creds) throw new Error("Connect IMAP and SMTP for this Smartlead mailbox.");
+      const box = { user: address, pass: "x", secure: true };
+      return {
+        address,
+        imap: { ...box, host: "imap.gmail.com", port: 993 },
+        smtp: { ...box, host: "smtp.gmail.com", port: 465 },
+      };
+    },
+  };
+});
 vi.mock("nodemailer", async (original) => {
   const actual = await original<typeof import("nodemailer")>();
   return {

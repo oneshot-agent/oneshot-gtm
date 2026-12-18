@@ -10,6 +10,12 @@ export interface MailboxConnection {
   smtp: { host: string; port: number; secure: boolean; user: string; pass: string };
 }
 
+/** Non-secret host/port/user hints used to prefill the mailbox connect form. */
+export interface MailboxConnectionDefaults {
+  imap: { host: string; port: number; secure: boolean; user: string };
+  smtp: { host: string; port: number; secure: boolean; user: string };
+}
+
 /** Return Smartlead identities configured in the active workspace. */
 export function smartleadMailboxIdentities() {
   return resolveIdentities(loadConfig()).filter((i) => i.provider === "smartlead");
@@ -20,6 +26,43 @@ export function smartleadMailboxIdentities() {
  * HTTP error, a malformed reply). Says nothing about the mailbox's credentials.
  */
 export class MailboxLookupError extends Error {}
+
+/**
+ * The Smartlead account row exists, but lacks usable direct IMAP/SMTP
+ * credentials (e.g. Smartlead returned `password: null`) and no workspace
+ * override is saved in `mailbox-connections.json`. Carries non-secret
+ * host/port/user hints when Smartlead still returned them.
+ */
+export class MailboxCredentialsMissingError extends Error {
+  readonly defaults: MailboxConnectionDefaults;
+  constructor(message: string, defaults: MailboxConnectionDefaults) {
+    super(message);
+    this.name = "MailboxCredentialsMissingError";
+    this.defaults = defaults;
+  }
+}
+
+export function isMailboxCredentialsMissing(err: unknown): err is MailboxCredentialsMissingError {
+  return err instanceof Error && err.name === "MailboxCredentialsMissingError";
+}
+
+/** Strip passwords from a resolved connection so only safe form defaults are stored. */
+export function connectionDefaultsOf(connection: MailboxConnection): MailboxConnectionDefaults {
+  return {
+    imap: {
+      host: connection.imap.host,
+      port: connection.imap.port,
+      secure: connection.imap.secure,
+      user: connection.imap.user,
+    },
+    smtp: {
+      host: connection.smtp.host,
+      port: connection.smtp.port,
+      secure: connection.smtp.secure,
+      user: connection.smtp.user,
+    },
+  };
+}
 
 let cached: {
   workspace: string;
@@ -32,6 +75,11 @@ let cached: {
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** Decode a provider's optional base64-encoded credential field. */
 const decode = (v: unknown): string => (v ? Buffer.from(str(v), "base64").toString("utf8") : "");
+/** Parse a valid TCP port from provider fields, falling back when absent or invalid. */
+const validPort = (v: unknown, fallback: number): number => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+};
 
 /** This module is deliberately not re-exported by the public core barrel. */
 async function accounts(): Promise<Record<string, unknown>[]> {
@@ -114,6 +162,20 @@ function overrides(): Record<string, MailboxConnection> {
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 }
 
+/** Whether a valid local credential override exists for this identity (no network call). */
+export function hasMailboxConnectionOverride(identityId: string, rawAddress?: string): boolean {
+  try {
+    const override = overrides()[identityId];
+    if (!override) return false;
+    if (rawAddress && override.address.toLowerCase() !== rawAddress.trim().toLowerCase())
+      return false;
+    validateMailboxConnection(override);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Persist a verified mailbox connection with owner-only permissions. */
 export function saveMailboxConnection(identityId: string, input: MailboxConnection): void {
   const identity = smartleadMailboxIdentities().find((i) => i.id === identityId);
@@ -155,24 +217,28 @@ export async function mailboxConnectionForAddress(
   const pass = decode(row["password"]);
   const user = str(row["username"] ?? row["user_name"]) || address;
   const imapPass = decode(row["imap_password"]) || pass;
-  const imapPort = Number(row["imap_port"]) || 993;
-  const smtpPort = Number(row["smtp_port"]) || 587;
-  const connection: MailboxConnection = {
-    address,
+  const imapPort = validPort(row["imap_port"], 993);
+  const smtpPort = validPort(row["smtp_port"], 587);
+  const defaults: MailboxConnectionDefaults = {
     imap: {
       host: str(row["imap_host"]),
       port: imapPort,
       secure: imapPort === 993,
       user: str(row["imap_username"]) || user,
-      pass: imapPass,
     },
-    smtp: { host: str(row["smtp_host"]), port: smtpPort, secure: smtpPort === 465, user, pass },
+    smtp: { host: str(row["smtp_host"]), port: smtpPort, secure: smtpPort === 465, user },
+  };
+  const connection: MailboxConnection = {
+    address,
+    imap: { ...defaults.imap, pass: imapPass },
+    smtp: { ...defaults.smtp, pass },
   };
   try {
     return validateMailboxConnection(connection);
   } catch {
-    throw new Error(
+    throw new MailboxCredentialsMissingError(
       "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+      defaults,
     );
   }
 }

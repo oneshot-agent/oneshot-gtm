@@ -10,15 +10,22 @@ const mocks = vi.hoisted(() => ({
   boxes: [] as Array<{ path: string; flags: Set<string>; specialUse?: string }>,
   fetched: [] as Array<{ uid: number; internalDate: Date; envelope: Record<string, unknown> }>,
 }));
-vi.mock("../src/mailbox-config.ts", () => ({
-  smartleadMailboxIdentities: () => [],
-  resetMailboxConnections: vi.fn(),
-  mailboxConnection: async () => ({
-    address: "mira@mail.example",
-    imap: { host: "imap.example.com", port: 993, secure: true, user: "mira", pass: "x" },
-    smtp: { host: "smtp.example.com", port: 465, secure: true, user: "mira", pass: "x" },
-  }),
-}));
+vi.mock("../src/mailbox-config.ts", async () => {
+  const actual = await vi.importActual<typeof import("../src/mailbox-config.ts")>(
+    "../src/mailbox-config.ts",
+  );
+  return {
+    ...actual,
+    smartleadMailboxIdentities: () => [],
+    resetMailboxConnections: vi.fn(),
+    hasMailboxConnectionOverride: () => false,
+    mailboxConnection: async () => ({
+      address: "mira@mail.example",
+      imap: { host: "imap.example.com", port: 993, secure: true, user: "mira", pass: "x" },
+      smtp: { host: "smtp.example.com", port: 465, secure: true, user: "mira", pass: "x" },
+    }),
+  };
+});
 vi.mock("imapflow", () => ({
   ImapFlow: class {
     on() {}

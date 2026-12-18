@@ -7,6 +7,7 @@ import type {
   DraftAngleChoice,
 } from "@oneshot-gtm/shared-types";
 import {
+  CADENCE_MAILBOX_CREDENTIALS_MISSING,
   CADENCE_SEND_UNCONFIRMED,
   CADENCE_SEND_UNRESOLVED,
   CALL_OUTCOMES,
@@ -25,6 +26,8 @@ import {
   sendDirectMail,
   getLedger,
   hasAnySendCapacity,
+  isMailboxCredentialsMissing,
+  isMailboxCredentialsMissingFor,
   isSendDeferred,
   listBounces,
   listInbox,
@@ -1780,6 +1783,14 @@ export async function advanceCadence(
     const channel = nextStepInfo(cad.play_name, cad.current_step, cad.prospect_id)?.channel;
     return channel === "linkedin" || channel === "call";
   };
+  const cfg = loadConfig();
+  const cadenceMailboxCredentialsMissing = (cad: (typeof due)[number]): boolean => {
+    if (!cad.prospect_email) return false;
+    const assigned = ledger.getSenderAssignment?.(cad.prospect_email);
+    if (!assigned) return false;
+    const sender = resolveIdentities(cfg).find((i) => i.id === assigned);
+    return sender ? isMailboxCredentialsMissingFor(sender) : false;
+  };
   const canRunWithoutCapacity = (cad: (typeof due)[number]): boolean => {
     if (isLinkedInStep(cad)) return true;
     const seq = effectiveSequence(cad.play_name, cad.prospect_id);
@@ -1787,6 +1798,8 @@ export async function advanceCadence(
     // A step with its send on record is only acknowledged: it advances and sends nothing.
     if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, cad.current_step + 1))
       return true;
+    // A follow-up pinned to a credentials_missing mailbox still records its waiting state without drafting.
+    if (cadenceMailboxCredentialsMissing(cad)) return true;
     if (!seq.threadRequired) return false;
     const prior = ledger.outboundSends.get(
       outboundSendKey({
@@ -2469,6 +2482,38 @@ export async function runCadenceStepForProspect(
       note: "Direct mail awaits individual review",
     };
   }
+  const checkMissingMailboxCredentials = (
+    identityId: string | null | undefined,
+  ): RunCadenceStepResult | null => {
+    if (step.channel !== "email" || !identityId) return null;
+    const sender = resolveIdentities(cfg).find((i) => i.id === identityId);
+    if (!sender || !isMailboxCredentialsMissingFor(sender)) return null;
+    if (!opts.dryRun) {
+      const recordMissing = () => {
+        ledger.recordCadenceSendError({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+        });
+      };
+      if (!withEmailStepClaim(opts, emailClaim, recordMissing)) {
+        return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
+      }
+    }
+    return {
+      action: "skipped",
+      payload: null,
+      receiptIds: [],
+      note: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    };
+  };
+  // Before offer checks or LLM drafting: a follow-up pinned to a mailbox
+  // missing direct credentials waits with a clear error.
+  const pinnedCredsWait = checkMissingMailboxCredentials(
+    (opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread?.identityId : null) ??
+      (cadence.prospect_email ? ledger.getSenderAssignment?.(cadence.prospect_email) : null),
+  );
+  if (pinnedCredsWait) return pinnedCredsWait;
   // An email touch of an offer-making play restates the sequence's offer. The
   // unattended runner never writes one (that is a reviewed preview's job, and
   // a paid one): a sequence without an offer, or whose offer is a weak fit
@@ -2512,6 +2557,8 @@ export async function runCadenceStepForProspect(
     mailDraft || opts.persistedPayload
       ? null
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
+  const introCredsWait = checkMissingMailboxCredentials(intro?.identityId);
+  if (introCredsWait) return introCredsWait;
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.
   const threadGap = requiredThreadGap(
@@ -2651,6 +2698,7 @@ export async function runCadenceStepForProspect(
       // A LinkedIn send OneShot accepted and had not finished is pending:
       // the LinkedIn sweep records its outcome, and Send checks it again.
       const unconfirmed = (err as Error)?.name === "UncertainSendError";
+      const missingCreds = isMailboxCredentialsMissing(err);
       const recordError = () => {
         if (unconfirmed || !isSendDeferred(err))
           ledger.recordCadenceSendError({
@@ -2658,11 +2706,13 @@ export async function runCadenceStepForProspect(
             playName: opts.playName,
             error: unconfirmed
               ? CADENCE_SEND_UNCONFIRMED
-              : isLinkedInSendPending(err)
-                ? LINKEDIN_SEND_PENDING
-                : isThreadUnavailable(err)
-                  ? NO_THREAD_NOTE
-                  : ((err as Error)?.message ?? "send failed"),
+              : missingCreds
+                ? CADENCE_MAILBOX_CREDENTIALS_MISSING
+                : isLinkedInSendPending(err)
+                  ? LINKEDIN_SEND_PENDING
+                  : isThreadUnavailable(err)
+                    ? NO_THREAD_NOTE
+                    : ((err as Error)?.message ?? "send failed"),
           });
       };
       if (built.kind === "email") {
@@ -2670,6 +2720,14 @@ export async function runCadenceStepForProspect(
           return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
       } else if (stillOnStep(opts, emailClaim)) recordError();
       // The send refused it and nothing went out: held and left due, not a failed pass.
+      if (missingCreds) {
+        return {
+          action: "skipped",
+          payload: null,
+          receiptIds: [],
+          note: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+        };
+      }
       if (isThreadUnavailable(err)) {
         return { action: "skipped", payload: null, receiptIds: [], note: NO_THREAD_NOTE };
       }

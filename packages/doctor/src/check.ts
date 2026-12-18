@@ -1263,9 +1263,11 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
     // no network call): the hint for an API-path sender says whether it can
     // flip to keyed SMTP right away or needs its IMAP/SMTP connected first.
     const mailboxConnected = new Set<string>();
+    const mailboxCredentialsMissing = new Set<string>();
     try {
       for (const h of mailboxHealth()) {
         if (h.status === "connected" || h.status === "syncing") mailboxConnected.add(h.identityId);
+        if (h.status === "credentials_missing") mailboxCredentialsMissing.add(h.identityId);
       }
     } catch {
       // no ledger yet: every hint falls back to "connect first"
@@ -1331,6 +1333,14 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
             severity: "fail",
             message: `${address || identity.id} is no longer connected in Smartlead`,
             hint: "Reconnect the mailbox in Smartlead, or remove the identity from the pool.",
+          });
+        } else if (identity.sendVia === "smtp" && mailboxCredentialsMissing.has(identity.id)) {
+          results.push({
+            name,
+            group: "senders",
+            severity: "fail",
+            message: `${address || identity.id} missing direct SMTP/IMAP credentials — excluded from rotation`,
+            hint: "Connect IMAP/SMTP in Replies → Connections & reply preferences.",
           });
         } else if (account && !account.isSmtpSuccess) {
           results.push({
@@ -1409,6 +1419,20 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
           });
         }
       }
+    }
+    const missingSmtpMailboxes = identities.filter(
+      (i) =>
+        i.provider === "smartlead" && i.sendVia === "smtp" && mailboxCredentialsMissing.has(i.id),
+    );
+    if (missingSmtpMailboxes.length > 0) {
+      const addrs = missingSmtpMailboxes.map((i) => i.address || i.id).join(", ");
+      results.push({
+        name: "mailbox credentials",
+        group: "senders",
+        severity: "fail",
+        message: `${missingSmtpMailboxes.length} SMTP mailbox${missingSmtpMailboxes.length === 1 ? "" : "es"} missing direct credentials (${addrs})`,
+        hint: "Connect IMAP/SMTP in Replies → Connections & reply preferences.",
+      });
     }
   } catch (err) {
     results.push({

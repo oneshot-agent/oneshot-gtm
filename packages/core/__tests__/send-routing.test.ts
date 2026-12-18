@@ -350,6 +350,77 @@ describe("per-domain capping (OneShot mailboxes share a domain budget)", () => {
     expect(pool.sentToday).toBe(1);
     expect(pool.capToday).toBeNull();
   });
+
+  it("leaves credentials_missing Smartlead SMTP identities out of rotation and daily-cap total", () => {
+    const slMissing: EmailIdentity = {
+      id: "smartlead:missing@mail.example",
+      provider: "smartlead",
+      address: "missing@mail.example",
+      maxPerDay: 40,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const slApi: EmailIdentity = {
+      id: "smartlead:api@mail.example",
+      provider: "smartlead",
+      address: "api@mail.example",
+      maxPerDay: 25,
+      warmup: null,
+      sendVia: "provider",
+    };
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+    // Provider-API Smartlead identity also missing IMAP password stays routable for API sends.
+    ledger.mailboxes.setState(`health:${slApi.id}`, {
+      identityId: slApi.id,
+      address: slApi.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    // Only missing SMTP mailbox → 0 capacity, rotation defers.
+    mockCfg = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(false);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 0 });
+    expect(identityCapacities().get(slMissing.id)).toMatchObject({ capToday: 0, remaining: 0 });
+    expect(() => resolveSenderIdentity("fresh1@x.com")).toThrow(SendDeferredError);
+
+    // Working mailbox alongside missing SMTP mailbox → picks working, cap excludes missing.
+    mockCfg = { emailIdentities: [slMissing, gmailA], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 10 });
+    expect(resolveSenderIdentity("fresh2@x.com").id).toBe(gmailA.id);
+
+    // Smartlead sendVia: "provider" stays in rotation and daily-cap total.
+    mockCfg = { emailIdentities: [slMissing, slApi], emailProvider: "oneshot" };
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 25 });
+    expect(resolveSenderIdentity("fresh3@x.com").id).toBe(slApi.id);
+
+    // Once health recovers to connected, slMissing rejoins rotation and cap total.
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: new Date().toISOString(),
+      status: "connected",
+      error: null,
+      backfillRemaining: false,
+      messages: 0,
+    });
+    mockCfg = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 40 });
+    expect(resolveSenderIdentity("fresh4@x.com").id).toBe(slMissing.id);
+  });
 });
 
 describe("isTransientToolError", () => {

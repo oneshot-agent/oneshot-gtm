@@ -7,7 +7,11 @@ import { getLedger, type Ledger } from "./ledger.ts";
 import { classifyReply } from "./reply-classify.ts";
 import { parallelMap } from "./parallel.ts";
 import {
+  connectionDefaultsOf,
+  hasMailboxConnectionOverride,
+  isMailboxCredentialsMissing,
   mailboxConnection,
+  MailboxCredentialsMissingError,
   resetMailboxConnections,
   smartleadMailboxIdentities,
   type MailboxConnection,
@@ -21,8 +25,10 @@ import {
 import { outboundMessageId, type OutboundSend } from "./ledger-outbound.ts";
 import { currentWorkspaceName } from "./shared-db.ts";
 import type { AnnotatedInboxListResult, BounceListResult } from "./oneshot.ts";
+import type { EmailIdentity } from "./types.ts";
 
-export type { MailboxMessage, MailboxHealth } from "./mailbox-store.ts";
+export type { MailboxMessage, MailboxHealth, MailboxConnectionDefaults } from "./mailbox-store.ts";
+export { isMailboxCredentialsMissing, MailboxCredentialsMissingError } from "./mailbox-config.ts";
 const DAY = 86_400_000;
 const syncs = new Map<string, { finished: number; pending: Promise<void> | null }>();
 const reclassifiedStores = new WeakSet<object>();
@@ -271,11 +277,13 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     error: null,
     backfillRemaining: false,
     messages: prior?.messages ?? 0,
+    ...(prior?.defaults ? { defaults: prior.defaults } : {}),
   };
   store.setState(`health:${identityId}`, health);
   let client: ImapFlow | null = null;
   try {
     const connection = await mailboxConnection(identityId);
+    health.defaults = connectionDefaultsOf(connection);
     client = mailboxClient(connection);
     await client.connect();
     const folders = mailboxFolders(await client.list());
@@ -326,15 +334,22 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     // A count, not a load: reading every stored message to count one
     // identity's took seconds per sync on an 80k-message workspace.
     health.messages = store.countForIdentity(identityId);
+    ledger.clearMailboxCredentialsWaiting?.(identityId);
   } catch (err) {
-    resetMailboxConnections();
-    health.status = "error";
-    // Connection library errors may include credentials or protocol responses.
-    health.error =
-      err instanceof Error &&
-      /^(Smartlead|Direct mailbox|This mailbox|No readable)/.test(err.message)
-        ? err.message
-        : "Mailbox sync failed. Check the connection settings and retry.";
+    if (isMailboxCredentialsMissing(err)) {
+      health.status = "credentials_missing";
+      health.error = err.message;
+      health.defaults = err.defaults;
+    } else {
+      resetMailboxConnections();
+      health.status = "error";
+      // Connection library errors may include credentials or protocol responses.
+      health.error =
+        err instanceof Error &&
+        /^(Smartlead|Direct mailbox|This mailbox|No readable)/.test(err.message)
+          ? err.message
+          : "Mailbox sync failed. Check the connection settings and retry.";
+    }
   } finally {
     client?.close();
     store.setState(`health:${identityId}`, health);
@@ -367,6 +382,7 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
     }
     reclassifiedStores.add(ledger.mailboxes);
   }
+  if (force) resetMailboxConnections();
   await parallelMap(identities, 3, async (identity) => {
     const previous = syncs.get(identity.id);
     if (previous?.pending) return previous.pending;
@@ -398,6 +414,51 @@ export function mailboxHealth(): MailboxHealth[] {
         messages: 0,
       },
   );
+}
+
+/**
+ * Persist a `credentials_missing` health record (with non-secret host/port
+ * defaults) if a direct send fails before sync has recorded the state.
+ */
+export function recordMailboxCredentialsMissing(
+  identityId: string,
+  address: string,
+  err: MailboxCredentialsMissingError,
+): void {
+  try {
+    const store = getLedger().mailboxes;
+    const prior = store.state<MailboxHealth>(`health:${identityId}`);
+    store.setState(`health:${identityId}`, {
+      identityId,
+      address: prior?.address || address,
+      lastSyncAt: prior?.lastSyncAt ?? null,
+      status: "credentials_missing",
+      error: err.message,
+      backfillRemaining: prior?.backfillRemaining ?? true,
+      messages: prior?.messages ?? 0,
+      defaults: err.defaults,
+    } satisfies MailboxHealth);
+  } catch {
+    // No ledger open: skip recording.
+  }
+}
+
+/**
+ * True when a Smartlead direct-SMTP identity is recorded as missing direct
+ * credentials and has no local override in `mailbox-connections.json`.
+ * Provider-API Smartlead identities send through Smartlead's API, not SMTP.
+ */
+export function isMailboxCredentialsMissingFor(
+  identity: Pick<EmailIdentity, "id" | "provider" | "address" | "sendVia">,
+): boolean {
+  if (identity.provider !== "smartlead" || identity.sendVia !== "smtp") return false;
+  if (hasMailboxConnectionOverride(identity.id, identity.address ?? undefined)) return false;
+  try {
+    const health = getLedger().mailboxes.state<MailboxHealth>(`health:${identity.id}`);
+    return health?.status === "credentials_missing";
+  } catch {
+    return false;
+  }
 }
 
 /** Sync and list one identity's normalized inbound mailbox window. */

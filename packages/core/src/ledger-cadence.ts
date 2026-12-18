@@ -1,5 +1,9 @@
 import type { Database } from "bun:sqlite";
-import { LINKEDIN_SEND_PENDING, type CadenceEndReason } from "@oneshot-gtm/shared-types";
+import {
+  CADENCE_MAILBOX_CREDENTIALS_MISSING,
+  LINKEDIN_SEND_PENDING,
+  type CadenceEndReason,
+} from "@oneshot-gtm/shared-types";
 import { contactAllowedClause } from "./contact-optout.ts";
 import {
   draftVersionAngle,
@@ -792,6 +796,32 @@ export function clearCadenceSendError(
     `UPDATE cadence_state SET last_send_error = NULL, last_send_error_at = NULL
      WHERE prospect_id = ? AND play_name = ? AND (? IS NULL OR last_send_error = ?)`,
   ).run(input.prospectId, input.playName, input.onlyIf ?? null, input.onlyIf ?? null);
+}
+
+/** Active cadences currently waiting because their thread's mailbox is missing direct credentials. */
+export function countCadencesWaitingForMailboxCredentials(db: Database): number {
+  const row = db
+    .query(
+      `SELECT COUNT(*) AS n FROM cadence_state
+       WHERE status = 'active' AND last_send_error = ?`,
+    )
+    .get(CADENCE_MAILBOX_CREDENTIALS_MISSING) as { n: number } | null;
+  return row?.n ?? 0;
+}
+
+/** Clear the missing-credentials wait state on active cadences pinned to a now-connected mailbox. */
+export function clearMailboxCredentialsWaiting(db: Database, identityId: string): void {
+  db.prepare(
+    `UPDATE cadence_state
+     SET last_send_error = NULL, last_send_error_at = NULL
+     WHERE status = 'active'
+       AND last_send_error = ?
+       AND prospect_id IN (
+         SELECT p.id FROM prospects p
+         JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
+         WHERE sa.identity_id = ?
+       )`,
+  ).run(CADENCE_MAILBOX_CREDENTIALS_MISSING, identityId);
 }
 
 export function setCadenceStatus(

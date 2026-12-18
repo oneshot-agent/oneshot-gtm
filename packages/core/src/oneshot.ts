@@ -70,15 +70,17 @@ import {
   type OutboundSend,
 } from "./ledger-outbound.ts";
 import {
+  isMailboxCredentialsMissing,
   listMailboxInbox,
   listMailboxBounces,
   MailboxSubmitError,
+  recordMailboxCredentialsMissing,
   replySendKey,
   sendMailboxInitial,
   sendMailboxReply,
   serverKeepsSentCopy,
 } from "./mailbox.ts";
-import { mailboxConnection } from "./mailbox-config.ts";
+import { mailboxConnection, type MailboxConnection } from "./mailbox-config.ts";
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
@@ -773,7 +775,15 @@ async function sendEmailViaMailboxSmtp(
   }
   // Resolved before the claim: no credentials means nothing is attempted, and
   // the server decides whether Sent can prove an interrupted send went out.
-  const connection = await mailboxConnection(identity.id);
+  let connection: MailboxConnection;
+  try {
+    connection = await mailboxConnection(identity.id);
+  } catch (err) {
+    if (isMailboxCredentialsMissing(err)) {
+      recordMailboxCredentialsMissing(identity.id, fromEmail, err);
+    }
+    throw err;
+  }
   // Once the server has accepted the message, nothing after it (the receipt
   // write) can make the failure definite: a retry would be a second email.
   let accepted = false;

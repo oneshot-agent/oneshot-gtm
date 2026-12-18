@@ -56,9 +56,11 @@ const draftXDmMock = vi.fn();
 const sendLinkedInInviteMock = vi.fn();
 const knownConnectionMock = vi.fn<(url: string | null) => { readAt: string } | null>(() => null);
 const recordKnownConnectionMock = vi.fn();
+const hasAnySendCapacityMock = vi.fn(() => true);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
+  hasAnySendCapacity: () => hasAnySendCapacityMock(),
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: () => null,
@@ -517,6 +519,20 @@ describe("drainQueue per-target dispatch + persistence", () => {
     });
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledTimes(1);
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
+  });
+
+  it("defers email rows before claiming or drafting when no email sender has capacity", async () => {
+    hasAnySendCapacityMock.mockReturnValue(false);
+    try {
+      ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+      const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+      expect(out).toEqual({ drained: 2, sent: 0, deferred: 2, errors: [] });
+      expect(runStackConsolidationMock).not.toHaveBeenCalled();
+      expect(ledgerStub.claimQueueSendingMarker).not.toHaveBeenCalled();
+      expect(ledgerStub.setQueueDraft).not.toHaveBeenCalled();
+    } finally {
+      hasAnySendCapacityMock.mockReturnValue(true);
+    }
   });
 
   it("daily-cap deferral stops the batch and leaves remaining rows untouched (no draft stomp)", async () => {

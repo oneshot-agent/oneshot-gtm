@@ -3,6 +3,7 @@ import { loadConfig } from "./config.ts";
 import { logEvent } from "./events.ts";
 import { LEGACY_GMAIL_ID, LEGACY_ONESHOT_ID, resolveIdentities } from "./identities.ts";
 import { getLedger } from "./ledger.ts";
+import { isMailboxCredentialsMissingFor } from "./mailbox.ts";
 import { TRANSIENT_TOOL_CODES, VERDICT_CODES } from "./platform-health.ts";
 import { sqliteToIso, toSqliteUtc } from "./time.ts";
 import type { EmailIdentity } from "./types.ts";
@@ -282,8 +283,14 @@ function capacityFor(
   };
 }
 
+/** Identities eligible for rotation and daily-cap totals (excludes SMTP mailboxes missing credentials). */
+function routableIdentities(identities: EmailIdentity[]): EmailIdentity[] {
+  return identities.filter((i) => !isMailboxCredentialsMissingFor(i));
+}
+
 export function remainingToday(identity: EmailIdentity, now = new Date()): number {
-  const identities = resolveIdentities(loadConfig());
+  if (isMailboxCredentialsMissingFor(identity)) return 0;
+  const identities = routableIdentities(resolveIdentities(loadConfig()));
   const pool = computeCapacities(identities, now);
   if (pool.groupOf.has(identity.id)) return capacityFor(pool, identity).remaining;
   // Identity not in the active pool: evaluate it as its own group.
@@ -292,7 +299,7 @@ export function remainingToday(identity: EmailIdentity, now = new Date()): numbe
 
 /** True when at least one cap-group can still send today: lets the cadence engine skip LLM drafting on fully capped days. */
 export function hasAnySendCapacity(now = new Date()): boolean {
-  const pool = computeCapacities(resolveIdentities(loadConfig()), now);
+  const pool = computeCapacities(routableIdentities(resolveIdentities(loadConfig())), now);
   for (const g of pool.byGroup.values()) if (g.remaining > 0) return true;
   return false;
 }
@@ -311,11 +318,16 @@ export interface IdentityCapacityView {
 
 export function identityCapacities(now = new Date()): Map<string, IdentityCapacityView> {
   const identities = resolveIdentities(loadConfig());
-  const pool = computeCapacities(identities, now, { countUncapped: true });
+  const routable = routableIdentities(identities);
+  const pool = computeCapacities(routable, now, { countUncapped: true });
   const out = new Map<string, IdentityCapacityView>();
   for (const identity of identities) {
-    const key = pool.groupOf.get(identity.id)!;
-    const g = pool.byGroup.get(key)!;
+    const key = pool.groupOf.get(identity.id);
+    const g = key ? pool.byGroup.get(key) : undefined;
+    if (!g) {
+      out.set(identity.id, { capToday: 0, domainSentToday: 0, identitySentToday: 0, remaining: 0 });
+      continue;
+    }
     out.set(identity.id, {
       capToday: g.cap,
       domainSentToday: g.sent,
@@ -333,7 +345,9 @@ export function identityCapacities(now = new Date()): Map<string, IdentityCapaci
  * total; render as "X/∞".
  */
 export function poolSendCapacity(now = new Date()): { sentToday: number; capToday: number | null } {
-  const pool = computeCapacities(resolveIdentities(loadConfig()), now, { countUncapped: true });
+  const pool = computeCapacities(routableIdentities(resolveIdentities(loadConfig())), now, {
+    countUncapped: true,
+  });
   let sent = 0;
   let cap = 0;
   let uncapped = false;
@@ -409,10 +423,11 @@ export function resolveSenderSlot(
   }
 
   return ledger.withSendCapacityLock(() => {
-    const pool = computeCapacities(identities, now);
+    const eligible = routableIdentities(identities);
+    const pool = computeCapacities(eligible, now);
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
     let overflow: EmailIdentity | null = null;
-    for (const identity of identities) {
+    for (const identity of eligible) {
       const { remaining, sent } = capacityFor(pool, identity);
       if (remaining <= 0) continue;
       if (remaining === Infinity) {
@@ -430,7 +445,9 @@ export function resolveSenderSlot(
     const picked = best?.identity ?? overflow;
     if (!picked) {
       throw new SendDeferredError(
-        "all sender identities have reached their daily cap — send deferred until tomorrow",
+        eligible.length === 0 && identities.some((i) => isMailboxCredentialsMissingFor(i))
+          ? "no sender identities with available mailbox credentials — send deferred until credentials are connected"
+          : "all sender identities have reached their daily cap — send deferred until tomorrow",
       );
     }
     const winner = ledger.assignSender(to, picked.id);

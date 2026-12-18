@@ -31,25 +31,32 @@ vi.mock("../src/ledger.ts", async (original) => ({
   ...(await original<typeof import("../src/ledger.ts")>()),
   getLedger: () => ledger,
 }));
-vi.mock("../src/mailbox-config.ts", () => ({
-  smartleadMailboxIdentities: () => mocks.identities,
-  resetMailboxConnections: vi.fn(),
-  mailboxConnection: async (id: string) => {
-    const identity = mocks.identities.find((i) => i.id === id);
-    if (!identity?.address || !mocks.creds) {
-      throw new Error(
-        "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
-      );
-    }
-    const box = { user: identity.address, pass: "secret", secure: true, port: 465 };
-    // smtp.gmail.com: the server files its own Sent copy, so no IMAP append runs.
-    return {
-      address: identity.address,
-      imap: { ...box, host: "imap.gmail.com", port: 993 },
-      smtp: { ...box, host: "smtp.gmail.com" },
-    };
-  },
-}));
+vi.mock("../src/mailbox-config.ts", async () => {
+  const actual = await vi.importActual<typeof import("../src/mailbox-config.ts")>(
+    "../src/mailbox-config.ts",
+  );
+  return {
+    ...actual,
+    smartleadMailboxIdentities: () => mocks.identities,
+    resetMailboxConnections: vi.fn(),
+    hasMailboxConnectionOverride: () => false,
+    mailboxConnection: async (id: string) => {
+      const identity = mocks.identities.find((i) => i.id === id);
+      if (!identity?.address || !mocks.creds) {
+        throw new Error(
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+        );
+      }
+      const box = { user: identity.address, pass: "secret", secure: true, port: 465 };
+      // smtp.gmail.com: the server files its own Sent copy, so no IMAP append runs.
+      return {
+        address: identity.address,
+        imap: { ...box, host: "imap.gmail.com", port: 993 },
+        smtp: { ...box, host: "smtp.gmail.com" },
+      };
+    },
+  };
+});
 vi.mock("nodemailer", async (original) => {
   const actual = await original<typeof import("nodemailer")>();
   return {

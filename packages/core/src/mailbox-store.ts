@@ -24,14 +24,20 @@ export interface MailboxMessage {
   bounces?: ParsedBounce[];
 }
 
+export interface MailboxConnectionDefaults {
+  imap: { host: string; port: number; secure: boolean; user: string };
+  smtp: { host: string; port: number; secure: boolean; user: string };
+}
+
 export interface MailboxHealth {
   identityId: string;
   address: string;
   lastSyncAt: string | null;
-  status: "syncing" | "connected" | "error" | "disconnected";
+  status: "syncing" | "connected" | "credentials_missing" | "error" | "disconnected";
   error: string | null;
   backfillRemaining: boolean;
   messages: number;
+  defaults?: MailboxConnectionDefaults | null;
 }
 
 export interface MailboxCheckpoint {

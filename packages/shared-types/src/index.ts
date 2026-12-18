@@ -60,6 +60,14 @@ export const CADENCE_SEND_UNRESOLVED =
 export const LINKEDIN_SEND_PENDING =
   "Sending: outcome pending. LinkedIn has not confirmed it yet; it is checked again and never sent twice";
 
+/**
+ * `lastSendError` for a threaded email follow-up whose mailbox is missing
+ * direct IMAP/SMTP credentials (`credentials_missing`). The cadence waits until
+ * the founder connects the mailbox rather than failing as a generic send error.
+ */
+export const CADENCE_MAILBOX_CREDENTIALS_MISSING =
+  "waiting for mailbox credentials — connect IMAP/SMTP for this thread's mailbox in Replies settings";
+
 export interface CadenceNextStepDraft {
   subject: string;
   body: string;
@@ -341,8 +349,10 @@ export interface CadenceCounts {
   /** Stopped because the connection request went unaccepted to the timeout (`invite_timeout`). */
   inviteTimedOut: number;
   bounced: number;
-  /** Active and past due, not counting a step waiting on an invite's acceptance. */
+  /** Active and past due, not counting a step waiting on an invite's acceptance or mailbox credentials. */
   overdue: number;
+  /** Active follow-ups waiting because their thread's mailbox is missing direct credentials. */
+  waitingForMailboxCredentials?: number;
 }
 
 export interface CadencesResult {
@@ -468,6 +478,8 @@ export interface FunnelView {
   days: FunnelDay[];
   /** `volumeGoalPerDay` from the workspace config; null when unset. */
   goalPerDay: number | null;
+  /** Active threaded follow-ups waiting because their mailbox is missing direct credentials. */
+  waitingForMailboxCredentials?: number;
 }
 
 export interface RocsGoalView {
@@ -2128,14 +2140,21 @@ export interface InboxSendReplyResult {
   costUsd: number;
 }
 
+export interface MailboxConnectionDefaults {
+  imap: { host: string; port: number; secure: boolean; user: string };
+  smtp: { host: string; port: number; secure: boolean; user: string };
+}
+
 export interface MailboxHealthView {
   identityId: string;
   address: string;
   lastSyncAt: string | null;
-  status: "syncing" | "connected" | "error" | "disconnected";
+  status: "syncing" | "connected" | "credentials_missing" | "error" | "disconnected";
   error: string | null;
   backfillRemaining: boolean;
   messages: number;
+  /** Non-secret host/port/user hints returned by Smartlead to prefill the connect form. */
+  defaults?: MailboxConnectionDefaults | null;
 }
 
 export interface MailboxThreadView {

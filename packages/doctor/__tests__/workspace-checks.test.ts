@@ -337,6 +337,26 @@ describe("smartlead identities in doctor", () => {
       expect(line?.message).not.toContain("Smartlead's API");
       expect(line?.hint).toBeUndefined();
     });
+
+    it("fails a direct-SMTP mailbox with credentials_missing and emits a mailbox credentials check", async () => {
+      cfgOverride = { emailIdentities: [{ ...SL, sendVia: "smtp" }] };
+      mailboxHealthRows = [{ identityId: SL.id, status: "credentials_missing" }];
+      const checks = await runDoctor();
+      const line = checks.find((c) => c.name === "sender smartlead:jane@acme.com");
+      expect(line?.severity).toBe("fail");
+      expect(line?.message).toContain("missing direct SMTP/IMAP credentials");
+      const summary = checks.find((c) => c.name === "mailbox credentials");
+      expect(summary?.severity).toBe("fail");
+      expect(summary?.message).toContain("1 SMTP mailbox missing direct credentials");
+      expect(summary?.message).toContain("jane@acme.com");
+    });
+
+    it("does not emit mailbox credentials failure for a provider-API Smartlead mailbox", async () => {
+      cfgOverride = { emailIdentities: [SL] };
+      mailboxHealthRows = [{ identityId: SL.id, status: "credentials_missing" }];
+      const checks = await runDoctor();
+      expect(checks.find((c) => c.name === "mailbox credentials")).toBeUndefined();
+    });
   });
 });
 

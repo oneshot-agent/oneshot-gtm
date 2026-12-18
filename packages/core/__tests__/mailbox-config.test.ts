@@ -125,3 +125,51 @@ it("does not expose an upstream error body or API key", async () => {
     "Smartlead connection lookup failed (HTTP 401). Reconnect in Setup.",
   );
 });
+
+it("classifies password: null from Smartlead as MailboxCredentialsMissingError with non-secret host/port defaults", async () => {
+  const {
+    MailboxCredentialsMissingError,
+    isMailboxCredentialsMissing,
+    hasMailboxConnectionOverride,
+  } = await import("../src/mailbox-config.ts");
+  fetchMock.mockResolvedValue(
+    new Response(
+      JSON.stringify([
+        {
+          from_email: "a@example.com",
+          username: "a-user@example.com",
+          imap_host: "imap.gmail.com",
+          imap_port: 993,
+          smtp_host: "smtp.gmail.com",
+          smtp_port: 587,
+          password: null,
+          imap_password: null,
+        },
+      ]),
+    ),
+  );
+  let caught: unknown;
+  try {
+    await mailboxConnection(ids[0]!.id);
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(MailboxCredentialsMissingError);
+  expect(isMailboxCredentialsMissing(caught)).toBe(true);
+  expect((caught as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
+    imap: { host: "imap.gmail.com", port: 993, secure: true, user: "a-user@example.com" },
+    smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "a-user@example.com" },
+  });
+  expect(hasMailboxConnectionOverride(ids[0]!.id, "a@example.com")).toBe(false);
+
+  // Saving an owner-only override resolves immediately even when Smartlead returns password: null.
+  saveMailboxConnection(ids[0]!.id, {
+    address: "a@example.com",
+    imap: { host: "imap.gmail.com", port: 993, secure: true, user: "a@example.com", pass: "pw-1" },
+    smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "a@example.com", pass: "pw-1" },
+  });
+  expect(hasMailboxConnectionOverride(ids[0]!.id, "a@example.com")).toBe(true);
+  const resolved = await mailboxConnection(ids[0]!.id);
+  expect(resolved.smtp.host).toBe("smtp.gmail.com");
+  expect(resolved.smtp.pass).toBe("pw-1");
+});

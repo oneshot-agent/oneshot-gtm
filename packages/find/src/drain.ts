@@ -1,6 +1,7 @@
 import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
+  hasAnySendCapacity,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
@@ -188,6 +189,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
+      // Capacity gate before claiming/drafting: when every email identity is at
+      // its daily cap or missing direct credentials, defer without burning LLM tokens.
+      if (!opts.dryRun && channelOf(row.channel) === "email" && !hasAnySendCapacity()) {
+        outcome.deferred++;
+        continue;
+      }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
       // still approved and unsent, keeps a move from reserving it until the
