@@ -269,21 +269,29 @@ async function capture(
 async function syncIdentity(identityId: string, address: string, ledger: Ledger): Promise<void> {
   const store = ledger.mailboxes;
   const prior = store.state<MailboxHealth>(`health:${identityId}`);
+  const priorMissing = prior?.status === "credentials_missing";
   const health: MailboxHealth = {
     identityId,
     address,
     lastSyncAt: prior?.lastSyncAt ?? null,
-    status: "syncing",
-    error: null,
-    backfillRemaining: false,
+    status: priorMissing ? "credentials_missing" : "syncing",
+    error: priorMissing ? (prior?.error ?? null) : null,
+    backfillRemaining: priorMissing ? (prior?.backfillRemaining ?? false) : false,
     messages: prior?.messages ?? 0,
     ...(prior?.defaults ? { defaults: prior.defaults } : {}),
   };
-  store.setState(`health:${identityId}`, health);
+  // Keep a known credentials_missing blocker active until direct credentials resolve.
+  if (!priorMissing) store.setState(`health:${identityId}`, health);
   let client: ImapFlow | null = null;
+  let credentialsResolved = false;
   try {
     const connection = await mailboxConnection(identityId);
+    credentialsResolved = true;
+    health.status = "syncing";
+    health.error = null;
+    health.backfillRemaining = false;
     health.defaults = connectionDefaultsOf(connection);
+    store.setState(`health:${identityId}`, health);
     client = mailboxClient(connection);
     await client.connect();
     const folders = mailboxFolders(await client.list());
@@ -342,13 +350,25 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
       health.defaults = err.defaults;
     } else {
       resetMailboxConnections();
-      health.status = "error";
-      // Connection library errors may include credentials or protocol responses.
-      health.error =
-        err instanceof Error &&
-        /^(Smartlead|Direct mailbox|This mailbox|No readable)/.test(err.message)
-          ? err.message
-          : "Mailbox sync failed. Check the connection settings and retry.";
+      const latest = store.state<MailboxHealth>(`health:${identityId}`);
+      if (!credentialsResolved && (priorMissing || latest?.status === "credentials_missing")) {
+        health.status = "credentials_missing";
+        health.error =
+          latest?.error ??
+          prior?.error ??
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.";
+        health.backfillRemaining = latest?.backfillRemaining ?? health.backfillRemaining;
+        const defaults = latest?.defaults ?? prior?.defaults;
+        if (defaults) health.defaults = defaults;
+      } else {
+        health.status = "error";
+        // Connection library errors may include credentials or protocol responses.
+        health.error =
+          err instanceof Error &&
+          /^(Smartlead|Direct mailbox|This mailbox|No readable)/.test(err.message)
+            ? err.message
+            : "Mailbox sync failed. Check the connection settings and retry.";
+      }
     }
   } finally {
     client?.close();

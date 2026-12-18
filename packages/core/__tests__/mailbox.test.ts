@@ -4,11 +4,14 @@ import { simpleParser } from "mailparser";
 import { Database } from "bun:sqlite";
 import { listBounces } from "../src/oneshot.ts";
 import { MailboxStore } from "../src/mailbox-store.ts";
+import type { EmailIdentity, OneShotConfig } from "../src/types.ts";
 
 const mocks = vi.hoisted(() => ({
   identities: [
     { id: "smartlead:me@example.com", address: "me@example.com", provider: "smartlead" },
   ],
+  configOverride: {} as Partial<OneShotConfig>,
+  hasOverride: false,
   uidValidity: 1n,
   open: vi.fn(),
   failUser: "",
@@ -16,6 +19,13 @@ const mocks = vi.hoisted(() => ({
   smtp: { verify: vi.fn(), sendMail: vi.fn(), close: vi.fn() },
 }));
 let ledger: Ledger;
+vi.mock("../src/config.ts", async () => {
+  const actual = await vi.importActual<typeof import("../src/config.ts")>("../src/config.ts");
+  return {
+    ...actual,
+    loadConfig: () => ({ ...actual.loadConfig(), ...mocks.configOverride }),
+  };
+});
 vi.mock("../src/ledger.ts", async (original) => ({
   ...(await original<typeof import("../src/ledger.ts")>()),
   getLedger: () => ledger,
@@ -28,7 +38,7 @@ vi.mock("../src/mailbox-config.ts", async () => {
     ...actual,
     smartleadMailboxIdentities: () => mocks.identities,
     resetMailboxConnections: vi.fn(),
-    hasMailboxConnectionOverride: () => false,
+    hasMailboxConnectionOverride: () => mocks.hasOverride,
     mailboxConnection: async (id: string) => {
       const identity = mocks.identities.find((i) => i.id === id);
       if (!identity) throw new Error("This mailbox was removed.");
@@ -92,10 +102,18 @@ const {
   sendMailboxReply,
   syncSmartleadMailboxes,
   mailboxHealth,
+  isMailboxCredentialsMissingFor,
   listMailboxInbox,
   listMailboxBounces,
   replySendKey,
 } = await import("../src/mailbox.ts");
+const {
+  SendDeferredError,
+  hasAnySendCapacity,
+  poolSendCapacity,
+  remainingToday,
+  resolveSenderIdentity,
+} = await import("../src/send-routing.ts");
 const { outboundMessageId } = await import("../src/ledger-outbound.ts");
 const identityId = "smartlead:me@example.com";
 const source = (id: string, headers = "", from = "prospect@example.org") =>
@@ -118,6 +136,8 @@ async function put(id = "first", headers = "") {
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   mocks.identities = [{ id: identityId, address: "me@example.com", provider: "smartlead" }];
+  mocks.configOverride = {};
+  mocks.hasOverride = false;
   mocks.mails = [];
   mocks.uidValidity = 1n;
   mocks.failUser = "";
@@ -662,6 +682,186 @@ describe("mailbox sync", () => {
     expect(mailboxHealth()[0]?.status).toBe("connected");
     expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(0);
     expect(ledger.getCadence(pid, "show-hn")?.last_send_error).toBeNull();
+    connSpy.mockRestore();
+  });
+  it("keeps credentials_missing and blocks rotation/capacity while the next sync lookup is pending", async () => {
+    const mailboxConfig = await import("../src/mailbox-config.ts");
+    const { MailboxCredentialsMissingError } = mailboxConfig;
+    const slMissing: EmailIdentity = {
+      id: "smartlead:pending-missing@example.com",
+      address: "pending-missing@example.com",
+      provider: "smartlead",
+      sendVia: "smtp",
+      maxPerDay: 40,
+      warmup: null,
+    };
+    const slApi: EmailIdentity = {
+      id: "smartlead:pending-api@example.com",
+      address: "pending-api@example.com",
+      provider: "smartlead",
+      sendVia: "provider",
+      maxPerDay: 25,
+      warmup: null,
+    };
+    const defaults = {
+      imap: { host: "imap.fastmail.com", port: 993, secure: true, user: slMissing.address! },
+      smtp: { host: "smtp.fastmail.com", port: 465, secure: true, user: slMissing.address! },
+    };
+    mocks.identities = [
+      { id: slMissing.id, address: slMissing.address!, provider: "smartlead" },
+      { id: slApi.id, address: slApi.address!, provider: "smartlead" },
+    ];
+    let resolveLookup!: (conn: Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>) => void;
+    const pendingLookup = new Promise<Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>>(
+      (resolve) => {
+        resolveLookup = resolve;
+      },
+    );
+    const connSpy = vi
+      .spyOn(mailboxConfig, "mailboxConnection")
+      .mockRejectedValueOnce(
+        new MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+          defaults,
+        ),
+      )
+      .mockReturnValueOnce(pendingLookup);
+
+    await syncSmartleadMailboxes(true, [slMissing.id]);
+    expect(mailboxHealth().find((h) => h.identityId === slMissing.id)).toMatchObject({
+      status: "credentials_missing",
+      defaults,
+    });
+
+    // Start the next sync and verify the identity stays blocked while lookup is still in flight.
+    const nextSync = syncSmartleadMailboxes(true, [slMissing.id]);
+    await Promise.resolve();
+
+    expect(mailboxHealth().find((h) => h.identityId === slMissing.id)).toMatchObject({
+      status: "credentials_missing",
+      defaults,
+    });
+    expect(isMailboxCredentialsMissingFor(slMissing)).toBe(true);
+    expect(isMailboxCredentialsMissingFor(slApi)).toBe(false);
+
+    mocks.configOverride = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(false);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 0 });
+    expect(remainingToday(slMissing)).toBe(0);
+    expect(() => resolveSenderIdentity("lead1@acme.example")).toThrow(SendDeferredError);
+
+    mocks.configOverride = { emailIdentities: [slMissing, slApi], emailProvider: "oneshot" };
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 25 });
+    expect(resolveSenderIdentity("lead2@acme.example").id).toBe(slApi.id);
+
+    // Once valid direct credentials resolve, sync completes and rotation/capacity re-enable.
+    resolveLookup({
+      address: slMissing.address!,
+      imap: { ...defaults.imap, pass: "app-pass" },
+      smtp: { ...defaults.smtp, pass: "app-pass" },
+    });
+    await nextSync;
+
+    expect(mailboxHealth().find((h) => h.identityId === slMissing.id)?.status).toBe("connected");
+    expect(JSON.stringify(mailboxHealth())).not.toContain("app-pass");
+    expect(isMailboxCredentialsMissingFor(slMissing)).toBe(false);
+    mocks.configOverride = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 40 });
+    expect(resolveSenderIdentity("lead3@acme.example").id).toBe(slMissing.id);
+    connSpy.mockRestore();
+  });
+  it("preserves credentials_missing across transient Smartlead lookup failures until valid credentials resolve", async () => {
+    const mailboxConfig = await import("../src/mailbox-config.ts");
+    const { MailboxCredentialsMissingError, MailboxLookupError } = mailboxConfig;
+    const origConn = mailboxConfig.mailboxConnection;
+    const slMissing: EmailIdentity = {
+      id: "smartlead:transient-missing@example.com",
+      address: "transient-missing@example.com",
+      provider: "smartlead",
+      sendVia: "smtp",
+      maxPerDay: 40,
+      warmup: null,
+    };
+    const slApi: EmailIdentity = {
+      id: "smartlead:transient-api@example.com",
+      address: "transient-api@example.com",
+      provider: "smartlead",
+      sendVia: "provider",
+      maxPerDay: 25,
+      warmup: null,
+    };
+    const defaults = {
+      imap: { host: "imap.fastmail.com", port: 993, secure: true, user: slMissing.address! },
+      smtp: { host: "smtp.fastmail.com", port: 465, secure: true, user: slMissing.address! },
+    };
+    mocks.identities = [
+      { id: slMissing.id, address: slMissing.address!, provider: "smartlead" },
+      { id: slApi.id, address: slApi.address!, provider: "smartlead" },
+    ];
+    const connSpy = vi
+      .spyOn(mailboxConfig, "mailboxConnection")
+      .mockRejectedValueOnce(
+        new MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+          defaults,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new MailboxLookupError("Could not reach Smartlead to resolve mailbox connections."),
+      )
+      .mockRejectedValueOnce(
+        new MailboxLookupError(
+          "Smartlead connection lookup failed (HTTP 503). Reconnect in Setup.",
+        ),
+      )
+      .mockRejectedValueOnce(new MailboxLookupError("Smartlead returned an invalid mailbox list."));
+
+    await syncSmartleadMailboxes(true, [slMissing.id]);
+    expect(mailboxHealth().find((h) => h.identityId === slMissing.id)?.status).toBe(
+      "credentials_missing",
+    );
+
+    // Network, HTTP, and invalid-JSON lookup failures must never clear credentials_missing.
+    for (let i = 0; i < 3; i++) {
+      await syncSmartleadMailboxes(true, [slMissing.id]);
+      const health = mailboxHealth().find((h) => h.identityId === slMissing.id);
+      expect(health).toMatchObject({
+        status: "credentials_missing",
+        error:
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+        defaults,
+      });
+      expect(isMailboxCredentialsMissingFor(slMissing)).toBe(true);
+      expect(isMailboxCredentialsMissingFor(slApi)).toBe(false);
+      mocks.configOverride = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+      expect(hasAnySendCapacity()).toBe(false);
+      expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 0 });
+      expect(remainingToday(slMissing)).toBe(0);
+      expect(() => resolveSenderIdentity(`lead-${i}@acme.example`)).toThrow(SendDeferredError);
+      mocks.configOverride = { emailIdentities: [slMissing, slApi], emailProvider: "oneshot" };
+      expect(poolSendCapacity()).toEqual({ sentToday: i, capToday: 25 });
+      expect(resolveSenderIdentity(`api-lead-${i}@acme.example`).id).toBe(slApi.id);
+    }
+
+    // A valid saved override immediately unblocks eligibility without waiting for Smartlead.
+    mocks.hasOverride = true;
+    mocks.configOverride = { emailIdentities: [slMissing], emailProvider: "oneshot" };
+    expect(isMailboxCredentialsMissingFor(slMissing)).toBe(false);
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 40 });
+    mocks.hasOverride = false;
+    expect(isMailboxCredentialsMissingFor(slMissing)).toBe(true);
+
+    // Once valid direct credentials actually resolve, sync recovers and re-enables routing.
+    connSpy.mockImplementation(origConn);
+    await syncSmartleadMailboxes(true, [slMissing.id]);
+    expect(mailboxHealth().find((h) => h.identityId === slMissing.id)?.status).toBe("connected");
+    expect(JSON.stringify(mailboxHealth())).not.toContain("secret");
+    expect(isMailboxCredentialsMissingFor(slMissing)).toBe(false);
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 40 });
+    expect(resolveSenderIdentity("recovered@acme.example").id).toBe(slMissing.id);
     connSpy.mockRestore();
   });
 });
