@@ -37,7 +37,10 @@ export {
   MailboxCredentialsMissingError,
 } from "./mailbox-config.ts";
 const DAY = 86_400_000;
-const syncs = new Map<string, { finished: number; pending: Promise<void> | null }>();
+const syncs = new Map<
+  string,
+  { finished: number; pending: Promise<void> | null; queued: Promise<void> | null }
+>();
 const reclassifiedStores = new WeakSet<object>();
 
 /** Adapt a parsed mailbox message to the shared delivery-failure parser. */
@@ -412,18 +415,38 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
   }
   if (force) resetMailboxConnections();
   await parallelMap(identities, 3, async (identity) => {
+    const startSync = (): Promise<void> => {
+      const entry = {
+        finished: 0,
+        pending: null as Promise<void> | null,
+        queued: null as Promise<void> | null,
+      };
+      syncs.set(identity.id, entry);
+      entry.pending = syncIdentity(identity.id, identity.address ?? "", ledger).finally(() => {
+        entry.pending = null;
+        entry.finished = Date.now();
+      });
+      return entry.pending;
+    };
     const previous = syncs.get(identity.id);
-    if (previous?.pending) return previous.pending;
+    const active = previous?.queued ?? previous?.pending ?? null;
+    if (active) {
+      if (!force) return active;
+      if (previous?.queued) return previous.queued;
+      // Wait for the in-flight sync so IMAP runs never overlap, then sync again
+      // against newly saved credentials or refreshed Smartlead state.
+      previous!.queued = active
+        .catch(() => {})
+        .then(() => {
+          resetMailboxConnections();
+          return startSync();
+        });
+      return previous!.queued;
+    }
     // Counted from when the last sync finished: counted from its start, a
     // round slower than a minute re-armed every identity mid-poll.
     if (!force && previous && Date.now() - previous.finished < 60_000) return;
-    const entry = { finished: 0, pending: null as Promise<void> | null };
-    entry.pending = syncIdentity(identity.id, identity.address ?? "", ledger).finally(() => {
-      entry.pending = null;
-      entry.finished = Date.now();
-    });
-    syncs.set(identity.id, entry);
-    return entry.pending;
+    return startSync();
   });
 }
 

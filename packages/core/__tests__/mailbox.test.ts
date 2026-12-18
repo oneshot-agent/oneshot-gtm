@@ -865,6 +865,72 @@ describe("mailbox sync", () => {
     connSpy.mockRestore();
   });
 
+  it("queues a forced sync after an in-flight pre-save sync so health reflects saved credentials", async () => {
+    const mailboxConfig = await import("../src/mailbox-config.ts");
+    const { MailboxCredentialsMissingError } = mailboxConfig;
+    const boxId = "smartlead:race-save@example.com";
+    const defaults = {
+      imap: { host: "imap.gmail.com", port: 993, secure: true, user: "race-save@example.com" },
+      smtp: { host: "smtp.gmail.com", port: 465, secure: true, user: "race-save@example.com" },
+    };
+    mocks.identities = [{ id: boxId, address: "race-save@example.com", provider: "smartlead" }];
+
+    let rejectPreSave!: (err: Error) => void;
+    const preSaveLookup = new Promise<Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>>(
+      (_resolve, reject) => {
+        rejectPreSave = reject;
+      },
+    );
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const connSpy = vi
+      .spyOn(mailboxConfig, "mailboxConnection")
+      .mockImplementationOnce(async () => {
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          return await preSaveLookup;
+        } finally {
+          inFlight--;
+        }
+      })
+      .mockImplementationOnce(async () => {
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          return {
+            address: "race-save@example.com",
+            imap: { ...defaults.imap, pass: "saved-pass" },
+            smtp: { ...defaults.smtp, pass: "saved-pass" },
+          };
+        } finally {
+          inFlight--;
+        }
+      });
+
+    try {
+      const bgPoll = syncSmartleadMailboxes(false, [boxId]);
+      await Promise.resolve();
+      const postSaveForce = syncSmartleadMailboxes(true, [boxId]);
+      // Second lookup must wait until the in-flight pre-save sync finishes.
+      expect(connSpy).toHaveBeenCalledTimes(1);
+
+      rejectPreSave(
+        new MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+          defaults,
+        ),
+      );
+      await Promise.all([bgPoll, postSaveForce]);
+
+      expect(connSpy).toHaveBeenCalledTimes(2);
+      expect(maxConcurrent).toBe(1);
+      expect(mailboxHealth().find((h) => h.identityId === boxId)?.status).toBe("connected");
+    } finally {
+      connSpy.mockRestore();
+    }
+  });
+
   it("clears waiting cadences (pinned and unassigned intro-threaded) as soon as credentials resolve even if IMAP sync fails", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
     const boxId = "smartlead:recover-imap-fail@example.com";
