@@ -2153,7 +2153,7 @@ export interface MailboxHealthView {
   error: string | null;
   backfillRemaining: boolean;
   messages: number;
-  /** Non-secret port/TLS/user defaults; hosts remain empty until explicitly entered by the operator. */
+  /** Non-secret host/port/user hints returned by Smartlead to prefill the connect form. */
   defaults?: MailboxConnectionDefaults | null;
 }
 

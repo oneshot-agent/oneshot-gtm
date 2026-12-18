@@ -17,20 +17,20 @@ import { autoReplyLabel } from "../lib/autoReplyLabel.ts";
 import { readOnly } from "../lib/readOnly.ts";
 import { IS_DEMO } from "../api/demo.ts";
 
-/** Initial IMAP/SMTP form values; hosts stay blank for explicit operator entry. */
+/** Initial IMAP/SMTP form values, prefilled from Smartlead's non-secret host/port hints when present. */
 export function initialMailboxConnectionForm(mailbox: MailboxHealthView): MailboxConnectionRequest {
   return {
     identityId: mailbox.identityId,
     address: mailbox.address,
     imap: {
-      host: "",
+      host: mailbox.defaults?.imap.host ?? "",
       port: mailbox.defaults?.imap.port ?? 993,
       secure: mailbox.defaults?.imap.secure ?? true,
       user: mailbox.defaults?.imap.user || mailbox.address,
       pass: "",
     },
     smtp: {
-      host: "",
+      host: mailbox.defaults?.smtp.host ?? "",
       port: mailbox.defaults?.smtp.port ?? 587,
       secure: mailbox.defaults?.smtp.secure ?? false,
       user: mailbox.defaults?.smtp.user || mailbox.address,
@@ -145,8 +145,9 @@ export function MailboxConnectionForm({
       }}
     >
       <p>
-        Enter your mailbox provider&apos;s IMAP and SMTP hosts along with an app password or
-        provider-issued credentials. Saved privately for this workspace.
+        Use an app password or the credentials supplied by your mailbox provider. Confirm the IMAP
+        and SMTP hosts match your mailbox provider before submitting. Saved privately for this
+        workspace.
       </p>
       {(["imap", "smtp"] as const).map((kind) => (
         <fieldset key={kind} className="grid gap-2 sm:grid-cols-2">

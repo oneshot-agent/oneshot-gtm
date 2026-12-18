@@ -46,17 +46,17 @@ export function isMailboxCredentialsMissing(err: unknown): err is MailboxCredent
   return err instanceof Error && err.name === "MailboxCredentialsMissingError";
 }
 
-/** Strip passwords and remote hosts so Smartlead metadata never proposes credential destinations. */
+/** Strip passwords from a resolved connection so non-secret host/port/user defaults can prefill the form. */
 export function connectionDefaultsOf(connection: MailboxConnection): MailboxConnectionDefaults {
   return {
     imap: {
-      host: "",
+      host: connection.imap.host,
       port: connection.imap.port,
       secure: connection.imap.secure,
       user: connection.imap.user,
     },
     smtp: {
-      host: "",
+      host: connection.smtp.host,
       port: connection.smtp.port,
       secure: connection.smtp.secure,
       user: connection.smtp.user,
@@ -236,17 +236,15 @@ export async function mailboxConnectionForAddress(
   try {
     return validateMailboxConnection(connection);
   } catch {
-    // Leave hosts empty so untrusted Smartlead records cannot nominate where
-    // an operator's new app password is sent during verification.
     const defaults: MailboxConnectionDefaults = {
       imap: {
-        host: "",
+        host: rawImapHost,
         port: imapPort,
         secure: imapPort === 993,
         user: imapUser,
       },
       smtp: {
-        host: "",
+        host: rawSmtpHost,
         port: smtpPort,
         secure: smtpPort === 465,
         user,

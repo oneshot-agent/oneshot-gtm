@@ -48,19 +48,19 @@ function wrap(ui: ReactNode) {
 }
 
 describe("mailbox credentials_missing UI and connect form prefill", () => {
-  it("prefills ports and usernames while leaving IMAP/SMTP hosts and app password blank for explicit entry", () => {
+  it("prefills Smartlead smtp_host, smtp_port, imap_host, imap_port and leaves app password blank", () => {
     expect(initialMailboxConnectionForm(missingMailbox)).toEqual({
       identityId: "smartlead:alex@acme.example",
       address: "alex@acme.example",
       imap: {
-        host: "",
+        host: "imap.gmail.com",
         port: 993,
         secure: true,
         user: "alex@acme.example",
         pass: "",
       },
       smtp: {
-        host: "",
+        host: "smtp.gmail.com",
         port: 587,
         secure: false,
         user: "alex@acme.example",
@@ -70,22 +70,19 @@ describe("mailbox credentials_missing UI and connect form prefill", () => {
     const html = renderToStaticMarkup(
       wrap(<MailboxConnectionForm mailbox={missingMailbox} onDone={() => {}} />),
     );
-    expect(html).not.toContain('value="imap.gmail.com"');
-    expect(html).not.toContain('value="smtp.gmail.com"');
+    expect(html).toContain('value="imap.gmail.com"');
+    expect(html).toContain('value="smtp.gmail.com"');
     expect(html).toContain('value="993"');
     expect(html).toContain('value="587"');
     expect(html).toContain('type="password"');
   });
 
-  it("never prefills remote hosts even when defaults carry a recognized provider or mailbox-domain host", () => {
-    const suggested: MailboxHealthView = {
+  it("leaves IMAP/SMTP hosts blank when defaults omit them", () => {
+    const noHostDefaults: MailboxHealthView = {
       ...missingMailbox,
-      defaults: {
-        imap: { host: "imap.yandex.com", port: 993, secure: true, user: "alex@acme.example" },
-        smtp: { host: "mail.acme.example", port: 587, secure: false, user: "alex@acme.example" },
-      },
+      defaults: null,
     };
-    const form = initialMailboxConnectionForm(suggested);
+    const form = initialMailboxConnectionForm(noHostDefaults);
     expect(form.imap.host).toBe("");
     expect(form.smtp.host).toBe("");
   });
@@ -96,8 +93,8 @@ describe("mailbox credentials_missing UI and connect form prefill", () => {
     );
     expect(html).toContain("credentials missing");
     expect(html).toContain("Connect mailbox");
-    expect(html).not.toContain('value="smtp.gmail.com"');
-    expect(html).not.toContain('value="imap.gmail.com"');
+    expect(html).toContain('value="smtp.gmail.com"');
+    expect(html).toContain('value="imap.gmail.com"');
     expect(html).toContain('value="993"');
     expect(html).toContain('value="587"');
   });

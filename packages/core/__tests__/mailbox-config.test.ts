@@ -126,11 +126,12 @@ it("does not expose an upstream error body or API key", async () => {
   );
 });
 
-it("classifies password: null from Smartlead as MailboxCredentialsMissingError without prefilling remote hosts", async () => {
+it("classifies password: null from Smartlead as MailboxCredentialsMissingError and prefills host/port hints", async () => {
   const {
     MailboxCredentialsMissingError,
     isMailboxCredentialsMissing,
     hasMailboxConnectionOverride,
+    connectionDefaultsOf,
   } = await import("../src/mailbox-config.ts");
   fetchMock.mockResolvedValue(
     new Response(
@@ -157,8 +158,8 @@ it("classifies password: null from Smartlead as MailboxCredentialsMissingError w
   expect(caught).toBeInstanceOf(MailboxCredentialsMissingError);
   expect(isMailboxCredentialsMissing(caught)).toBe(true);
   expect((caught as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
-    imap: { host: "", port: 993, secure: true, user: "a-user@example.com" },
-    smtp: { host: "", port: 587, secure: false, user: "a-user@example.com" },
+    imap: { host: "imap.gmail.com", port: 993, secure: true, user: "a-user@example.com" },
+    smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "a-user@example.com" },
   });
   expect(hasMailboxConnectionOverride(ids[0]!.id, "a@example.com")).toBe(false);
 
@@ -172,19 +173,23 @@ it("classifies password: null from Smartlead as MailboxCredentialsMissingError w
   const resolved = await mailboxConnection(ids[0]!.id);
   expect(resolved.smtp.host).toBe("smtp.gmail.com");
   expect(resolved.smtp.pass).toBe("pw-1");
+  expect(connectionDefaultsOf(resolved)).toEqual({
+    imap: { host: "imap.gmail.com", port: 993, secure: true, user: "a@example.com" },
+    smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "a@example.com" },
+  });
 });
 
-it("never prefills Smartlead host hints even for recognized providers or mailbox-domain hosts", async () => {
+it("prefills Smartlead smtp_host and imap_host when present and leaves them blank when absent", async () => {
   const { MailboxCredentialsMissingError } = await import("../src/mailbox-config.ts");
   fetchMock.mockResolvedValueOnce(
     new Response(
       JSON.stringify([
         {
           from_email: "a@example.com",
-          imap_host: "imap.yandex.com",
+          imap_host: "imap.custom-mail.example",
           imap_port: 993,
-          smtp_host: "mail.example.com",
-          smtp_port: 587,
+          smtp_host: "smtp.custom-mail.example",
+          smtp_port: 465,
           password: null,
         },
       ]),
@@ -198,6 +203,31 @@ it("never prefills Smartlead host hints even for recognized providers or mailbox
   }
   expect(caught).toBeInstanceOf(MailboxCredentialsMissingError);
   expect((caught as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
+    imap: { host: "imap.custom-mail.example", port: 993, secure: true, user: "a@example.com" },
+    smtp: { host: "smtp.custom-mail.example", port: 465, secure: true, user: "a@example.com" },
+  });
+
+  resetMailboxConnections();
+  fetchMock.mockResolvedValueOnce(
+    new Response(
+      JSON.stringify([
+        {
+          from_email: "a@example.com",
+          imap_host: null,
+          smtp_host: null,
+          password: null,
+        },
+      ]),
+    ),
+  );
+  let caughtBlank: unknown;
+  try {
+    await mailboxConnection(ids[0]!.id);
+  } catch (err) {
+    caughtBlank = err;
+  }
+  expect(caughtBlank).toBeInstanceOf(MailboxCredentialsMissingError);
+  expect((caughtBlank as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
     imap: { host: "", port: 993, secure: true, user: "a@example.com" },
     smtp: { host: "", port: 587, secure: false, user: "a@example.com" },
   });
