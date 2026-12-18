@@ -2910,6 +2910,11 @@ export class Ledger {
     return this.queue.dequeueApproved(opts);
   }
 
+  /** @see ledger-queue.ts#QueueStore.releaseDrainLease */
+  releaseDrainLease(id: number, leasedAt: string): boolean {
+    return this.queue.releaseDrainLease(id, leasedAt);
+  }
+
   expirePendingOlderThan(days: number): number {
     return this.queue.expirePendingOlderThan(days);
   }

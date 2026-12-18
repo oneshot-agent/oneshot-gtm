@@ -1501,6 +1501,7 @@ export class QueueStore {
    * When `accept` is provided, candidate scanning and callback evaluation run
    * outside the write reservation so a blocked backlog cannot stall other
    * ledger writers; only the bounded candidate lease runs under BEGIN IMMEDIATE.
+   * Returned rows carry the lease just written, the value `releaseDrainLease` matches.
    */
   dequeueApproved(opts: {
     playName: string;
@@ -1533,7 +1534,7 @@ export class QueueStore {
         this.db
           .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${placeholders})`)
           .run(...([claimedAt, ...ids] as never[]));
-        return rows;
+        return rows.map((r) => ({ ...r, drain_claimed_at: claimedAt }));
       });
       // BEGIN IMMEDIATE takes a RESERVED lock at the start of the transaction
       // instead of the default DEFERRED (which only locks on the first write).
@@ -1572,7 +1573,7 @@ export class QueueStore {
       this.db
         .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${updatePlaceholders})`)
         .run(...([claimedAt, ...eligibleIds] as never[]));
-      return eligible;
+      return eligible.map((r) => ({ ...r, drain_claimed_at: claimedAt }));
     });
 
     while (claimed.length < limit && !exhausted) {
@@ -1624,6 +1625,19 @@ export class QueueStore {
       claimed.push(...claimCandidates.immediate(candidateIds));
     }
     return claimed;
+  }
+
+  /**
+   * Give back a drain lease, matched on the value `dequeueApproved` returned:
+   * a lease another drain took after this one lapsed is theirs and stays.
+   */
+  releaseDrainLease(id: number, leasedAt: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE target_queue SET drain_claimed_at = NULL WHERE id = ? AND drain_claimed_at = ?",
+      )
+      .run(id, leasedAt);
+    return Number(result.changes) > 0;
   }
 
   expirePendingOlderThan(days: number): number {

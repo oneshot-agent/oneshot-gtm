@@ -373,6 +373,79 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
     expect(recovered).toEqual({ drained: 1, sent: 1, deferred: 0, errors: [] });
   });
 
+  it("gives back the lease of a row that becomes blocked mid-batch so channel switch, payload patch and DNC work at once", async () => {
+    const ledger = core.getLedger();
+    setHealth(SL_MISSING, "connected");
+    const firstId = enqueueApproved("first-midbatch@target.example");
+    const lateIds = [0, 1, 2].map((i) => {
+      const email = `late-blocked-${i}@target.example`;
+      ledger.assignSender(email, SL_MISSING.id);
+      return enqueueApproved(email, {
+        reviewedDraft: { subject: "Founder reviewed subject", body: "Founder reviewed body" },
+      });
+    });
+
+    // The first row's dispatch is when the pinned mailbox loses its credentials.
+    runMock.mockImplementation(async (o: { queueId: number }) => {
+      setHealth(SL_MISSING, "credentials_missing");
+      return {
+        drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+      };
+    });
+
+    const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 4 });
+
+    expect(out).toEqual({ drained: 4, sent: 1, deferred: 3, errors: [] });
+    expect(runMock).toHaveBeenCalledTimes(1);
+    expect(ledger.getQueueRow(firstId)!.status).toBe("sent");
+    for (const id of lateIds) {
+      const r = ledger.getQueueRow(id)!;
+      expect(r.status).toBe("approved");
+      expect(r.drain_claimed_at).toBeNull();
+      expect(JSON.parse(r.last_draft_json!).subject).toBe("Founder reviewed subject");
+    }
+    expect(ledger.setQueueChannel(lateIds[0]!, "linkedin")).toBe("changed");
+    expect(ledger.patchLiveQueuePayload({ id: lateIds[1]!, patch: { offer: "updated-offer" } })).toBe(
+      true,
+    );
+    expect(ledger.rejectUnsentForDoNotContact(lateIds[2]!, "dnc")).toBe(true);
+  });
+
+  it("leaves a newer drain's lease alone when the row it took over becomes blocked for the older drain", async () => {
+    const ledger = core.getLedger();
+    setHealth(SL_MISSING, "connected");
+    enqueueApproved("first-takeover@target.example");
+    const lateEmail = "late-takeover@target.example";
+    ledger.assignSender(lateEmail, SL_MISSING.id);
+    const lateId = enqueueApproved(lateEmail);
+
+    let newerLease: string | null = null;
+    runMock.mockImplementation(async (o: { queueId: number }) => {
+      // This drain's lease lapses while the first row is out; another drain leases the late row.
+      vi.setSystemTime(Date.now() + NEXT_LEASE_MS);
+      const taken = ledger.dequeueApproved({ playName: PLAY, limit: 10 });
+      newerLease = taken.find((r) => r.id === lateId)?.drain_claimed_at ?? null;
+      setHealth(SL_MISSING, "credentials_missing");
+      return {
+        drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+      };
+    });
+
+    const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 2 });
+
+    expect(out.deferred).toBe(1);
+    expect(newerLease).not.toBeNull();
+    expect(ledger.getQueueRow(lateId)!.drain_claimed_at).toBe(newerLease);
+    expect(ledger.setQueueChannel(lateId, "linkedin")).not.toBe("changed");
+
+    // Compare-clear at the ledger: a stale lease value releases nothing, the live one does.
+    expect(ledger.releaseDrainLease(lateId, new Date(0).toISOString())).toBe(false);
+    expect(ledger.getQueueRow(lateId)!.drain_claimed_at).toBe(newerLease);
+    expect(ledger.releaseDrainLease(lateId, newerLease!)).toBe(true);
+    expect(ledger.getQueueRow(lateId)!.drain_claimed_at).toBeNull();
+    expect(ledger.setQueueChannel(lateId, "linkedin")).toBe("changed");
+  });
+
   it("evaluates dequeueApproved accept outside SQLite BEGIN IMMEDIATE so concurrent writers proceed and lost races refill", () => {
     const ledger = core.getLedger();
     const blockedId = enqueueApproved("blocked-lock@target.example");

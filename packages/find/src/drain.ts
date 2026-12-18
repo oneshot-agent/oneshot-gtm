@@ -256,6 +256,15 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       // Re-check before claiming/drafting in case capacity or credentials changed mid-batch.
       if (!opts.dryRun && isEmailRowBlocked(row)) {
         outcome.deferred++;
+        // Nothing was attempted, so the row needs no back-off: give its lease
+        // back and it is as editable as a row the pre-lease filter skipped.
+        if (row.drain_claimed_at != null) {
+          try {
+            ledger.releaseDrainLease(row.id, row.drain_claimed_at);
+          } catch {
+            // an unreleased lease expires on its own
+          }
+        }
         continue;
       }
       // The batch was read up to a lease ago: a row moved, rejected or sent
