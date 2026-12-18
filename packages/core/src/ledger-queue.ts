@@ -1534,7 +1534,8 @@ export class QueueStore {
         this.db
           .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${placeholders})`)
           .run(...([claimedAt, ...ids] as never[]));
-        return rows.map((r) => ({ ...r, drain_claimed_at: claimedAt }));
+        for (const row of rows) row.drain_claimed_at = claimedAt;
+        return rows;
       });
       // BEGIN IMMEDIATE takes a RESERVED lock at the start of the transaction
       // instead of the default DEFERRED (which only locks on the first write).
@@ -1573,7 +1574,8 @@ export class QueueStore {
       this.db
         .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${updatePlaceholders})`)
         .run(...([claimedAt, ...eligibleIds] as never[]));
-      return eligible.map((r) => ({ ...r, drain_claimed_at: claimedAt }));
+      for (const row of eligible) row.drain_claimed_at = claimedAt;
+      return eligible;
     });
 
     while (claimed.length < limit && !exhausted) {

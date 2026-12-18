@@ -405,9 +405,9 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
       expect(JSON.parse(r.last_draft_json!).subject).toBe("Founder reviewed subject");
     }
     expect(ledger.setQueueChannel(lateIds[0]!, "linkedin")).toBe("changed");
-    expect(ledger.patchLiveQueuePayload({ id: lateIds[1]!, patch: { offer: "updated-offer" } })).toBe(
-      true,
-    );
+    expect(
+      ledger.patchLiveQueuePayload({ id: lateIds[1]!, patch: { offer: "updated-offer" } }),
+    ).toBe(true);
     expect(ledger.rejectUnsentForDoNotContact(lateIds[2]!, "dnc")).toBe(true);
   });
 
