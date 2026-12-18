@@ -931,6 +931,84 @@ describe("mailbox sync", () => {
     }
   });
 
+  it("uses the live identity address (or skips if removed) when a queued forced refresh runs after an identity rebind", async () => {
+    const mailboxConfig = await import("../src/mailbox-config.ts");
+    const boxId = "smartlead:rebindable";
+    const prospectId = ledger.upsertProspect({ email: "buyer@target.example" });
+    mocks.identities = [{ id: boxId, address: "old@example.com", provider: "smartlead" }];
+    mocks.mails = [
+      {
+        uid: 101,
+        source: Buffer.from(
+          "From: new@example.com\r\nTo: buyer@target.example\r\nMessage-ID: <rebound-out@example.com>\r\nSubject: Hi\r\nDate: Wed, 9 Sep 2026 10:00:00 +0000\r\n\r\nHello",
+        ),
+      },
+    ];
+
+    let rejectFirst!: (err: Error) => void;
+    const firstLookup = new Promise<Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>>(
+      (_resolve, reject) => {
+        rejectFirst = reject;
+      },
+    );
+    const connSpy = vi
+      .spyOn(mailboxConfig, "mailboxConnection")
+      .mockImplementationOnce(async () => firstLookup)
+      .mockImplementationOnce(async (id: string) => {
+        const live = mocks.identities.find((i) => i.id === id);
+        if (!live) throw new Error("This mailbox was removed.");
+        return {
+          address: live.address,
+          imap: { host: "imap.gmail.com", port: 993, secure: true, user: live.address, pass: "x" },
+          smtp: { host: "smtp.gmail.com", port: 465, secure: true, user: live.address, pass: "x" },
+        };
+      });
+
+    try {
+      const first = syncSmartleadMailboxes(false, [boxId]);
+      await Promise.resolve();
+      const queued = syncSmartleadMailboxes(true, [boxId]);
+      // Rebind the same identity ID to a new address before the queued refresh runs.
+      mocks.identities = [{ id: boxId, address: "new@example.com", provider: "smartlead" }];
+      rejectFirst(new Error("transient lookup error"));
+      await Promise.all([first, queued]);
+
+      const stored = ledger.mailboxes.byMessageId(boxId, "<rebound-out@example.com>");
+      expect(stored).toMatchObject({
+        direction: "outbound",
+        prospectId,
+      });
+      expect(mailboxHealth().find((h) => h.identityId === boxId)).toMatchObject({
+        address: "new@example.com",
+        status: "connected",
+      });
+    } finally {
+      connSpy.mockRestore();
+    }
+
+    // If the identity is removed while a forced refresh is queued, no successor sync runs.
+    let rejectBeforeRemove!: (err: Error) => void;
+    const removalLookup = new Promise<Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>>(
+      (_resolve, reject) => {
+        rejectBeforeRemove = reject;
+      },
+    );
+    const removeSpy = vi
+      .spyOn(mailboxConfig, "mailboxConnection")
+      .mockImplementationOnce(async () => removalLookup);
+    try {
+      const active = syncSmartleadMailboxes(true, [boxId]);
+      await Promise.resolve();
+      const queuedAfterRemove = syncSmartleadMailboxes(true, [boxId]);
+      mocks.identities = [];
+      rejectBeforeRemove(new Error("transient lookup error"));
+      await Promise.all([active, queuedAfterRemove]);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      removeSpy.mockRestore();
+    }
+  });
+
   it("clears waiting cadences (pinned and unassigned intro-threaded) as soon as credentials resolve even if IMAP sync fails", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
     const boxId = "smartlead:recover-imap-fail@example.com";

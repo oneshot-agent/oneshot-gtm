@@ -280,9 +280,17 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
   const store = ledger.mailboxes;
   const prior = store.state<MailboxHealth>(`health:${identityId}`);
   const priorMissing = prior?.status === "credentials_missing";
+  let activeAddress = address;
+  let aborted = false;
+  const identityMatches = (expected: string): boolean =>
+    smartleadMailboxIdentities().some(
+      (i) =>
+        i.id === identityId &&
+        (i.address ?? "").trim().toLowerCase() === expected.trim().toLowerCase(),
+    );
   const health: MailboxHealth = {
     identityId,
-    address,
+    address: activeAddress,
     lastSyncAt: prior?.lastSyncAt ?? null,
     status: priorMissing ? "credentials_missing" : "syncing",
     error: priorMissing ? (prior?.error ?? null) : null,
@@ -296,6 +304,14 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
   let credentialsResolved = false;
   try {
     const connection = await mailboxConnection(identityId);
+    const liveAddress = connection.address.trim() || activeAddress;
+    // Abort if this identity was removed or rebound to another address while waiting.
+    if (!identityMatches(liveAddress)) {
+      aborted = true;
+      return;
+    }
+    activeAddress = liveAddress;
+    health.address = activeAddress;
     credentialsResolved = true;
     health.status = "syncing";
     health.error = null;
@@ -313,8 +329,11 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
       Math.min(Date.now() - 30 * DAY, oldest ? new Date(oldest).getTime() : Infinity),
     ).toISOString();
     for (const folder of folders) {
-      // Re-read identity configuration before each folder, so a removal takes effect mid-sync.
-      if (!smartleadMailboxIdentities().some((i) => i.id === identityId)) return;
+      // Re-read identity configuration before each folder so a removal or address rebind takes effect mid-sync.
+      if (!identityMatches(activeAddress)) {
+        aborted = true;
+        return;
+      }
       const box = await client.mailboxOpen(folder.path, { readOnly: true });
       const validity = String(box.uidValidity);
       const key = `checkpoint:${identityId}:${folder.path}`;
@@ -334,9 +353,21 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
       // must not wait behind weeks of warmup mail. Sweep the newest tail too;
       // its IDs deduplicate when the historical cursor catches up.
       if (uids.length > page.length) {
-        await capture(client, uids.slice(-25), identityId, address, folder.path, validity, ledger);
+        await capture(
+          client,
+          uids.slice(-25),
+          identityId,
+          activeAddress,
+          folder.path,
+          validity,
+          ledger,
+        );
       }
-      await capture(client, page, identityId, address, folder.path, validity, ledger);
+      await capture(client, page, identityId, activeAddress, folder.path, validity, ledger);
+      if (!identityMatches(activeAddress)) {
+        aborted = true;
+        return;
+      }
       cp.lastUid = page.at(-1) ?? cp.lastUid;
       cp.complete = page.length === uids.length;
       store.setState(key, cp);
@@ -383,7 +414,7 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     }
   } finally {
     client?.close();
-    store.setState(`health:${identityId}`, health);
+    if (!aborted) store.setState(`health:${identityId}`, health);
   }
 }
 
@@ -415,14 +446,14 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
   }
   if (force) resetMailboxConnections();
   await parallelMap(identities, 3, async (identity) => {
-    const startSync = (): Promise<void> => {
+    const startSync = (address: string): Promise<void> => {
       const entry = {
         finished: 0,
         pending: null as Promise<void> | null,
         queued: null as Promise<void> | null,
       };
       syncs.set(identity.id, entry);
-      entry.pending = syncIdentity(identity.id, identity.address ?? "", ledger).finally(() => {
+      entry.pending = syncIdentity(identity.id, address, ledger).finally(() => {
         entry.pending = null;
         entry.finished = Date.now();
       });
@@ -433,20 +464,22 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
     if (active) {
       if (!force) return active;
       if (previous?.queued) return previous.queued;
-      // Wait for the in-flight sync so IMAP runs never overlap, then sync again
-      // against newly saved credentials or refreshed Smartlead state.
+      // Wait for the in-flight sync so IMAP runs never overlap, then re-read
+      // the live configured identity before starting the follow-up sync.
       previous!.queued = active
         .catch(() => {})
         .then(() => {
           resetMailboxConnections();
-          return startSync();
+          const live = smartleadMailboxIdentities().find((i) => i.id === identity.id);
+          if (!live) return;
+          return startSync(live.address ?? "");
         });
       return previous!.queued;
     }
     // Counted from when the last sync finished: counted from its start, a
     // round slower than a minute re-armed every identity mid-poll.
     if (!force && previous && Date.now() - previous.finished < 60_000) return;
-    return startSync();
+    return startSync(identity.address ?? "");
   });
 }
 
