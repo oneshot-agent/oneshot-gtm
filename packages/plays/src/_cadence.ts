@@ -2549,21 +2549,31 @@ export async function runCadenceStepForProspect(
     };
   };
   const requiresThread = Boolean(playSequences.get(seq.playName)?.threadRequired);
-  const selectedSenderIdForThread = (threadIdentityId?: string | null): string | null => {
+  const stepThreadsIntoIntro = threadsIntoIntro(seq, stepEntryIndex);
+  const selectedSenderIdForThread = (
+    threadIdentityId?: string | null,
+    threads = stepThreadsIntoIntro,
+  ): string | null => {
     if (assignedSenderId) return assignedSenderId;
     if (!threadIdentityId) return null;
-    if (requiresThread) return threadIdentityId;
+    if (requiresThread && threads) return threadIdentityId;
     // Unassigned non-thread-required steps route to a healthy identity when one exists.
     return resolveIdentities(cfg).some((i) => !isMailboxCredentialsMissingFor(i))
       ? null
       : threadIdentityId;
   };
   // Before offer checks or LLM drafting: wait when the sender this email will
-  // actually use is missing direct credentials.
+  // actually use is missing direct credentials (including an unassigned step
+  // whose intro went out from a credentials_missing mailbox).
+  const persistedThreadId =
+    opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread?.identityId : null;
+  const preOfferThreadId =
+    persistedThreadId ??
+    (!mailDraft && !opts.persistedPayload
+      ? introSenderIdentityId(opts.prospectId, opts.playName)
+      : null);
   const pinnedCredsWait = checkMissingMailboxCredentials(
-    selectedSenderIdForThread(
-      opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread?.identityId : null,
-    ),
+    selectedSenderIdForThread(preOfferThreadId, persistedThreadId ? true : stepThreadsIntoIntro),
   );
   if (pinnedCredsWait) return pinnedCredsWait;
   // An email touch of an offer-making play restates the sequence's offer. The

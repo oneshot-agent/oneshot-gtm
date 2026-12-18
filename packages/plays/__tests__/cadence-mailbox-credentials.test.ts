@@ -553,4 +553,93 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
     );
     expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(beforeWaiting + 1);
   });
+
+  it("checks intro-thread missing credentials before no-offer hold for an unassigned offer-making play", async () => {
+    const gmailGood: EmailIdentity = {
+      id: "gmail:healthy-offer@acme.example",
+      provider: "gmail",
+      address: "healthy-offer@acme.example",
+      maxPerDay: 50,
+      warmup: null,
+    };
+    const offerPlay = "test-creds-missing-unassigned-offer-play";
+    const stepBuilder = vi.fn(async () => ({
+      kind: "email" as const,
+      subject: "Follow up",
+      body: "Body",
+    }));
+    registerSequence({
+      playName: offerPlay,
+      threadRequired: true,
+      threadsLastEmail: true,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "offer follow-up",
+          builder: stepBuilder,
+        },
+      ],
+    });
+    core.saveConfig({
+      ...core.loadConfig(),
+      productBrief: "We cut outbound bounce rates in half for B2B teams.",
+      productOneLiner: "Bounce protection for outbound teams",
+      noOfferPlays: [],
+      emailIdentities: [SL_SMTP, gmailGood],
+    });
+    const ledger = core.getLedger();
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    const email = "unassigned-no-offer@target.example";
+    const prospectId = ledger.upsertProspect({ email, name: "Taylor" });
+    const introReceiptId = ledger.recordReceipt({
+      playName: offerPlay,
+      callType: "email.send",
+      senderIdentity: SL_SMTP.id,
+      signedReceipt: {
+        provider: "smartlead",
+        transport: "smtp",
+        message_id: "<intro-offer-missing@acme.example>",
+      },
+    });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: offerPlay,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: introReceiptId,
+      metadata: { subject: "Offer play intro" },
+    });
+    ledger.enrollCadence({
+      prospectId,
+      playName: offerPlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+
+    const beforeWaiting = ledger.countCadencesWaitingForMailboxCredentials();
+    const res = await runCadenceStepForProspect({
+      prospectId,
+      playName: offerPlay,
+      dryRun: false,
+    });
+    expect(res.action).toBe("skipped");
+    expect(res.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(stepBuilder).not.toHaveBeenCalled();
+    expect(ledger.getCadence(prospectId, offerPlay)?.last_send_error).toBe(
+      CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    );
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(beforeWaiting + 1);
+  });
 });
