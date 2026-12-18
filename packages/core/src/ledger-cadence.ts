@@ -875,34 +875,36 @@ export function countCadencesWaitingForMailboxCredentials(
   return count;
 }
 
-/** Clear the missing-credentials wait state on active cadences bound to a now-connected mailbox. */
+/**
+ * Clear the missing-credentials wait state on active cadences bound to a
+ * now-connected mailbox. A wait is bound the way the readers resolve it: to
+ * the prospect's pinned sender, else the latest intro's sender, else to no
+ * mailbox at all (every identity was missing), which any connection ends.
+ */
 export function clearMailboxCredentialsWaiting(db: Database, identityId: string): void {
   db.prepare(
     `UPDATE cadence_state
      SET last_send_error = NULL, last_send_error_at = NULL
      WHERE status = 'active'
        AND last_send_error = ?
-       AND (
-         prospect_id IN (
-           SELECT p.id FROM prospects p
+       AND COALESCE(
+         (
+           SELECT sa.identity_id FROM prospects p
            JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
-           WHERE sa.identity_id = ?
-         )
-         OR (
-           prospect_id NOT IN (
-             SELECT p.id FROM prospects p
-             JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
-           )
-           AND EXISTS (
-             SELECT 1 FROM sequence_events se
-             JOIN receipts r ON r.id = se.receipt_id
-             WHERE se.prospect_id = cadence_state.prospect_id
-               AND se.play_name = cadence_state.play_name
-               AND se.step_index = 0
-               AND r.sender_identity = ?
-           )
-         )
-       )`,
+           WHERE p.id = cadence_state.prospect_id
+         ),
+         (
+           SELECT r.sender_identity FROM sequence_events se
+           JOIN receipts r ON r.id = se.receipt_id
+           WHERE se.prospect_id = cadence_state.prospect_id
+             AND se.play_name = cadence_state.play_name
+             AND se.step_index = 0
+             AND r.sender_identity IS NOT NULL
+           ORDER BY se.id DESC
+           LIMIT 1
+         ),
+         ?
+       ) = ?`,
   ).run(CADENCE_MAILBOX_CREDENTIALS_MISSING, identityId, identityId);
 }
 

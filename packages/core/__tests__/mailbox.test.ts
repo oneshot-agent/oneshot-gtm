@@ -1095,6 +1095,61 @@ describe("mailbox sync", () => {
     expect(ledger.getCadence(pinnedId, "show-hn")?.last_send_error).toBeNull();
     expect(ledger.getCadence(unassignedId, "show-hn")?.last_send_error).toBeNull();
   });
+
+  it("clears a waiting marker by the mailbox the wait is bound to: the pin, else the latest intro, else any", async () => {
+    const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+    const first = "smartlead:first-intro@example.com";
+    const latest = "smartlead:latest-intro@example.com";
+    const waiting = (email: string, introSenders: string[]): number => {
+      const prospectId = ledger.upsertProspect({ email });
+      for (const senderIdentity of introSenders) {
+        ledger.recordSequenceEvent({
+          prospectId,
+          playName: "show-hn",
+          stepIndex: 0,
+          channel: "email",
+          status: "sent",
+          receiptId: ledger.recordReceipt({
+            playName: "show-hn",
+            callType: "email.send",
+            senderIdentity,
+          }),
+        });
+      }
+      ledger.enrollCadence({
+        prospectId,
+        playName: "show-hn",
+        nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      ledger.recordCadenceSendError({
+        prospectId,
+        playName: "show-hn",
+        error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+      });
+      return prospectId;
+    };
+    const marker = (prospectId: number) =>
+      ledger.getCadence(prospectId, "show-hn")?.last_send_error ?? null;
+    const latestStillMissing = {
+      missingIdentityIds: new Set([latest]),
+      allIdentitiesMissing: false,
+    };
+
+    // No pin and no intro on record: the wait was for any mailbox with credentials.
+    const unbound = waiting("unbound-wait@acme.example", []);
+    // Introduced twice: the thread a follow-up continues is the latest intro's.
+    const reIntroduced = waiting("re-intro-wait@acme.example", [first, latest]);
+    const before = ledger.countCadencesWaitingForMailboxCredentials(latestStillMissing);
+
+    ledger.clearMailboxCredentialsWaiting(first);
+    expect(marker(unbound)).toBeNull();
+    expect(marker(reIntroduced)).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(ledger.countCadencesWaitingForMailboxCredentials(latestStillMissing)).toBe(before);
+    expect(before).toBeGreaterThanOrEqual(1);
+
+    ledger.clearMailboxCredentialsWaiting(latest);
+    expect(marker(reIntroduced)).toBeNull();
+  });
 });
 
 describe("threaded replies", () => {
