@@ -131,6 +131,12 @@ async function searchSentFolder(
   } catch (err) {
     const msg = (err as Error)?.message ?? "";
     if (isMailboxCredentialsMissing(err)) {
+      // Provider-API Smartlead identities do not require direct IMAP/SMTP
+      // credentials to send, so settle their Sent-folder checks as skipped
+      // instead of retrying transiently until the 48h sweep window expires.
+      if (identity.provider === "smartlead" && identity.sendVia !== "smtp") {
+        throw new PermanentDeliveryError(msg || "Direct mailbox credentials are unavailable.");
+      }
       throw new CredentialsMissingDeliveryError(msg || "mailbox credentials missing");
     }
     if (/no longer connected|missing from this workspace|unavailable/i.test(msg)) {

@@ -134,6 +134,18 @@ describe("imapMessageIdReader", () => {
       }),
     ).rejects.toBeInstanceOf(TransientDeliveryError);
 
+    // Provider-API Smartlead identities settle missing-credential Sent checks as permanent (skipped).
+    const apiIdentity: EmailIdentity = { ...identity, sendVia: "api" };
+    mocks.mailboxConnection.mockRejectedValueOnce(missingErr);
+    await expect(
+      imapSentReader({
+        identity: apiIdentity,
+        recipient: "a@example.org",
+        afterIso: "2026-10-01T09:58:00.000Z",
+        beforeIso: "2026-10-01T10:30:00.000Z",
+      }),
+    ).rejects.toBeInstanceOf(PermanentDeliveryError);
+
     for (const msg of [
       "This mailbox identity is no longer connected to this workspace.",
       "This mailbox is missing from this workspace's Smartlead account.",
