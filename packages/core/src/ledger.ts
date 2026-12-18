@@ -85,6 +85,8 @@ import {
   clearCadenceSendError as cadClearCadenceSendError,
   countCadencesWaitingForMailboxCredentials as cadCountCadencesWaitingForMailboxCredentials,
   clearMailboxCredentialsWaiting as cadClearMailboxCredentialsWaiting,
+  introSenderIdentityForCadence as cadIntroSenderIdentityForCadence,
+  type WaitingCredentialsFilter,
   recordLinkedInReply as cadRecordLinkedInReply,
   setLinkedInReplyIntent as cadSetLinkedInReplyIntent,
   setChannelEventIntent as cadSetChannelEventIntent,
@@ -839,9 +841,14 @@ export class Ledger {
     cadClearCadenceSendError(this.db, input);
   }
 
+  /** @see ledger-cadence.ts#introSenderIdentityForCadence */
+  introSenderIdentityForCadence(prospectId: number, playName: string): string | null {
+    return cadIntroSenderIdentityForCadence(this.db, prospectId, playName);
+  }
+
   /** @see ledger-cadence.ts#countCadencesWaitingForMailboxCredentials */
-  countCadencesWaitingForMailboxCredentials(): number {
-    return cadCountCadencesWaitingForMailboxCredentials(this.db);
+  countCadencesWaitingForMailboxCredentials(liveFilter?: WaitingCredentialsFilter): number {
+    return cadCountCadencesWaitingForMailboxCredentials(this.db, liveFilter);
   }
 
   /** @see ledger-cadence.ts#clearMailboxCredentialsWaiting */

@@ -5,6 +5,7 @@ import {
   getLedger,
   loadConfig,
   logEvent,
+  missingMailboxCredentialIdentities,
   outcomeToValueTag,
   readLinkedInMeasure,
   tagOutcomeValue,
@@ -305,7 +306,11 @@ export function measureFunnel(req: Request): Response {
       (a, b) => b.queued - a.queued || a.name.localeCompare(b.name),
     ),
   }));
-  const waitingForMailboxCredentials = ledger.countCadencesWaitingForMailboxCredentials();
+  const { missingIds, allMissing } = missingMailboxCredentialIdentities();
+  const waitingForMailboxCredentials = ledger.countCadencesWaitingForMailboxCredentials({
+    missingIdentityIds: missingIds,
+    allIdentitiesMissing: allMissing,
+  });
   const payload: FunnelView = {
     days: out,
     goalPerDay: volumeGoalPerDayOf(loadConfig()),

@@ -2,7 +2,10 @@ import { ImapFlow, type ListResponse } from "imapflow";
 import { simpleParser } from "mailparser";
 import nodemailer from "nodemailer";
 import { randomUUID } from "node:crypto";
+import { CADENCE_MAILBOX_CREDENTIALS_MISSING } from "@oneshot-gtm/shared-types";
+import { loadConfig } from "./config.ts";
 import { parseBounce } from "./gmail.ts";
+import { resolveIdentities } from "./identities.ts";
 import { getLedger, type Ledger } from "./ledger.ts";
 import { classifyReply } from "./reply-classify.ts";
 import { parallelMap } from "./parallel.ts";
@@ -296,6 +299,8 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     health.backfillRemaining = false;
     health.defaults = connectionDefaultsOf(connection);
     store.setState(`health:${identityId}`, health);
+    // Clear waiting markers as soon as credentials resolve, even if IMAP sync later fails.
+    ledger.clearMailboxCredentialsWaiting?.(identityId);
     client = mailboxClient(connection);
     await client.connect();
     const folders = mailboxFolders(await client.list());
@@ -346,7 +351,6 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     // A count, not a load: reading every stored message to count one
     // identity's took seconds per sync on an 80k-message workspace.
     health.messages = store.countForIdentity(identityId);
-    ledger.clearMailboxCredentialsWaiting?.(identityId);
   } catch (err) {
     if (isMailboxCredentialsMissing(err)) {
       health.status = "credentials_missing";
@@ -483,6 +487,53 @@ export function isMailboxCredentialsMissingFor(
   } catch {
     return false;
   }
+}
+
+export interface MailboxCredentialsSnapshot {
+  missingIds: Set<string>;
+  allMissing: boolean;
+}
+
+/** Live set of configured identities currently blocked on missing direct credentials. */
+export function missingMailboxCredentialIdentities(): MailboxCredentialsSnapshot {
+  const identities = resolveIdentities(loadConfig());
+  const missingIds = new Set<string>();
+  for (const identity of identities) {
+    if (isMailboxCredentialsMissingFor(identity)) missingIds.add(identity.id);
+  }
+  return {
+    missingIds,
+    allMissing: identities.length > 0 && missingIds.size === identities.length,
+  };
+}
+
+/**
+ * True when an active cadence carrying the credentials-missing wait marker is
+ * still blocked by a currently missing mailbox (not recovered via override or reassignment).
+ */
+export function isCadenceWaitingForMailboxCredentials(
+  row: {
+    status: string;
+    last_send_error?: string | null;
+    prospect_id: number;
+    play_name: string;
+    prospect_email?: string | null;
+  },
+  snapshot: MailboxCredentialsSnapshot = missingMailboxCredentialIdentities(),
+  ledger: Pick<Ledger, "getSenderAssignment" | "introSenderIdentityForCadence"> = getLedger(),
+): boolean {
+  if (row.status !== "active" || row.last_send_error !== CADENCE_MAILBOX_CREDENTIALS_MISSING) {
+    return false;
+  }
+  if (snapshot.missingIds.size === 0) return false;
+  const assigned = row.prospect_email
+    ? (ledger.getSenderAssignment?.(row.prospect_email) ?? null)
+    : null;
+  if (assigned) return snapshot.missingIds.has(assigned);
+  const introSender =
+    ledger.introSenderIdentityForCadence?.(row.prospect_id, row.play_name) ?? null;
+  if (introSender) return snapshot.missingIds.has(introSender);
+  return snapshot.allMissing;
 }
 
 /** Sync and list one identity's normalized inbound mailbox window. */

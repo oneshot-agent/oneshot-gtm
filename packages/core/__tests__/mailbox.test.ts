@@ -864,6 +864,65 @@ describe("mailbox sync", () => {
     expect(resolveSenderIdentity("recovered@acme.example").id).toBe(slMissing.id);
     connSpy.mockRestore();
   });
+
+  it("clears waiting cadences (pinned and unassigned intro-threaded) as soon as credentials resolve even if IMAP sync fails", async () => {
+    const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+    const boxId = "smartlead:recover-imap-fail@example.com";
+    mocks.identities = [{ id: boxId, address: "recover-imap-fail@example.com", provider: "smartlead" }];
+
+    const pinnedId = ledger.upsertProspect({ email: "pinned-wait@acme.example" });
+    ledger.assignSender("pinned-wait@acme.example", boxId);
+    ledger.enrollCadence({
+      prospectId: pinnedId,
+      playName: "show-hn",
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    ledger.recordCadenceSendError({
+      prospectId: pinnedId,
+      playName: "show-hn",
+      error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+
+    const unassignedId = ledger.upsertProspect({ email: "unassigned-wait@acme.example" });
+    const introReceipt = ledger.recordReceipt({
+      playName: "show-hn",
+      callType: "email.send",
+      senderIdentity: boxId,
+    });
+    ledger.recordSequenceEvent({
+      prospectId: unassignedId,
+      playName: "show-hn",
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: introReceipt,
+    });
+    ledger.enrollCadence({
+      prospectId: unassignedId,
+      playName: "show-hn",
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    ledger.recordCadenceSendError({
+      prospectId: unassignedId,
+      playName: "show-hn",
+      error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(2);
+
+    // Credentials resolve cleanly, then IMAP connect throws a transient error.
+    mocks.failUser = "recover-imap-fail@example.com";
+    try {
+      await syncSmartleadMailboxes(true, [boxId]);
+    } finally {
+      mocks.failUser = "";
+    }
+
+    expect(mailboxHealth().find((h) => h.identityId === boxId)?.status).toBe("error");
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(0);
+    expect(ledger.getCadence(pinnedId, "show-hn")?.last_send_error).toBeNull();
+    expect(ledger.getCadence(unassignedId, "show-hn")?.last_send_error).toBeNull();
+  });
 });
 
 describe("threaded replies", () => {

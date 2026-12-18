@@ -3,13 +3,16 @@ import {
   CONTACT_TOUCH_WINDOW_MS,
   currentWorkspaceName,
   getLedger,
+  isCadenceWaitingForMailboxCredentials,
   isDraining,
   linkedInInviteTimeoutDays,
   loadConfig,
   logEvent,
+  missingMailboxCredentialIdentities,
   recentTouchElsewhere,
   selectedLinkedInConversationIndex,
   type CadencePlanStep,
+  type MailboxCredentialsSnapshot,
 } from "@oneshot-gtm/core";
 import {
   awayNote,
@@ -136,6 +139,8 @@ interface PageReads {
   mailAddressByProspect: Map<number, ReturnType<ReturnType<typeof getLedger>["getMailAddress"]>>;
   /** Memoized cross-workspace hold lookup by normalized email. */
   heldByEmail: Map<string, CadenceHeldElsewhere | null>;
+  /** Live snapshot of identities currently missing direct mailbox credentials. */
+  credSnapshot: MailboxCredentialsSnapshot;
 }
 
 /** The day an invite sent on `sentOn` (YYYY-MM-DD) is withdrawn if not accepted. */
@@ -227,6 +232,9 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
       page.heldByEmail.set(emailKey, heldElsewhere);
     }
   }
+  const staleCredsWait =
+    row.last_send_error === CADENCE_MAILBOX_CREDENTIALS_MISSING &&
+    !isCadenceWaitingForMailboxCredentials(row, page.credSnapshot, getLedger());
   return {
     nextStepChannel: mailDraft ? "direct_mail" : (next?.channel ?? null),
     businessAddress,
@@ -260,8 +268,8 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     followupCount,
     priorSteps,
     isSending: row.sending_started_at != null,
-    lastSendError: row.last_send_error,
-    lastSendErrorAt: row.last_send_error_at,
+    lastSendError: staleCredsWait ? null : row.last_send_error,
+    lastSendErrorAt: staleCredsWait ? null : row.last_send_error_at,
     heldElsewhere,
     queuePayload: payloadByKey.get(cadenceKey(row)) ?? null,
     ...(offer ? { offer } : {}),
@@ -401,6 +409,12 @@ export function viewsForRows(rows: ReadonlyArray<CadenceRow>): CadenceView[] {
     }
     return conversationLookup;
   };
+  let credSnapshot: MailboxCredentialsSnapshot;
+  try {
+    credSnapshot = missingMailboxCredentialIdentities();
+  } catch {
+    credSnapshot = { missingIds: new Set(), allMissing: false };
+  }
   const page: PageReads = {
     priorByKey,
     payloadByKey,
@@ -412,6 +426,7 @@ export function viewsForRows(rows: ReadonlyArray<CadenceRow>): CadenceView[] {
     deliveriesByProspect: new Map(),
     mailAddressByProspect: new Map(),
     heldByEmail: new Map(),
+    credSnapshot,
   };
   return rows.map((r) => toView(r, page));
 }
@@ -455,7 +470,18 @@ export function listCadences(req: Request): Response {
     const view = listed.get(cadenceKey(r));
     return view ? view.linkedinWaitingSince != null : waitingSinceFor(r, undefined) != null;
   };
-  const body: CadencesResult = { cadences, counts: tallyCounts(countRows, waiting) };
+  let credSnapshot: MailboxCredentialsSnapshot;
+  try {
+    credSnapshot = missingMailboxCredentialIdentities();
+  } catch {
+    credSnapshot = { missingIds: new Set(), allMissing: false };
+  }
+  const waitingCreds = (r: CadenceRow): boolean =>
+    isCadenceWaitingForMailboxCredentials(r, credSnapshot, ledger);
+  const body: CadencesResult = {
+    cadences,
+    counts: tallyCounts(countRows, waiting, waitingCreds),
+  };
   const capacity = sendsToday();
   if (capacity) body.sendsToday = capacity;
   return jsonResponse(body, 200, req);
@@ -470,6 +496,7 @@ export function listCadences(req: Request): Response {
 function tallyCounts(
   rows: ReadonlyArray<CadenceRow>,
   waitingOnAcceptance: (row: CadenceRow) => boolean = () => false,
+  waitingOnMailboxCredentials: (row: CadenceRow) => boolean = () => false,
 ): CadenceCounts {
   const now = Date.now();
   const counts: CadenceCounts = {
@@ -499,8 +526,7 @@ function tallyCounts(
       r.status === "bounced"
     ) {
       counts[r.status]++;
-      const waitingCreds =
-        r.status === "active" && r.last_send_error === CADENCE_MAILBOX_CREDENTIALS_MISSING;
+      const waitingCreds = waitingOnMailboxCredentials(r);
       if (waitingCreds)
         counts.waitingForMailboxCredentials = (counts.waitingForMailboxCredentials ?? 0) + 1;
       if (

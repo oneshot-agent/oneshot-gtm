@@ -798,30 +798,112 @@ export function clearCadenceSendError(
   ).run(input.prospectId, input.playName, input.onlyIf ?? null, input.onlyIf ?? null);
 }
 
-/** Active cadences currently waiting because their thread's mailbox is missing direct credentials. */
-export function countCadencesWaitingForMailboxCredentials(db: Database): number {
+/** Sender identity recorded on step 0's receipt for a cadence, or null when absent. */
+export function introSenderIdentityForCadence(
+  db: Database,
+  prospectId: number,
+  playName: string,
+): string | null {
   const row = db
     .query(
-      `SELECT COUNT(*) AS n FROM cadence_state
-       WHERE status = 'active' AND last_send_error = ?`,
+      `SELECT r.sender_identity AS sender_identity
+       FROM sequence_events se
+       JOIN receipts r ON r.id = se.receipt_id
+       WHERE se.prospect_id = ? AND se.play_name = ? AND se.step_index = 0
+         AND r.sender_identity IS NOT NULL
+       ORDER BY se.id DESC
+       LIMIT 1`,
     )
-    .get(CADENCE_MAILBOX_CREDENTIALS_MISSING) as { n: number } | null;
-  return row?.n ?? 0;
+    .get(prospectId, playName) as { sender_identity: string | null } | null;
+  return row?.sender_identity ?? null;
 }
 
-/** Clear the missing-credentials wait state on active cadences pinned to a now-connected mailbox. */
+export interface WaitingCredentialsFilter {
+  missingIdentityIds: ReadonlySet<string>;
+  allIdentitiesMissing: boolean;
+}
+
+/** Active cadences currently waiting because their thread's mailbox is missing direct credentials. */
+export function countCadencesWaitingForMailboxCredentials(
+  db: Database,
+  liveFilter?: WaitingCredentialsFilter,
+): number {
+  if (!liveFilter) {
+    const row = db
+      .query(
+        `SELECT COUNT(*) AS n FROM cadence_state
+         WHERE status = 'active' AND last_send_error = ?`,
+      )
+      .get(CADENCE_MAILBOX_CREDENTIALS_MISSING) as { n: number } | null;
+    return row?.n ?? 0;
+  }
+  if (liveFilter.missingIdentityIds.size === 0) return 0;
+  const rows = db
+    .query(
+      `SELECT
+         sa.identity_id AS assigned_identity,
+         (
+           SELECT r.sender_identity
+           FROM sequence_events se
+           JOIN receipts r ON r.id = se.receipt_id
+           WHERE se.prospect_id = cs.prospect_id
+             AND se.play_name = cs.play_name
+             AND se.step_index = 0
+             AND r.sender_identity IS NOT NULL
+           ORDER BY se.id DESC
+           LIMIT 1
+         ) AS intro_identity
+       FROM cadence_state cs
+       LEFT JOIN prospects p ON p.id = cs.prospect_id
+       LEFT JOIN sender_assignments sa ON p.email IS NOT NULL AND lower(trim(p.email)) = sa.email
+       WHERE cs.status = 'active' AND cs.last_send_error = ?`,
+    )
+    .all(CADENCE_MAILBOX_CREDENTIALS_MISSING) as Array<{
+    assigned_identity: string | null;
+    intro_identity: string | null;
+  }>;
+  let count = 0;
+  for (const r of rows) {
+    if (r.assigned_identity) {
+      if (liveFilter.missingIdentityIds.has(r.assigned_identity)) count++;
+    } else if (r.intro_identity) {
+      if (liveFilter.missingIdentityIds.has(r.intro_identity)) count++;
+    } else if (liveFilter.allIdentitiesMissing) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** Clear the missing-credentials wait state on active cadences bound to a now-connected mailbox. */
 export function clearMailboxCredentialsWaiting(db: Database, identityId: string): void {
   db.prepare(
     `UPDATE cadence_state
      SET last_send_error = NULL, last_send_error_at = NULL
      WHERE status = 'active'
        AND last_send_error = ?
-       AND prospect_id IN (
-         SELECT p.id FROM prospects p
-         JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
-         WHERE sa.identity_id = ?
+       AND (
+         prospect_id IN (
+           SELECT p.id FROM prospects p
+           JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
+           WHERE sa.identity_id = ?
+         )
+         OR (
+           prospect_id NOT IN (
+             SELECT p.id FROM prospects p
+             JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
+           )
+           AND EXISTS (
+             SELECT 1 FROM sequence_events se
+             JOIN receipts r ON r.id = se.receipt_id
+             WHERE se.prospect_id = cadence_state.prospect_id
+               AND se.play_name = cadence_state.play_name
+               AND se.step_index = 0
+               AND r.sender_identity = ?
+           )
+         )
        )`,
-  ).run(CADENCE_MAILBOX_CREDENTIALS_MISSING, identityId);
+  ).run(CADENCE_MAILBOX_CREDENTIALS_MISSING, identityId, identityId);
 }
 
 export function setCadenceStatus(

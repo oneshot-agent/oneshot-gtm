@@ -204,11 +204,42 @@ describe("measureFunnel", () => {
     expect((await view()).goalPerDay).toBe(50);
   });
 
-  it("counts active threaded follow-ups waiting for mailbox credentials", async () => {
+  it("counts active threaded follow-ups waiting for currently missing mailbox credentials and drops them on override recovery", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+    const { saveMailboxConnection } = await import(
+      "../../../packages/core/src/mailbox-config.ts"
+    );
+    const { rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { configDir } = await import("@oneshot-gtm/core");
+    const missingId = "smartlead:waitbox@acme.example";
+    const priorCfg = loadConfig();
+    saveConfig({
+      ...priorCfg,
+      emailIdentities: [
+        {
+          id: missingId,
+          provider: "smartlead",
+          address: "waitbox@acme.example",
+          sendVia: "smtp",
+          maxPerDay: 50,
+          warmup: null,
+        },
+      ],
+    });
     const ledger = getLedger();
+    ledger.mailboxes.setState(`health:${missingId}`, {
+      identityId: missingId,
+      address: "waitbox@acme.example",
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
     const p1 = ledger.upsertProspect({ email: "wait1@acme.example" });
     const p2 = ledger.upsertProspect({ email: "wait2@acme.example" });
+    ledger.assignSender("wait1@acme.example", missingId);
     const due = new Date().toISOString();
     ledger.enrollCadence({ prospectId: p1, playName: "show-hn", nextDueAt: due });
     ledger.enrollCadence({ prospectId: p2, playName: "show-hn", nextDueAt: due });
@@ -223,9 +254,35 @@ describe("measureFunnel", () => {
       error: "generic error",
     });
 
-    expect((await view()).waitingForMailboxCredentials).toBe(1);
-    const db = raw();
-    db.exec("DELETE FROM cadence_state; DELETE FROM prospects;");
-    db.close();
+    try {
+      expect((await view()).waitingForMailboxCredentials).toBe(1);
+
+      // Saving a verified override restores routing eligibility immediately, even before IMAP sync
+      // clears the persisted wait marker on cadence_state.
+      saveMailboxConnection(missingId, {
+        address: "waitbox@acme.example",
+        imap: {
+          host: "imap.gmail.com",
+          port: 993,
+          secure: true,
+          user: "waitbox@acme.example",
+          pass: "app-pw",
+        },
+        smtp: {
+          host: "smtp.gmail.com",
+          port: 587,
+          secure: false,
+          user: "waitbox@acme.example",
+          pass: "app-pw",
+        },
+      });
+      expect((await view()).waitingForMailboxCredentials).toBe(0);
+    } finally {
+      rmSync(join(configDir(), "mailbox-connections.json"), { force: true });
+      saveConfig(priorCfg);
+      const db = raw();
+      db.exec("DELETE FROM cadence_state; DELETE FROM prospects; DELETE FROM sender_assignments;");
+      db.close();
+    }
   });
 });

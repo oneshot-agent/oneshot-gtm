@@ -5,16 +5,21 @@ import { describe, expect, it, vi } from "vitest";
 // apart from the founder's stops.
 
 const listAllCadencesMock = vi.fn();
+const missingIdsMock = vi.fn(() => ({ missingIds: new Set<string>(), allMissing: false }));
+const getSenderAssignmentMock = vi.fn<(_email: string) => string | null>(() => null);
 const WAITING_ID = 1;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
   return {
     ...actual,
+    missingMailboxCredentialIdentities: () => missingIdsMock(),
     getLedger: () => ({
       findDirectMail: () => null,
       getMailAddress: () => null,
       getRun: () => null,
+      getSenderAssignment: getSenderAssignmentMock,
+      introSenderIdentityForCadence: () => null,
       listAllCadences: listAllCadencesMock,
       listSequenceEventsForCadences: () => new Map(),
       latestSentQueuePayloads: () => new Map(),
@@ -118,19 +123,47 @@ describe("cadence tiles", () => {
     ]);
   });
 
-  it("counts rows waiting for mailbox credentials and leaves them out of overdue", async () => {
+  it("counts currently credential-blocked rows apart from overdue and restores them immediately when credentials recover", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
-    listAllCadencesMock.mockReturnValue([
-      row(10, "active", { last_send_error: CADENCE_MAILBOX_CREDENTIALS_MISSING }),
-      row(11, "active", { last_send_error: null }),
-    ]);
-    const body = (await listCadences(req("/api/cadences")).json()) as {
-      counts: { active: number; overdue: number; waitingForMailboxCredentials: number };
-    };
-    expect(body.counts).toMatchObject({
-      active: 2,
-      overdue: 1,
-      waitingForMailboxCredentials: 1,
-    });
+    const missingId = "smartlead:broken@acme.example";
+    missingIdsMock.mockReturnValue({ missingIds: new Set([missingId]), allMissing: false });
+    getSenderAssignmentMock.mockImplementation((email) =>
+      email === "p10@example.com" ? missingId : null,
+    );
+    try {
+      listAllCadencesMock.mockReturnValue([
+        row(10, "active", { last_send_error: CADENCE_MAILBOX_CREDENTIALS_MISSING }),
+        row(11, "active", { last_send_error: null }),
+      ]);
+      const blocked = (await listCadences(req("/api/cadences")).json()) as {
+        cadences: Array<{ prospectId: number; lastSendError: string | null }>;
+        counts: { active: number; overdue: number; waitingForMailboxCredentials: number };
+      };
+      expect(blocked.counts).toMatchObject({
+        active: 2,
+        overdue: 1,
+        waitingForMailboxCredentials: 1,
+      });
+      expect(blocked.cadences.find((c) => c.prospectId === 10)?.lastSendError).toBe(
+        CADENCE_MAILBOX_CREDENTIALS_MISSING,
+      );
+
+      // Once credentials recover (e.g. saved override, even if IMAP sync failed and left
+      // the persisted marker in place), the cadence is immediately overdue again and not waiting.
+      missingIdsMock.mockReturnValue({ missingIds: new Set(), allMissing: false });
+      const recovered = (await listCadences(req("/api/cadences")).json()) as {
+        cadences: Array<{ prospectId: number; lastSendError: string | null }>;
+        counts: { active: number; overdue: number; waitingForMailboxCredentials: number };
+      };
+      expect(recovered.counts).toMatchObject({
+        active: 2,
+        overdue: 2,
+        waitingForMailboxCredentials: 0,
+      });
+      expect(recovered.cadences.find((c) => c.prospectId === 10)?.lastSendError).toBeNull();
+    } finally {
+      missingIdsMock.mockReturnValue({ missingIds: new Set(), allMissing: false });
+      getSenderAssignmentMock.mockReturnValue(null);
+    }
   });
 });

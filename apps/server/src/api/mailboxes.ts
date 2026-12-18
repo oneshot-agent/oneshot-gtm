@@ -208,6 +208,7 @@ export async function mailboxConnectRoute(req: Request): Promise<Response> {
     const connection = validateMailboxConnection(b);
     await verifyMailboxConnection(connection);
     saveMailboxConnection(b.identityId, connection);
+    getLedger().clearMailboxCredentialsWaiting?.(b.identityId);
     await syncSmartleadMailboxes(true);
     return jsonResponse({ ok: true }, 200, req);
   } catch {
