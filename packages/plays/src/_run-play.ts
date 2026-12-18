@@ -29,6 +29,7 @@ import {
   errorDraft,
   firstNameFrom,
   hardBanFlags,
+  isPerTargetCredentialsMissing,
   lintEmail,
   logTargetError,
   safeEnrich,
@@ -666,9 +667,14 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           ...(prep.extra ?? ({} as X)),
         } as PlayDraft<T, X>;
       } catch (err) {
-        // Daily-cap deferral is not a per-target failure: propagate so the
-        // caller (drain / SSE run) leaves remaining targets queued.
-        if (isSendDeferred(err)) throw err;
+        // Daily-cap and pool-wide deferrals are not per-target failures:
+        // propagate so the caller (drain / SSE run) leaves remaining targets
+        // queued. A per-target credentials_missing deferral only stops this
+        // target in a multi-target run; single-row drain still propagates so
+        // drain.ts keeps the reviewed draft intact.
+        if (isSendDeferred(err) && (opts.queueId != null || !isPerTargetCredentialsMissing(err))) {
+          throw err;
+        }
         // Neither is a cancellation: swallowing it here would turn every
         // remaining target into an errorDraft and let the run finish 'done'.
         // Propagating instead is what makes the run row land 'cancelled'.

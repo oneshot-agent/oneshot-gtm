@@ -3,6 +3,7 @@ import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
   draftEmailFromPrompt,
   errorDraft,
+  isPerTargetCredentialsMissing,
   lintEmail,
   logTargetError,
   sendDraftedEmail,
@@ -115,9 +116,9 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
         receiptIds,
       });
     } catch (err) {
-      // Daily-cap deferral is not a per-target failure: abort so remaining
-      // targets stay queued instead of getting error drafts.
-      if (isSendDeferred(err)) throw err;
+      // Daily-cap and pool-wide deferrals abort the run; a per-target
+      // credentials_missing deferral only stops this target.
+      if (isSendDeferred(err) && !isPerTargetCredentialsMissing(err)) throw err;
       logTargetError({ playName: PLAY_NAME, to: t.email, err });
       const stub = errorDraft((err as Error)?.message);
       outcomes.push({

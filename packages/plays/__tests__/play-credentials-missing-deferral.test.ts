@@ -1,0 +1,196 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SendDeferredError } from "@oneshot-gtm/core";
+
+const mocks = vi.hoisted(() => ({
+  sendEmail: vi.fn(),
+}));
+
+vi.mock("@oneshot-gtm/core", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+  return {
+    ...actual,
+    loadConfig: () => ({
+      llmProvider: "anthropic",
+      llmModel: "test",
+      telemetryEnabled: false,
+      founderName: "Jane Doe",
+      founderEmail: "jane@acme.example",
+      productOneLiner: "TestProduct",
+      icpOneLiner: "Engineers",
+      clientId: "test",
+    }),
+    sendEmail: (input: { to: string }) => mocks.sendEmail(input),
+    logEvent: () => {},
+    recentTouchElsewhere: () => null,
+    liveCadenceElsewhere: () => null,
+    getLedger: () => ({
+      upsertProspect: () => 1,
+      recordSequenceEvent: () => 1,
+      hasSentSequenceEvent: () => false,
+      findProspectByEmail: () => null,
+      getProspectById: () => null,
+      listSequenceEventsForProspectPlay: () => [],
+      prospectHasFirstTouch: () => false,
+      getApprovedLearnings: () => [],
+      getVoiceCard: () => null,
+      findQueueRowByDedupe: () => null,
+      getQueueRowByDedupe: () => null,
+      enqueueLead: () => ({ id: 1, inserted: true }),
+      setQueueDraft: () => {},
+      setQueueStatus: () => {},
+      upsertCadenceState: () => {},
+      getCadenceState: () => null,
+    }),
+    receiptUrlForId: (id: number) => `oneshot://receipt/${id}`,
+  };
+});
+
+vi.mock("@oneshot-gtm/intel", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+  return {
+    ...actual,
+    loadPrompt: () => "system prompt",
+    complete: async () => ({
+      content: JSON.stringify({
+        subject: "Quick note on your pipeline",
+        body: "Saw your update and thought this could help.\n\nWorth a quick look?",
+      }),
+    }),
+  };
+});
+
+const { runEmailPlay } = await import("../src/_run-play.ts");
+const { runBreakupRevive } = await import("../src/breakup-revive.ts");
+
+interface SimpleTarget {
+  email: string;
+  name: string;
+  company: string;
+}
+
+const simplePlayDef = {
+  playName: "profile-intro",
+  promptName: "profile-intro",
+  maxBodyWords: 120,
+  toEmail: (t: SimpleTarget) => t.email,
+  prospectMeta: (t: SimpleTarget) => ({
+    name: t.name,
+    email: t.email,
+    company: t.company,
+    source: "profile-intro",
+  }),
+  prepare: async () => ({ receiptIds: [] }),
+  buildInputBlock: (t: SimpleTarget) => `PROSPECT: ${t.name} at ${t.company}`,
+};
+
+beforeEach(() => {
+  mocks.sendEmail.mockReset();
+});
+
+describe("play runner handling of per-target credentials_missing deferrals", () => {
+  it("runEmailPlay treats a per-target credentials_missing deferral as per-target so healthy targets still send", async () => {
+    mocks.sendEmail.mockImplementation(async (input: { to: string }) => {
+      if (input.to === "pinned-missing@target.example") {
+        throw new SendDeferredError(
+          "sender identity 'smartlead:missing@acme.example' is missing direct mailbox credentials",
+          { reason: "credentials_missing", identityId: "smartlead:missing@acme.example" },
+        );
+      }
+      return { receiptId: 42 };
+    });
+
+    const out = await runEmailPlay(simplePlayDef, {
+      dryRun: false,
+      targets: [
+        { email: "pinned-missing@target.example", name: "Alex", company: "MissingCo" },
+        { email: "healthy@target.example", name: "Sam", company: "HealthyCo" },
+      ],
+    });
+
+    expect(out.drafted).toHaveLength(2);
+    expect(out.drafted[0]?.sent).toBe(false);
+    expect(out.drafted[0]?.flags[0]).toMatch(/^error:/);
+    expect(out.drafted[1]?.sent).toBe(true);
+    expect(out.drafted[1]?.receiptIds).toEqual([42]);
+  });
+
+  it("runBreakupRevive treats a per-target credentials_missing deferral as per-target so later prospects still send", async () => {
+    mocks.sendEmail.mockImplementation(async (input: { to: string }) => {
+      if (input.to === "pinned-missing@target.example") {
+        throw new SendDeferredError(
+          "sender identity 'smartlead:missing@acme.example' is missing direct mailbox credentials",
+          { reason: "credentials_missing", identityId: "smartlead:missing@acme.example" },
+        );
+      }
+      return { receiptId: 99 };
+    });
+
+    const out = await runBreakupRevive({
+      dryRun: false,
+      targets: [
+        {
+          email: "pinned-missing@target.example",
+          name: "Alex",
+          company: "MissingCo",
+          daysCold: 70,
+          lastEventAt: "2026-06-01T00:00:00.000Z",
+        },
+        {
+          email: "healthy@target.example",
+          name: "Sam",
+          company: "HealthyCo",
+          daysCold: 72,
+          lastEventAt: "2026-06-01T00:00:00.000Z",
+        },
+      ],
+    });
+
+    expect(out.drafted).toHaveLength(2);
+    expect(out.drafted[0]?.sent).toBe(false);
+    expect(out.drafted[0]?.flags[0]).toMatch(/^error:/);
+    expect(out.drafted[1]?.sent).toBe(true);
+    expect(out.drafted[1]?.receiptIds).toEqual([99]);
+  });
+
+  it("still propagates pool-wide deferrals and single-row drain credentials_missing deferrals", async () => {
+    const poolWide = new SendDeferredError(
+      "no sender identities with available mailbox credentials",
+      { reason: "credentials_missing" },
+    );
+    mocks.sendEmail.mockRejectedValueOnce(poolWide);
+    await expect(
+      runBreakupRevive({
+        dryRun: false,
+        targets: [
+          {
+            email: "a@target.example",
+            name: "A",
+            company: "Co",
+            daysCold: 70,
+            lastEventAt: "2026-06-01T00:00:00.000Z",
+          },
+          {
+            email: "b@target.example",
+            name: "B",
+            company: "Co",
+            daysCold: 70,
+            lastEventAt: "2026-06-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    ).rejects.toBe(poolWide);
+
+    const perTarget = new SendDeferredError(
+      "sender identity 'smartlead:missing@acme.example' is missing direct mailbox credentials",
+      { reason: "credentials_missing", identityId: "smartlead:missing@acme.example" },
+    );
+    mocks.sendEmail.mockRejectedValueOnce(perTarget);
+    await expect(
+      runEmailPlay(simplePlayDef, {
+        dryRun: false,
+        queueId: 77,
+        targets: [{ email: "pinned-missing@target.example", name: "Alex", company: "MissingCo" }],
+      }),
+    ).rejects.toBe(perTarget);
+  });
+});

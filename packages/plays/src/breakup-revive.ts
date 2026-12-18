@@ -8,6 +8,7 @@ import {
 import {
   draftEmailFromPrompt,
   errorDraft,
+  isPerTargetCredentialsMissing,
   lintEmail,
   logTargetError,
   sendDraftedEmail,
@@ -50,6 +51,8 @@ export interface BreakupReviveOptions {
   draftAngle?: string;
   /** Called after each target completes, with the target's original index. */
   onProgress?: (index: number, draft: BreakupReviveDraft) => void;
+  /** The id of the queue row being sent (queue drain). */
+  queueId?: number | null;
 }
 
 export interface BreakupReviveDraft {
@@ -156,9 +159,12 @@ export async function runBreakupRevive(
         ...(learned ? { learningKey: learned.key } : {}),
       };
     } catch (err) {
-      // Daily-cap deferral is not a per-target failure: abort the run so the
-      // caller leaves remaining targets queued instead of stamping error drafts.
-      if (isSendDeferred(err)) throw err;
+      // Daily-cap and pool-wide deferrals abort the run; a per-target
+      // credentials_missing deferral only stops this target unless single-row
+      // drain needs the deferral to preserve the reviewed draft.
+      if (isSendDeferred(err) && (opts.queueId != null || !isPerTargetCredentialsMissing(err))) {
+        throw err;
+      }
       // Same for a cancellation: propagate so the run row lands 'cancelled'.
       if (isRunCancelled(err)) throw err;
       logTargetError({ playName: PLAY_NAME, to: t.email, err });

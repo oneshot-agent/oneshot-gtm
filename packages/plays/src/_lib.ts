@@ -992,6 +992,21 @@ export function errorDraft(message: string | null | undefined): ErrorDraft {
 }
 
 /**
+ * True when a credentials_missing deferral is scoped to one sender identity
+ * (a pinned prospect or one un-synced mailbox failing) rather than an
+ * exhausted pool with zero routable identities.
+ */
+export function isPerTargetCredentialsMissing(err: unknown): boolean {
+  if (!(err instanceof Error) || err.name !== "SendDeferredError") return false;
+  const e = err as { reason?: unknown; identityId?: unknown };
+  return (
+    e.reason === "credentials_missing" &&
+    typeof e.identityId === "string" &&
+    e.identityId.length > 0
+  );
+}
+
+/**
  * Record WHY a single target failed, next to every `errorDraft` call site: the
  * queue row only carries an 80-char message slice, while the SDK error's status
  * code and response body hold the actual reason. Without this a failed drain

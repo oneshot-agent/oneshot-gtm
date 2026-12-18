@@ -256,6 +256,7 @@ export const PLAYS: Record<string, PlayDispatch> = {
       runBreakupRevive({
         dryRun: o.dryRun,
         targets: o.targets as BreakupReviveTarget[],
+        ...(o.queueId !== undefined ? { queueId: o.queueId } : {}),
         ...progressOpt(o),
         ...signalOpt(o),
       }),
