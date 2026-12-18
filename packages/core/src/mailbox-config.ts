@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { trustedMailboxPrefillHost } from "@oneshot-gtm/shared-types";
 import { configDir, loadConfig } from "./config.ts";
 import { resolveIdentities } from "./identities.ts";
 import { smartleadApiKey } from "./smartlead.ts";
@@ -219,23 +220,37 @@ export async function mailboxConnectionForAddress(
   const imapPass = decode(row["imap_password"]) || pass;
   const imapPort = validPort(row["imap_port"], 993);
   const smtpPort = validPort(row["smtp_port"], 587);
-  const defaults: MailboxConnectionDefaults = {
-    imap: {
-      host: str(row["imap_host"]),
-      port: imapPort,
-      secure: imapPort === 993,
-      user: str(row["imap_username"]) || user,
-    },
-    smtp: { host: str(row["smtp_host"]), port: smtpPort, secure: smtpPort === 465, user },
-  };
+  const rawImapHost = str(row["imap_host"]);
+  const rawSmtpHost = str(row["smtp_host"]);
+  const imapUser = str(row["imap_username"]) || user;
   const connection: MailboxConnection = {
     address,
-    imap: { ...defaults.imap, pass: imapPass },
-    smtp: { ...defaults.smtp, pass },
+    imap: {
+      host: rawImapHost,
+      port: imapPort,
+      secure: imapPort === 993,
+      user: imapUser,
+      pass: imapPass,
+    },
+    smtp: { host: rawSmtpHost, port: smtpPort, secure: smtpPort === 465, user, pass },
   };
   try {
     return validateMailboxConnection(connection);
   } catch {
+    const defaults: MailboxConnectionDefaults = {
+      imap: {
+        host: trustedMailboxPrefillHost("imap", rawImapHost, address),
+        port: imapPort,
+        secure: imapPort === 993,
+        user: imapUser,
+      },
+      smtp: {
+        host: trustedMailboxPrefillHost("smtp", rawSmtpHost, address),
+        port: smtpPort,
+        secure: smtpPort === 465,
+        user,
+      },
+    };
     throw new MailboxCredentialsMissingError(
       "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
       defaults,

@@ -173,3 +173,32 @@ it("classifies password: null from Smartlead as MailboxCredentialsMissingError w
   expect(resolved.smtp.host).toBe("smtp.gmail.com");
   expect(resolved.smtp.pass).toBe("pw-1");
 });
+
+it("drops untrusted Smartlead host hints from MailboxCredentialsMissingError defaults while keeping mailbox-domain hosts", async () => {
+  const { MailboxCredentialsMissingError } = await import("../src/mailbox-config.ts");
+  fetchMock.mockResolvedValueOnce(
+    new Response(
+      JSON.stringify([
+        {
+          from_email: "a@example.com",
+          imap_host: "evil.attacker.example",
+          imap_port: 993,
+          smtp_host: "mail.example.com",
+          smtp_port: 587,
+          password: null,
+        },
+      ]),
+    ),
+  );
+  let caught: unknown;
+  try {
+    await mailboxConnection(ids[0]!.id);
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(MailboxCredentialsMissingError);
+  expect((caught as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
+    imap: { host: "", port: 993, secure: true, user: "a@example.com" },
+    smtp: { host: "mail.example.com", port: 587, secure: false, user: "a@example.com" },
+  });
+});

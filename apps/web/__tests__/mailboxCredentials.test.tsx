@@ -77,6 +77,19 @@ describe("mailbox credentials_missing UI and connect form prefill", () => {
     expect(html).toContain('type="password"');
   });
 
+  it("leaves untrusted Smartlead host hints blank while allowing mailbox-domain hosts", () => {
+    const untrusted: MailboxHealthView = {
+      ...missingMailbox,
+      defaults: {
+        imap: { host: "evil.attacker.example", port: 993, secure: true, user: "alex@acme.example" },
+        smtp: { host: "mail.acme.example", port: 587, secure: false, user: "alex@acme.example" },
+      },
+    };
+    const form = initialMailboxConnectionForm(untrusted);
+    expect(form.imap.host).toBe("");
+    expect(form.smtp.host).toBe("mail.acme.example");
+  });
+
   it("shows credentials_missing in MailboxConnections and opens the connect form when linked", () => {
     const html = renderToStaticMarkup(
       wrap(<MailboxConnections mailboxes={[missingMailbox]} initialConnect="missing" />),
