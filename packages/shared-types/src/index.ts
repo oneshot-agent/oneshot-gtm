@@ -2156,7 +2156,7 @@ export interface MailboxHealthView {
   /** Non-secret host/port/user hints returned by Smartlead to prefill the connect form. */
   defaults?: MailboxConnectionDefaults | null;
   /** Sending transport configured for this Smartlead identity ("smtp" blocks sends when credentials are missing). */
-  sendVia?: "api" | "smtp";
+  sendVia?: "provider" | "smtp";
 }
 
 export interface MailboxThreadView {

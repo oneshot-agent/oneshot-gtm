@@ -79,7 +79,7 @@ const simplePlayDef = {
     company: t.company,
     source: "profile-intro",
   }),
-  prepare: async () => ({ receiptIds: [] }),
+  prepare: async () => ({ dossier: "", receiptIds: [] }),
   buildInputBlock: (t: SimpleTarget) => `PROSPECT: ${t.name} at ${t.company}`,
 };
 

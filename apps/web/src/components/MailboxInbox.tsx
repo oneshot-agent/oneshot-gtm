@@ -49,8 +49,10 @@ export function MailboxConnections({
 }) {
   const autoTargetId = initialConnect
     ? ((initialConnect === "missing"
-        ? (mailboxes.find((m) => m.status === "credentials_missing" && m.sendVia === "smtp") ??
-          mailboxes.find((m) => m.status === "credentials_missing"))?.identityId
+        ? (
+            mailboxes.find((m) => m.status === "credentials_missing" && m.sendVia === "smtp") ??
+            mailboxes.find((m) => m.status === "credentials_missing")
+          )?.identityId
         : mailboxes.find((m) => m.identityId === initialConnect)?.identityId) ?? null)
     : null;
   const [editing, setEditing] = useState<string | null>(autoTargetId);

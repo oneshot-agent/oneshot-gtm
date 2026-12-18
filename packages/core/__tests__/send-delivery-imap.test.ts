@@ -135,7 +135,7 @@ describe("imapMessageIdReader", () => {
     ).rejects.toBeInstanceOf(TransientDeliveryError);
 
     // Provider-API Smartlead identities settle missing-credential Sent checks as permanent (skipped).
-    const apiIdentity: EmailIdentity = { ...identity, sendVia: "api" };
+    const apiIdentity: EmailIdentity = { ...identity, sendVia: "provider" };
     mocks.mailboxConnection.mockRejectedValueOnce(missingErr);
     await expect(
       imapSentReader({

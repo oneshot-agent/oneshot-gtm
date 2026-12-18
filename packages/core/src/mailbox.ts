@@ -494,7 +494,7 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
 export function mailboxHealth(): MailboxHealth[] {
   const store = getLedger().mailboxes;
   return smartleadMailboxIdentities().map((i) => {
-    const base = store.state<MailboxHealth>(`health:${i.id}`) ?? {
+    const base: MailboxHealth = store.state<MailboxHealth>(`health:${i.id}`) ?? {
       identityId: i.id,
       address: i.address ?? "",
       lastSyncAt: null,
@@ -503,7 +503,8 @@ export function mailboxHealth(): MailboxHealth[] {
       backfillRemaining: true,
       messages: 0,
     };
-    return i.sendVia ? { ...base, sendVia: i.sendVia } : base;
+    if (i.sendVia) base.sendVia = i.sendVia;
+    return base;
   });
 }
 

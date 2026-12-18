@@ -104,7 +104,7 @@ describe("mailbox credentials_missing UI and connect form prefill", () => {
       ...missingMailbox,
       identityId: "smartlead:api@acme.example",
       address: "api@acme.example",
-      sendVia: "api",
+      sendVia: "provider",
       defaults: {
         imap: { host: "imap.api.example", port: 993, secure: true, user: "api@acme.example" },
         smtp: { host: "smtp.api.example", port: 587, secure: false, user: "api@acme.example" },
