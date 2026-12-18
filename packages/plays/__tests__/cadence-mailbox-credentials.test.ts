@@ -361,4 +361,115 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
       CADENCE_MAILBOX_CREDENTIALS_MISSING,
     );
   });
+
+  it("holds an unassigned threadRequired follow-up on a credentials_missing thread mailbox even when another sender is healthy", async () => {
+    const gmailGood: core.EmailIdentity = {
+      id: "gmail:healthy@acme.example",
+      provider: "gmail",
+      address: "healthy@acme.example",
+      maxPerDay: 50,
+      warmup: null,
+    };
+    const threadedPlay = "test-creds-missing-unassigned-required-thread";
+    const threadedBuilder = vi.fn(async () => ({
+      kind: "email" as const,
+      subject: "Follow up",
+      body: "Body",
+    }));
+    registerSequence({
+      playName: threadedPlay,
+      threadRequired: true,
+      threadsLastEmail: true,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "threaded follow-up",
+          builder: threadedBuilder,
+        },
+      ],
+    });
+    core.saveConfig({
+      ...core.loadConfig(),
+      productBrief: null,
+      productOneLiner: "",
+      noOfferPlays: [threadedPlay],
+      emailIdentities: [SL_SMTP, gmailGood],
+    });
+    const ledger = core.getLedger();
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+
+    // Unassigned prospect whose intro went out from SL_SMTP (now credentials_missing),
+    // while gmailGood is healthy. Must wait for credentials without drafting or pinning.
+    const email = "unassigned-threaded@target.example";
+    const prospectId = ledger.upsertProspect({ email, name: "Sam" });
+    const introReceiptId = ledger.recordReceipt({
+      playName: threadedPlay,
+      callType: "email.send",
+      senderIdentity: SL_SMTP.id,
+      signedReceipt: {
+        provider: "smartlead",
+        transport: "smtp",
+        message_id: "<intro-req@acme.example>",
+      },
+    });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: threadedPlay,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: introReceiptId,
+      metadata: { subject: "Required thread intro" },
+    });
+    ledger.enrollCadence({
+      prospectId,
+      playName: threadedPlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const beforeWaiting = ledger.countCadencesWaitingForMailboxCredentials();
+    const introRes = await runCadenceStepForProspect({
+      prospectId,
+      playName: threadedPlay,
+      dryRun: false,
+    });
+    expect(introRes.action).toBe("skipped");
+    expect(introRes.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(threadedBuilder).not.toHaveBeenCalled();
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+    expect(ledger.getCadence(prospectId, threadedPlay)?.last_send_error).toBe(
+      CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    );
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(beforeWaiting + 1);
+
+    // Persisted preview path also waits without routing to gmailGood or pinning.
+    const persistedRes = await runCadenceStepForProspect({
+      prospectId,
+      playName: threadedPlay,
+      dryRun: false,
+      persistedPayload: {
+        kind: "email",
+        subject: "Re: Required thread intro",
+        body: "follow up body",
+        thread: {
+          identityId: SL_SMTP.id,
+          inReplyTo: "<intro-req@acme.example>",
+          references: ["<intro-req@acme.example>"],
+        },
+      },
+    });
+    expect(persistedRes.action).toBe("skipped");
+    expect(persistedRes.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+  });
 });

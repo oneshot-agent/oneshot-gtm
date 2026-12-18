@@ -2513,10 +2513,12 @@ export async function runCadenceStepForProspect(
       note: CADENCE_MAILBOX_CREDENTIALS_MISSING,
     };
   };
+  const requiresThread = Boolean(playSequences.get(seq.playName)?.threadRequired);
   const selectedSenderIdForThread = (threadIdentityId?: string | null): string | null => {
     if (assignedSenderId) return assignedSenderId;
     if (!threadIdentityId) return null;
-    // Unassigned prospects route to a healthy identity when one exists, discarding the old thread.
+    if (requiresThread) return threadIdentityId;
+    // Unassigned non-thread-required steps route to a healthy identity when one exists.
     return resolveIdentities(cfg).some((i) => !isMailboxCredentialsMissingFor(i))
       ? null
       : threadIdentityId;
