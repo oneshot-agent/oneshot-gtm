@@ -1498,7 +1498,9 @@ export class QueueStore {
    * Atomic claim-and-return: SELECT + `drain_claimed_at` UPDATE in one
    * transaction so concurrent drains can't overlap. 15-min lease self-heals a
    * crashed drain; held/error rows back off for the lease duration.
-   * When `accept` is provided, rows it rejects are skipped without leasing.
+   * When `accept` is provided, candidate scanning and callback evaluation run
+   * outside the write reservation so a blocked backlog cannot stall other
+   * ledger writers; only the bounded candidate lease runs under BEGIN IMMEDIATE.
    */
   dequeueApproved(opts: {
     playName: string;
@@ -1512,85 +1514,116 @@ export class QueueStore {
     const claimedAt = new Date().toISOString();
     const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
-    const txn = this.db.transaction((): QueueRow[] => {
-      const rows = opts.accept
-        ? this.selectAcceptedApproved(opts.playName, cutoff, limit, opts.accept)
-        : (this.db
-            .query(
-              `SELECT * FROM target_queue
-               WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-                 AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-                 AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-               ORDER BY found_at ASC, id ASC
-               LIMIT ?`,
-            )
-            .all(opts.playName, cutoff, limit) as QueueRow[]);
-      if (rows.length === 0) return [];
-      const ids = rows.map((r) => r.id);
-      const placeholders = ids.map(() => "?").join(",");
-      this.db
-        .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${placeholders})`)
-        .run(...([claimedAt, ...ids] as never[]));
-      return rows;
-    });
-    // BEGIN IMMEDIATE takes a RESERVED lock at the start of the transaction
-    // instead of the default DEFERRED (which only locks on the first write).
-    // In WAL mode with two processes, DEFERRED lets both transactions pass
-    // the SELECT before either holds the write lock, then the second UPDATE
-    // silently overwrites the first's claim. Both drains would consider the
-    // rows theirs. IMMEDIATE serializes the whole thing across connections.
-    return txn.immediate();
-  }
-
-  private selectAcceptedApproved(
-    playName: string,
-    cutoff: string,
-    limit: number,
-    accept: (row: QueueRow) => boolean,
-  ): QueueRow[] {
     if (limit <= 0) return [];
-    const accepted: QueueRow[] = [];
+    if (!opts.accept) {
+      const txn = this.db.transaction((): QueueRow[] => {
+        const rows = this.db
+          .query(
+            `SELECT * FROM target_queue
+             WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+               AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+             ORDER BY found_at ASC, id ASC
+             LIMIT ?`,
+          )
+          .all(opts.playName, cutoff, limit) as QueueRow[];
+        if (rows.length === 0) return [];
+        const ids = rows.map((r) => r.id);
+        const placeholders = ids.map(() => "?").join(",");
+        this.db
+          .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${placeholders})`)
+          .run(...([claimedAt, ...ids] as never[]));
+        return rows;
+      });
+      // BEGIN IMMEDIATE takes a RESERVED lock at the start of the transaction
+      // instead of the default DEFERRED (which only locks on the first write).
+      // In WAL mode with two processes, DEFERRED lets both transactions pass
+      // the SELECT before either holds the write lock, then the second UPDATE
+      // silently overwrites the first's claim. Both drains would consider the
+      // rows theirs. IMMEDIATE serializes the whole thing across connections.
+      return txn.immediate();
+    }
+
+    const claimed: QueueRow[] = [];
     const pageSize = Math.max(limit, 50);
     let cursorFoundAt: string | null = null;
     let cursorId = 0;
-    while (accepted.length < limit) {
-      const page = (
-        cursorFoundAt === null
-          ? this.db
-              .query(
-                `SELECT * FROM target_queue
-                 WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-                   AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-                   AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-                 ORDER BY found_at ASC, id ASC
-                 LIMIT ?`,
-              )
-              .all(playName, cutoff, pageSize)
-          : this.db
-              .query(
-                `SELECT * FROM target_queue
-                 WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-                   AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-                   AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-                   AND (found_at > ? OR (found_at = ? AND id > ?))
-                 ORDER BY found_at ASC, id ASC
-                 LIMIT ?`,
-              )
-              .all(playName, cutoff, cursorFoundAt, cursorFoundAt, cursorId, pageSize)
-      ) as QueueRow[];
-      if (page.length === 0) break;
-      for (const row of page) {
-        if (accept(row)) {
-          accepted.push(row);
-          if (accepted.length >= limit) break;
+    let exhausted = false;
+
+    // Re-verify eligibility and set `drain_claimed_at` atomically on a bounded
+    // candidate slice so concurrent drains cannot double-lease and scanning
+    // never holds the SQLite write lock.
+    const claimCandidates = this.db.transaction((ids: number[]): QueueRow[] => {
+      if (ids.length === 0) return [];
+      const placeholders = ids.map(() => "?").join(",");
+      const eligible = this.db
+        .query(
+          `SELECT * FROM target_queue
+           WHERE id IN (${placeholders})
+             AND play_name = ? AND status = 'approved' AND sent_at IS NULL
+             AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+             AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+           ORDER BY found_at ASC, id ASC`,
+        )
+        .all(...([...ids, opts.playName, cutoff] as never[])) as QueueRow[];
+      if (eligible.length === 0) return [];
+      const eligibleIds = eligible.map((r) => r.id);
+      const updatePlaceholders = eligibleIds.map(() => "?").join(",");
+      this.db
+        .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${updatePlaceholders})`)
+        .run(...([claimedAt, ...eligibleIds] as never[]));
+      return eligible;
+    });
+
+    while (claimed.length < limit && !exhausted) {
+      const need = Math.min(limit - claimed.length, 500);
+      const candidateIds: number[] = [];
+      while (candidateIds.length < need) {
+        const page = (
+          cursorFoundAt === null
+            ? this.db
+                .query(
+                  `SELECT * FROM target_queue
+                   WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                     AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                     AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+                   ORDER BY found_at ASC, id ASC
+                   LIMIT ?`,
+                )
+                .all(opts.playName, cutoff, pageSize)
+            : this.db
+                .query(
+                  `SELECT * FROM target_queue
+                   WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                     AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                     AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+                     AND (found_at > ? OR (found_at = ? AND id > ?))
+                   ORDER BY found_at ASC, id ASC
+                   LIMIT ?`,
+                )
+                .all(opts.playName, cutoff, cursorFoundAt, cursorFoundAt, cursorId, pageSize)
+        ) as QueueRow[];
+        if (page.length === 0) {
+          exhausted = true;
+          break;
+        }
+        for (const row of page) {
+          cursorFoundAt = row.found_at;
+          cursorId = row.id;
+          if (opts.accept(row)) {
+            candidateIds.push(row.id);
+            if (candidateIds.length >= need) break;
+          }
+        }
+        if (candidateIds.length < need && page.length < pageSize) {
+          exhausted = true;
+          break;
         }
       }
-      const last = page[page.length - 1]!;
-      cursorFoundAt = last.found_at;
-      cursorId = last.id;
-      if (page.length < pageSize) break;
+      if (candidateIds.length === 0) break;
+      claimed.push(...claimCandidates.immediate(candidateIds));
     }
-    return accepted;
+    return claimed;
   }
 
   expirePendingOlderThan(days: number): number {

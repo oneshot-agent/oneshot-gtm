@@ -119,21 +119,26 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // But those rows still occupy the oldest-first claim slice, so keep claiming
   // further batches past them. Otherwise an un-hand-sent backlog the size of
   // one batch starves every newer row of drafting.
-  const isEmailRowBlocked = (row: QueueRow, emailCapacity?: boolean): boolean => {
+  const isEmailRowBlocked = (
+    row: QueueRow,
+    emailCapacity?: boolean,
+    cache?: Record<string, unknown>,
+  ): boolean => {
     if (channelOf(row.channel) !== "email") return false;
     const email = queueRowEmail(row);
-    return isEmailSendDeferred(
-      email,
-      emailCapacity === undefined ? {} : { hasPoolCapacity: emailCapacity },
-    );
+    return isEmailSendDeferred(email, {
+      ...(emailCapacity === undefined ? {} : { hasPoolCapacity: emailCapacity }),
+      ...(cache ? { cache } : {}),
+    });
   };
   let emailCapacity: boolean | undefined;
+  const preflightCache: Record<string, unknown> = {};
   const deferredIds = new Set<number>();
   const acceptRow = (row: QueueRow): boolean => {
     if (opts.dryRun || channelOf(row.channel) !== "email") return true;
     if (waitingOutTouchElsewhere(row)) return true;
     if (emailCapacity === undefined) emailCapacity = hasAnySendCapacity();
-    if (isEmailRowBlocked(row, emailCapacity)) {
+    if (isEmailRowBlocked(row, emailCapacity, preflightCache)) {
       deferredIds.add(row.id);
       return false;
     }

@@ -395,6 +395,16 @@ export function isPinnedSenderCredentialsMissing(to: string): boolean {
   return identity ? isMailboxCredentialsMissingFor(identity) : false;
 }
 
+/** Reusable per-scan snapshot so batch preflights avoid re-reading config and overrides per row. */
+export interface EmailSendPreflightCache {
+  snapshot?: {
+    emailProvider: string | undefined;
+    identities: EmailIdentity[];
+    byId: Map<string, EmailIdentity>;
+    missingIds: Set<string>;
+  };
+}
+
 /**
  * Non-mutating preflight matching `resolveSenderSlot`: healthy existing pins
  * (and prior-send legacy identities) bypass fresh pool capacity, while
@@ -402,27 +412,35 @@ export function isPinnedSenderCredentialsMissing(to: string): boolean {
  */
 export function isEmailSendDeferred(
   to: string | null | undefined,
-  opts: { hasPoolCapacity?: boolean; now?: Date } = {},
+  opts: { hasPoolCapacity?: boolean; now?: Date; cache?: EmailSendPreflightCache } = {},
 ): boolean {
   const trimmed = to?.trim() ?? "";
   if (trimmed) {
     const ledger = getLedger();
-    const cfg = loadConfig();
-    const identities = resolveIdentities(cfg);
-    const byId = new Map(identities.map((i) => [i.id, i]));
+    let snap = opts.cache?.snapshot;
+    if (!snap) {
+      const cfg = loadConfig();
+      const identities = resolveIdentities(cfg);
+      const byId = new Map(identities.map((i) => [i.id, i]));
+      const missingIds = new Set<string>();
+      for (const identity of identities) {
+        if (isMailboxCredentialsMissingFor(identity)) missingIds.add(identity.id);
+      }
+      snap = { emailProvider: cfg.emailProvider, identities, byId, missingIds };
+      if (opts.cache) opts.cache.snapshot = snap;
+    }
     const assigned = ledger.getSenderAssignment(trimmed);
     if (assigned) {
-      const identity = byId.get(assigned);
-      return identity ? isMailboxCredentialsMissingFor(identity) : false;
+      return snap.byId.has(assigned) ? snap.missingIds.has(assigned) : false;
     }
     if (ledger.hasPriorEmailSend(trimmed)) {
-      const legacyId = cfg.emailProvider === "gmail" ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
+      const legacyId = snap.emailProvider === "gmail" ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
       const legacy =
-        byId.get(legacyId) ??
-        identities.find(
-          (i) => i.provider === (cfg.emailProvider === "gmail" ? "gmail" : "oneshot"),
+        snap.byId.get(legacyId) ??
+        snap.identities.find(
+          (i) => i.provider === (snap.emailProvider === "gmail" ? "gmail" : "oneshot"),
         );
-      if (legacy) return isMailboxCredentialsMissingFor(legacy);
+      if (legacy) return snap.missingIds.has(legacy.id);
     }
   }
   return !(opts.hasPoolCapacity ?? hasAnySendCapacity(opts.now));

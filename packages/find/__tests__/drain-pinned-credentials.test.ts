@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmailIdentity, QueueRow } from "@oneshot-gtm/core";
 
@@ -368,5 +369,39 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
     setHealth(SL_MISSING, "connected");
     const recovered = await drainQueue({ playName: PLAY, dryRun: false, limit: 1 });
     expect(recovered).toEqual({ drained: 1, sent: 1, deferred: 0, errors: [] });
+  });
+
+  it("evaluates dequeueApproved accept outside SQLite BEGIN IMMEDIATE so concurrent writers proceed and lost races refill", () => {
+    const ledger = core.getLedger();
+    const blockedId = enqueueApproved("blocked-lock@target.example");
+    const racedId = enqueueApproved("raced-lock@target.example");
+    const winnerId = enqueueApproved("winner-lock@target.example");
+
+    const writer = new Database(ledger.ledgerFile());
+    writer.exec("PRAGMA busy_timeout = 0;");
+    try {
+      let concurrentWriteSucceeded = false;
+      const claimed = ledger.dequeueApproved({
+        playName: PLAY,
+        limit: 1,
+        accept: (row) => {
+          if (row.id === blockedId) {
+            // Another writer rejecting a row during the scan must not hit SQLITE_BUSY.
+            writer.prepare("UPDATE target_queue SET status = 'rejected' WHERE id = ?").run(racedId);
+            concurrentWriteSucceeded = true;
+            return false;
+          }
+          return true;
+        },
+      });
+      expect(concurrentWriteSucceeded).toBe(true);
+      expect(claimed.map((r) => r.id)).toEqual([winnerId]);
+      expect(ledger.getQueueRow(blockedId)!.drain_claimed_at).toBeNull();
+      expect(ledger.getQueueRow(racedId)!.status).toBe("rejected");
+      expect(ledger.getQueueRow(racedId)!.drain_claimed_at).toBeNull();
+      expect(ledger.getQueueRow(winnerId)!.drain_claimed_at).not.toBeNull();
+    } finally {
+      writer.close();
+    }
   });
 });
