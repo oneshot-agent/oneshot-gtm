@@ -466,15 +466,22 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
       if (previous?.queued) return previous.queued;
       // Wait for the in-flight sync so IMAP runs never overlap, then re-read
       // the live configured identity before starting the follow-up sync.
-      previous!.queued = active
+      const queued = active
         .catch(() => {})
         .then(() => {
           resetMailboxConnections();
           const live = smartleadMailboxIdentities().find((i) => i.id === identity.id);
-          if (!live) return;
+          if (!live) {
+            if (syncs.get(identity.id) === previous) syncs.delete(identity.id);
+            return;
+          }
           return startSync(live.address ?? "");
+        })
+        .finally(() => {
+          if (previous!.queued === queued) previous!.queued = null;
         });
-      return previous!.queued;
+      previous!.queued = queued;
+      return queued;
     }
     // Counted from when the last sync finished: counted from its start, a
     // round slower than a minute re-armed every identity mid-poll.

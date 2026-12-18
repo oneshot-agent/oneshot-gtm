@@ -986,7 +986,8 @@ describe("mailbox sync", () => {
       connSpy.mockRestore();
     }
 
-    // If the identity is removed while a forced refresh is queued, no successor sync runs.
+    // If the identity is removed while a forced refresh is queued, no successor sync runs,
+    // and re-adding the identity later is not blocked by a permanently resolved queued entry.
     let rejectBeforeRemove!: (err: Error) => void;
     const removalLookup = new Promise<Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>>(
       (_resolve, reject) => {
@@ -995,7 +996,24 @@ describe("mailbox sync", () => {
     );
     const removeSpy = vi
       .spyOn(mailboxConfig, "mailboxConnection")
-      .mockImplementationOnce(async () => removalLookup);
+      .mockImplementationOnce(async () => removalLookup)
+      .mockImplementationOnce(async () => ({
+        address: "readded@example.com",
+        imap: {
+          host: "imap.gmail.com",
+          port: 993,
+          secure: true,
+          user: "readded@example.com",
+          pass: "x",
+        },
+        smtp: {
+          host: "smtp.gmail.com",
+          port: 465,
+          secure: true,
+          user: "readded@example.com",
+          pass: "x",
+        },
+      }));
     try {
       const active = syncSmartleadMailboxes(true, [boxId]);
       await Promise.resolve();
@@ -1004,6 +1022,14 @@ describe("mailbox sync", () => {
       rejectBeforeRemove(new Error("transient lookup error"));
       await Promise.all([active, queuedAfterRemove]);
       expect(removeSpy).toHaveBeenCalledTimes(1);
+
+      mocks.identities = [{ id: boxId, address: "readded@example.com", provider: "smartlead" }];
+      await syncSmartleadMailboxes(false, [boxId]);
+      expect(removeSpy).toHaveBeenCalledTimes(2);
+      expect(mailboxHealth().find((h) => h.identityId === boxId)).toMatchObject({
+        address: "readded@example.com",
+        status: "connected",
+      });
     } finally {
       removeSpy.mockRestore();
     }
