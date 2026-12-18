@@ -99,8 +99,8 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
       identityId: SL_SMTP.id,
       status: "credentials_missing",
       defaults: {
-        imap: { host: "imap.gmail.com", port: 993, secure: true, user: "founder@acme.example" },
-        smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "founder@acme.example" },
+        imap: { host: "", port: 993, secure: true, user: "founder@acme.example" },
+        smtp: { host: "", port: 587, secure: false, user: "founder@acme.example" },
       },
     });
     expect(core.hasAnySendCapacity()).toBe(false);

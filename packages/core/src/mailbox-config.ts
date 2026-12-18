@@ -1,6 +1,5 @@
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { trustedMailboxPrefillHost } from "@oneshot-gtm/shared-types";
 import { configDir, loadConfig } from "./config.ts";
 import { resolveIdentities } from "./identities.ts";
 import { smartleadApiKey } from "./smartlead.ts";
@@ -47,17 +46,17 @@ export function isMailboxCredentialsMissing(err: unknown): err is MailboxCredent
   return err instanceof Error && err.name === "MailboxCredentialsMissingError";
 }
 
-/** Strip passwords from a resolved connection so only safe form defaults are stored. */
+/** Strip passwords and remote hosts so Smartlead metadata never proposes credential destinations. */
 export function connectionDefaultsOf(connection: MailboxConnection): MailboxConnectionDefaults {
   return {
     imap: {
-      host: connection.imap.host,
+      host: "",
       port: connection.imap.port,
       secure: connection.imap.secure,
       user: connection.imap.user,
     },
     smtp: {
-      host: connection.smtp.host,
+      host: "",
       port: connection.smtp.port,
       secure: connection.smtp.secure,
       user: connection.smtp.user,
@@ -237,15 +236,17 @@ export async function mailboxConnectionForAddress(
   try {
     return validateMailboxConnection(connection);
   } catch {
+    // Leave hosts empty so untrusted Smartlead records cannot nominate where
+    // an operator's new app password is sent during verification.
     const defaults: MailboxConnectionDefaults = {
       imap: {
-        host: trustedMailboxPrefillHost("imap", rawImapHost, address),
+        host: "",
         port: imapPort,
         secure: imapPort === 993,
         user: imapUser,
       },
       smtp: {
-        host: trustedMailboxPrefillHost("smtp", rawSmtpHost, address),
+        host: "",
         port: smtpPort,
         secure: smtpPort === 465,
         user,

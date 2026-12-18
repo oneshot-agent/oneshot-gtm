@@ -126,7 +126,7 @@ it("does not expose an upstream error body or API key", async () => {
   );
 });
 
-it("classifies password: null from Smartlead as MailboxCredentialsMissingError with non-secret host/port defaults", async () => {
+it("classifies password: null from Smartlead as MailboxCredentialsMissingError without prefilling remote hosts", async () => {
   const {
     MailboxCredentialsMissingError,
     isMailboxCredentialsMissing,
@@ -157,8 +157,8 @@ it("classifies password: null from Smartlead as MailboxCredentialsMissingError w
   expect(caught).toBeInstanceOf(MailboxCredentialsMissingError);
   expect(isMailboxCredentialsMissing(caught)).toBe(true);
   expect((caught as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
-    imap: { host: "imap.gmail.com", port: 993, secure: true, user: "a-user@example.com" },
-    smtp: { host: "smtp.gmail.com", port: 587, secure: false, user: "a-user@example.com" },
+    imap: { host: "", port: 993, secure: true, user: "a-user@example.com" },
+    smtp: { host: "", port: 587, secure: false, user: "a-user@example.com" },
   });
   expect(hasMailboxConnectionOverride(ids[0]!.id, "a@example.com")).toBe(false);
 
@@ -174,14 +174,14 @@ it("classifies password: null from Smartlead as MailboxCredentialsMissingError w
   expect(resolved.smtp.pass).toBe("pw-1");
 });
 
-it("drops untrusted Smartlead host hints from MailboxCredentialsMissingError defaults while keeping mailbox-domain hosts", async () => {
+it("never prefills Smartlead host hints even for recognized providers or mailbox-domain hosts", async () => {
   const { MailboxCredentialsMissingError } = await import("../src/mailbox-config.ts");
   fetchMock.mockResolvedValueOnce(
     new Response(
       JSON.stringify([
         {
           from_email: "a@example.com",
-          imap_host: "evil.attacker.example",
+          imap_host: "imap.yandex.com",
           imap_port: 993,
           smtp_host: "mail.example.com",
           smtp_port: 587,
@@ -199,6 +199,6 @@ it("drops untrusted Smartlead host hints from MailboxCredentialsMissingError def
   expect(caught).toBeInstanceOf(MailboxCredentialsMissingError);
   expect((caught as InstanceType<typeof MailboxCredentialsMissingError>).defaults).toEqual({
     imap: { host: "", port: 993, secure: true, user: "a@example.com" },
-    smtp: { host: "mail.example.com", port: 587, secure: false, user: "a@example.com" },
+    smtp: { host: "", port: 587, secure: false, user: "a@example.com" },
   });
 });

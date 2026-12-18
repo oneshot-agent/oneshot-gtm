@@ -2145,75 +2145,6 @@ export interface MailboxConnectionDefaults {
   smtp: { host: string; port: number; secure: boolean; user: string };
 }
 
-const VALID_MAILBOX_HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
-
-const TRUSTED_MAILBOX_PREFILL_HOSTS: Readonly<Record<"imap" | "smtp", ReadonlySet<string>>> = {
-  imap: new Set([
-    "imap.gmail.com",
-    "outlook.office365.com",
-    "imap.mail.me.com",
-    "imap.fastmail.com",
-    "imap.zoho.com",
-    "imappro.zoho.com",
-    "imap.zoho.eu",
-    "imap.zoho.in",
-    "imap.mail.yahoo.com",
-    "imap.migadu.com",
-    "mail.privateemail.com",
-    "imap.secureserver.net",
-    "imap.ionos.com",
-    "imap.mail.ovh.net",
-    "ssl0.ovh.net",
-    "imap.yandex.com",
-    "imap.titan.email",
-  ]),
-  smtp: new Set([
-    "smtp.gmail.com",
-    "smtp.office365.com",
-    "smtp-mail.outlook.com",
-    "smtp.mail.me.com",
-    "smtp.fastmail.com",
-    "smtp.zoho.com",
-    "smtppro.zoho.com",
-    "smtp.zoho.eu",
-    "smtp.zoho.in",
-    "smtp.mail.yahoo.com",
-    "smtp.migadu.com",
-    "mail.privateemail.com",
-    "smtpout.secureserver.net",
-    "smtp.ionos.com",
-    "ssl0.ovh.net",
-    "smtp.yandex.com",
-    "smtp.titan.email",
-  ]),
-};
-
-/**
- * Return `rawHost` only when it belongs to a known public mail provider or the
- * mailbox's own domain, so untrusted provider metadata cannot prefill an
- * arbitrary endpoint before app-password verification.
- */
-export function trustedMailboxPrefillHost(
-  kind: "imap" | "smtp",
-  rawHost: string | null | undefined,
-  mailboxAddress: string,
-): string {
-  const host = (rawHost ?? "").trim().toLowerCase().replace(/\.$/, "");
-  if (!VALID_MAILBOX_HOSTNAME.test(host)) return "";
-  if (TRUSTED_MAILBOX_PREFILL_HOSTS[kind].has(host)) return host;
-  const at = mailboxAddress.lastIndexOf("@");
-  const domain =
-    at >= 0
-      ? mailboxAddress
-          .slice(at + 1)
-          .trim()
-          .toLowerCase()
-          .replace(/\.$/, "")
-      : "";
-  if (!VALID_MAILBOX_HOSTNAME.test(domain)) return "";
-  return host === domain || host.endsWith(`.${domain}`) ? host : "";
-}
-
 export interface MailboxHealthView {
   identityId: string;
   address: string;
@@ -2222,7 +2153,7 @@ export interface MailboxHealthView {
   error: string | null;
   backfillRemaining: boolean;
   messages: number;
-  /** Non-secret host/port/user hints returned by Smartlead to prefill the connect form. */
+  /** Non-secret port/TLS/user defaults; hosts remain empty until explicitly entered by the operator. */
   defaults?: MailboxConnectionDefaults | null;
 }
 

@@ -2,11 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import {
-  trustedMailboxPrefillHost,
-  type MailboxConnectionRequest,
-  type MailboxHealthView,
-  type MailboxThreadView,
+import type {
+  MailboxConnectionRequest,
+  MailboxHealthView,
+  MailboxThreadView,
 } from "@oneshot-gtm/shared-types";
 import { api } from "../api/client.ts";
 import { Button } from "./primitives/Button.tsx";
@@ -18,20 +17,20 @@ import { autoReplyLabel } from "../lib/autoReplyLabel.ts";
 import { readOnly } from "../lib/readOnly.ts";
 import { IS_DEMO } from "../api/demo.ts";
 
-/** Initial IMAP/SMTP form values, prefilling only trusted provider or mailbox-domain host hints. */
+/** Initial IMAP/SMTP form values; hosts stay blank for explicit operator entry. */
 export function initialMailboxConnectionForm(mailbox: MailboxHealthView): MailboxConnectionRequest {
   return {
     identityId: mailbox.identityId,
     address: mailbox.address,
     imap: {
-      host: trustedMailboxPrefillHost("imap", mailbox.defaults?.imap.host, mailbox.address),
+      host: "",
       port: mailbox.defaults?.imap.port ?? 993,
       secure: mailbox.defaults?.imap.secure ?? true,
       user: mailbox.defaults?.imap.user || mailbox.address,
       pass: "",
     },
     smtp: {
-      host: trustedMailboxPrefillHost("smtp", mailbox.defaults?.smtp.host, mailbox.address),
+      host: "",
       port: mailbox.defaults?.smtp.port ?? 587,
       secure: mailbox.defaults?.smtp.secure ?? false,
       user: mailbox.defaults?.smtp.user || mailbox.address,
@@ -146,9 +145,8 @@ export function MailboxConnectionForm({
       }}
     >
       <p>
-        Use an app password or the credentials supplied by your mailbox provider. Confirm the IMAP
-        and SMTP hosts match your mailbox provider before submitting. Saved privately for this
-        workspace.
+        Enter your mailbox provider&apos;s IMAP and SMTP hosts along with an app password or
+        provider-issued credentials. Saved privately for this workspace.
       </p>
       {(["imap", "smtp"] as const).map((kind) => (
         <fieldset key={kind} className="grid gap-2 sm:grid-cols-2">
