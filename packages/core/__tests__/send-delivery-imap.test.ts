@@ -51,6 +51,7 @@ const {
   CONFIRM_MIN_AGE_MS,
   PermanentDeliveryError,
   TransientDeliveryError,
+  UNCERTAIN_SETTLE_MS,
   imapMessageIdReader,
   imapSentReader,
   runOutboundConfirmations,
@@ -235,6 +236,117 @@ describe("imapMessageIdReader", () => {
       expect(
         db.query("SELECT status FROM send_delivery_checks WHERE receipt_id = ?").get(receiptId),
       ).toEqual({ status: "ok" });
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("refills past a full window of missing-credential SMTP rows so healthy mailboxes still settle", async () => {
+    const t0 = Date.parse("2026-10-01T10:00:00.000Z");
+    const blockedA: EmailIdentity = { ...identity };
+    const blockedB: EmailIdentity = {
+      id: "smartlead:blocked-b@mail.example",
+      provider: "smartlead",
+      address: "blocked-b@mail.example",
+      maxPerDay: null,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const healthySmtp: EmailIdentity = {
+      id: "smartlead:healthy@mail.example",
+      provider: "smartlead",
+      address: "healthy@mail.example",
+      maxPerDay: null,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const ledger = new Ledger(":memory:");
+    try {
+      // Fill more than limit * 4 (limit = 2 -> window 8) with older missing-credential rows.
+      for (let i = 0; i < 12; i++) {
+        const sender = i < 10 ? blockedA : blockedB;
+        const at = new Date(t0 + i * 1_000);
+        const key = `send:blocked:${i}`;
+        ledger.outboundSends.claim({
+          key,
+          identityId: sender.id,
+          transport: "smtp",
+          recipient: `p${i}@example.org`,
+          subject: "Hello",
+          body: "Body",
+          messageId: `<blocked-${i}@mail.example>`,
+          sentEvidence: true,
+          now: at,
+        });
+        ledger.outboundSends.mark(key, "uncertain", { now: at });
+      }
+      // Newer uncertain + submitted rows on a healthy mailbox sit beyond the initial window.
+      const healthyAt = new Date(t0 + 20_000);
+      ledger.outboundSends.claim({
+        key: "send:healthy:uncertain",
+        identityId: healthySmtp.id,
+        transport: "smtp",
+        recipient: "uncertain@example.org",
+        subject: "Follow up",
+        body: "Body",
+        messageId: "<healthy-uncertain@mail.example>",
+        sentEvidence: true,
+        now: healthyAt,
+      });
+      ledger.outboundSends.mark("send:healthy:uncertain", "uncertain", { now: healthyAt });
+      ledger.outboundSends.claim({
+        key: "send:healthy:submitted",
+        identityId: healthySmtp.id,
+        transport: "smtp",
+        recipient: "confirmed@example.org",
+        subject: "Hello",
+        body: "Body",
+        messageId: "<abc@mail.example>",
+        sentEvidence: true,
+        now: new Date(t0 + 21_000),
+      });
+      ledger.outboundSends.mark("send:healthy:submitted", "submitted", {
+        now: new Date(t0 + 21_000),
+      });
+
+      mocks.mailboxConnection.mockImplementation(async (id: string) => {
+        if (id === blockedA.id || id === blockedB.id) {
+          throw new MailboxCredentialsMissingError(
+            "Direct mailbox credentials are unavailable.",
+            missingDefaults,
+          );
+        }
+        return {
+          address: healthySmtp.address!,
+          imap: { host: "imap.example.com", port: 993, secure: true, user: "healthy", pass: "x" },
+          smtp: { host: "smtp.example.com", port: 465, secure: true, user: "healthy", pass: "x" },
+        };
+      });
+      mocks.search.mockImplementation(async (query: { header?: Record<string, string> }) =>
+        query.header?.["message-id"] === "<abc@mail.example>" ? [7] : [],
+      );
+
+      const out = await runOutboundConfirmations({
+        outbound: ledger.outboundSends,
+        delivery: ledger.sendDelivery,
+        nowMs: t0 + UNCERTAIN_SETTLE_MS + 60_000,
+        limit: 2,
+        readers: { smtp: imapMessageIdReader, gmail: vi.fn(async () => []) },
+        identities: [blockedA, blockedB, healthySmtp],
+      });
+
+      // Each blocked mailbox was probed once (unchanged), yet both healthy rows still settled.
+      expect(mocks.mailboxConnection.mock.calls.filter(([id]) => id === blockedA.id)).toHaveLength(
+        1,
+      );
+      expect(mocks.mailboxConnection.mock.calls.filter(([id]) => id === blockedB.id)).toHaveLength(
+        1,
+      );
+      expect(out.find((r) => r.key === "send:healthy:uncertain")?.after).toBe("failed");
+      expect(out.find((r) => r.key === "send:healthy:submitted")?.after).toBe("confirmed");
+      expect(ledger.outboundSends.get("send:healthy:uncertain")?.status).toBe("failed");
+      expect(ledger.outboundSends.get("send:healthy:submitted")?.status).toBe("confirmed");
+      expect(ledger.outboundSends.get("send:blocked:0")?.status).toBe("uncertain");
     } finally {
       ledger.close();
     }

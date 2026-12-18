@@ -536,16 +536,38 @@ export class OutboundSendStore {
    * Rows the confirm sweep should look at: submitted or uncertain, last touched
    * at least `minAgeMs` ago, oldest first.
    */
-  listUnconfirmed(opts: { minAgeMs: number; limit: number; now?: Date }): OutboundSend[] {
+  listUnconfirmed(opts: {
+    minAgeMs: number;
+    limit: number;
+    now?: Date;
+    excludeIdentities?: readonly string[];
+    after?: { lastAttemptAt: string; key: string };
+  }): OutboundSend[] {
     const cutoff = new Date((opts.now ?? new Date()).getTime() - opts.minAgeMs).toISOString();
+    const clauses = [
+      "status IN ('submitted', 'uncertain')",
+      "unresolved = 0",
+      "last_attempt_at <= ?",
+    ];
+    const params: (string | number)[] = [cutoff];
+    if (opts.excludeIdentities?.length) {
+      const placeholders = opts.excludeIdentities.map(() => "?").join(",");
+      clauses.push(`identity_id NOT IN (${placeholders})`);
+      params.push(...opts.excludeIdentities);
+    }
+    if (opts.after) {
+      clauses.push("(last_attempt_at > ? OR (last_attempt_at = ? AND key > ?))");
+      params.push(opts.after.lastAttemptAt, opts.after.lastAttemptAt, opts.after.key);
+    }
+    params.push(opts.limit);
     return this.db
-      .query<Row, [string, number]>(
+      .query<Row, (string | number)[]>(
         `SELECT * FROM outbound_sends
-          WHERE status IN ('submitted', 'uncertain') AND unresolved = 0 AND last_attempt_at <= ?
-          ORDER BY last_attempt_at
+          WHERE ${clauses.join(" AND ")}
+          ORDER BY last_attempt_at ASC, key ASC
           LIMIT ?`,
       )
-      .all(cutoff, opts.limit)
+      .all(...params)
       .map(toSend);
   }
 

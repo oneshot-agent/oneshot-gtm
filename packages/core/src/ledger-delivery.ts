@@ -152,22 +152,46 @@ export class SendDeliveryStore {
     untilIso: string;
     limit: number;
     includeChecked?: boolean;
+    excludeIdentities?: readonly string[];
+    afterReceiptId?: number;
   }): DeliveryCandidate[] {
+    const clauses = [
+      "r.call_type = 'email.send'",
+      "json_valid(r.signed_receipt)",
+      "json_extract(r.signed_receipt, '$.provider') IN (?, ?)",
+      "typeof(json_extract(r.signed_receipt, '$.to')) = 'text'",
+      "json_extract(r.signed_receipt, '$.to') != ''",
+      "r.sender_identity IS NOT NULL",
+      "julianday(r.created_at) BETWEEN julianday(?) AND julianday(?)",
+      ...(opts.includeChecked
+        ? []
+        : ["NOT EXISTS (SELECT 1 FROM send_delivery_checks c WHERE c.receipt_id = r.id)"]),
+      // Keyed sends are confirmed by the outbound_sends sweep instead.
+      "NOT EXISTS (SELECT 1 FROM outbound_sends o WHERE o.receipt_id = r.id)",
+    ];
+    const params: (string | number)[] = [
+      ...DELIVERY_CHECKED_TRANSPORTS,
+      opts.sinceIso,
+      opts.untilIso,
+    ];
+    if (opts.excludeIdentities?.length) {
+      const placeholders = opts.excludeIdentities.map(() => "?").join(",");
+      clauses.push(`r.sender_identity NOT IN (${placeholders})`);
+      params.push(...opts.excludeIdentities);
+    }
+    if (opts.afterReceiptId != null) {
+      clauses.push("r.id > ?");
+      params.push(opts.afterReceiptId);
+    }
+    params.push(opts.limit);
     const rows = this.db
-      .query<CandidateRow, [string, string, string, string, number]>(
+      .query<CandidateRow, (string | number)[]>(
         `${CANDIDATE_SELECT}
-          WHERE r.call_type = 'email.send'
-            AND json_valid(r.signed_receipt)
-            AND json_extract(r.signed_receipt, '$.provider') IN (?, ?)
-            AND r.sender_identity IS NOT NULL
-            AND julianday(r.created_at) BETWEEN julianday(?) AND julianday(?)
-            ${opts.includeChecked ? "" : "AND NOT EXISTS (SELECT 1 FROM send_delivery_checks c WHERE c.receipt_id = r.id)"}
-            -- Keyed sends are confirmed by the outbound_sends sweep instead.
-            AND NOT EXISTS (SELECT 1 FROM outbound_sends o WHERE o.receipt_id = r.id)
+          WHERE ${clauses.join(" AND ")}
           ORDER BY r.id
           LIMIT ?`,
       )
-      .all(...DELIVERY_CHECKED_TRANSPORTS, opts.sinceIso, opts.untilIso, opts.limit);
+      .all(...params);
     const out: DeliveryCandidate[] = [];
     for (const row of rows) {
       const c = toCandidate(row);
