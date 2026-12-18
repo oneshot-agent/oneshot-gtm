@@ -11,6 +11,7 @@ import type { EmailIdentity } from "../src/types.ts";
 const mocks = vi.hoisted(() => ({
   identities: [] as EmailIdentity[],
   creds: true as boolean | "missing",
+  missingIds: new Set<string>(),
   smtp: { verify: vi.fn(), sendMail: vi.fn(), close: vi.fn() },
   fetch: vi.fn(),
 }));
@@ -42,7 +43,7 @@ vi.mock("../src/mailbox-config.ts", async () => {
     hasMailboxConnectionOverride: () => false,
     mailboxConnection: async (id: string) => {
       const identity = mocks.identities.find((i) => i.id === id);
-      if (identity?.address && mocks.creds === "missing") {
+      if (identity?.address && (mocks.creds === "missing" || mocks.missingIds.has(id))) {
         throw new actual.MailboxCredentialsMissingError(
           "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
           {
@@ -686,7 +687,51 @@ describe("mailbox replies", () => {
 });
 
 describe("first-send MailboxCredentialsMissingError deferral", () => {
-  it("records credentials_missing health and throws a credentials_missing SendDeferredError before claiming outbound_sends", async () => {
+  it("records credentials_missing health, rolls back the fresh sender assignment, and lets a healthy mailbox send on retry", async () => {
+    const SMTP_GOOD: EmailIdentity = {
+      id: "smartlead:good@backup.example.com",
+      provider: "smartlead",
+      address: "good@backup.example.com",
+      maxPerDay: 20,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    // SMTP_ID has higher remaining capacity (50 > 20) so the first pick selects it before sync.
+    mocks.identities = [SMTP_ID, SMTP_GOOD];
+    mocks.missingIds.add(SMTP_ID.id);
+    const key = keyFor();
+    try {
+      let caught: unknown;
+      try {
+        await sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: key }, ctx);
+      } catch (err) {
+        caught = err;
+      }
+      expect(isSendDeferred(caught)).toBe(true);
+      expect(isCredentialsMissingDeferred(caught)).toBe(true);
+      expect(ledger.outboundSends.get(key)).toBeNull();
+      expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+      expect(ledger.getSenderAssignment(to)).toBeNull();
+      expect(ledger.mailboxes.state(`health:${SMTP_ID.id}`)).toMatchObject({
+        identityId: SMTP_ID.id,
+        status: "credentials_missing",
+      });
+
+      // Now that SMTP_ID is marked credentials_missing and the prospect was never pinned to it,
+      // the next send routes to the healthy mailbox and succeeds.
+      await sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: key }, ctx);
+      expect(ledger.getSenderAssignment(to)).toBe(SMTP_GOOD.id);
+      expect(ledger.outboundSends.get(key)).toMatchObject({
+        identityId: SMTP_GOOD.id,
+        status: "submitted",
+      });
+    } finally {
+      mocks.missingIds.clear();
+    }
+  });
+
+  it("preserves an existing sender assignment when a previously pinned prospect defers on missing credentials", async () => {
+    ledger.assignSender(to, SMTP_ID.id);
     mocks.creds = "missing";
     const key = keyFor();
     let caught: unknown;
@@ -695,13 +740,7 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
     } catch (err) {
       caught = err;
     }
-    expect(isSendDeferred(caught)).toBe(true);
     expect(isCredentialsMissingDeferred(caught)).toBe(true);
-    expect(ledger.outboundSends.get(key)).toBeNull();
-    expect(ledger.liveSendReservations().byGroup.size).toBe(0);
-    expect(ledger.mailboxes.state(`health:${SMTP_ID.id}`)).toMatchObject({
-      identityId: SMTP_ID.id,
-      status: "credentials_missing",
-    });
+    expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
   });
 });

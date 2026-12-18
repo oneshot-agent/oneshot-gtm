@@ -41,6 +41,29 @@ export function assignSender(db: Database, email: string, identityId: string): s
 }
 
 /**
+ * Remove a freshly created sender assignment when a first send defers before
+ * attempting delivery (e.g. direct mailbox credentials are missing). Never
+ * clears an assignment if the prospect already has a sent email or a live
+ * outbound send record on this identity.
+ */
+export function clearSenderAssignment(db: Database, email: string, identityId: string): boolean {
+  const canon = canonEmail(email);
+  if (hasPriorEmailSend(db, canon)) return false;
+  const outbound = db
+    .query(
+      `SELECT 1 FROM outbound_sends
+       WHERE lower(trim(recipient)) = ? AND identity_id = ? AND status != 'failed'
+       LIMIT 1`,
+    )
+    .get(canon, identityId);
+  if (outbound) return false;
+  const res = db
+    .prepare("DELETE FROM sender_assignments WHERE email = ? AND identity_id = ?")
+    .run(canon, identityId);
+  return res.changes > 0;
+}
+
+/**
  * Sends by an identity since `sinceUtcSqlite`. The timestamp MUST be in
  * SQLite datetime('now') format ("YYYY-MM-DD HH:MM:SS", UTC): receipts
  * default created_at to that format, and an ISO string with its 'T'

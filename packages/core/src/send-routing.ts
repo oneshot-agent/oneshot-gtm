@@ -450,7 +450,7 @@ function resolveAssigned(
   to: string,
   assigned: string,
   byId: Map<string, EmailIdentity>,
-): { identity: EmailIdentity; reservationId: null } {
+): { identity: EmailIdentity; reservationId: null; assignedFresh: false } {
   const identity = byId.get(assigned);
   if (!identity) {
     throw new Error(
@@ -463,7 +463,7 @@ function resolveAssigned(
       { reason: "credentials_missing", identityId: identity.id },
     );
   }
-  return { identity, reservationId: null };
+  return { identity, reservationId: null, assignedFresh: false };
 }
 
 /**
@@ -493,7 +493,7 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
 export function resolveSenderSlot(
   to: string,
   now = new Date(),
-): { identity: EmailIdentity; reservationId: number | null } {
+): { identity: EmailIdentity; reservationId: number | null; assignedFresh: boolean } {
   const cfg = loadConfig();
   const identities = resolveIdentities(cfg);
   const ledger = getLedger();
@@ -561,7 +561,7 @@ export function resolveSenderSlot(
     // Uncapped groups have no budget to hold; a lost first-touch race means
     // the winner's own pick already holds its slot.
     const reservationId = best ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now) : null;
-    return { identity: picked, reservationId };
+    return { identity: picked, reservationId, assignedFresh: true };
   });
 }
 

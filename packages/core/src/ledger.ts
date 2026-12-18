@@ -253,6 +253,7 @@ import {
 } from "./ledger-triggers.ts";
 import {
   assignSender as sendAssignSender,
+  clearSenderAssignment as sendClearSenderAssignment,
   countEmailSendsSince as sendCountEmailSendsSince,
   firstEmailSendAt as sendFirstEmailSendAt,
   getSenderAssignment as sendGetSenderAssignment,
@@ -1582,6 +1583,11 @@ export class Ledger {
   /** @see ledger-sending.ts#assignSender */
   assignSender(email: string, identityId: string): string {
     return sendAssignSender(this.db, email, identityId);
+  }
+
+  /** @see ledger-sending.ts#clearSenderAssignment */
+  clearSenderAssignment(email: string, identityId: string): boolean {
+    return this.withSendCapacityLock(() => sendClearSenderAssignment(this.db, email, identityId));
   }
 
   /** @see ledger-sending.ts#countEmailSendsSince */

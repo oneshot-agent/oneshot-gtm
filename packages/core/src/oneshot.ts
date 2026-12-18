@@ -84,6 +84,7 @@ import { mailboxConnection, type MailboxConnection } from "./mailbox-config.ts";
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
+  isSendDeferred,
   isTransientToolError,
   RecentlyContactedError,
   releaseSendReservation,
@@ -1136,7 +1137,7 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   }
   // The last check before the provider, synchronous with the dispatch below.
   assertSendClaim(`email to ${input.to}`);
-  const { identity, reservationId } = resolveSenderSlot(input.to);
+  const { identity, reservationId, assignedFresh } = resolveSenderSlot(input.to);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
   // that ends the attempt frees it here. An UncertainSendError keeps it: the
@@ -1148,7 +1149,15 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
     releaseSendReservation(reservationId);
     return out;
   } catch (err) {
-    if (!(err instanceof UncertainSendError)) releaseSendReservation(reservationId);
+    if (!(err instanceof UncertainSendError)) {
+      releaseSendReservation(reservationId);
+      // Roll back a brand-new sender pin when pre-dispatch deferral stopped
+      // the send before any attempt, so the prospect is not stranded on a
+      // credentials_missing mailbox while another healthy mailbox can send.
+      if (assignedFresh && isSendDeferred(err)) {
+        getLedger().clearSenderAssignment?.(input.to, identity.id);
+      }
+    }
     throw err;
   }
 }
