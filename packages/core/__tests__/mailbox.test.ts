@@ -868,7 +868,9 @@ describe("mailbox sync", () => {
   it("clears waiting cadences (pinned and unassigned intro-threaded) as soon as credentials resolve even if IMAP sync fails", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
     const boxId = "smartlead:recover-imap-fail@example.com";
-    mocks.identities = [{ id: boxId, address: "recover-imap-fail@example.com", provider: "smartlead" }];
+    mocks.identities = [
+      { id: boxId, address: "recover-imap-fail@example.com", provider: "smartlead" },
+    ];
 
     const pinnedId = ledger.upsertProspect({ email: "pinned-wait@acme.example" });
     ledger.assignSender("pinned-wait@acme.example", boxId);

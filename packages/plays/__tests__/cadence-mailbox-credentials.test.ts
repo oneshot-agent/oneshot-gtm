@@ -363,7 +363,7 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
   });
 
   it("holds an unassigned threadRequired follow-up on a credentials_missing thread mailbox even when another sender is healthy", async () => {
-    const gmailGood: core.EmailIdentity = {
+    const gmailGood: EmailIdentity = {
       id: "gmail:healthy@acme.example",
       provider: "gmail",
       address: "healthy@acme.example",

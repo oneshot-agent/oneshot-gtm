@@ -197,13 +197,15 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
     const freshCappedId = enqueueApproved("fresh-capped@target.example");
 
     const claimSpy = vi.spyOn(ledger, "claimQueueSendingMarker");
-    runMock.mockImplementation(async (o: { queueId: number; targets: Array<{ email: string }> }) => {
-      const slot = core.resolveSenderSlot(o.targets[0]!.email);
-      core.releaseSendReservation(slot.reservationId);
-      return {
-        drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
-      };
-    });
+    runMock.mockImplementation(
+      async (o: { queueId: number; targets: Array<{ email: string }> }) => {
+        const slot = core.resolveSenderSlot(o.targets[0]!.email);
+        core.releaseSendReservation(slot.reservationId);
+        return {
+          drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+        };
+      },
+    );
     try {
       const out = await drainQueue({ playName: PLAY, dryRun: false });
 

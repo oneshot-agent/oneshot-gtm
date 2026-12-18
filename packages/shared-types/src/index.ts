@@ -2203,7 +2203,13 @@ export function trustedMailboxPrefillHost(
   if (TRUSTED_MAILBOX_PREFILL_HOSTS[kind].has(host)) return host;
   const at = mailboxAddress.lastIndexOf("@");
   const domain =
-    at >= 0 ? mailboxAddress.slice(at + 1).trim().toLowerCase().replace(/\.$/, "") : "";
+    at >= 0
+      ? mailboxAddress
+          .slice(at + 1)
+          .trim()
+          .toLowerCase()
+          .replace(/\.$/, "")
+      : "";
   if (!VALID_MAILBOX_HOSTNAME.test(domain)) return "";
   return host === domain || host.endsWith(`.${domain}`) ? host : "";
 }

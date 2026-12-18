@@ -206,9 +206,7 @@ describe("measureFunnel", () => {
 
   it("counts active threaded follow-ups waiting for currently missing mailbox credentials and drops them on override recovery", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
-    const { saveMailboxConnection } = await import(
-      "../../../packages/core/src/mailbox-config.ts"
-    );
+    const { saveMailboxConnection } = await import("../../../packages/core/src/mailbox-config.ts");
     const { rmSync } = await import("node:fs");
     const { join } = await import("node:path");
     const { configDir } = await import("@oneshot-gtm/core");
