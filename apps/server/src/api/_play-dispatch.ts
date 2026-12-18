@@ -29,6 +29,8 @@ export interface DraftedView {
   offer?: ProspectOffer;
   /** The ranked set, only when the draft wrote its offer: the run stores it on the target's queue row. */
   offerCandidates?: ProspectOffer[];
+  /** See `DraftedRow.sendDeferred`: shown to the founder, never saved to a queue row. */
+  sendDeferred?: "credentials_missing";
 }
 
 export function toDraftedView(d: {
@@ -48,6 +50,7 @@ export function toDraftedView(d: {
   evidenceClause?: boolean;
   offer?: ProspectOffer;
   offerCandidates?: ProspectOffer[];
+  sendDeferred?: "credentials_missing";
 }): DraftedView {
   return {
     subject: d.subject,
@@ -65,6 +68,7 @@ export function toDraftedView(d: {
     ...(d.evidenceClause !== undefined ? { evidenceClause: d.evidenceClause } : {}),
     ...(d.offer ? { offer: d.offer } : {}),
     ...(d.offerCandidates ? { offerCandidates: d.offerCandidates } : {}),
+    ...(d.sendDeferred ? { sendDeferred: d.sendDeferred } : {}),
   };
 }
 

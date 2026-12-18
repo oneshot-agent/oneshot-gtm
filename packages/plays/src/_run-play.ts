@@ -128,6 +128,8 @@ export type PlayDraft<T, X = Record<string, never>> = {
    * target's queue row to store there, so the queue and the sequence agree.
    */
   offerCandidates?: ProspectOffer[];
+  /** See `DraftedRow.sendDeferred`. */
+  sendDeferred?: "credentials_missing";
 } & X;
 
 /**
@@ -683,6 +685,9 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         return {
           target,
           ...errorDraft((err as Error)?.message),
+          ...(isPerTargetCredentialsMissing(err)
+            ? { sendDeferred: "credentials_missing" as const }
+            : {}),
           ...(def.errorExtra ?? ({} as X)),
         } as PlayDraft<T, X>;
       }

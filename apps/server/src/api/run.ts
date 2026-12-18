@@ -793,6 +793,9 @@ export function persistDraftsToQueue(input: {
   for (let i = 0; i < input.drafted.length; i++) {
     const draft = input.drafted[i];
     if (!draft) continue;
+    // The stub of a send waiting for mailbox credentials would replace the
+    // row's reviewed draft; the row stays approved for when they resolve.
+    if (draft.sendDeferred) continue;
     // The target index is now stored in originalTargetIndex to map back safely
     const dedupeKey = input.indexToDedupeKey.get(draft.originalTargetIndex ?? i);
     if (!dedupeKey) continue;

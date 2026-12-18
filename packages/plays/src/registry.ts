@@ -58,6 +58,11 @@ export interface DraftedRow {
   offer?: ProspectOffer;
   /** The ranked set, only when the draft wrote its offer (see `PlayDraft.offerCandidates`). */
   offerCandidates?: ProspectOffer[];
+  /**
+   * An error stub whose send only waits for mailbox credentials. Whoever
+   * saves drafts keeps the reviewed draft this stub would replace.
+   */
+  sendDeferred?: "credentials_missing";
 }
 
 /** Run-level options a play may consume. `targets` is play-specific JSON. */

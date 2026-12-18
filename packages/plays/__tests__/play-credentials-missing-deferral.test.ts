@@ -110,6 +110,8 @@ describe("play runner handling of per-target credentials_missing deferrals", () 
     expect(out.drafted).toHaveLength(2);
     expect(out.drafted[0]?.sent).toBe(false);
     expect(out.drafted[0]?.flags[0]).toMatch(/^error:/);
+    expect(out.drafted[0]?.sendDeferred).toBe("credentials_missing");
+    expect(out.drafted[1]?.sendDeferred).toBeUndefined();
     expect(out.drafted[1]?.sent).toBe(true);
     expect(out.drafted[1]?.receiptIds).toEqual([42]);
   });
@@ -148,6 +150,8 @@ describe("play runner handling of per-target credentials_missing deferrals", () 
     expect(out.drafted).toHaveLength(2);
     expect(out.drafted[0]?.sent).toBe(false);
     expect(out.drafted[0]?.flags[0]).toMatch(/^error:/);
+    expect(out.drafted[0]?.sendDeferred).toBe("credentials_missing");
+    expect(out.drafted[1]?.sendDeferred).toBeUndefined();
     expect(out.drafted[1]?.sent).toBe(true);
     expect(out.drafted[1]?.receiptIds).toEqual([99]);
   });

@@ -67,6 +67,8 @@ export interface BreakupReviveDraft {
   originalTargetIndex?: number;
   /** Fingerprint of the approved learned-guidance set in the prompt (#813); absent when none applied. */
   learningKey?: string | null;
+  /** See `DraftedRow.sendDeferred`. */
+  sendDeferred?: "credentials_missing";
 }
 
 export async function runBreakupRevive(
@@ -179,6 +181,9 @@ export async function runBreakupRevive(
         sent: stub.sent,
         flags: stub.flags,
         originalTargetIndex: index,
+        ...(isPerTargetCredentialsMissing(err)
+          ? { sendDeferred: "credentials_missing" as const }
+          : {}),
       };
     }
     drafted.push(result);
