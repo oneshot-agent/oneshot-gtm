@@ -827,7 +827,9 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
     const reuser = start("reuser-attempt");
     await vi.waitFor(() => expect(gates).toHaveLength(2));
 
-    mocks.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error("550 rejected"), { responseCode: 550 }));
+    mocks.smtp.sendMail.mockRejectedValueOnce(
+      Object.assign(new Error("550 rejected"), { responseCode: 550 }),
+    );
     gates[1]!("ok");
     expect(await reuser).toBeInstanceOf(Error);
     expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);

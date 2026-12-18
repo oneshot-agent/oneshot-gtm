@@ -645,7 +645,11 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
 
   it("records CADENCE_MAILBOX_CREDENTIALS_MISSING without drafting when all identities are credentials_missing and an email cadence has no pin or intro receipt", async () => {
     const unboundPlay = "test-unbound-all-missing-creds";
-    const stepBuilder = vi.fn(async () => ({ subject: "Should not run", body: "unused" }));
+    const stepBuilder = vi.fn(async () => ({
+      kind: "email" as const,
+      subject: "Should not run",
+      body: "unused",
+    }));
     registerSequence({
       playName: unboundPlay,
       threadRequired: false,
@@ -683,7 +687,7 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
     });
     expect(ledger.getSenderAssignment(email)).toBeNull();
 
-    const adv = await advanceCadence({ dryRun: false, playName: unboundPlay });
+    const adv = await advanceCadence({ dryRun: false });
     const detail = adv.details.find((d) => d.prospectEmail === email);
     expect(detail).toMatchObject({
       action: "skipped",
