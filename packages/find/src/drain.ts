@@ -184,7 +184,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     if (batch.length < need) break;
     if (!acceptUsed && batch.length > 0 && skippedRepeatedBlocked === batch.length) break;
   }
-  const preDeferred = deferredIds.size;
+  // Blocked rows count only into the slots the batch left unfilled: the
+  // drain reports at most `limit` rows, however long the blocked backlog is.
+  const preDeferred = Math.min(deferredIds.size, Math.max(0, limit - rows.length));
   const outcome: DrainOutcome = {
     drained: preDeferred + rows.length,
     sent: 0,

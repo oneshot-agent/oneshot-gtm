@@ -240,7 +240,8 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
 
     const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 2 });
 
-    expect(out).toEqual({ drained: 4, sent: 2, deferred: 2, errors: [] });
+    // Both slots went to eligible rows: the blocked prefix is not part of this batch.
+    expect(out).toEqual({ drained: 2, sent: 2, deferred: 0, errors: [] });
     expect(runMock).toHaveBeenCalledTimes(2);
     expect(ledger.getQueueRow(b1)!.status).toBe("approved");
     expect(ledger.getQueueRow(b2)!.status).toBe("approved");
@@ -319,7 +320,8 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
 
     const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 2 });
 
-    expect(out).toEqual({ drained: 56, sent: 1, deferred: 55, errors: [] });
+    // The report stays within `limit`: one sent, one blocked row in the unfilled slot.
+    expect(out).toEqual({ drained: 2, sent: 1, deferred: 1, errors: [] });
     expect(ledger.getQueueRow(eligibleId)!.status).toBe("sent");
     for (const id of blockedIds) {
       const r = ledger.getQueueRow(id)!;
