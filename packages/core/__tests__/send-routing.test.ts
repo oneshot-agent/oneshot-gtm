@@ -654,6 +654,28 @@ describe("per-domain capping (OneShot mailboxes share a domain budget)", () => {
     }
   });
 
+  it("releases its first_send_holds increment when resolveAssigned throws a non-deferred error", () => {
+    const email = "removed-pin@target.example";
+    const removedId = "smartlead:removed@acme.example";
+    const remaining: EmailIdentity = {
+      id: "gmail:remaining@acme.example",
+      provider: "gmail",
+      address: "remaining@acme.example",
+      maxPerDay: 50,
+      warmup: null,
+    };
+    mockCfg = { emailProvider: "oneshot", emailIdentities: [remaining] };
+    ledger.assignSender(email, removedId, { firstSendHold: true });
+
+    // Joining an unsettled pin whose identity was removed must not leak +1 hold.
+    expect(() => resolveSenderSlot(email)).toThrow(/no longer configured/);
+    expect(ledger.getSenderAssignment(email)).toBe(removedId);
+
+    // Creator's subsequent rollback decrements the remaining single hold to 0 and removes the pin.
+    expect(ledger.clearSenderAssignment(email, removedId)).toBe(true);
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+  });
+
   it("isEmailSendDeferred allows healthy pinned senders when pool capacity is exhausted while deferring unpinned and missing-credential rows", () => {
     const slMissing: EmailIdentity = {
       id: "smartlead:miss-check@acme.example",

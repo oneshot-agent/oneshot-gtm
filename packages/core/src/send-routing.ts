@@ -485,7 +485,7 @@ function resolvePinned(
   try {
     return { ...resolveAssigned(to, pin.identityId, byId), assignedFresh: pin.held };
   } catch (err) {
-    if (pin.held && isSendDeferred(err)) ledger.clearSenderAssignment(to, pin.identityId);
+    if (pin.held) ledger.clearSenderAssignment(to, pin.identityId);
     throw err;
   }
 }
