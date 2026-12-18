@@ -858,3 +858,42 @@ it("v26 leaves old senders unknown while preserving approval attribution", () =>
     });
   });
 });
+
+it("v68 adds sender_assignments.first_send_holds when upgrading an existing v67 ledger", () => {
+  withRaw((db) => {
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version <= 67),
+    );
+    db.exec(
+      `INSERT INTO sender_assignments(email, identity_id) VALUES ('settled@acme.example', 'smartlead:a@example.com')`,
+    );
+    expect(columns(db, "sender_assignments")).not.toContain("first_send_holds");
+    expect(userVersion(db)).toBe(67);
+  });
+  const ledger = new Ledger(dbPath);
+  try {
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw((db) => columns(db, "sender_assignments"))).toContain("first_send_holds");
+    expect(ledger.joinSenderAssignment("settled@acme.example")).toEqual({
+      identityId: "smartlead:a@example.com",
+      held: false,
+    });
+    expect(
+      ledger.assignSender("fresh@acme.example", "smartlead:a@example.com", { firstSendHold: true }),
+    ).toBe("smartlead:a@example.com");
+    expect(ledger.joinSenderAssignment("fresh@acme.example")).toEqual({
+      identityId: "smartlead:a@example.com",
+      held: true,
+    });
+    expect(ledger.clearSenderAssignment("fresh@acme.example", "smartlead:a@example.com")).toBe(
+      false,
+    );
+    expect(ledger.clearSenderAssignment("fresh@acme.example", "smartlead:a@example.com")).toBe(
+      true,
+    );
+    expect(ledger.getSenderAssignment("fresh@acme.example")).toBeNull();
+  } finally {
+    ledger.close();
+  }
+});
