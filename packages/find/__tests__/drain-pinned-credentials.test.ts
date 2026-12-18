@@ -180,7 +180,7 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
     }
   });
 
-  it("preserves existing all-capped deferral before claim/drafting when healthy pool identities are exhausted", async () => {
+  it("allows a healthy pinned sender through when pool fresh capacity is exhausted while deferring unpinned rows", async () => {
     const ledger = core.getLedger();
     core.saveConfig({
       ...core.loadConfig(),
@@ -193,19 +193,56 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
       senderIdentity: GMAIL_GOOD.id,
     });
     ledger.assignSender("pinned-good@target.example", GMAIL_GOOD.id);
-    enqueueApproved("pinned-good@target.example");
-    enqueueApproved("fresh-capped@target.example");
+    const pinnedGoodId = enqueueApproved("pinned-good@target.example");
+    const freshCappedId = enqueueApproved("fresh-capped@target.example");
 
     const claimSpy = vi.spyOn(ledger, "claimQueueSendingMarker");
+    runMock.mockImplementation(async (o: { queueId: number; targets: Array<{ email: string }> }) => {
+      const slot = core.resolveSenderSlot(o.targets[0]!.email);
+      core.releaseSendReservation(slot.reservationId);
+      return {
+        drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+      };
+    });
     try {
       const out = await drainQueue({ playName: PLAY, dryRun: false });
 
-      expect(out).toEqual({ drained: 2, sent: 0, deferred: 2, errors: [] });
-      expect(claimSpy).not.toHaveBeenCalled();
-      expect(runMock).not.toHaveBeenCalled();
+      expect(out).toEqual({ drained: 2, sent: 1, deferred: 1, errors: [] });
+      expect(claimSpy.mock.calls.map(([c]) => c.id)).toEqual([pinnedGoodId]);
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect(ledger.getQueueRow(pinnedGoodId)!.status).toBe("sent");
+      expect(ledger.getQueueRow(freshCappedId)!.status).toBe("approved");
     } finally {
       claimSpy.mockRestore();
     }
+  });
+
+  it("refills the runnable drain slice past a blocked prefix so newer eligible rows are not starved", async () => {
+    const ledger = core.getLedger();
+    ledger.assignSender("blocked-1@target.example", SL_MISSING.id);
+    ledger.assignSender("blocked-2@target.example", SL_MISSING.id);
+
+    const b1 = enqueueApproved("blocked-1@target.example", {
+      reviewedDraft: { subject: "Keep 1", body: "Body 1" },
+    });
+    const b2 = enqueueApproved("blocked-2@target.example", {
+      reviewedDraft: { subject: "Keep 2", body: "Body 2" },
+    });
+    const ok1 = enqueueApproved("eligible-1@target.example");
+    const ok2 = enqueueApproved("eligible-2@target.example");
+
+    runMock.mockImplementation(async (o: { queueId: number }) => ({
+      drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+    }));
+
+    const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 2 });
+
+    expect(out).toEqual({ drained: 4, sent: 2, deferred: 2, errors: [] });
+    expect(runMock).toHaveBeenCalledTimes(2);
+    expect(ledger.getQueueRow(b1)!.status).toBe("approved");
+    expect(ledger.getQueueRow(b2)!.status).toBe("approved");
+    expect(ledger.getQueueRow(ok1)!.status).toBe("sent");
+    expect(ledger.getQueueRow(ok2)!.status).toBe("sent");
   });
 
   it("filters credential-blocked email rows before daily spend reservation so healthy rows are not truncated, while leaving dry-run unchanged", async () => {

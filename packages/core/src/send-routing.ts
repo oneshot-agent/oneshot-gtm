@@ -395,6 +395,39 @@ export function isPinnedSenderCredentialsMissing(to: string): boolean {
   return identity ? isMailboxCredentialsMissingFor(identity) : false;
 }
 
+/**
+ * Non-mutating preflight matching `resolveSenderSlot`: healthy existing pins
+ * (and prior-send legacy identities) bypass fresh pool capacity, while
+ * missing-credential pins and unpinned rows on an exhausted pool defer.
+ */
+export function isEmailSendDeferred(
+  to: string | null | undefined,
+  opts: { hasPoolCapacity?: boolean; now?: Date } = {},
+): boolean {
+  const trimmed = to?.trim() ?? "";
+  if (trimmed) {
+    const ledger = getLedger();
+    const cfg = loadConfig();
+    const identities = resolveIdentities(cfg);
+    const byId = new Map(identities.map((i) => [i.id, i]));
+    const assigned = ledger.getSenderAssignment(trimmed);
+    if (assigned) {
+      const identity = byId.get(assigned);
+      return identity ? isMailboxCredentialsMissingFor(identity) : false;
+    }
+    if (ledger.hasPriorEmailSend(trimmed)) {
+      const legacyId = cfg.emailProvider === "gmail" ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
+      const legacy =
+        byId.get(legacyId) ??
+        identities.find(
+          (i) => i.provider === (cfg.emailProvider === "gmail" ? "gmail" : "oneshot"),
+        );
+      if (legacy) return isMailboxCredentialsMissingFor(legacy);
+    }
+  }
+  return !(opts.hasPoolCapacity ?? hasAnySendCapacity(opts.now));
+}
+
 function resolveAssigned(
   to: string,
   assigned: string,

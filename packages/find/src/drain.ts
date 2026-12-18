@@ -3,7 +3,7 @@ import {
   getLedger,
   hasAnySendCapacity,
   isCredentialsMissingDeferred,
-  isPinnedSenderCredentialsMissing,
+  isEmailSendDeferred,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
@@ -119,6 +119,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // But those rows still occupy the oldest-first claim slice, so keep claiming
   // further batches past them. Otherwise an un-hand-sent backlog the size of
   // one batch starves every newer row of drafting.
+  const isEmailRowBlocked = (row: QueueRow, emailCapacity?: boolean): boolean => {
+    if (channelOf(row.channel) !== "email") return false;
+    const email = queueRowEmail(row);
+    return isEmailSendDeferred(
+      email,
+      emailCapacity === undefined ? {} : { hasPoolCapacity: emailCapacity },
+    );
+  };
+  let emailCapacity: boolean | undefined;
+  let preDeferred = 0;
   const rows: QueueRow[] = [];
   for (;;) {
     const need = limit - rows.length;
@@ -132,11 +142,25 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       if (sender === "manual" && hasCleanDraft(row)) continue;
       // Another workspace emailed them inside the hold window: no redraft until it lapses.
       if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
+      // Skip deferred email rows inside the refill loop so blocked prefixes do
+      // not starve newer eligible rows or consume daily-spend reservations.
+      if (!opts.dryRun && channelOf(row.channel) === "email") {
+        if (emailCapacity === undefined) emailCapacity = hasAnySendCapacity();
+        if (isEmailRowBlocked(row, emailCapacity)) {
+          preDeferred++;
+          continue;
+        }
+      }
       rows.push(row);
     }
     if (batch.length < need) break;
   }
-  const outcome: DrainOutcome = { drained: rows.length, sent: 0, deferred: 0, errors: [] };
+  const outcome: DrainOutcome = {
+    drained: preDeferred + rows.length,
+    sent: 0,
+    deferred: preDeferred,
+    errors: [],
+  };
 
   // Global precondition: the play must exist. Validate after initializing outcome
   // but before checking whether rows are empty, so an unknown play adds an error
@@ -150,30 +174,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   }
 
   if (rows.length === 0) return outcome;
-
-  const isEmailRowBlocked = (row: QueueRow, emailCapacity?: boolean): boolean => {
-    if (channelOf(row.channel) !== "email") return false;
-    if (!(emailCapacity ?? hasAnySendCapacity())) return true;
-    const email = queueRowEmail(row);
-    return Boolean(email && isPinnedSenderCredentialsMissing(email));
-  };
-
-  // Defer blocked email rows before reserving daily spend so they do not consume
-  // reservation slots or truncate healthy rows out of the batch.
-  if (!opts.dryRun && rows.some((row) => channelOf(row.channel) === "email")) {
-    const emailCapacity = hasAnySendCapacity();
-    let keep = 0;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i]!;
-      if (isEmailRowBlocked(row, emailCapacity)) {
-        outcome.deferred++;
-        continue;
-      }
-      rows[keep++] = row;
-    }
-    rows.length = keep;
-    if (rows.length === 0) return outcome;
-  }
 
   // Install-wide daily spend ceiling (issue #481): a drain is an AUTOMATED
   // paid path (whether fired by the button, `find drain`, or a cron-driven
@@ -261,9 +261,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 () => stillClaimed(row.id, claimedAt),
               );
         } catch (err) {
-          // A row pinned to a mailbox missing credentials in a mixed pool
-          // defers on its own so later healthy rows still run.
-          if (isCredentialsMissingDeferred(err) && hasAnySendCapacity()) {
+          // A credentials_missing deferral keeps this row's draft intact and lets
+          // later eligible rows continue; newly blocked rows defer before claim.
+          if (isCredentialsMissingDeferred(err)) {
             outcome.deferred++;
             continue;
           }

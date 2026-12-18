@@ -30,6 +30,7 @@ const {
   SendDeferredError,
   isSendDeferred,
   isCredentialsMissingDeferred,
+  isEmailSendDeferred,
   isPinnedSenderCredentialsMissing,
   isTransientToolError,
   resolveSenderIdentity,
@@ -651,6 +652,50 @@ describe("per-domain capping (OneShot mailboxes share a domain budget)", () => {
     } finally {
       assignSpy.mockRestore();
     }
+  });
+
+  it("isEmailSendDeferred allows healthy pinned senders when pool capacity is exhausted while deferring unpinned and missing-credential rows", () => {
+    const slMissing: EmailIdentity = {
+      id: "smartlead:miss-check@acme.example",
+      provider: "smartlead",
+      address: "miss-check@acme.example",
+      maxPerDay: 50,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const gmailCapped: EmailIdentity = {
+      id: "gmail:capped@acme.example",
+      provider: "gmail",
+      address: "capped@acme.example",
+      maxPerDay: 1,
+      warmup: null,
+    };
+    mockCfg = {
+      emailProvider: "oneshot",
+      emailIdentities: [slMissing, gmailCapped],
+    };
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+    ledger.recordReceipt({
+      playName: "show-hn",
+      callType: "email.send",
+      senderIdentity: gmailCapped.id,
+    });
+    expect(hasAnySendCapacity()).toBe(false);
+
+    ledger.assignSender("pinned-healthy@target.example", gmailCapped.id);
+    ledger.assignSender("pinned-missing@target.example", slMissing.id);
+
+    expect(isEmailSendDeferred("pinned-healthy@target.example")).toBe(false);
+    expect(isEmailSendDeferred("pinned-missing@target.example")).toBe(true);
+    expect(isEmailSendDeferred("fresh-unpinned@target.example")).toBe(true);
   });
 });
 

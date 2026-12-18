@@ -62,6 +62,9 @@ const isPinnedSenderCredentialsMissingMock = vi.fn((_email: string) => false);
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
   hasAnySendCapacity: () => hasAnySendCapacityMock(),
+  isEmailSendDeferred: (email: string | null | undefined, opts?: { hasPoolCapacity?: boolean }) =>
+    Boolean(email && isPinnedSenderCredentialsMissingMock(email)) ||
+    !(opts?.hasPoolCapacity ?? hasAnySendCapacityMock()),
   isPinnedSenderCredentialsMissing: (email: string) => isPinnedSenderCredentialsMissingMock(email),
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
