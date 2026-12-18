@@ -2,7 +2,7 @@ import type { EmailIdentity } from "./types.ts";
 import { loadConfig } from "./config.ts";
 import { gmailAccountFor, resolveIdentities } from "./identities.ts";
 import { listGmailSentTo, type SentCopy } from "./gmail.ts";
-import { mailboxConnection } from "./mailbox-config.ts";
+import { isMailboxCredentialsMissing, mailboxConnection } from "./mailbox-config.ts";
 import { mailboxClient } from "./mailbox.ts";
 import type { SearchObject } from "imapflow";
 import { logEvent } from "./events.ts";
@@ -127,7 +127,10 @@ async function searchSentFolder(
   try {
     connection = await mailboxConnection(identity.id);
   } catch (err) {
-    const msg = (err as Error).message ?? "";
+    const msg = (err as Error)?.message ?? "";
+    if (isMailboxCredentialsMissing(err)) {
+      throw new TransientDeliveryError(msg || "mailbox credentials missing");
+    }
     if (/no longer connected|missing from this workspace|unavailable/i.test(msg)) {
       throw new PermanentDeliveryError(msg);
     }
