@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CadenceView } from "@oneshot-gtm/shared-types";
+import { CADENCE_MAILBOX_CREDENTIALS_MISSING, type CadenceView } from "@oneshot-gtm/shared-types";
 import {
   cadenceFilterCounts,
   cadenceStepOf,
@@ -65,6 +65,21 @@ describe("due", () => {
     expect(isOverdueCadence(old, NOW)).toBe(false);
     expect(matchesCadenceDue(old, "later", NOW)).toBe(true);
     expect(isOverdueCadence(message({ nextDueAt: "2026-11-12T11:00:00.000Z" }), NOW)).toBe(true);
+  });
+
+  it("never calls a row waiting for mailbox credentials overdue or due soon", () => {
+    const pastDue = message({
+      nextDueAt: "2026-11-10T00:00:00.000Z",
+      lastSendError: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+    const within24h = message({
+      nextDueAt: "2026-11-13T06:00:00.000Z",
+      lastSendError: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    });
+    expect(isOverdueCadence(pastDue, NOW)).toBe(false);
+    expect(matchesCadenceDue(pastDue, "overdue", NOW)).toBe(false);
+    expect(matchesCadenceDue(within24h, "soon", NOW)).toBe(false);
+    expect(matchesCadenceDue(within24h, "later", NOW)).toBe(true);
   });
 
   it("splits sendable rows into overdue, due in 24h and later", () => {

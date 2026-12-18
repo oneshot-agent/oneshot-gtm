@@ -129,6 +129,11 @@ export function cadenceStateLabel(c: CadenceView, now: Date): CadenceState {
       } else if (c.linkedinWaitingSince) {
         // Nothing to send until the invite is accepted: never "overdue".
         parts.push("waiting for acceptance");
+      } else if (
+        c.lastSendError === CADENCE_MAILBOX_CREDENTIALS_MISSING &&
+        new Date(c.nextDueAt).getTime() <= nowMs
+      ) {
+        // Waiting on mailbox credentials: never "overdue"; sendErrorLabel states why.
       } else if (new Date(c.nextDueAt).getTime() <= nowMs) {
         parts.push(`overdue · due ${ago(c.nextDueAt)}`);
         tone = "spend";

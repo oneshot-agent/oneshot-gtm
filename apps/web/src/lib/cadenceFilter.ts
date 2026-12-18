@@ -82,7 +82,11 @@ export function matchesCadenceDue(c: CadenceView, due: CadenceDueFilter, nowIso:
     return c.linkedinInviteExpiresOn <= horizon.toISOString().slice(0, 10);
   }
   const nowMs = Date.parse(nowIso);
-  const soon = c.linkedinWaitingSince == null && dueMs(c) > nowMs && dueMs(c) <= nowMs + DAY_MS;
+  const soon =
+    c.linkedinWaitingSince == null &&
+    c.lastSendError !== CADENCE_MAILBOX_CREDENTIALS_MISSING &&
+    dueMs(c) > nowMs &&
+    dueMs(c) <= nowMs + DAY_MS;
   if (due === "soon") return soon;
   return !soon && !isOverdueCadence(c, nowIso);
 }

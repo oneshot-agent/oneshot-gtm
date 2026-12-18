@@ -108,6 +108,15 @@ describe("cadenceStateLabel", () => {
       text: "step 2 of 4 · sent 3d ago · next in 1d · waiting for mailbox credentials",
       tone: "blocked",
     });
+    expect(
+      cadenceStateLabel(
+        cadence({ nextDueAt: daysAgo(2), lastSendError: CADENCE_MAILBOX_CREDENTIALS_MISSING }),
+        now,
+      ),
+    ).toEqual({
+      text: "step 2 of 4 · sent 3d ago · waiting for mailbox credentials",
+      tone: "blocked",
+    });
     expect(sendErrorLabel(CADENCE_MAILBOX_CREDENTIALS_MISSING)).toBe(
       "waiting for mailbox credentials",
     );
