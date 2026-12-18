@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EmailIdentity, QueueRow } from "@oneshot-gtm/core";
+
+// Real isolated workspace config (vitest.setup.ts), real SQLite ledger, real
+// send-routing, and real drainQueue: only the play runner and offer lookup are
+// fakes so we prove zero claims, zero LLM drafting, preserved reviewed drafts,
+// healthy later-row progress, non-mutating preflight, all-capped preservation,
+// and recovery with original thread affinity.
+
+const runMock = vi.fn();
+
+vi.mock("@oneshot-gtm/plays", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
+  return {
+    ...actual,
+    PLAYS: { ...actual.PLAYS, "stack-consolidation": { run: (o: unknown) => runMock(o) } },
+  };
+});
+
+vi.mock("../src/queue-offer.ts", () => ({
+  resolveQueueTargetWithOffer: async (row: QueueRow) => JSON.parse(row.payload_json),
+}));
+
+const core = await import("@oneshot-gtm/core");
+const { drainQueue } = await import("../src/drain.ts");
+
+const PLAY = "stack-consolidation";
+const NEXT_LEASE_MS = 16 * 60 * 1000;
+let seq = 0;
+
+const SL_MISSING: EmailIdentity = {
+  id: "smartlead:missing@mail.example",
+  provider: "smartlead",
+  address: "missing@mail.example",
+  maxPerDay: 40,
+  warmup: null,
+  sendVia: "smtp",
+};
+
+const GMAIL_GOOD: EmailIdentity = {
+  id: "gmail:good@mail.example",
+  provider: "gmail",
+  address: "good@mail.example",
+  maxPerDay: 10,
+  warmup: null,
+};
+
+function setHealth(identity: EmailIdentity, status: "credentials_missing" | "connected"): void {
+  core.getLedger().mailboxes.setState(`health:${identity.id}`, {
+    identityId: identity.id,
+    address: identity.address ?? "",
+    lastSyncAt: status === "connected" ? new Date().toISOString() : null,
+    status,
+    error: status === "credentials_missing" ? "Direct mailbox credentials are unavailable." : null,
+    backfillRemaining: status !== "connected",
+    messages: 0,
+  });
+}
+
+function enqueueApproved(
+  email: string,
+  opts: { reviewedDraft?: { subject: string; body: string } } = {},
+): number {
+  const ledger = core.getLedger();
+  seq++;
+  const id = ledger.enqueueTarget({
+    playName: PLAY,
+    payload: { name: "Sam", email, company: "Acme" },
+    dedupeKey: `${email}-${seq}`,
+    source: "test",
+  })!;
+  if (opts.reviewedDraft) {
+    ledger.setQueueDraft({
+      id,
+      draft: {
+        subject: opts.reviewedDraft.subject,
+        body: opts.reviewedDraft.body,
+        flags: [],
+        sent: false,
+        receiptIds: [],
+        dryRun: false,
+      },
+    });
+  }
+  ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+  return id;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  runMock.mockReset();
+  const ledger = core.getLedger();
+  for (const row of ledger.listQueue({ status: "approved", limit: 10_000 })) {
+    ledger.setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
+  }
+  core.saveConfig({
+    ...core.loadConfig(),
+    emailProvider: "oneshot",
+    emailIdentities: [SL_MISSING, GMAIL_GOOD],
+  });
+  setHealth(SL_MISSING, "credentials_missing");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("drainQueue with pinned credentials_missing identity in a mixed pool", () => {
+  it("defers blocked pinned rows before claim/drafting without stomping reviewed drafts, continues healthy rows, and resumes with original identity on recovery", async () => {
+    const ledger = core.getLedger();
+    const pinnedEmail = "pinned@target.example";
+    const healthyEmail = "healthy@target.example";
+    ledger.assignSender(pinnedEmail, SL_MISSING.id);
+
+    const pinnedId = enqueueApproved(pinnedEmail, {
+      reviewedDraft: { subject: "Founder reviewed subject", body: "Founder reviewed body" },
+    });
+    const healthyId = enqueueApproved(healthyEmail);
+    const originalDraftJson = ledger.getQueueRow(pinnedId)!.last_draft_json;
+
+    expect(core.hasAnySendCapacity()).toBe(true);
+
+    const claimSpy = vi.spyOn(ledger, "claimQueueSendingMarker");
+    const sentIdentities = new Map<number, string>();
+    let healthyAssignedBeforeRun: string | null | undefined;
+    let reservationsBeforeRun: number | undefined;
+
+    runMock.mockImplementation(
+      async (o: { queueId: number; targets: Array<{ email: string }> }) => {
+        const targetEmail = o.targets[0]!.email;
+        if (o.queueId === healthyId) {
+          // Preflight must not pre-select, pre-pin, or pre-reserve a fresh row.
+          healthyAssignedBeforeRun = ledger.getSenderAssignment(targetEmail);
+          reservationsBeforeRun = ledger.liveSendReservations().byGroup.size;
+        }
+        const slot = core.resolveSenderSlot(targetEmail);
+        sentIdentities.set(o.queueId, slot.identity.id);
+        core.releaseSendReservation(slot.reservationId);
+        return {
+          drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+        };
+      },
+    );
+
+    try {
+      const firstPass = await drainQueue({ playName: PLAY, dryRun: false });
+
+      expect(firstPass).toEqual({ drained: 2, sent: 1, deferred: 1, errors: [] });
+      // Blocked pinned row was never claimed, never drafted, and kept its reviewed draft intact.
+      expect(claimSpy.mock.calls.map(([c]) => c.id)).toEqual([healthyId]);
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect((runMock.mock.calls[0]![0] as { queueId: number }).queueId).toBe(healthyId);
+
+      const pinnedRow = ledger.getQueueRow(pinnedId)!;
+      expect(pinnedRow.status).toBe("approved");
+      expect(pinnedRow.send_started_at).toBeNull();
+      expect(pinnedRow.last_draft_json).toBe(originalDraftJson);
+      expect(ledger.getSenderAssignment(pinnedEmail)).toBe(SL_MISSING.id);
+      expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+
+      // Healthy later row was not pre-pinned/reserved during preflight and shipped via Gmail.
+      expect(healthyAssignedBeforeRun).toBeNull();
+      expect(reservationsBeforeRun).toBe(0);
+      expect(sentIdentities.get(healthyId)).toBe(GMAIL_GOOD.id);
+      expect(ledger.getQueueRow(healthyId)!.status).toBe("sent");
+
+      // Credentials recover: after the drain lease lapses, the pinned row resumes on its original identity.
+      setHealth(SL_MISSING, "connected");
+      vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+
+      const recoveryPass = await drainQueue({ playName: PLAY, dryRun: false });
+
+      expect(recoveryPass).toEqual({ drained: 1, sent: 1, deferred: 0, errors: [] });
+      expect(sentIdentities.get(pinnedId)).toBe(SL_MISSING.id);
+      expect(ledger.getSenderAssignment(pinnedEmail)).toBe(SL_MISSING.id);
+      expect(ledger.getQueueRow(pinnedId)!.status).toBe("sent");
+    } finally {
+      claimSpy.mockRestore();
+    }
+  });
+
+  it("preserves existing all-capped deferral before claim/drafting when healthy pool identities are exhausted", async () => {
+    const ledger = core.getLedger();
+    core.saveConfig({
+      ...core.loadConfig(),
+      emailProvider: "oneshot",
+      emailIdentities: [SL_MISSING, { ...GMAIL_GOOD, maxPerDay: 1 }],
+    });
+    ledger.recordReceipt({
+      playName: PLAY,
+      callType: "email.send",
+      senderIdentity: GMAIL_GOOD.id,
+    });
+    ledger.assignSender("pinned-good@target.example", GMAIL_GOOD.id);
+    enqueueApproved("pinned-good@target.example");
+    enqueueApproved("fresh-capped@target.example");
+
+    const claimSpy = vi.spyOn(ledger, "claimQueueSendingMarker");
+    try {
+      const out = await drainQueue({ playName: PLAY, dryRun: false });
+
+      expect(out).toEqual({ drained: 2, sent: 0, deferred: 2, errors: [] });
+      expect(claimSpy).not.toHaveBeenCalled();
+      expect(runMock).not.toHaveBeenCalled();
+    } finally {
+      claimSpy.mockRestore();
+    }
+  });
+});

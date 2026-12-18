@@ -2,6 +2,8 @@ import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
   hasAnySendCapacity,
+  isCredentialsMissingDeferred,
+  isPinnedSenderCredentialsMissing,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
@@ -189,11 +191,18 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
-      // Capacity gate before claiming/drafting: when every email identity is at
-      // its daily cap or missing direct credentials, defer without burning LLM tokens.
-      if (!opts.dryRun && channelOf(row.channel) === "email" && !hasAnySendCapacity()) {
-        outcome.deferred++;
-        continue;
+      // Capacity and pinned-credential gate before claiming/drafting: defer
+      // blocked email rows without burning LLM tokens or stomping reviewed drafts.
+      if (!opts.dryRun && channelOf(row.channel) === "email") {
+        if (!hasAnySendCapacity()) {
+          outcome.deferred++;
+          continue;
+        }
+        const email = queueRowEmail(row);
+        if (email && isPinnedSenderCredentialsMissing(email)) {
+          outcome.deferred++;
+          continue;
+        }
       }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
@@ -230,6 +239,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 () => stillClaimed(row.id, claimedAt),
               );
         } catch (err) {
+          // A row pinned to a mailbox missing credentials in a mixed pool
+          // defers on its own so later healthy rows still run.
+          if (isCredentialsMissingDeferred(err) && hasAnySendCapacity()) {
+            outcome.deferred++;
+            continue;
+          }
           // Daily caps exhausted: leave this row (and the rest of the batch)
           // approved with their reviewed drafts intact. The 15-min drain lease
           // expires and tomorrow's drain picks them up with fresh capacity.
@@ -492,6 +507,23 @@ function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
 function spendsRedraft(flags: readonly string[]): boolean {
   if (flags.some(isErrorFlag)) return false;
   return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
+}
+
+/** Recipient email carried on a queue row's payload (trimmed), or null when absent. */
+function queueRowEmail(row: Pick<QueueRow, "payload_json">): string | null {
+  try {
+    const payload = JSON.parse(row.payload_json) as {
+      email?: unknown;
+      founderEmail?: unknown;
+      guestEmail?: unknown;
+    };
+    const found = [payload.email, payload.founderEmail, payload.guestEmail].find(
+      (e): e is string => typeof e === "string" && e.trim() !== "",
+    );
+    return found ? found.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The saved draft was held for another workspace's touch, and that touch is still inside its window. */

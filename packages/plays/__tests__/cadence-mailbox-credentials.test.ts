@@ -131,4 +131,95 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
     expect(cad?.last_send_error).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
     expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(1);
   });
+
+  it("preserves credentials_missing lastSendError and funnel waiting count when pinned routing defers inside dispatchStep in a mixed pool", async () => {
+    const gmailGood: EmailIdentity = {
+      id: "gmail:good@acme.example",
+      provider: "gmail",
+      address: "good@acme.example",
+      maxPerDay: 10,
+      warmup: null,
+    };
+    const racePlay = "smartlead-null-password-race-test";
+    core.saveConfig({
+      ...core.loadConfig(),
+      productBrief: null,
+      productOneLiner: "",
+      noOfferPlays: [racePlay],
+      emailIdentities: [SL_SMTP, gmailGood],
+    });
+    const ledger = core.getLedger();
+    // Clear any earlier active cadence from previous tests in this file.
+    for (const active of ledger.listActiveCadences({
+      dueByIso: new Date(Date.now() + 86_400_000).toISOString(),
+    })) {
+      ledger.setCadenceStatus({
+        prospectId: active.prospect_id,
+        playName: active.play_name,
+        status: "completed",
+      });
+    }
+    // Start connected so the pre-draft check passes, then flip to credentials_missing
+    // inside the builder so sendEmail -> resolveSenderSlot throws typed SendDeferredError.
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: new Date().toISOString(),
+      status: "connected",
+      error: null,
+      backfillRemaining: false,
+      messages: 0,
+    });
+
+    registerSequence({
+      playName: racePlay,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "value follow-up",
+          builder: async () => {
+            ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+              identityId: SL_SMTP.id,
+              address: SL_SMTP.address,
+              lastSyncAt: null,
+              status: "credentials_missing",
+              error: "Direct mailbox credentials are unavailable.",
+              backfillRemaining: true,
+              messages: 0,
+            });
+            return { kind: "email", subject: "follow up", body: "checking in" };
+          },
+        },
+      ],
+    });
+
+    const prospectId = ledger.upsertProspect({ email: "race-buyer@target.example", name: "Pat" });
+    ledger.assignSender("race-buyer@target.example", SL_SMTP.id);
+    ledger.enrollCadence({
+      prospectId,
+      playName: racePlay,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const pass = await advanceCadence({ dryRun: false });
+    expect(pass.stepsExecuted).toBe(0);
+    expect(pass.details).toContainEqual(
+      expect.objectContaining({
+        prospectEmail: "race-buyer@target.example",
+        playName: racePlay,
+        action: "skipped",
+        note: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+      }),
+    );
+
+    const cad = ledger.getCadence(prospectId, racePlay);
+    expect(cad?.status).toBe("active");
+    expect(cad?.current_step).toBe(0);
+    expect(cad?.last_send_error).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(ledger.getSenderAssignment("race-buyer@target.example")).toBe(SL_SMTP.id);
+    expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+    expect(ledger.countCadencesWaitingForMailboxCredentials()).toBe(1);
+  });
 });

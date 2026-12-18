@@ -8,17 +8,23 @@ import { TRANSIENT_TOOL_CODES, VERDICT_CODES } from "./platform-health.ts";
 import { sqliteToIso, toSqliteUtc } from "./time.ts";
 import type { EmailIdentity } from "./types.ts";
 
+export type SendDeferredReason = "daily_cap" | "credentials_missing";
+
 /**
- * Thrown by sendEmail (pre-flight, before any network or LLM spend) when
- * every identity in the pool has exhausted its daily cap. Callers treat it
- * as "try again tomorrow": cadence steps stay due, queue rows stay approved.
+ * Thrown by sendEmail / resolveSenderSlot (pre-flight, before any network or
+ * LLM spend) when capacity is exhausted or a sender is missing direct mailbox
+ * credentials. Callers leave work queued with drafts intact.
  */
 export class SendDeferredError extends Error {
-  constructor(message: string) {
+  readonly reason: SendDeferredReason;
+  readonly identityId?: string;
+  constructor(message: string, opts: { reason?: SendDeferredReason; identityId?: string } = {}) {
     super(message);
     // Explicit name so isSendDeferred works across module instances /
     // serialization boundaries where instanceof would lie.
     this.name = "SendDeferredError";
+    this.reason = opts.reason ?? "daily_cap";
+    if (opts.identityId !== undefined) this.identityId = opts.identityId;
   }
 }
 
@@ -29,6 +35,15 @@ export function isSendDeferred(err: unknown): boolean {
   // the Message-ID; Gmail assigns a new one). Name-based for the same cross-module reason.
   return (
     err instanceof Error && (err.name === "SendDeferredError" || err.name === "UncertainSendError")
+  );
+}
+
+/** True when a send was deferred specifically because direct mailbox credentials are missing. */
+export function isCredentialsMissingDeferred(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.name === "SendDeferredError" &&
+    (err as { reason?: unknown }).reason === "credentials_missing"
   );
 }
 
@@ -360,9 +375,44 @@ export function poolSendCapacity(now = new Date()): { sentToday: number; capToda
 }
 
 /**
+ * Non-mutating check: true when `to` is already pinned to a configured sender
+ * whose direct mailbox credentials are missing. Never selects, pins, or
+ * reserves a send slot.
+ */
+export function isPinnedSenderCredentialsMissing(to: string): boolean {
+  const trimmed = to.trim();
+  if (!trimmed) return false;
+  const assigned = getLedger().getSenderAssignment(trimmed);
+  if (!assigned) return false;
+  const identity = resolveIdentities(loadConfig()).find((i) => i.id === assigned);
+  return identity ? isMailboxCredentialsMissingFor(identity) : false;
+}
+
+function resolveAssigned(
+  to: string,
+  assigned: string,
+  byId: Map<string, EmailIdentity>,
+): { identity: EmailIdentity; reservationId: null } {
+  const identity = byId.get(assigned);
+  if (!identity) {
+    throw new Error(
+      `prospect ${to} is pinned to sender identity '${assigned}' which is no longer configured — restore it in emailIdentities or reassign explicitly`,
+    );
+  }
+  if (isMailboxCredentialsMissingFor(identity)) {
+    throw new SendDeferredError(
+      `sender identity '${identity.id}' is missing direct mailbox credentials — send deferred until credentials are connected`,
+      { reason: "credentials_missing", identityId: identity.id },
+    );
+  }
+  return { identity, reservationId: null };
+}
+
+/**
  * Which identity sends to this address. Resolution order:
- *  1. Existing pin → that identity (error if removed from the pool. Never
- *     silently re-route a live thread).
+ *  1. Existing pin → that identity (error if removed from the pool;
+ *     SendDeferredError if missing direct credentials. Never silently re-route
+ *     a live thread).
  *  2. Emailed pre-rotation → lazy-pin to the legacy identity.
  *  3. Fresh prospect → capped groups by most remaining, tie → fewer own sends;
  *     uncapped groups are the overflow absorber ONLY (else ∞ always wins and
@@ -393,18 +443,10 @@ export function resolveSenderSlot(
 
   // Pinned senders (sender_assignments: the follow-up / same-thread path)
   // bypass the capacity picker BY DESIGN: a live thread must keep its From
-  // address, so no cap check or reservation happens here. That is not the
-  // concurrent-overshoot bug the picker below guards against.
+  // address, so no cap check or reservation happens here. Missing direct
+  // credentials still defer without altering thread affinity.
   const assigned = ledger.getSenderAssignment(to);
-  if (assigned) {
-    const identity = byId.get(assigned);
-    if (!identity) {
-      throw new Error(
-        `prospect ${to} is pinned to sender identity '${assigned}' which is no longer configured — restore it in emailIdentities or reassign explicitly`,
-      );
-    }
-    return { identity, reservationId: null };
-  }
+  if (assigned) return resolveAssigned(to, assigned, byId);
 
   if (ledger.hasPriorEmailSend(to)) {
     const legacyId = cfg.emailProvider === "gmail" ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
@@ -412,8 +454,9 @@ export function resolveSenderSlot(
       byId.get(legacyId) ??
       identities.find((i) => i.provider === (cfg.emailProvider === "gmail" ? "gmail" : "oneshot"));
     if (legacy) {
+      if (isMailboxCredentialsMissingFor(legacy)) return resolveAssigned(to, legacy.id, byId);
       const winner = ledger.assignSender(to, legacy.id);
-      return { identity: byId.get(winner) ?? legacy, reservationId: null };
+      return resolveAssigned(to, winner, byId);
     }
     // No identity of the legacy provider left in the pool: fall through to
     // the capacity picker rather than stranding the prospect forever. This
@@ -423,6 +466,8 @@ export function resolveSenderSlot(
   }
 
   return ledger.withSendCapacityLock(() => {
+    const raced = ledger.getSenderAssignment(to);
+    if (raced) return resolveAssigned(to, raced, byId);
     const eligible = routableIdentities(identities);
     const pool = computeCapacities(eligible, now);
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
@@ -444,20 +489,21 @@ export function resolveSenderSlot(
     }
     const picked = best?.identity ?? overflow;
     if (!picked) {
+      const allMissingCreds =
+        eligible.length === 0 && identities.some((i) => isMailboxCredentialsMissingFor(i));
       throw new SendDeferredError(
-        eligible.length === 0 && identities.some((i) => isMailboxCredentialsMissingFor(i))
+        allMissingCreds
           ? "no sender identities with available mailbox credentials — send deferred until credentials are connected"
           : "all sender identities have reached their daily cap — send deferred until tomorrow",
+        { reason: allMissingCreds ? "credentials_missing" : "daily_cap" },
       );
     }
     const winner = ledger.assignSender(to, picked.id);
+    if (winner !== picked.id) return resolveAssigned(to, winner, byId);
     // Uncapped groups have no budget to hold; a lost first-touch race means
     // the winner's own pick already holds its slot.
-    const reservationId =
-      best && winner === picked.id
-        ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now)
-        : null;
-    return { identity: byId.get(winner) ?? picked, reservationId };
+    const reservationId = best ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now) : null;
+    return { identity: picked, reservationId };
   });
 }
 

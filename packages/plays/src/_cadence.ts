@@ -26,6 +26,7 @@ import {
   sendDirectMail,
   getLedger,
   hasAnySendCapacity,
+  isCredentialsMissingDeferred,
   isMailboxCredentialsMissing,
   isMailboxCredentialsMissingFor,
   isSendDeferred,
@@ -1864,7 +1865,9 @@ export async function advanceCadence(
           note:
             (err as Error).name === "UncertainSendError"
               ? `deferred: ${(err as Error).message}`
-              : "deferred: daily send caps reached",
+              : isCredentialsMissingDeferred(err)
+                ? CADENCE_MAILBOX_CREDENTIALS_MISSING
+                : "deferred: daily send caps reached",
         };
       }
       // Accepted and not finished: recorded as pending, resolved by the sweep.
@@ -2698,9 +2701,9 @@ export async function runCadenceStepForProspect(
       // A LinkedIn send OneShot accepted and had not finished is pending:
       // the LinkedIn sweep records its outcome, and Send checks it again.
       const unconfirmed = (err as Error)?.name === "UncertainSendError";
-      const missingCreds = isMailboxCredentialsMissing(err);
+      const missingCreds = isMailboxCredentialsMissing(err) || isCredentialsMissingDeferred(err);
       const recordError = () => {
-        if (unconfirmed || !isSendDeferred(err))
+        if (unconfirmed || missingCreds || !isSendDeferred(err))
           ledger.recordCadenceSendError({
             prospectId: opts.prospectId,
             playName: opts.playName,

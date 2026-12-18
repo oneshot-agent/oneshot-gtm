@@ -29,8 +29,11 @@ vi.mock("../src/ledger.ts", async () => {
 const {
   SendDeferredError,
   isSendDeferred,
+  isCredentialsMissingDeferred,
+  isPinnedSenderCredentialsMissing,
   isTransientToolError,
   resolveSenderIdentity,
+  resolveSenderSlot,
   hasAnySendCapacity,
   todayStartSqliteUtc,
   warmupCap,
@@ -420,6 +423,168 @@ describe("per-domain capping (OneShot mailboxes share a domain budget)", () => {
     expect(hasAnySendCapacity()).toBe(true);
     expect(poolSendCapacity()).toEqual({ sentToday: 0, capToday: 40 });
     expect(resolveSenderIdentity("fresh4@x.com").id).toBe(slMissing.id);
+  });
+
+  it("defers a pre-existing assignment to a credentials_missing Smartlead SMTP identity in a mixed pool without changing affinity or spending a reservation", () => {
+    const slMissing: EmailIdentity = {
+      id: "smartlead:missing@mail.example",
+      provider: "smartlead",
+      address: "missing@mail.example",
+      maxPerDay: 40,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const gmailGood: EmailIdentity = {
+      id: "gmail:good@mail.example",
+      provider: "gmail",
+      address: "good@mail.example",
+      maxPerDay: 10,
+      warmup: null,
+    };
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+    mockCfg = { emailIdentities: [slMissing, gmailGood], emailProvider: "oneshot" };
+    ledger.assignSender("pinned@target.example", slMissing.id);
+
+    // Mixed pool still has capacity and routes fresh prospects to the healthy Gmail identity.
+    expect(hasAnySendCapacity()).toBe(true);
+    expect(isPinnedSenderCredentialsMissing("pinned@target.example")).toBe(true);
+    expect(isPinnedSenderCredentialsMissing("fresh@target.example")).toBe(false);
+    expect(ledger.getSenderAssignment("fresh@target.example")).toBeNull();
+    expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+    expect(resolveSenderIdentity("fresh@target.example").id).toBe(gmailGood.id);
+    const reservationsBefore = ledger.liveSendReservations().byGroup.get(`id:${gmailGood.id}`) ?? 0;
+
+    // Pinned prospect must throw typed SendDeferredError, preserve thread affinity, and spend no reservation.
+    let caught: unknown;
+    try {
+      resolveSenderSlot("pinned@target.example");
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SendDeferredError);
+    expect(isSendDeferred(caught)).toBe(true);
+    expect(isCredentialsMissingDeferred(caught)).toBe(true);
+    expect(ledger.getSenderAssignment("pinned@target.example")).toBe(slMissing.id);
+    expect(ledger.liveSendReservations().byGroup.get(`id:${gmailGood.id}`) ?? 0).toBe(
+      reservationsBefore,
+    );
+
+    // Once credentials recover, the pinned prospect resumes with its original identity.
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: new Date().toISOString(),
+      status: "connected",
+      error: null,
+      backfillRemaining: false,
+      messages: 0,
+    });
+    expect(isPinnedSenderCredentialsMissing("pinned@target.example")).toBe(false);
+    const recovered = resolveSenderSlot("pinned@target.example");
+    expect(recovered.identity.id).toBe(slMissing.id);
+    expect(recovered.reservationId).toBeNull();
+    expect(ledger.getSenderAssignment("pinned@target.example")).toBe(slMissing.id);
+  });
+
+  it("defers when an assignment race winner in the picker or legacy path is credentials_missing without spending a reservation", () => {
+    const slMissing: EmailIdentity = {
+      id: "smartlead:missing@mail.example",
+      provider: "smartlead",
+      address: "missing@mail.example",
+      maxPerDay: 40,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    const gmailGood: EmailIdentity = {
+      id: "gmail:good@mail.example",
+      provider: "gmail",
+      address: "good@mail.example",
+      maxPerDay: 10,
+      warmup: null,
+    };
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+    mockCfg = { emailIdentities: [slMissing, gmailGood], emailProvider: "gmail" };
+
+    const origAssign = ledger.assignSender.bind(ledger);
+    const origLock = ledger.withSendCapacityLock.bind(ledger);
+
+    // 1. Race between initial lookup and acquiring the capacity lock (another
+    //    connection commits slMissing before our BEGIN IMMEDIATE starts).
+    const lockSpy = vi.spyOn(ledger, "withSendCapacityLock").mockImplementationOnce((fn) => {
+      origAssign("raced-lock@target.example", slMissing.id);
+      return origLock(fn);
+    });
+    try {
+      let caught: unknown;
+      try {
+        resolveSenderSlot("raced-lock@target.example");
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SendDeferredError);
+      expect(isCredentialsMissingDeferred(caught)).toBe(true);
+      expect(ledger.getSenderAssignment("raced-lock@target.example")).toBe(slMissing.id);
+      expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+    } finally {
+      lockSpy.mockRestore();
+    }
+
+    // 2. Race winner returned directly by assignSender in the picker and legacy paths.
+    const assignSpy = vi.spyOn(ledger, "assignSender").mockImplementation((email, _id) => {
+      return origAssign(email, slMissing.id);
+    });
+    try {
+      let pickerErr: unknown;
+      try {
+        resolveSenderSlot("raced-fresh@target.example");
+      } catch (err) {
+        pickerErr = err;
+      }
+      expect(pickerErr).toBeInstanceOf(SendDeferredError);
+      expect(isCredentialsMissingDeferred(pickerErr)).toBe(true);
+      expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+
+      // Legacy prior-send path losing an assignment race to a credentials_missing winner.
+      const prospectId = ledger.upsertProspect({
+        email: "raced-legacy@target.example",
+        source: "show-hn",
+      });
+      ledger.recordSequenceEvent({
+        prospectId,
+        playName: "show-hn",
+        stepIndex: 0,
+        channel: "email",
+        status: "sent",
+      });
+      let legacyErr: unknown;
+      try {
+        resolveSenderSlot("raced-legacy@target.example");
+      } catch (err) {
+        legacyErr = err;
+      }
+      expect(legacyErr).toBeInstanceOf(SendDeferredError);
+      expect(isCredentialsMissingDeferred(legacyErr)).toBe(true);
+      expect(ledger.getSenderAssignment("raced-legacy@target.example")).toBe(slMissing.id);
+      expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+    } finally {
+      assignSpy.mockRestore();
+    }
   });
 });
 

@@ -57,10 +57,12 @@ const sendLinkedInInviteMock = vi.fn();
 const knownConnectionMock = vi.fn<(url: string | null) => { readAt: string } | null>(() => null);
 const recordKnownConnectionMock = vi.fn();
 const hasAnySendCapacityMock = vi.fn(() => true);
+const isPinnedSenderCredentialsMissingMock = vi.fn((_email: string) => false);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
   hasAnySendCapacity: () => hasAnySendCapacityMock(),
+  isPinnedSenderCredentialsMissing: (email: string) => isPinnedSenderCredentialsMissingMock(email),
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: () => null,
@@ -79,6 +81,10 @@ vi.mock("@oneshot-gtm/core", async () => ({
   withSendFence: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .withSendFence,
   isSendDeferred: (err: unknown) => err instanceof Error && err.name === "SendDeferredError",
+  isCredentialsMissingDeferred: (err: unknown) =>
+    err instanceof Error &&
+    err.name === "SendDeferredError" &&
+    (err as { reason?: unknown }).reason === "credentials_missing",
   isLinkedInSendPending: (err: unknown) =>
     err instanceof Error && err.name === "LinkedInSendPendingError",
   DEFAULT_DRAIN_ROW_RESERVATION_USD: 2,
@@ -165,6 +171,7 @@ beforeEach(() => {
   });
   runStackConsolidationMock.mockReset();
   runXAmplifyDmMock.mockReset();
+  isPinnedSenderCredentialsMissingMock.mockReset().mockReturnValue(false);
   vi.mocked(tryReserveDailySpendMock).mockReset();
   vi.mocked(tryReserveDailySpendMock).mockReturnValue({
     granted: true,
@@ -556,6 +563,27 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(runStackConsolidationMock).toHaveBeenCalledTimes(2);
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledTimes(1);
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
+  });
+
+  it("mid-dispatch credentials_missing deferral in a mixed pool preserves the row draft and continues later healthy rows", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+    const missingCredsDeferred = Object.assign(
+      new Error("sender identity 'smartlead:missing@x.dev' is missing direct mailbox credentials"),
+      { name: "SendDeferredError", reason: "credentials_missing" },
+    );
+    runStackConsolidationMock.mockRejectedValueOnce(missingCredsDeferred).mockResolvedValueOnce({
+      drafted: [{ subject: "ok-2", body: "b2", flags: [], sent: true, receiptIds: [2] }],
+    });
+
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+
+    expect(out).toEqual({ drained: 2, sent: 1, deferred: 1, errors: [] });
+    expect(runStackConsolidationMock).toHaveBeenCalledTimes(2);
+    expect(ledgerStub.setQueueDraft).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueDraft.mock.calls[0]?.[0]).toMatchObject({ id: 20 });
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 20, status: "sent" });
+    expect(ledgerStub.clearQueueSendingMarker).toHaveBeenCalledWith(10, expect.any(String));
   });
 
   it("a throw on one target persists an error flag, the rest of the batch keeps going", async () => {
