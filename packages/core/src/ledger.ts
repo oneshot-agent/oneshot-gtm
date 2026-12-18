@@ -2895,7 +2895,12 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.dequeueApproved */
-  dequeueApproved(opts: { playName: string; limit?: number; leaseSeconds?: number }): QueueRow[] {
+  dequeueApproved(opts: {
+    playName: string;
+    limit?: number;
+    leaseSeconds?: number;
+    accept?: (row: QueueRow) => boolean;
+  }): QueueRow[] {
     return this.queue.dequeueApproved(opts);
   }
 

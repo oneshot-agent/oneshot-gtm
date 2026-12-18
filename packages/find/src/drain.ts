@@ -128,12 +128,37 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     );
   };
   let emailCapacity: boolean | undefined;
-  let preDeferred = 0;
+  const deferredIds = new Set<number>();
+  const acceptRow = (row: QueueRow): boolean => {
+    if (opts.dryRun || channelOf(row.channel) !== "email") return true;
+    if (waitingOutTouchElsewhere(row)) return true;
+    if (emailCapacity === undefined) emailCapacity = hasAnySendCapacity();
+    if (isEmailRowBlocked(row, emailCapacity)) {
+      deferredIds.add(row.id);
+      return false;
+    }
+    return true;
+  };
   const rows: QueueRow[] = [];
   for (;;) {
     const need = limit - rows.length;
     if (need <= 0) break;
-    const batch = ledger.dequeueApproved({ playName: opts.playName, limit: need });
+    let acceptUsed = false;
+    const batch = ledger.dequeueApproved({
+      playName: opts.playName,
+      limit: need,
+      ...(opts.dryRun
+        ? {}
+        : {
+            // Skip blocked email rows before leasing so channel switches,
+            // payload patches, and DNC rejections still succeed on them.
+            accept: (row) => {
+              acceptUsed = true;
+              return acceptRow(row);
+            },
+          }),
+    });
+    let skippedRepeatedBlocked = 0;
     for (const row of batch) {
       const sender = firstTouchSender(channelOf(row.channel));
       // No sender for this channel yet: leave the row approved rather than
@@ -142,19 +167,19 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       if (sender === "manual" && hasCleanDraft(row)) continue;
       // Another workspace emailed them inside the hold window: no redraft until it lapses.
       if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
-      // Skip deferred email rows inside the refill loop so blocked prefixes do
-      // not starve newer eligible rows or consume daily-spend reservations.
-      if (!opts.dryRun && channelOf(row.channel) === "email") {
-        if (emailCapacity === undefined) emailCapacity = hasAnySendCapacity();
-        if (isEmailRowBlocked(row, emailCapacity)) {
-          preDeferred++;
+      if (!acceptUsed) {
+        const seen = deferredIds.has(row.id);
+        if (!acceptRow(row)) {
+          if (seen) skippedRepeatedBlocked++;
           continue;
         }
       }
       rows.push(row);
     }
     if (batch.length < need) break;
+    if (!acceptUsed && batch.length > 0 && skippedRepeatedBlocked === batch.length) break;
   }
+  const preDeferred = deferredIds.size;
   const outcome: DrainOutcome = {
     drained: preDeferred + rows.length,
     sent: 0,

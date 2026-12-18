@@ -300,4 +300,73 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
       claimSpy.mockRestore();
     }
   });
+
+  it("never leases blocked email rows across pages so channel switch, payload patch, DNC reject, and immediate recovery still work", async () => {
+    const ledger = core.getLedger();
+    // 55 blocked rows (crosses the 50-row cursor page boundary) followed by 1 eligible row.
+    const blockedIds: number[] = [];
+    for (let i = 0; i < 55; i++) {
+      const email = `blocked-page-${i}@target.example`;
+      ledger.assignSender(email, SL_MISSING.id);
+      blockedIds.push(enqueueApproved(email));
+    }
+    const eligibleId = enqueueApproved("eligible-after-page@target.example");
+
+    runMock.mockImplementation(async (o: { queueId: number }) => ({
+      drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [o.queueId] }],
+    }));
+
+    const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 2 });
+
+    expect(out).toEqual({ drained: 56, sent: 1, deferred: 55, errors: [] });
+    expect(ledger.getQueueRow(eligibleId)!.status).toBe("sent");
+    for (const id of blockedIds) {
+      const r = ledger.getQueueRow(id)!;
+      expect(r.status).toBe("approved");
+      expect(r.drain_claimed_at).toBeNull();
+    }
+
+    // Immediately after drain (no lease wait), blocked rows accept channel switch,
+    // payload patch, and do-not-contact rejection.
+    expect(ledger.setQueueChannel(blockedIds[0]!, "linkedin")).toBe("changed");
+    expect(
+      ledger.patchLiveQueuePayload({ id: blockedIds[1]!, patch: { offer: "updated-offer" } }),
+    ).toBe(true);
+    expect(ledger.rejectUnsentForDoNotContact(blockedIds[2]!, "dnc")).toBe(true);
+
+    // Exhausted pool capacity also leaves all blocked rows unleased (not just `limit`).
+    core.saveConfig({
+      ...core.loadConfig(),
+      emailProvider: "oneshot",
+      emailIdentities: [{ ...GMAIL_GOOD, maxPerDay: 1 }],
+    });
+    ledger.recordReceipt({
+      playName: PLAY,
+      callType: "email.send",
+      senderIdentity: GMAIL_GOOD.id,
+    });
+    const cappedIds = [
+      enqueueApproved("capped-1@target.example"),
+      enqueueApproved("capped-2@target.example"),
+      enqueueApproved("capped-3@target.example"),
+    ];
+    const cappedOut = await drainQueue({ playName: PLAY, dryRun: false, limit: 1 });
+    expect(cappedOut.sent).toBe(0);
+    for (const id of cappedIds) {
+      expect(ledger.getQueueRow(id)!.drain_claimed_at).toBeNull();
+    }
+    expect(ledger.setQueueChannel(cappedIds[0]!, "linkedin")).toBe("changed");
+    expect(ledger.patchLiveQueuePayload({ id: cappedIds[1]!, patch: { offer: "v2" } })).toBe(true);
+    expect(ledger.rejectUnsentForDoNotContact(cappedIds[2]!, "dnc")).toBe(true);
+
+    // When credentials recover, remaining blocked rows drain immediately without waiting 15m.
+    core.saveConfig({
+      ...core.loadConfig(),
+      emailProvider: "oneshot",
+      emailIdentities: [SL_MISSING, GMAIL_GOOD],
+    });
+    setHealth(SL_MISSING, "connected");
+    const recovered = await drainQueue({ playName: PLAY, dryRun: false, limit: 1 });
+    expect(recovered).toEqual({ drained: 1, sent: 1, deferred: 0, errors: [] });
+  });
 });

@@ -1498,8 +1498,14 @@ export class QueueStore {
    * Atomic claim-and-return: SELECT + `drain_claimed_at` UPDATE in one
    * transaction so concurrent drains can't overlap. 15-min lease self-heals a
    * crashed drain; held/error rows back off for the lease duration.
+   * When `accept` is provided, rows it rejects are skipped without leasing.
    */
-  dequeueApproved(opts: { playName: string; limit?: number; leaseSeconds?: number }): QueueRow[] {
+  dequeueApproved(opts: {
+    playName: string;
+    limit?: number;
+    leaseSeconds?: number;
+    accept?: (row: QueueRow) => boolean;
+  }): QueueRow[] {
     // Never longer than the shared lease: the payload and channel writers
     // treat a claim older than it as expired.
     const leaseSeconds = Math.min(opts.leaseSeconds ?? DRAIN_LEASE_SECONDS, DRAIN_LEASE_SECONDS);
@@ -1507,16 +1513,18 @@ export class QueueStore {
     const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
     const txn = this.db.transaction((): QueueRow[] => {
-      const rows = this.db
-        .query(
-          `SELECT * FROM target_queue
-           WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-             AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-             AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-           ORDER BY found_at ASC, id ASC
-           LIMIT ?`,
-        )
-        .all(opts.playName, cutoff, limit) as QueueRow[];
+      const rows = opts.accept
+        ? this.selectAcceptedApproved(opts.playName, cutoff, limit, opts.accept)
+        : (this.db
+            .query(
+              `SELECT * FROM target_queue
+               WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                 AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                 AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+               ORDER BY found_at ASC, id ASC
+               LIMIT ?`,
+            )
+            .all(opts.playName, cutoff, limit) as QueueRow[]);
       if (rows.length === 0) return [];
       const ids = rows.map((r) => r.id);
       const placeholders = ids.map(() => "?").join(",");
@@ -1532,6 +1540,57 @@ export class QueueStore {
     // silently overwrites the first's claim. Both drains would consider the
     // rows theirs. IMMEDIATE serializes the whole thing across connections.
     return txn.immediate();
+  }
+
+  private selectAcceptedApproved(
+    playName: string,
+    cutoff: string,
+    limit: number,
+    accept: (row: QueueRow) => boolean,
+  ): QueueRow[] {
+    if (limit <= 0) return [];
+    const accepted: QueueRow[] = [];
+    const pageSize = Math.max(limit, 50);
+    let cursorFoundAt: string | null = null;
+    let cursorId = 0;
+    while (accepted.length < limit) {
+      const page = (
+        cursorFoundAt === null
+          ? this.db
+              .query(
+                `SELECT * FROM target_queue
+                 WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                   AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                   AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+                 ORDER BY found_at ASC, id ASC
+                 LIMIT ?`,
+              )
+              .all(playName, cutoff, pageSize)
+          : this.db
+              .query(
+                `SELECT * FROM target_queue
+                 WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                   AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                   AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+                   AND (found_at > ? OR (found_at = ? AND id > ?))
+                 ORDER BY found_at ASC, id ASC
+                 LIMIT ?`,
+              )
+              .all(playName, cutoff, cursorFoundAt, cursorFoundAt, cursorId, pageSize)
+      ) as QueueRow[];
+      if (page.length === 0) break;
+      for (const row of page) {
+        if (accept(row)) {
+          accepted.push(row);
+          if (accepted.length >= limit) break;
+        }
+      }
+      const last = page[page.length - 1]!;
+      cursorFoundAt = last.found_at;
+      cursorId = last.id;
+      if (page.length < pageSize) break;
+    }
+    return accepted;
   }
 
   expirePendingOlderThan(days: number): number {
