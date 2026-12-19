@@ -725,7 +725,7 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
         },
       ],
     });
-    const SL_OTHER: core.EmailIdentity = {
+    const SL_OTHER: EmailIdentity = {
       id: "smartlead:other-healthy@acme.example",
       provider: "smartlead",
       address: "other-healthy@acme.example",

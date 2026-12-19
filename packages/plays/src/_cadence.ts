@@ -2629,9 +2629,7 @@ export async function runCadenceStepForProspect(
     mailDraft || opts.persistedPayload
       ? null
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
-  const introCredsWait = checkMissingMailboxCredentials(
-    selectedSenderForThread(intro?.identityId),
-  );
+  const introCredsWait = checkMissingMailboxCredentials(selectedSenderForThread(intro?.identityId));
   if (introCredsWait) return introCredsWait;
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.

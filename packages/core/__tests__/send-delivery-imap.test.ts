@@ -484,8 +484,18 @@ describe("imapSentReader", () => {
         });
         return receiptId;
       };
-      const sl1 = insertReceipt("smartlead", slApi.id, "p1@example.org", "2026-10-01T10:00:00.000Z");
-      const sl2 = insertReceipt("smartlead", slApi.id, "p2@example.org", "2026-10-01T10:01:00.000Z");
+      const sl1 = insertReceipt(
+        "smartlead",
+        slApi.id,
+        "p1@example.org",
+        "2026-10-01T10:00:00.000Z",
+      );
+      const sl2 = insertReceipt(
+        "smartlead",
+        slApi.id,
+        "p2@example.org",
+        "2026-10-01T10:01:00.000Z",
+      );
       const gm1 = insertReceipt("gmail", gmailId.id, "p3@example.org", "2026-10-01T10:02:00.000Z");
 
       mocks.mailboxConnection.mockRejectedValue(
