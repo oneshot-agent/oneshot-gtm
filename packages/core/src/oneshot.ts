@@ -82,11 +82,13 @@ import {
 import {
   mailboxConnection,
   MailboxCredentialsMissingError,
+  MailboxLookupError,
   mailboxOverride,
 } from "./mailbox-config.ts";
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
+  hasAnySendCapacity,
   isTransientToolError,
   missingCredentialsMessage,
   RecentlyContactedError,
@@ -766,6 +768,27 @@ function hashKey(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 12);
 }
 
+function smtpConnectionForSend(identity: EmailIdentity, fromEmail: string) {
+  return mailboxConnection(identity.id).catch((err: unknown) => {
+    if (!(err instanceof MailboxCredentialsMissingError)) throw err;
+    if (!mailboxOverride(identity.id, fromEmail)) {
+      const store = getLedger().mailboxes;
+      const prior = store.health(identity);
+      store.setState(`health:${identity.id}`, {
+        identityId: identity.id,
+        address: fromEmail,
+        lastSyncAt: prior?.lastSyncAt ?? null,
+        messages: prior?.messages ?? 0,
+        backfillRemaining: prior?.backfillRemaining ?? true,
+        status: "credentials_missing",
+        error: err.message,
+        prefill: err.prefill,
+      } satisfies MailboxHealth);
+    }
+    throw new SendDeferredError(missingCredentialsMessage(fromEmail));
+  });
+}
+
 /**
  * Direct-SMTP send through a Smartlead mailbox (`sendVia: "smtp"`): the
  * mailbox's own SMTP, a deterministic Message-ID, and the `outbound_sends`
@@ -786,24 +809,7 @@ async function sendEmailViaMailboxSmtp(
   }
   // Resolved before the claim: no credentials means nothing is attempted, and
   // the server decides whether Sent can prove an interrupted send went out.
-  const connection = await mailboxConnection(identity.id).catch((err: unknown) => {
-    if (!(err instanceof MailboxCredentialsMissingError)) throw err;
-    if (!mailboxOverride(identity.id, fromEmail)) {
-      const store = getLedger().mailboxes;
-      const prior = store.health(identity);
-      store.setState(`health:${identity.id}`, {
-        identityId: identity.id,
-        address: fromEmail,
-        lastSyncAt: prior?.lastSyncAt ?? null,
-        messages: prior?.messages ?? 0,
-        backfillRemaining: prior?.backfillRemaining ?? true,
-        status: "credentials_missing",
-        error: err.message,
-        prefill: err.prefill,
-      } satisfies MailboxHealth);
-    }
-    throw new SendDeferredError(missingCredentialsMessage(fromEmail));
-  });
+  const connection = await smtpConnectionForSend(identity, fromEmail);
   // Once the server has accepted the message, nothing after it (the receipt
   // write) can make the failure definite: a retry would be a second email.
   let accepted = false;
@@ -1138,9 +1144,22 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       );
     }
   }
-  // Sender rotation: resolve the sticky per-prospect identity BEFORE any
-  // network call. Throws SendDeferredError when every identity is at its
-  // daily cap: callers leave the work queued for tomorrow.
+  if (!getLedger().getSenderAssignment(input.to)) {
+    let missing: SendDeferredError | undefined;
+    for (const identity of resolveIdentities(loadConfig())) {
+      if (identity.provider !== "smartlead" || identity.sendVia !== "smtp" || !identity.address)
+        continue;
+      if (getLedger().mailboxes.health(identity)) continue;
+      assertSendClaim(`email to ${input.to}`);
+      try {
+        await smtpConnectionForSend(identity, identity.address.trim().toLowerCase());
+      } catch (err) {
+        if (err instanceof MailboxLookupError) break;
+        if (err instanceof SendDeferredError) missing = err;
+      }
+    }
+    if (missing && !hasAnySendCapacity()) throw missing;
+  }
   // A reply that only goes out in its thread is held, not failed, while the
   // recipient's sender is out of the pool: restoring the sender frees it.
   if (input.requireThread) {

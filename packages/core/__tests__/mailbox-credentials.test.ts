@@ -100,6 +100,21 @@ it("defers a missing SMTP sender discovered during a send before the first sync"
   });
   expect(lookup).toHaveBeenCalledTimes(1);
   expect(hasAnySendCapacity()).toBe(false);
+  expect(getLedger().getSenderAssignment("cold@example.org")).toBeNull();
+});
+
+it("routes a fresh prospect past an unsynced missing mailbox before pinning", async () => {
+  const cold = { ...smtp, id: "cold-pool" };
+  const api = { ...smtp, id: "api", address: "other@example.com", sendVia: "provider" as const };
+  saveConfig({ ...loadConfig(), emailIdentities: [cold, api] });
+  lookup
+    .mockResolvedValueOnce(Response.json([account]))
+    .mockResolvedValueOnce(Response.json({ id: "sent" }));
+  const to = "new-pool@example.org";
+  await sendEmail({ to, subject: "Hello", body: "Hi" }, { playName: "cold" });
+  expect(getLedger().getSenderAssignment(to)).toBe(api.id);
+  expect(mailboxHealth()[0]?.status).toBe("credentials_missing");
+  expect(lookup).toHaveBeenCalledTimes(2);
 });
 
 it("excludes missing SMTP senders from rotation and cap without changing their pins", async () => {
