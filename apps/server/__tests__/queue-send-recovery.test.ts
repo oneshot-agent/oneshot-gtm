@@ -200,6 +200,33 @@ describe("a Send accepted by the provider and interrupted before its records", (
   });
 });
 
+describe("a Send whose row or key cannot go out as read", () => {
+  it("refuses a key whose earlier attempt was never confirmed accepted, and records no send", async () => {
+    const { id, email, key } = reviewed();
+    sdk.email.mockRejectedValueOnce(new Error("socket hang up"));
+    expect((await click(id)).status).toBe(429);
+    for (const hold of getSharedDb().paymentHolds())
+      getSharedDb().releasePayment(hold.key, hold.claim_token);
+    // The sweep's last verdict on an outcome it could never read.
+    ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown; not resent" });
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "not_found", submittedAt: null });
+
+    const res = await click(id);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      error: expect.stringContaining("could not be confirmed"),
+    });
+    expect(sdk.email).toHaveBeenCalledTimes(1);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ status: "not_found", receiptId: null });
+    expect(ledger.findProspectByEmail(email)).toBeNull();
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "approved",
+      send_started_at: null,
+      prospect_id: null,
+    });
+  });
+});
+
 describe("a Send retried after an earlier attempt of the same email", () => {
   it("after a definite rejection, names the row as the retry read it", async () => {
     const { id, key } = reviewed();

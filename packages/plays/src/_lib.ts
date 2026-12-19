@@ -2019,6 +2019,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           body: opts.draft.body,
           // One first touch per (play, recipient): a re-draft keeps the key.
           idempotencyKey: outboundSendKey({ play: opts.playName, who: opts.to, step: 0 }),
+          acceptedOnly: true,
         },
         firstTouchContext(opts),
       );

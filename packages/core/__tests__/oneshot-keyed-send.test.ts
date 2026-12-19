@@ -230,6 +230,27 @@ describe("sendVia smtp", () => {
     expect(again.result.request_id).toBe(first.result.request_id);
   });
 
+  it("refuses to replay an attempt the transport never accepted, for a sender that asks", async () => {
+    const key = keyFor();
+    mocks.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error("socket hang up")));
+    const send = () =>
+      sendEmail({ to, subject: "s", body: "b", idempotencyKey: key, acceptedOnly: true }, ctx);
+    await expect(send()).rejects.toBeInstanceOf(UncertainSendError);
+    // The sweep gave up without reading an outcome: terminal, and never accepted.
+    ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown" });
+
+    const err = await send().catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(UncertainSendError);
+    expect((err as Error).message).toMatch(/could not be confirmed/);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "not_found",
+      attempts: 1,
+      receiptId: null,
+    });
+    expect(ledger.countReceipts()).toBe(0);
+  });
+
   it("keeps the touch and blocks the next attempt when the outcome is unknown", async () => {
     const key = keyFor();
     // Dropped after DATA: no SMTP response code.

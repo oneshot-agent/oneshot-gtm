@@ -147,6 +147,12 @@ export interface SendEmailInput {
    * can't carry it sends nothing (`ThreadUnavailableError`) instead of a new email.
    */
   requireThread?: boolean;
+  /**
+   * An earlier attempt under `idempotencyKey` counts as sent only when the
+   * transport is on record accepting it. One the sweep gave up on is refused
+   * instead of replayed: nothing is sent, and no receipt is written.
+   */
+  acceptedOnly?: boolean;
 }
 
 /** Where an earlier sent email lives, per transport (see `SendEmailInput.thread`). */
@@ -649,6 +655,12 @@ async function keyedSend(args: {
     threadKey: args.threadKey ?? null,
   });
   if (claim.verdict === "already_sent") {
+    // Not an UncertainSendError: nothing settles this key, so a deferral would never end.
+    if (args.input.acceptedOnly && !transportAccepted(claim.send)) {
+      throw new Error(
+        `an earlier attempt of this email to ${args.input.to} could not be confirmed — not sending again, and not counting it as sent`,
+      );
+    }
     return replayKeyedSend(claim.send, args.input.to, args.ctx, args.callType);
   }
   if (claim.verdict !== "send") {
