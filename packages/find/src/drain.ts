@@ -322,6 +322,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             if (accepted) {
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
               const saved = matchingDraft(row, accepted);
+              const proven = saved.subject !== undefined && unchangedSinceSend(row, accepted.prior);
               const fields = queueFirstTouchFields(row, payload, accepted.email, saved, "recovery");
               const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
               const receiptId =
@@ -342,9 +343,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 !ledger.getCadence(draft.prospectId, row.play_name) &&
                 getSequence(row.play_name)?.steps.length
               ) {
-                // Claimed for this row, and its saved draft is what went out:
-                // the row's offer and trigger are the intro's.
-                if (accepted.prior.queueId === row.id && saved.subject !== undefined) {
+                if (proven) {
                   const offer = offerOf(payload);
                   enrollInCadence({
                     prospectId: draft.prospectId,
@@ -586,6 +585,17 @@ function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
 function spendsRedraft(flags: readonly string[]): boolean {
   if (flags.some(isErrorFlag)) return false;
   return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
+}
+
+/**
+ * Whether the row is what the accepted send read: claimed for it, and unwritten
+ * (any channel, payload or draft write moves the revision) since an approval
+ * older than that claim. A replaced offer, or a later approval of one, fails.
+ */
+function unchangedSinceSend(row: QueueRow, send: OutboundSend): boolean {
+  if (send.queueId !== row.id) return false;
+  if (row.revision == null || row.approved_revision !== row.revision) return false;
+  return Date.parse(row.decided_at ?? row.reviewed_at ?? "") <= Date.parse(send.lastAttemptAt);
 }
 
 function matchingDraft(row: QueueRow, sent: DrainDraft): Partial<DrainDraft> {

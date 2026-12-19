@@ -173,20 +173,29 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
   const offer = { offer: "Audit", steps: "Review the stack" };
   const intro = { subject: "Intro", body: "Hello" };
 
-  function acceptedFrom(recipient: string, origin: (id: number) => number) {
+  /** A reviewed draft, then the approval that covers it: the order a founder's send follows. */
+  function reviewed(
+    recipient: string,
+    opts: { play?: string; payload?: Record<string, unknown> } = {},
+  ) {
     const ledger = getLedger();
     const id = ledger.enqueueTarget({
-      playName: PLAY,
-      payload: { email: recipient, offer, offerCandidates: [offer] },
+      playName: opts.play ?? PLAY,
+      payload: { email: recipient, offer, offerCandidates: [offer], ...opts.payload },
       dedupeKey: recipient,
       source: "test",
     })!;
-    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
     ledger.setQueueDraft({
       id,
       draft: { ...intro, flags: [], sent: false, receiptIds: [], dryRun: false },
     });
-    const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+    return id;
+  }
+
+  function accept(recipient: string, queueId: number, play = PLAY) {
+    const ledger = getLedger();
+    const key = outboundSendKey({ play, who: recipient, step: 0 });
     ledger.outboundSends.claim({
       key,
       recipient,
@@ -195,9 +204,15 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
       ...intro,
       messageId: `<${recipient}>`,
       sentEvidence: true,
-      queueId: origin(id),
+      queueId,
     });
     ledger.outboundSends.mark(key, "submitted");
+    return key;
+  }
+
+  function acceptedFrom(recipient: string, origin: (id: number) => number) {
+    const id = reviewed(recipient);
+    accept(recipient, origin(id));
     return id;
   }
 
@@ -222,6 +237,85 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     const row = ledger.getQueueRow(id)!;
     expect(JSON.parse(row.last_draft_json!).flags).toEqual(["cadence-review"]);
     expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
+  });
+
+  it("enrolls a retry that replaced another row's definitely failed draft", async () => {
+    const ledger = getLedger();
+    const recipient = "retried@acme.example";
+    const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+    ledger.outboundSends.claim({
+      key,
+      recipient,
+      identityId: "smtp:a",
+      transport: "smtp",
+      subject: "Earlier draft",
+      body: "Rejected at the server",
+      messageId: `<${recipient}>`,
+      sentEvidence: true,
+      queueId: 9000,
+    });
+    ledger.outboundSends.mark(key, "failed", { error: "550" });
+    const id = reviewed(recipient);
+    accept(recipient, id);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ ...intro, attempts: 2, queueId: id });
+
+    const out = await drainNextLease();
+    expect(out).toMatchObject({ sent: 1, errors: [] });
+    expect(out.held).toBeUndefined();
+    const row = ledger.getQueueRow(id)!;
+    const receiptId = ledger.outboundSends.get(key)!.receiptId;
+    expect(receiptId).toBeTypeOf("number");
+    expect(ledger.listSequenceEventsForProspectPlay(row.prospect_id!, PLAY)).toMatchObject([
+      { step_index: 0, receipt_id: receiptId },
+    ]);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toMatchObject({
+      status: "active",
+      queue_id: id,
+    });
+  });
+
+  it("holds the cadence when the row's offer was replaced after acceptance, its draft unchanged", async () => {
+    const ledger = getLedger();
+    const recipient = "patched@acme.example";
+    const id = reviewed(recipient);
+    accept(recipient, id);
+    const replacement = { offer: "Replacement", steps: "Different steps" };
+    expect(
+      ledger.patchLiveQueuePayload({
+        id,
+        patch: { offer: replacement, offerCandidates: [replacement] },
+      }),
+    ).toBe(true);
+    const patched = ledger.getQueueRow(id)!;
+    expect(patched.status).toBe("approved");
+    expect(JSON.parse(patched.last_draft_json!)).toMatchObject(intro);
+
+    expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
+    const row = ledger.getQueueRow(id)!;
+    expect(JSON.parse(row.last_draft_json!).flags).toEqual(["cadence-review"]);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
+  });
+
+  it("holds the cadence when the row was approved again after acceptance", async () => {
+    const ledger = getLedger();
+    const recipient = "reapproved@acme.example";
+    const id = reviewed(recipient);
+    accept(recipient, id);
+    vi.setSystemTime(new Date(Date.now() + 1000));
+    ledger.updateQueuePayload({
+      id,
+      payload: { email: recipient, offer: { offer: "Replacement", steps: "Different steps" } },
+    });
+    ledger.setQueueDraft({
+      id,
+      draft: { ...intro, flags: [], sent: false, receiptIds: [], dryRun: false },
+    });
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+    const again = ledger.getQueueRow(id)!;
+    expect(again.approved_revision).toBe(again.revision);
+
+    expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
+    expect(ledger.getCadence(ledger.getQueueRow(id)!.prospect_id!, PLAY)).toBeNull();
   });
 });
 
