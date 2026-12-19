@@ -18,6 +18,7 @@ import {
   currentWorkspaceName,
   firstTouchSender,
   recentTouchElsewhere,
+  recordContactTouch,
 } from "@oneshot-gtm/core";
 import {
   type DraftedRow,
@@ -312,6 +313,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               if (!current) return false;
             }
             if (accepted) {
+              recordContactTouch(accepted.email, row.play_name);
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
               const fields = queueFirstTouchFields(
                 row,

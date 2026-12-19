@@ -69,6 +69,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
   cadenceGoalId: () => "goal",
   recoverAcceptedEmailReceipt: () => 8,
+  recordContactTouch: vi.fn(),
   extractBusinessAddress: (
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).extractBusinessAddress,
@@ -159,10 +160,11 @@ vi.mock("@oneshot-gtm/plays", async () => {
 });
 
 const { drainQueue, idsForSentDrafts } = await import("../src/drain.ts");
-const { outboundSendKey, tryReserveDailySpend: tryReserveDailySpendMock } =
+const { outboundSendKey, recordContactTouch, tryReserveDailySpend: tryReserveDailySpendMock } =
   await import("@oneshot-gtm/core");
 
 beforeEach(() => {
+  vi.mocked(recordContactTouch).mockClear();
   credentials.mockReset();
   ledgerStub.outboundSends.get.mockReset();
   ledgerStub.getTrigger.mockReset();
@@ -571,6 +573,8 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
     expect(capacity).toHaveBeenCalledTimes(2);
     expect(credentials).toHaveBeenCalledWith("s30@x.dev");
+    expect(recordContactTouch).toHaveBeenCalledExactlyOnceWith(email, play);
+    expect(recordContactTouch).toHaveBeenCalledBefore(ledgerStub.setQueueStatus);
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
     expect(ledgerStub.upsertProspect).toHaveBeenCalledWith(
       expect.objectContaining({
