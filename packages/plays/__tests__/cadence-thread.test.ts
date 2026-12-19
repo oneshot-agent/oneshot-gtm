@@ -357,6 +357,7 @@ describe("preview and send", () => {
       );
     try {
       await runCadenceStepForProspect({ prospectId: id, playName: THREE.playName, dryRun: false });
+      expect(issue).toHaveBeenCalledWith(ledger.getProspectById(id)!.email, undefined);
       expect(sends).toHaveLength(1);
     } finally {
       issue.mockRestore();
