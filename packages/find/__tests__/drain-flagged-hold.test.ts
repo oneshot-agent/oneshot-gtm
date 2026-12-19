@@ -203,13 +203,13 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
   /** A reviewed draft, then the approval that covers it: the order a founder's send follows. */
   function reviewed(
     recipient: string,
-    opts: { play?: string; payload?: Record<string, unknown> } = {},
+    opts: { play?: string; payload?: Record<string, unknown>; dedupeKey?: string } = {},
   ) {
     const ledger = getLedger();
     const id = ledger.enqueueTarget({
       playName: opts.play ?? PLAY,
       payload: { email: recipient, offer, offerCandidates: [offer], ...opts.payload },
-      dedupeKey: recipient,
+      dedupeKey: opts.dedupeKey ?? recipient,
       source: "test",
     })!;
     ledger.setQueueDraft({
@@ -394,6 +394,83 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     // The follow-up builder reads the closed window and writes nothing.
     const followUp = getSequence(play)!.steps[0]!;
     expect(await followUp.builder({ prospect: { id: prospectId } } as never)).toBeNull();
+  });
+
+  it("settles the row the intro was sent from before an older row for the same address", async () => {
+    const ledger = getLedger();
+    const play = "sources-sought";
+    const recipient = "shared@agency.example";
+    const notice = { agency: "GSA", noticeNumber: "N-2", responseDeadline: "2020-01-01" };
+    const key = outboundSendKey({ play, who: recipient, step: 0 });
+    // The older row's own send failed definitely; the newer row's retry was accepted.
+    const older = reviewed(recipient, { play, payload: { noticeNumber: "N-1" } });
+    ledger.outboundSends.claim({
+      key,
+      recipient,
+      identityId: "smtp:a",
+      transport: "smtp",
+      ...intro,
+      messageId: `<${recipient}>`,
+      sentEvidence: true,
+      queueId: older,
+      queueRevision: ledger.getQueueRow(older)!.revision ?? null,
+    });
+    ledger.outboundSends.mark(key, "failed", { error: "550" });
+    const owner = reviewed(recipient, { play, payload: notice, dedupeKey: "newer-row" });
+    expect(owner).toBeGreaterThan(older);
+    await accept(recipient, owner, play);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ attempts: 2, queueId: owner });
+
+    const first = await drainQueue({ playName: play, dryRun: false, limit: 10 });
+    expect(first).toMatchObject({ sent: 1, deferred: 1, errors: [] });
+    expect(first.held).toBeUndefined();
+    expect(ledger.getQueueRow(older)).toMatchObject({ status: "approved", send_started_at: null });
+    const prospectId = ledger.getQueueRow(owner)!.prospect_id!;
+    expect(ledger.getCadence(prospectId, play)).toMatchObject({
+      status: "active",
+      queue_id: owner,
+    });
+    const step0 = () =>
+      JSON.parse(ledger.listSequenceEventsForProspectPlay(prospectId, play)[0]!.metadata_json!);
+    expect(step0()).toMatchObject({ ...intro, ...notice });
+    const followUp = getSequence(play)!.steps[0]!;
+    expect(await followUp.builder({ prospect: { id: prospectId } } as never)).toBeNull();
+
+    // The older row then settles against the owner's event and sequence, and takes neither.
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    const second = await drainQueue({ playName: play, dryRun: false, limit: 10 });
+    expect(second).toMatchObject({ sent: 1, errors: [] });
+    expect(second.held).toBeUndefined();
+    expect(ledger.getQueueRow(older)!.status).toBe("sent");
+    expect(step0()).toMatchObject({ ...intro, ...notice });
+    expect(ledger.getCadence(prospectId, play)).toMatchObject({ queue_id: owner });
+  });
+
+  it("holds the cadence when step 0 was already written without the row's evidence", async () => {
+    const ledger = getLedger();
+    const play = "sources-sought";
+    const recipient = "consumed@agency.example";
+    const notice = { agency: "GSA", noticeNumber: "N-3", responseDeadline: "2020-01-01" };
+    const id = reviewed(recipient, { play, payload: notice });
+    const key = await accept(recipient, id, play);
+    // Another row's settlement of the same accepted email: its receipt, none of the notice.
+    const prospectId = ledger.upsertProspect({ email: recipient });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: play,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: ledger.outboundSends.get(key)!.receiptId!,
+      metadata: intro,
+    });
+
+    expect(await drainQueue({ playName: play, dryRun: false, limit: 10 })).toMatchObject({
+      sent: 1,
+      held: { "cadence-review": 1 },
+    });
+    expect(ledger.getCadence(prospectId, play)).toBeNull();
+    expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!).flags).toEqual(["cadence-review"]);
   });
 
   it("counts a row sent as an earlier attempt's email as held for cadence review", async () => {

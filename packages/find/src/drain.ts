@@ -154,6 +154,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       // letting an email play dispatch it.
       if (sender === "unavailable") continue;
       if (sender === "manual" && hasCleanDraft(row)) continue;
+      // The row an accepted intro was sent from settles first: its step 0 carries the evidence.
+      if (!opts.dryRun && sender === "api" && awaitsOwner(row)) {
+        deferred++;
+        continue;
+      }
       // Another workspace emailed them inside the hold window: no redraft until it lapses.
       if (sender === "api" && waitingOutTouchElsewhere(row)) {
         const email = !opts.dryRun && channelOf(row.channel) === "email" && queueEmail(row);
@@ -350,7 +355,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 !ledger.getCadence(draft.prospectId, row.play_name) &&
                 getSequence(row.play_name)?.steps.length
               ) {
-                if (proven) {
+                if (proven && step0Carries(draft.prospectId, row, receiptId, fields.metadata)) {
                   const offer = offerOf(payload);
                   enrollInCadence({
                     prospectId: draft.prospectId,
@@ -514,6 +519,51 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     return false;
   }
 
+  /** Whether another approved row provably sent the intro this row's address already has. */
+  function awaitsOwner(row: QueueRow): boolean {
+    const email = channelOf(row.channel) === "email" ? queueEmail(row) : null;
+    const prior = email ? acceptedFirstTouch(row, email) : null;
+    if (!prior || prior.queueId == null || prior.queueId === row.id) return false;
+    const owner = ledger.getQueueRow(prior.queueId);
+    return (
+      owner?.status === "approved" &&
+      owner.play_name === row.play_name &&
+      sentFromRow(owner, prior) &&
+      matchingDraft(owner, prior).subject !== undefined
+    );
+  }
+
+  /**
+   * Whether the persisted step 0 is this receipt's and carries the intro's
+   * evidence: one another row's settlement wrote first has none of it, and the
+   * follow-ups would read a known deadline as unknown.
+   */
+  function step0Carries(
+    prospectId: number,
+    row: QueueRow,
+    receiptId: number,
+    evidence: Record<string, unknown> = {},
+  ): boolean {
+    // `receipt_id` is on the stored row; the record type does not name it.
+    const event = (
+      ledger.listSequenceEventsForProspectPlay(prospectId, row.play_name) as Array<{
+        step_index: number;
+        metadata_json: string | null;
+        receipt_id?: number | null;
+      }>
+    ).find((e) => e.step_index === 0);
+    if (!event || event.receipt_id !== receiptId) return false;
+    let kept: Record<string, unknown>;
+    try {
+      kept = JSON.parse(event.metadata_json ?? "{}") as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+    return Object.entries(evidence).every(
+      ([key, value]) => JSON.stringify(kept[key]) === JSON.stringify(value),
+    );
+  }
+
   /** Whether the row still carries this drain's claim. */
   function stillClaimed(id: number, claimedAt: string): boolean {
     return ledger.getQueueRow(id)?.send_started_at === claimedAt;
@@ -608,7 +658,10 @@ function sentFromRow(row: QueueRow, send: OutboundSend): boolean {
   );
 }
 
-function matchingDraft(row: QueueRow, sent: DrainDraft): Partial<DrainDraft> {
+function matchingDraft(
+  row: QueueRow,
+  sent: Pick<DrainDraft, "subject" | "body">,
+): Partial<DrainDraft> {
   if (!row.last_draft_json) return {};
   try {
     const saved = JSON.parse(row.last_draft_json) as DrainDraft;

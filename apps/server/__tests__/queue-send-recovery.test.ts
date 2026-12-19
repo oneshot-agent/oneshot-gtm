@@ -44,11 +44,12 @@ const draftOf = (text: typeof INTRO) => ({
 
 /** A row whose draft the founder read, then approved. */
 function reviewed(play = PLAY, payload: Record<string, unknown> = {}) {
-  const email = `buyer${++n}@acme.example`;
+  const email =
+    typeof payload["email"] === "string" ? payload["email"] : `buyer${++n}@acme.example`;
   const id = ledger.enqueueTarget({
     playName: play,
     payload: { email, offer: A, offerCandidates: [A], ...payload },
-    dedupeKey: email,
+    dedupeKey: `${email}#${++n}`,
     source: "test",
   })!;
   ledger.setQueueDraft({ id, draft: draftOf(INTRO) });
@@ -231,6 +232,30 @@ describe("a second Send of an intro the provider already accepted", () => {
       sent: true,
       flags: ["cadence-review"],
     });
+  });
+
+  it("leaves the row it was sent from held when another row's Send settled it first", async () => {
+    const older = reviewed(NOTICES, { noticeNumber: "N-0" });
+    sdk.email.mockRejectedValueOnce(new ValidationError("recipient refused", "to"));
+    expect((await click(older.id)).status).toBe(400);
+    const owner = reviewed(NOTICES, { ...NOTICE, email: older.email });
+    await acceptedThenInterrupted(owner.id);
+    expect(ledger.outboundSends.get(older.key)).toMatchObject({ attempts: 2, queueId: owner.id });
+
+    // The older row's Send replays the owner's accepted email: no notice is its evidence.
+    expect((await click(older.id)).status).toBe(200);
+    expect(sdk.email).toHaveBeenCalledTimes(2);
+    expect(step0(older.id, NOTICES)).toEqual(INTRO);
+    expect(ledger.getCadence(prospectOf(older.id), NOTICES)).toBeNull();
+
+    expect(await drain(NOTICES)).toMatchObject({
+      sent: 1,
+      errors: [],
+      held: { "cadence-review": 1 },
+    });
+    expect(ledger.getQueueRow(owner.id)!.status).toBe("sent");
+    expect(ledger.getCadence(prospectOf(owner.id), NOTICES)).toBeNull();
+    expect(step0(owner.id, NOTICES)).not.toHaveProperty("responseDeadline");
   });
 });
 
