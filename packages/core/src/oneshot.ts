@@ -634,7 +634,7 @@ async function keyedSend(args: {
   const ticket = currentSendClaim();
   const claim = store.claim({
     key: args.key,
-    queueId: ticket?.ledger === getLedger().ledgerFile() ? ticket.queueId : null,
+    queueId: ticket && ticket.ledger === getLedger().ledgerFile() ? ticket.queueId : null,
     identityId: args.identity.id,
     transport: args.transport,
     recipient: args.input.to.trim().toLowerCase(),
