@@ -425,7 +425,19 @@ describe("OutboundSendStore.claim", () => {
                   message_id = COALESCE(message_id, ?)
             WHERE key = ?`,
         )
-        .run(at(60_000).toISOString(), "id-1", "smtp", 1, subject, body, null, null, null, null, key);
+        .run(
+          at(60_000).toISOString(),
+          "id-1",
+          "smtp",
+          1,
+          subject,
+          body,
+          null,
+          null,
+          null,
+          null,
+          key,
+        );
 
     store.claim(input({ queueId: 7, queueRevision: 3 }));
     store.mark(key, "failed", { error: "550", now: t0 });
