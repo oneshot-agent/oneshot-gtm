@@ -33,6 +33,7 @@ function row(id: number, payload: Record<string, unknown> = {}): QueueRow {
 }
 
 const ledgerStub = {
+  outboundSends: { get: vi.fn() },
   getTrigger: vi.fn(),
   dequeueApproved: vi.fn<(opts: { playName: string; limit?: number }) => QueueRow[]>(),
   setQueueDraft: vi.fn(),
@@ -63,6 +64,11 @@ vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
   hasAnySendCapacity: capacity,
   senderCredentialIssue: credentials,
+  outboundSendKey: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
+    .outboundSendKey,
+  transportAccepted: (
+    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
+  ).transportAccepted,
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: () => null,
@@ -140,9 +146,11 @@ vi.mock("@oneshot-gtm/plays", () => {
 });
 
 const { drainQueue, idsForSentDrafts } = await import("../src/drain.ts");
-const { tryReserveDailySpend: tryReserveDailySpendMock } = await import("@oneshot-gtm/core");
+const { outboundSendKey, tryReserveDailySpend: tryReserveDailySpendMock } =
+  await import("@oneshot-gtm/core");
 
 beforeEach(() => {
+  ledgerStub.outboundSends.get.mockReset();
   ledgerStub.getTrigger.mockReset();
   ledgerStub.dequeueApproved.mockReset();
   ledgerStub.setQueueDraft.mockReset();
@@ -520,6 +528,41 @@ describe("drainQueue per-target dispatch + persistence", () => {
       sentBy: "machine",
     });
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
+  });
+
+  it("settles an accepted first touch before capacity or credentials, but not an unconfirmed one", async () => {
+    const play = "stack-consolidation";
+    const email = "founder@x.dev";
+    const key = outboundSendKey({ play, who: email, step: 0 });
+    ledgerStub.dequeueApproved.mockReturnValue([
+      row(10, { email: "", founderEmail: email }),
+      row(20),
+      row(30),
+    ]);
+    ledgerStub.outboundSends.get.mockImplementation((lookup) =>
+      lookup === key
+        ? { status: "submitted", subject: "sent subject", body: "sent body", receiptId: 7 }
+        : { status: "not_found", submittedAt: null },
+    );
+    capacity.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    credentials.mockReturnValueOnce("Missing credentials for me@example.com");
+    const out = await drainQueue({ playName: play, dryRun: false });
+    expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+    expect(capacity).toHaveBeenCalledTimes(2);
+    expect(credentials).toHaveBeenCalledWith("s30@x.dev");
+    expect(runStackConsolidationMock).not.toHaveBeenCalled();
+    expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 10,
+        draft: expect.objectContaining({
+          subject: "sent subject",
+          body: "sent body",
+          sent: true,
+          receiptIds: [7],
+        }),
+      }),
+    );
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
   });
 

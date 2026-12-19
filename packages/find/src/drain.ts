@@ -2,7 +2,9 @@ import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
   hasAnySendCapacity,
+  outboundSendKey,
   senderCredentialIssue,
+  transportAccepted,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
@@ -190,13 +192,24 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
-      if (
-        !opts.dryRun &&
-        channelOf(row.channel) === "email" &&
-        (!hasAnySendCapacity() || senderCredentialIssue(queueEmail(row)))
-      ) {
-        outcome.deferred++;
-        continue;
+      let accepted: DrainDraft | undefined;
+      if (!opts.dryRun && channelOf(row.channel) === "email") {
+        const email = queueEmail(row);
+        const prior =
+          email &&
+          ledger.outboundSends.get(outboundSendKey({ play: row.play_name, who: email, step: 0 }));
+        if (prior && transportAccepted(prior)) {
+          accepted = {
+            subject: prior.subject,
+            body: prior.body,
+            flags: [],
+            sent: true,
+            receiptIds: prior.receiptId == null ? [] : [prior.receiptId],
+          };
+        } else if (!hasAnySendCapacity() || senderCredentialIssue(email)) {
+          outcome.deferred++;
+          continue;
+        }
       }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
@@ -225,13 +238,15 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         let draft: DrainDraft;
         try {
           // The provider is called only while this drain still holds the row's claim.
-          draft = opts.dryRun
-            ? await dispatchOneTarget(opts, row)
-            : await withSendFence(
-                { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                () => dispatchOneTarget(opts, row),
-                () => stillClaimed(row.id, claimedAt),
-              );
+          draft =
+            accepted ??
+            (opts.dryRun
+              ? await dispatchOneTarget(opts, row)
+              : await withSendFence(
+                  { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
+                  () => dispatchOneTarget(opts, row),
+                  () => stillClaimed(row.id, claimedAt),
+                ));
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
           // approved with their reviewed drafts intact. The 15-min drain lease
