@@ -322,7 +322,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             if (accepted) {
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
               const saved = matchingDraft(row, accepted);
-              const proven = saved.subject !== undefined && unchangedSinceSend(row, accepted.prior);
+              const proven = saved.subject !== undefined && sentFromRow(row, accepted.prior);
               // Only a proven row's payload is the intro's evidence (a notice's deadline).
               const fields = queueFirstTouchFields(
                 row,
@@ -595,14 +595,14 @@ function spendsRedraft(flags: readonly string[]): boolean {
 }
 
 /**
- * Whether the row is what the accepted send read: claimed for it, and unwritten
- * (any channel, payload or draft write moves the revision) since an approval
- * older than that claim. A replaced offer, or a later approval of one, fails.
+ * Whether the accepted send went out from the row as stored now: its claim
+ * names this row at this revision, which any channel, payload or draft write
+ * moves and no row repeats. A claim that recorded no revision proves nothing.
  */
-function unchangedSinceSend(row: QueueRow, send: OutboundSend): boolean {
-  if (send.queueId !== row.id) return false;
-  if (row.revision == null || row.approved_revision !== row.revision) return false;
-  return Date.parse(row.decided_at ?? row.reviewed_at ?? "") <= Date.parse(send.lastAttemptAt);
+function sentFromRow(row: QueueRow, send: OutboundSend): boolean {
+  return (
+    send.queueId === row.id && send.queueRevision != null && send.queueRevision === row.revision
+  );
 }
 
 function matchingDraft(row: QueueRow, sent: DrainDraft): Partial<DrainDraft> {

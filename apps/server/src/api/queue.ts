@@ -2951,7 +2951,13 @@ export async function sendDraftRoute(
   // Every release below is of this claim only: a later sender's stays theirs,
   // and the provider is called only while this claim still holds the row.
   const claimedAt = new Date().toISOString();
-  const sendClaim = { ledger: ledger.ledgerFile(), queueId: id, marker: claimedAt };
+  // The draft and payload read above go out as stored: the claim names their revision.
+  const sendClaim = {
+    ledger: ledger.ledgerFile(),
+    queueId: id,
+    marker: claimedAt,
+    revision: row.revision ?? null,
+  };
   const ownsSend = (): boolean => ledger.getQueueRow(id)?.send_started_at === claimedAt;
   const claimed = ledger.claimQueueSendingMarker({
     id,

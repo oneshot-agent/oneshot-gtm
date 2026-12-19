@@ -7,6 +7,25 @@ import type { QueueRow } from "@oneshot-gtm/core";
 // newer rows.
 
 const runMock = vi.fn();
+const sdk = vi.hoisted(() => ({ sent: 0 }));
+
+// A reviewed Send's own keyed send runs for real; the provider accepts it.
+// This package does not depend on the SDK: it is named where core loads it from.
+vi.mock("../../core/node_modules/@oneshot-agent/sdk", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  OneShot: class {
+    address = "0x-test-wallet";
+    email = async () => {
+      const id = `os-mail-${++sdk.sent}`;
+      return {
+        status: "sent",
+        request_id: `os-req-${sdk.sent}`,
+        cost: 0,
+        email: { id, provider_message_id: id, status: "sent" },
+      };
+    };
+  },
+}));
 
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
@@ -20,8 +39,14 @@ vi.mock("../src/queue-offer.ts", () => ({
   resolveQueueTargetWithOffer: async (row: QueueRow) => JSON.parse(row.payload_json),
 }));
 
-const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb, outboundSendKey } =
-  await import("@oneshot-gtm/core");
+const {
+  CONTACT_TOUCH_WINDOW_MS,
+  getLedger,
+  getSharedDb,
+  outboundSendKey,
+  sendEmail,
+  withSendFence,
+} = await import("@oneshot-gtm/core");
 const { getSequence, introThreadFor } = await import("@oneshot-gtm/plays");
 const { drainQueue } = await import("../src/drain.ts");
 
@@ -58,6 +83,7 @@ async function drainNextLease(limit = 10) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
+  vi.stubEnv("AGENT_PRIVATE_KEY", `0x${"1".repeat(8)}`);
   runMock.mockReset();
   const ledger = getLedger();
   for (const row of ledger.listQueue({ status: "approved", limit: 10_000 }))
@@ -66,6 +92,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 it("settles later acceptances but stops dispatching after an uncertain send", async () => {
@@ -193,32 +220,36 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     return id;
   }
 
-  function accept(recipient: string, queueId: number, play = PLAY) {
+  /**
+   * The keyed send a Send click makes under its claim of `queueId`, sending
+   * row `read` as stored; the provider accepts it and nothing else is recorded.
+   */
+  async function accept(recipient: string, queueId: number, play = PLAY, read = queueId) {
     const ledger = getLedger();
     const key = outboundSendKey({ play, who: recipient, step: 0 });
-    ledger.outboundSends.claim({
-      key,
-      recipient,
-      identityId: "smtp:a",
-      transport: "smtp",
-      ...intro,
-      messageId: `<${recipient}>`,
-      sentEvidence: true,
-      queueId,
-    });
-    ledger.outboundSends.mark(key, "submitted");
+    await withSendFence(
+      {
+        ledger: ledger.ledgerFile(),
+        queueId,
+        marker: "claimed",
+        revision: ledger.getQueueRow(read)!.revision ?? null,
+      },
+      () => sendEmail({ to: recipient, ...intro, idempotencyKey: key }, { playName: play }),
+      () => true,
+    );
+    expect(ledger.outboundSends.get(key)).toMatchObject({ ...intro, status: "confirmed" });
     return key;
   }
 
-  function acceptedFrom(recipient: string, origin: (id: number) => number) {
+  async function acceptedFrom(recipient: string, origin: (id: number) => number) {
     const id = reviewed(recipient);
-    accept(recipient, origin(id));
+    await accept(recipient, origin(id), PLAY, id);
     return id;
   }
 
   it("enrolls the cadence with the row's offer when the send was claimed for that row", async () => {
     const ledger = getLedger();
-    const id = acceptedFrom("proven@acme.example", (row) => row);
+    const id = await acceptedFrom("proven@acme.example", (row) => row);
     const out = await drainNextLease();
     expect(out).toMatchObject({ sent: 1, errors: [] });
     expect(out.held).toBeUndefined();
@@ -232,7 +263,7 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
 
   it("holds the cadence when the send was claimed for another row", async () => {
     const ledger = getLedger();
-    const id = acceptedFrom("unproven@acme.example", (row) => row + 1000);
+    const id = await acceptedFrom("unproven@acme.example", (row) => row + 1000);
     expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
     const row = ledger.getQueueRow(id)!;
     expect(JSON.parse(row.last_draft_json!).flags).toEqual(["cadence-review"]);
@@ -256,7 +287,7 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     });
     ledger.outboundSends.mark(key, "failed", { error: "550" });
     const id = reviewed(recipient);
-    accept(recipient, id);
+    await accept(recipient, id);
     expect(ledger.outboundSends.get(key)).toMatchObject({ ...intro, attempts: 2, queueId: id });
 
     const out = await drainNextLease();
@@ -274,11 +305,32 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     });
   });
 
+  it("holds the cadence when the claim for the row recorded no revision", async () => {
+    const ledger = getLedger();
+    const recipient = "unrecorded@acme.example";
+    const id = reviewed(recipient);
+    const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+    ledger.outboundSends.claim({
+      key,
+      recipient,
+      identityId: "smtp:a",
+      transport: "smtp",
+      ...intro,
+      messageId: `<${recipient}>`,
+      sentEvidence: true,
+      queueId: id,
+    });
+    ledger.outboundSends.mark(key, "submitted");
+
+    expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
+    expect(ledger.getCadence(ledger.getQueueRow(id)!.prospect_id!, PLAY)).toBeNull();
+  });
+
   it("holds the cadence when the row's offer was replaced after acceptance, its draft unchanged", async () => {
     const ledger = getLedger();
     const recipient = "patched@acme.example";
     const id = reviewed(recipient);
-    accept(recipient, id);
+    await accept(recipient, id);
     const replacement = { offer: "Replacement", steps: "Different steps" };
     expect(
       ledger.patchLiveQueuePayload({
@@ -300,8 +352,7 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     const ledger = getLedger();
     const recipient = "reapproved@acme.example";
     const id = reviewed(recipient);
-    accept(recipient, id);
-    vi.setSystemTime(new Date(Date.now() + 1000));
+    const key = await accept(recipient, id);
     ledger.updateQueuePayload({
       id,
       payload: { email: recipient, offer: { offer: "Replacement", steps: "Different steps" } },
@@ -313,6 +364,8 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
     const again = ledger.getQueueRow(id)!;
     expect(again.approved_revision).toBe(again.revision);
+    // The clock never moved: the approval carries the send's own instant.
+    expect(again.decided_at).toBe(ledger.outboundSends.get(key)!.lastAttemptAt);
 
     expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
     expect(ledger.getCadence(ledger.getQueueRow(id)!.prospect_id!, PLAY)).toBeNull();
@@ -329,7 +382,7 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
       responseDeadline: "2020-01-01",
     };
     const id = reviewed(recipient, { play, payload: notice });
-    accept(recipient, id, play);
+    await accept(recipient, id, play);
 
     const out = await drainQueue({ playName: play, dryRun: false, limit: 10 });
     expect(out).toMatchObject({ sent: 1, errors: [] });
