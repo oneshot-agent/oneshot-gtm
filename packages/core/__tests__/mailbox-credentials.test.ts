@@ -3,6 +3,7 @@ import { loadConfig, saveConfig } from "../src/config.ts";
 import { getLedger } from "../src/ledger.ts";
 import { resetMailboxConnections, saveMailboxConnection } from "../src/mailbox-config.ts";
 import { mailboxHealth, syncSmartleadMailboxes } from "../src/mailbox.ts";
+import { sendEmail } from "../src/oneshot.ts";
 import {
   hasAnySendCapacity,
   identityCapacities,
@@ -70,6 +71,19 @@ it("records missing SMTP credentials and only the four public connection default
   lookup.mockRejectedValueOnce(new Error("offline"));
   await syncSmartleadMailboxes(true);
   expect(mailboxHealth()[0]?.status).toBe("credentials_missing");
+});
+
+it("defers a missing SMTP sender discovered during a send before the first sync", async () => {
+  const identity = { ...smtp, id: "cold" };
+  saveConfig({ ...loadConfig(), emailIdentities: [identity] });
+  await expect(
+    sendEmail({ to: "cold@example.org", subject: "Hello", body: "Hi" }, { playName: "cold" }),
+  ).rejects.toMatchObject({
+    name: "SendDeferredError",
+    message: expect.stringContaining(`Missing credentials for ${smtp.address}`),
+  });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(hasAnySendCapacity()).toBe(false);
 });
 
 it("excludes missing SMTP senders from rotation and cap without changing their pins", async () => {

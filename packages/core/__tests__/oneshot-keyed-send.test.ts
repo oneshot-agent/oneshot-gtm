@@ -31,7 +31,8 @@ vi.mock("../src/ledger.ts", async (original) => ({
   ...(await original<typeof import("../src/ledger.ts")>()),
   getLedger: () => ledger,
 }));
-vi.mock("../src/mailbox-config.ts", () => ({
+vi.mock("../src/mailbox-config.ts", async (original) => ({
+  ...(await original<typeof import("../src/mailbox-config.ts")>()),
   smartleadMailboxIdentities: () => mocks.identities,
   resetMailboxConnections: vi.fn(),
   mailboxConnection: async (id: string) => {

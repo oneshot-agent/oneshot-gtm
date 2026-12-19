@@ -123,6 +123,11 @@ function overrides(): Record<string, MailboxConnection> {
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 }
 
+export function mailboxOverride(identityId: string, address: string): MailboxConnection | undefined {
+  const saved = overrides()[identityId];
+  return saved?.address.toLowerCase() === address ? saved : undefined;
+}
+
 /** Persist a verified mailbox connection with owner-only permissions. */
 export function saveMailboxConnection(identityId: string, input: MailboxConnection): void {
   const identity = smartleadMailboxIdentities().find((i) => i.id === identityId);
@@ -156,9 +161,8 @@ export async function mailboxConnectionForAddress(
 ): Promise<MailboxConnection> {
   const address = rawAddress.trim().toLowerCase();
   if (!address) throw new Error("Mailbox address is required.");
-  const override = overrides()[identityId];
-  if (override && override.address.toLowerCase() === address)
-    return validateMailboxConnection(override);
+  const override = mailboxOverride(identityId, address);
+  if (override) return validateMailboxConnection(override);
   const row = (await accounts()).find((a) => str(a["from_email"]).toLowerCase() === address);
   if (!row) throw new Error("This mailbox is missing from this workspace's Smartlead account.");
   const pass = decode(row["password"]);

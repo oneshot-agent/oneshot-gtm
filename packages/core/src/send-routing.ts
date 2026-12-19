@@ -212,10 +212,14 @@ interface PoolCapacity {
   identitySent: Map<string, number>;
 }
 
+export function missingCredentialsMessage(address: string): string {
+  return `${MISSING_CREDENTIALS_PREFIX}${address}. Connect this mailbox in Replies to resume sending.`;
+}
+
 function credentialIssue(identity: EmailIdentity): string | null {
   if (identity.provider !== "smartlead" || identity.sendVia !== "smtp") return null;
   return getLedger().mailboxes.health(identity)?.status === "credentials_missing"
-    ? `${MISSING_CREDENTIALS_PREFIX}${identity.address}. Connect this mailbox in Replies to resume sending.`
+    ? missingCredentialsMessage(identity.address ?? identity.id)
     : null;
 }
 

@@ -72,20 +72,27 @@ import {
 import {
   listMailboxInbox,
   listMailboxBounces,
+  type MailboxHealth,
   MailboxSubmitError,
   replySendKey,
   sendMailboxInitial,
   sendMailboxReply,
   serverKeepsSentCopy,
 } from "./mailbox.ts";
-import { mailboxConnection } from "./mailbox-config.ts";
+import {
+  mailboxConnection,
+  MailboxCredentialsMissingError,
+  mailboxOverride,
+} from "./mailbox-config.ts";
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
   isTransientToolError,
+  missingCredentialsMessage,
   RecentlyContactedError,
   releaseSendReservation,
   resolveSenderSlot,
+  SendDeferredError,
   SuppressedRecipientError,
 } from "./send-routing.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -779,7 +786,24 @@ async function sendEmailViaMailboxSmtp(
   }
   // Resolved before the claim: no credentials means nothing is attempted, and
   // the server decides whether Sent can prove an interrupted send went out.
-  const connection = await mailboxConnection(identity.id);
+  const connection = await mailboxConnection(identity.id).catch((err: unknown) => {
+    if (!(err instanceof MailboxCredentialsMissingError)) throw err;
+    if (!mailboxOverride(identity.id, fromEmail)) {
+      const store = getLedger().mailboxes;
+      const prior = store.health(identity);
+      store.setState(`health:${identity.id}`, {
+        identityId: identity.id,
+        address: fromEmail,
+        lastSyncAt: prior?.lastSyncAt ?? null,
+        messages: prior?.messages ?? 0,
+        backfillRemaining: prior?.backfillRemaining ?? true,
+        status: "credentials_missing",
+        error: err.message,
+        prefill: err.prefill,
+      } satisfies MailboxHealth);
+    }
+    throw new SendDeferredError(missingCredentialsMessage(fromEmail));
+  });
   // Once the server has accepted the message, nothing after it (the receipt
   // write) can make the failure definite: a retry would be a second email.
   let accepted = false;
