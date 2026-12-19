@@ -144,45 +144,62 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     }
     return true;
   };
+  const releaseRowLease = (row: QueueRow): void => {
+    if (opts.dryRun || row.drain_claimed_at == null) return;
+    try {
+      ledger.releaseDrainLease?.(row.id, row.drain_claimed_at);
+    } catch {
+      // an unreleased lease expires on its own
+    }
+  };
   const rows: QueueRow[] = [];
-  for (;;) {
-    const need = limit - rows.length;
-    if (need <= 0) break;
-    let acceptUsed = false;
-    const batch = ledger.dequeueApproved({
-      playName: opts.playName,
-      limit: need,
-      ...(opts.dryRun
-        ? {}
-        : {
-            // Skip blocked email rows before leasing so channel switches,
-            // payload patches, and DNC rejections still succeed on them.
-            accept: (row) => {
-              acceptUsed = true;
-              return acceptRow(row);
-            },
-          }),
-    });
-    let skippedRepeatedBlocked = 0;
-    for (const row of batch) {
-      const sender = firstTouchSender(channelOf(row.channel));
-      // No sender for this channel yet: leave the row approved rather than
-      // letting an email play dispatch it.
-      if (sender === "unavailable") continue;
-      if (sender === "manual" && hasCleanDraft(row)) continue;
-      // Another workspace emailed them inside the hold window: no redraft until it lapses.
-      if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
-      if (!acceptUsed) {
-        const seen = deferredIds.has(row.id);
-        if (!acceptRow(row)) {
-          if (seen) skippedRepeatedBlocked++;
+  const touchHeldRows: QueueRow[] = [];
+  try {
+    for (;;) {
+      const need = limit - rows.length;
+      if (need <= 0) break;
+      let acceptUsed = false;
+      const batch = ledger.dequeueApproved({
+        playName: opts.playName,
+        limit: need,
+        ...(opts.dryRun
+          ? {}
+          : {
+              // Skip blocked email rows before leasing so channel switches,
+              // payload patches, and DNC rejections still succeed on them.
+              accept: (row) => {
+                acceptUsed = true;
+                return acceptRow(row);
+              },
+            }),
+      });
+      let skippedRepeatedBlocked = 0;
+      for (const row of batch) {
+        const sender = firstTouchSender(channelOf(row.channel));
+        // No sender for this channel yet: leave the row approved rather than
+        // letting an email play dispatch it.
+        if (sender === "unavailable") continue;
+        if (sender === "manual" && hasCleanDraft(row)) continue;
+        // Another workspace emailed them inside the hold window: no redraft until it lapses.
+        if (sender === "api" && waitingOutTouchElsewhere(row)) {
+          touchHeldRows.push(row);
           continue;
         }
+        if (!acceptUsed) {
+          const seen = deferredIds.has(row.id);
+          if (!acceptRow(row)) {
+            if (seen) skippedRepeatedBlocked++;
+            continue;
+          }
+        }
+        rows.push(row);
       }
-      rows.push(row);
+      if (batch.length < need) break;
+      if (!acceptUsed && batch.length > 0 && skippedRepeatedBlocked === batch.length) break;
     }
-    if (batch.length < need) break;
-    if (!acceptUsed && batch.length > 0 && skippedRepeatedBlocked === batch.length) break;
+  } finally {
+    // Release after pagination so dequeueApproved does not re-claim held rows in the same loop.
+    for (const row of touchHeldRows) releaseRowLease(row);
   }
   // Blocked rows count only into the slots the batch left unfilled: the
   // drain reports at most `limit` rows, however long the blocked backlog is.
@@ -249,15 +266,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       };
     }
   }
-
-  const releaseRowLease = (row: QueueRow): void => {
-    if (opts.dryRun || row.drain_claimed_at == null) return;
-    try {
-      ledger.releaseDrainLease?.(row.id, row.drain_claimed_at);
-    } catch {
-      // an unreleased lease expires on its own
-    }
-  };
 
   try {
     for (let r = 0; r < rows.length; r++) {

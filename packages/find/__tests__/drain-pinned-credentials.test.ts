@@ -574,4 +574,68 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
     expect(JSON.parse(row.last_draft_json!).subject).toBe("Reviewed subject");
     expect(ledger.setQueueChannel(rowId, "linkedin")).toBe("changed");
   });
+
+  it("releases the drain lease immediately when waitingOutTouchElsewhere skips a leased API row", async () => {
+    const ledger = core.getLedger();
+    const heldEmail = "held-elsewhere@target.example";
+    const healthyEmail = "healthy-after-hold@target.example";
+
+    const heldId = enqueueApproved(heldEmail);
+    ledger.setQueueDraft({
+      id: heldId,
+      draft: {
+        subject: "Held subject",
+        body: "Held body",
+        flags: [core.CONTACTED_ELSEWHERE_FLAG],
+        sent: false,
+        receiptIds: [],
+        dryRun: false,
+      },
+    });
+    core.getSharedDb().recordTouch({
+      email: heldEmail,
+      workspace: `${core.currentWorkspaceName()}-other`,
+      playName: PLAY,
+    });
+
+    const healthyId = enqueueApproved(healthyEmail);
+    runMock.mockImplementationOnce(async ({ targets }: { targets: Array<{ email: string }> }) => ({
+      drafted: targets.map((t) => ({
+        subject: `Hi ${t.email}`,
+        body: "Healthy body",
+        flags: [],
+        sent: true,
+        receiptIds: [],
+      })),
+    }));
+
+    const releaseSpy = vi.spyOn(ledger, "releaseDrainLease");
+    try {
+      // limit: 1 forces pagination past the leased held row onto the healthy row.
+      const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 1 });
+
+      expect(out).toEqual({ drained: 1, sent: 1, deferred: 0, errors: [] });
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect(runMock.mock.calls[0]![0].targets.map((t: { email: string }) => t.email)).toEqual([
+        healthyEmail,
+      ]);
+      expect(ledger.getQueueRow(healthyId)!.status).toBe("sent");
+
+      const heldRow = ledger.getQueueRow(heldId)!;
+      expect(heldRow.status).toBe("approved");
+      expect(heldRow.drain_claimed_at).toBeNull();
+      expect(JSON.parse(heldRow.last_draft_json!).subject).toBe("Held subject");
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+      expect(releaseSpy.mock.calls[0]![0]).toBe(heldId);
+
+      // Re-running with only the held row still does not redraft or retain a lease.
+      const second = await drainQueue({ playName: PLAY, dryRun: false, limit: 1 });
+      expect(second).toEqual({ drained: 0, sent: 0, deferred: 0, errors: [] });
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect(ledger.getQueueRow(heldId)!.drain_claimed_at).toBeNull();
+      expect(ledger.setQueueChannel(heldId, "linkedin")).toBe("changed");
+    } finally {
+      releaseSpy.mockRestore();
+    }
+  });
 });
