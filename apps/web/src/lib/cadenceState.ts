@@ -9,6 +9,7 @@ import {
   CADENCE_SEND_UNCONFIRMED,
   CADENCE_SEND_UNRESOLVED,
   LINKEDIN_SEND_PENDING,
+  MISSING_CREDENTIALS_PREFIX,
   type CadenceEndReason,
   type CadenceHeldElsewhere,
   type CadenceStopReason,
@@ -27,7 +28,8 @@ import { timeAgo } from "./cn.ts";
  */
 export function sendErrorLabel(
   lastSendError: string,
-): "checking sent" | "outcome pending" | "not confirmed" | "send failed" {
+): "checking sent" | "outcome pending" | "not confirmed" | "send failed" | "credentials missing" {
+  if (lastSendError.startsWith(MISSING_CREDENTIALS_PREFIX)) return "credentials missing";
   if (lastSendError === CADENCE_SEND_UNCONFIRMED) return "checking sent";
   if (lastSendError === CADENCE_SEND_UNRESOLVED) return "not confirmed";
   return lastSendError === LINKEDIN_SEND_PENDING ? "outcome pending" : "send failed";

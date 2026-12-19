@@ -734,6 +734,33 @@ describe("the follow-up only goes out in the first email's thread", () => {
     expect(awaitingSweep).not.toContain(fresh.key);
   });
 
+  it("holds the original SMTP thread undrafted until its mailbox resolves", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    const core = await import("@oneshot-gtm/core");
+    const issue = vi
+      .spyOn(core, "senderCredentialIssue")
+      .mockImplementationOnce((_to, sender) =>
+        sender === "smtp:a" ? "Missing credentials for a@alpha.example" : null,
+      );
+    try {
+      await advanceCadence();
+      expect(inputs).toEqual([]);
+      expect(sends).toEqual([]);
+      expect(ledger.getCadence(id, PLAY)).toMatchObject({
+        status: "active",
+        current_step: 0,
+        last_send_error: "Missing credentials for a@alpha.example",
+      });
+    } finally {
+      issue.mockRestore();
+    }
+    await advanceCadence();
+    expect(sends).toMatchObject([{ thread: { identityId: "smtp:a" } }]);
+    expect(ledger.getCadence(id, PLAY)?.last_send_error).toBeNull();
+  });
+
   it("direct SMTP: previews clean, and both Send and the unattended pass reply in the thread", async () => {
     workspace = mailbox("smtp");
     const thread = { identityId: "smtp:a", inReplyTo: SMTP_ID, references: [SMTP_ID] };

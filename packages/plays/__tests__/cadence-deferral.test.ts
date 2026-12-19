@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls = { sendEmail: 0, llm: 0 };
 let capacityAvailable = true;
+let missingMailbox: string | null = null;
 let sendEmailDefers = false;
 let sendEmailUncertain = false;
 let cadenceClaimable = true;
@@ -55,6 +56,9 @@ vi.mock("@oneshot-gtm/core", async () => {
       clientId: null,
     }),
     hasAnySendCapacity: () => capacityAvailable,
+    mailboxHealth: () => (missingMailbox ? [{ status: "credentials_missing" }] : []),
+    senderCredentialIssue: (to: string) =>
+      missingMailbox && to === "p@x.dev" ? `Missing credentials for ${missingMailbox}` : null,
     sendEmail: async () => {
       calls.sendEmail++;
       if (sendEmailDefers) {
@@ -219,6 +223,7 @@ beforeEach(() => {
   calls.sendEmail = 0;
   calls.llm = 0;
   capacityAvailable = true;
+  missingMailbox = null;
   sendEmailDefers = false;
   sendEmailUncertain = false;
   cadenceClaimable = true;
@@ -232,6 +237,21 @@ afterEach(() => {
 });
 
 describe("advanceCadence — daily-cap deferral", () => {
+  it.each([true, false])(
+    "holds a pinned mailbox before drafting (other capacity: %s)",
+    async (available) => {
+      capacityAvailable = available;
+      missingMailbox = "me@example.com";
+      const result = await advanceCadence({ dryRun: false });
+      expect(result.details).toMatchObject([
+        { action: "skipped", note: "Missing credentials for me@example.com" },
+      ]);
+      expect(sendErrors).toEqual(["Missing credentials for me@example.com"]);
+      expect(calls).toEqual({ llm: 0, sendEmail: 0 });
+      expect(advanceCalls).toEqual([]);
+    },
+  );
+
   it("capacity gate: skips ALL due steps without LLM drafting or sends; steps stay due", async () => {
     capacityAvailable = false;
     const result = await advanceCadence({ dryRun: false });

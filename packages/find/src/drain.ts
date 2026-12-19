@@ -1,6 +1,8 @@
 import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
+  hasAnySendCapacity,
+  senderCredentialIssue,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
@@ -70,7 +72,7 @@ export const FLAGGED_HOLD = "flagged";
 export interface DrainOutcome {
   drained: number;
   sent: number;
-  /** Rows left approved because every sender identity hit its daily cap. */
+  /** Rows left approved because their send was deferred. */
   deferred: number;
   errors: Array<{ id: number; message: string }>;
   /**
@@ -188,6 +190,14 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
+      if (
+        !opts.dryRun &&
+        channelOf(row.channel) === "email" &&
+        (!hasAnySendCapacity() || senderCredentialIssue(queueEmail(row)))
+      ) {
+        outcome.deferred++;
+        continue;
+      }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
       // still approved and unsent, keeps a move from reserving it until the
@@ -487,6 +497,19 @@ function spendsRedraft(flags: readonly string[]): boolean {
   return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
 }
 
+function queueEmail(row: QueueRow): string | null {
+  try {
+    const payload = JSON.parse(row.payload_json) as { email?: unknown; founderEmail?: unknown };
+    return (
+      [payload.email, payload.founderEmail].find(
+        (value): value is string => typeof value === "string" && value.trim() !== "",
+      ) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** The saved draft was held for another workspace's touch, and that touch is still inside its window. */
 function waitingOutTouchElsewhere(row: QueueRow): boolean {
   if (!row.last_draft_json) return false;
@@ -494,11 +517,8 @@ function waitingOutTouchElsewhere(row: QueueRow): boolean {
     const draft = JSON.parse(row.last_draft_json) as { flags?: unknown; sent?: unknown };
     if (draft.sent === true || !Array.isArray(draft.flags)) return false;
     if (!draft.flags.includes(CONTACTED_ELSEWHERE_FLAG)) return false;
-    const payload = JSON.parse(row.payload_json) as { email?: unknown; founderEmail?: unknown };
-    const email = [payload.email, payload.founderEmail].find(
-      (e): e is string => typeof e === "string" && e.trim() !== "",
-    );
-    return email !== undefined && recentTouchElsewhere(email) !== null;
+    const email = queueEmail(row);
+    return email !== null && recentTouchElsewhere(email) !== null;
   } catch {
     return false;
   }

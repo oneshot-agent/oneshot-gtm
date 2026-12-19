@@ -34,6 +34,8 @@ export type CadenceStopReason = "bad_timing" | "other" | "not_a_fit" | "do_not_c
  */
 export type CadenceEndReason = CadenceStopReason | "invite_timeout" | "invite_expired";
 
+export const MISSING_CREDENTIALS_PREFIX = "Missing credentials for ";
+
 /**
  * `lastSendError` for a send whose outcome is unknown (the mail server gave
  * no clear answer). Every resend is refused until the confirm sweep has read

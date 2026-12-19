@@ -1,3 +1,4 @@
+import { MISSING_CREDENTIALS_PREFIX } from "@oneshot-gtm/shared-types";
 import { isSettlementAmbiguous } from "./payment-holds.ts";
 import { loadConfig } from "./config.ts";
 import { logEvent } from "./events.ts";
@@ -214,7 +215,7 @@ interface PoolCapacity {
 function credentialIssue(identity: EmailIdentity): string | null {
   if (identity.provider !== "smartlead" || identity.sendVia !== "smtp") return null;
   return getLedger().mailboxes.health(identity)?.status === "credentials_missing"
-    ? `Missing credentials for ${identity.address}. Connect this mailbox in Replies to resume sending.`
+    ? `${MISSING_CREDENTIALS_PREFIX}${identity.address}. Connect this mailbox in Replies to resume sending.`
     : null;
 }
 

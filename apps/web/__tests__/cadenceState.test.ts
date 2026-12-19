@@ -90,6 +90,7 @@ describe("cadenceStateLabel", () => {
       tone: "blocked",
     });
     expect(sendErrorLabel("Job failed: Tool execution failed.")).toBe("send failed");
+    expect(sendErrorLabel("Missing credentials for me@example.com.")).toBe("credentials missing");
   });
 
   it("a LinkedIn send OneShot has not finished reads as pending, never as failed", () => {

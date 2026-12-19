@@ -56,9 +56,13 @@ const draftXDmMock = vi.fn();
 const sendLinkedInInviteMock = vi.fn();
 const knownConnectionMock = vi.fn<(url: string | null) => { readAt: string } | null>(() => null);
 const recordKnownConnectionMock = vi.fn();
+const capacity = vi.fn(() => true);
+const credentials = vi.fn<() => string | null>(() => null);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
+  hasAnySendCapacity: capacity,
+  senderCredentialIssue: credentials,
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: () => null,
@@ -517,6 +521,21 @@ describe("drainQueue per-target dispatch + persistence", () => {
     });
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledTimes(1);
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
+  });
+
+  it("defers email before drafting for a missing pin or an empty pool", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20), row(30)]);
+    credentials.mockReturnValueOnce("Missing credentials for me@example.com");
+    capacity.mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(false);
+    runStackConsolidationMock.mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+    expect(credentials).toHaveBeenCalledWith("s10@x.dev");
+    expect(runStackConsolidationMock).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueDraft).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 20, status: "sent" });
   });
 
   it("daily-cap deferral stops the batch and leaves remaining rows untouched (no draft stomp)", async () => {
