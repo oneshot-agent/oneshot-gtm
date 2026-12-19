@@ -761,6 +761,22 @@ describe("the follow-up only goes out in the first email's thread", () => {
     expect(ledger.getCadence(id, PLAY)?.last_send_error).toBeNull();
   });
 
+  it("clears the credential error when reconnected but still at the daily cap", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    ledger.recordCadenceSendError({
+      prospectId: id,
+      playName: PLAY,
+      error: "Missing credentials for a@alpha.example",
+    });
+    capacity = false;
+    await advanceCadence();
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ current_step: 0, last_send_error: null });
+    expect(inputs).toEqual([]);
+    expect(sends).toEqual([]);
+  });
+
   it("direct SMTP: previews clean, and both Send and the unattended pass reply in the thread", async () => {
     workspace = mailbox("smtp");
     const thread = { identityId: "smtp:a", inReplyTo: SMTP_ID, references: [SMTP_ID] };

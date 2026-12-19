@@ -96,6 +96,7 @@ let n = 0;
 function sentIntro(
   play: string,
   transport: "smtp" | "gmail" | "oneshot" | "none" = "smtp",
+  withOffer = true,
 ): number {
   const id = ledger.upsertProspect({
     name: "Beta Person",
@@ -143,7 +144,11 @@ function sentIntro(
     receiptId: transport === "none" ? undefined : receiptId,
     metadata: { subject: INTRO_SUBJECT, body: "b" },
   });
-  enrollInCadence({ prospectId: id, playName: play, offer: { offer: OFFER, steps: "" } });
+  enrollInCadence({
+    prospectId: id,
+    playName: play,
+    ...(withOffer ? { offer: { offer: OFFER, steps: "" } } : {}),
+  });
   return id;
 }
 
@@ -224,6 +229,34 @@ describe("introThreadFor", () => {
 });
 
 describe("preview and send", () => {
+  it.each(["capacity", "offer"])(
+    "does not look up Gmail Sent on a %s hold after reconnect",
+    async (hold) => {
+      const playName = THREE.playName;
+      const prospectId = sentIntro(playName, "gmail", hold !== "offer");
+      ledger.recordCadenceSendError({
+        prospectId,
+        playName,
+        error: "Missing credentials for me@example.com",
+      });
+      const result = await runCadenceStepForProspect({
+        prospectId,
+        playName,
+        dryRun: false,
+        noEmailCapacity: hold === "capacity",
+      });
+      expect(result.note).toMatch(
+        hold === "capacity" ? /no email sending capacity/ : /held: no-offer/,
+      );
+      expect(gmailLookups).toEqual([]);
+      expect(ledger.getCadence(prospectId, playName)).toMatchObject({
+        current_step: 0,
+        last_send_error: null,
+      });
+      expect(builderCtx).toEqual([]);
+    },
+  );
+
   it("a middle follow-up previews and sends as Re: <first subject> in its thread", async () => {
     modelSubject = "following up";
     const id = sentIntro(THREE.playName);

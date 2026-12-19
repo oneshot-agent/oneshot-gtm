@@ -432,6 +432,7 @@ function stringField(v: unknown): string | null {
 export async function introThreadFor(
   prospectId: number,
   playName: string,
+  lookupGmail = true,
 ): Promise<IntroThread | null> {
   try {
     const ledger = getLedger();
@@ -460,7 +461,7 @@ export async function introThreadFor(
     if (transport === "gmail") {
       const gmailId = stringField(signed["message_id"]) ?? sent?.messageId ?? null;
       let rfc = stringField(meta["rfcMessageId"]);
-      if (!rfc && gmailId) {
+      if (!rfc && gmailId && lookupGmail) {
         rfc = await gmailSentMessageIdFor(identityId, gmailId);
         if (rfc) ledger.mergeSequenceEventMetadata(intro.id, { rfcMessageId: rfc });
       }
@@ -1779,7 +1780,10 @@ export async function advanceCadence(
   // (LinkedIn has its own caps, and a step over them defers on its own).
   const noEmailCapacity = !opts.dryRun && due.length > 0 && !hasAnySendCapacity();
   const checkMailbox =
-    noEmailCapacity && mailboxHealth().some((health) => health.status === "credentials_missing");
+    noEmailCapacity &&
+    mailboxHealth().some(
+      (health) => health.status === "credentials_missing" || health.credentialsUnresolved,
+    );
   // A call step sends no email either: it only waits for the founder or skips.
   const isLinkedInStep = (cad: (typeof due)[number]): boolean => {
     const channel = nextStepInfo(cad.play_name, cad.current_step, cad.prospect_id)?.channel;
@@ -1789,7 +1793,7 @@ export async function advanceCadence(
     if (isLinkedInStep(cad)) return true;
     const seq = effectiveSequence(cad.play_name, cad.prospect_id);
     if (seq?.steps[cad.current_step]?.channel !== "email") return false;
-    if (checkMailbox) return true;
+    if (checkMailbox || cad.last_send_error?.startsWith(MISSING_CREDENTIALS_PREFIX)) return true;
     // A step with its send on record is only acknowledged: it advances and sends nothing.
     if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, cad.current_step + 1))
       return true;
@@ -1842,7 +1846,7 @@ export async function advanceCadence(
         prospectId: cad.prospect_id,
         playName: cad.play_name,
         dryRun: opts.dryRun,
-        ...(checkMailbox ? { noEmailCapacity: true } : {}),
+        ...(noEmailCapacity ? { noEmailCapacity: true } : {}),
         ...(!opts.dryRun ? { sendingStartedAt: nowIso } : {}),
         ...(opts.linkedIn ? { linkedIn: opts.linkedIn } : {}),
       });
@@ -2477,11 +2481,7 @@ export async function runCadenceStepForProspect(
       note: "Direct mail awaits individual review",
     };
   }
-  const intro =
-    mailDraft || opts.persistedPayload
-      ? null
-      : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
-  const thread = opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread : intro;
+  let localIntro: IntroThread | null = null;
   const skipForCredentials = (note: string): RunCadenceStepResult => {
     const recorded = withEmailStepClaim(opts, emailClaim, () => {
       ledger.recordCadenceSendError({
@@ -2498,11 +2498,25 @@ export async function runCadenceStepForProspect(
     };
   };
   if (!opts.dryRun && !mailDraft && step.channel === "email") {
+    if (seq.threadRequired && !opts.persistedPayload && threadsIntoIntro(seq, stepEntryIndex))
+      localIntro = await introThreadFor(opts.prospectId, opts.playName, false);
+    const stored =
+      opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread : localIntro;
     const issue = senderCredentialIssue(
       cadence.prospect_email,
-      seq.threadRequired ? thread?.identityId : undefined,
+      seq.threadRequired ? stored?.identityId : undefined,
     );
     if (issue) return skipForCredentials(issue);
+    const previousError = cadence.last_send_error;
+    if (previousError?.startsWith(MISSING_CREDENTIALS_PREFIX)) {
+      withEmailStepClaim(opts, emailClaim, () =>
+        ledger.clearCadenceSendError({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          onlyIf: previousError,
+        }),
+      );
+    }
     if (opts.noEmailCapacity)
       return {
         action: "skipped",
@@ -2550,6 +2564,12 @@ export async function runCadenceStepForProspect(
   }
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.
+  const intro =
+    mailDraft || opts.persistedPayload
+      ? null
+      : (localIntro ??
+        (await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName)));
+  const thread = opts.persistedPayload?.kind === "email" ? opts.persistedPayload.thread : intro;
   const threadGap = requiredThreadGap(seq, stepEntryIndex, thread, cadence.prospect_email, cfg);
   if (threadGap) {
     logEvent("cadence.thread.held", { play_name: opts.playName, reason: threadGap });
