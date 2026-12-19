@@ -1451,14 +1451,15 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     name: "outbound-queue-row-revision",
     up: (db) => {
       addColumnIfMissing(db, "outbound_sends", "queue_row_revision", "INTEGER");
-      // An older build's retry replaces the content or the row and leaves the
-      // revision it cannot see: that revision no longer describes what was sent.
+      // A retry that replaces the content bumps `attempts`. An older build's
+      // leaves the revision it cannot see, so the bump drops it; a claim that
+      // read one writes it afterwards, in a statement of its own.
       db.exec(`
         CREATE TRIGGER IF NOT EXISTS outbound_queue_revision_outlived
-        AFTER UPDATE OF subject, body, queue_id ON outbound_sends
+        AFTER UPDATE OF attempts, subject, body, queue_id ON outbound_sends
         WHEN OLD.queue_row_revision IS NOT NULL
-          AND NEW.queue_row_revision IS OLD.queue_row_revision
-          AND (NEW.subject IS NOT OLD.subject OR NEW.body IS NOT OLD.body
+          AND ((NEW.attempts IS NOT OLD.attempts AND OLD.exact_resend = 0)
+            OR NEW.subject IS NOT OLD.subject OR NEW.body IS NOT OLD.body
             OR NEW.queue_id IS NOT OLD.queue_id)
         BEGIN
           UPDATE outbound_sends SET queue_row_revision = NULL WHERE key = NEW.key;

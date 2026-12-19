@@ -419,7 +419,6 @@ export class OutboundSendStore {
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
                       queue_id = CASE WHEN exact_resend = 1 THEN queue_id ELSE ? END,
-                      queue_row_revision = CASE WHEN exact_resend = 1 THEN queue_row_revision ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
                       references_json = CASE WHEN exact_resend = 1 THEN references_json ELSE ? END,
                       thread_key = CASE WHEN exact_resend = 1 THEN thread_key ELSE ? END,
@@ -434,13 +433,20 @@ export class OutboundSendStore {
               input.subject,
               input.body,
               queueId,
-              queueRevision,
               input.inReplyTo ?? null,
               referencesJson(input.references),
               input.threadKey ?? null,
               input.messageId,
               input.key,
             );
+          // Apart from the bump above, which drops the revision of the attempt
+          // it replaces (`outbound_queue_revision_outlived`): equal revisions
+          // of two rows must not read as one left in place.
+          this.db
+            .query(
+              "UPDATE outbound_sends SET queue_row_revision = ? WHERE key = ? AND exact_resend = 0",
+            )
+            .run(queueRevision, input.key);
           return { verdict: "send", send: this.get(input.key)!, retry: true };
         }
         case "pending": {

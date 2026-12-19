@@ -396,6 +396,52 @@ describe("OutboundSendStore.claim", () => {
     expect(revision()).toBe(3);
   });
 
+  it("a retry under another row keeps the revision it read when both rows are at the same one", () => {
+    const store = ledger.outboundSends;
+    // Two rows saved before rows counted revisions are both at 0.
+    store.claim(input({ queueId: 7, queueRevision: 0 }));
+    store.mark(input().key, "failed", { error: "550", now: t0 });
+    const retry = store.claim(input({ queueId: 8, queueRevision: 0, now: at(60_000) }));
+    expect(retry.send).toMatchObject({ attempts: 2, queueId: 8, queueRevision: 0 });
+    expect(store.get(input().key)).toMatchObject({ queueId: 8, queueRevision: 0 });
+  });
+
+  it("an older build's retry with the same text leaves no revision; its exact resend keeps the first", () => {
+    const store = ledger.outboundSends;
+    const db = rawDb(ledger);
+    const { key, subject, body } = input();
+    // The retry statement of a build without the column: no queue row, no revision.
+    const olderRetry = () =>
+      db
+        .query(
+          `UPDATE outbound_sends
+              SET status = 'pending', attempts = attempts + 1, last_attempt_at = ?,
+                  identity_id = ?, transport = ?, error = NULL, sent_evidence = ?,
+                  subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
+                  body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
+                  in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
+                  references_json = CASE WHEN exact_resend = 1 THEN references_json ELSE ? END,
+                  thread_key = CASE WHEN exact_resend = 1 THEN thread_key ELSE ? END,
+                  message_id = COALESCE(message_id, ?)
+            WHERE key = ?`,
+        )
+        .run(at(60_000).toISOString(), "id-1", "smtp", 1, subject, body, null, null, null, null, key);
+
+    store.claim(input({ queueId: 7, queueRevision: 3 }));
+    store.mark(key, "failed", { error: "550", now: t0 });
+    olderRetry();
+    store.mark(key, "submitted", { now: at(61_000) });
+    expect(store.get(key)).toMatchObject({ subject, body, attempts: 2, queueId: 7 });
+    expect(store.get(key)!.queueRevision).toBeNull();
+
+    db.query("DELETE FROM outbound_sends WHERE key = ?").run(key);
+    store.claim(input({ queueId: 7, queueRevision: 3 }));
+    store.mark(key, "uncertain", { now: t0 });
+    store.mark(key, "failed", { now: at(10 * 60_000) });
+    olderRetry();
+    expect(store.get(key)).toMatchObject({ attempts: 2, exactResend: true, queueRevision: 3 });
+  });
+
   it("a provider thread id is kept after an unknown outcome and takes the new value after a definite failure (#905)", () => {
     const store = ledger.outboundSends;
     store.claim(input({ threadKey: "t-1" }));

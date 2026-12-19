@@ -1479,10 +1479,10 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     {
       "name": "outbound_queue_revision_outlived",
       "sql": "CREATE TRIGGER outbound_queue_revision_outlived
-        AFTER UPDATE OF subject, body, queue_id ON outbound_sends
+        AFTER UPDATE OF attempts, subject, body, queue_id ON outbound_sends
         WHEN OLD.queue_row_revision IS NOT NULL
-          AND NEW.queue_row_revision IS OLD.queue_row_revision
-          AND (NEW.subject IS NOT OLD.subject OR NEW.body IS NOT OLD.body
+          AND ((NEW.attempts IS NOT OLD.attempts AND OLD.exact_resend = 0)
+            OR NEW.subject IS NOT OLD.subject OR NEW.body IS NOT OLD.body
             OR NEW.queue_id IS NOT OLD.queue_id)
         BEGIN
           UPDATE outbound_sends SET queue_row_revision = NULL WHERE key = NEW.key;
