@@ -323,7 +323,14 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
               const saved = matchingDraft(row, accepted);
               const proven = saved.subject !== undefined && unchangedSinceSend(row, accepted.prior);
-              const fields = queueFirstTouchFields(row, payload, accepted.email, saved, "recovery");
+              // Only a proven row's payload is the intro's evidence (a notice's deadline).
+              const fields = queueFirstTouchFields(
+                row,
+                payload,
+                accepted.email,
+                saved,
+                proven ? "review" : "recovery",
+              );
               const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
               const receiptId =
                 accepted.receiptIds[0] ??

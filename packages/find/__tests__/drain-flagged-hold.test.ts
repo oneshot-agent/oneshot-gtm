@@ -22,7 +22,7 @@ vi.mock("../src/queue-offer.ts", () => ({
 
 const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb, outboundSendKey } =
   await import("@oneshot-gtm/core");
-const { introThreadFor } = await import("@oneshot-gtm/plays");
+const { getSequence, introThreadFor } = await import("@oneshot-gtm/plays");
 const { drainQueue } = await import("../src/drain.ts");
 
 const PLAY = "stack-consolidation";
@@ -316,6 +316,31 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
 
     expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
     expect(ledger.getCadence(ledger.getQueueRow(id)!.prospect_id!, PLAY)).toBeNull();
+  });
+
+  it("keeps a sources-sought notice's response deadline on the recovered step 0", async () => {
+    const ledger = getLedger();
+    const play = "sources-sought";
+    const recipient = "officer@agency.example";
+    const notice = {
+      agency: "GSA",
+      noticeNumber: "N-1",
+      noticeType: "Sources Sought",
+      responseDeadline: "2020-01-01",
+    };
+    const id = reviewed(recipient, { play, payload: notice });
+    accept(recipient, id, play);
+
+    const out = await drainQueue({ playName: play, dryRun: false, limit: 10 });
+    expect(out).toMatchObject({ sent: 1, errors: [] });
+    expect(out.held).toBeUndefined();
+    const prospectId = ledger.getQueueRow(id)!.prospect_id!;
+    expect(ledger.getCadence(prospectId, play)).toMatchObject({ status: "active" });
+    const [step0] = ledger.listSequenceEventsForProspectPlay(prospectId, play);
+    expect(JSON.parse(step0!.metadata_json!)).toMatchObject({ ...intro, ...notice });
+    // The follow-up builder reads the closed window and writes nothing.
+    const followUp = getSequence(play)!.steps[0]!;
+    expect(await followUp.builder({ prospect: { id: prospectId } } as never)).toBeNull();
   });
 });
 
