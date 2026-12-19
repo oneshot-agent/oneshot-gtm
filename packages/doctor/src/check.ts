@@ -1263,9 +1263,11 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
     // no network call): the hint for an API-path sender says whether it can
     // flip to keyed SMTP right away or needs its IMAP/SMTP connected first.
     const mailboxConnected = new Set<string>();
+    const missingCredentials = new Set<string>();
     try {
       for (const h of mailboxHealth()) {
         if (h.status === "connected" || h.status === "syncing") mailboxConnected.add(h.identityId);
+        if (h.status === "credentials_missing") missingCredentials.add(h.identityId);
       }
     } catch {
       // no ledger yet: every hint falls back to "connect first"
@@ -1316,7 +1318,15 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
       } else if (identity.provider === "smartlead") {
         const address = identity.address?.trim().toLowerCase() ?? "";
         const account = address ? smartleadByAddress?.get(address) : undefined;
-        if (!smartleadApiKey()) {
+        if (identity.sendVia === "smtp" && missingCredentials.has(identity.id)) {
+          results.push({
+            name,
+            group: "senders",
+            severity: "warn",
+            message: `${address} credentials missing — excluded from sender rotation`,
+            hint: "Open Replies → Connections & reply preferences → Email and connect this mailbox.",
+          });
+        } else if (!smartleadApiKey()) {
           results.push({
             name,
             group: "senders",

@@ -881,7 +881,7 @@ export interface DomainActionResult {
 
 /**
  * One Smartlead-connected mailbox as seen by the browser/CLI: sanitized
- * (Smartlead's raw rows carry mailbox passwords; those never leave core).
+ * (Smartlead's raw rows can carry mailbox passwords; those never leave core).
  */
 export interface SmartleadAccountView {
   id: number;

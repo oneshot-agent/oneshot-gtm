@@ -23,8 +23,8 @@ import { timeAgo } from "./cn.ts";
  * until then), "outcome pending" while LinkedIn has not finished a send
  * OneShot accepted (the LinkedIn sweep records it; Send checks it again and
  * never sends twice), "not confirmed" once those checks ran out without an
- * answer (Send never resends it), "send failed" for everything else (Send
- * retries).
+ * answer (Send never resends it). Missing credentials require reconnection,
+ * not a manual retry.
  */
 export function sendErrorLabel(
   lastSendError: string,

@@ -330,6 +330,16 @@ describe("smartlead identities in doctor", () => {
       expect(line?.hint).toMatch(/^Connect this mailbox's IMAP\/SMTP/);
     });
 
+    it("warns when Smartlead reports success but direct SMTP credentials are missing", async () => {
+      cfgOverride = { emailIdentities: [{ ...SL, sendVia: "smtp" }] };
+      mailboxHealthRows = [{ identityId: SL.id, status: "credentials_missing" }];
+      expect(await sender()).toMatchObject({
+        severity: "warn",
+        message: expect.stringContaining("jane@acme.com credentials missing"),
+        hint: expect.stringContaining("Replies"),
+      });
+    });
+
     it("a direct-SMTP mailbox is ok, with no API note", async () => {
       cfgOverride = { emailIdentities: [{ ...SL, sendVia: "smtp" }] };
       const line = await sender();

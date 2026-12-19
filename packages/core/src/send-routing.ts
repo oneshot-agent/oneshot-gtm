@@ -10,8 +10,8 @@ import type { EmailIdentity } from "./types.ts";
 
 /**
  * Thrown by sendEmail (pre-flight, before any network or LLM spend) when
- * every identity in the pool has exhausted its daily cap. Callers treat it
- * as "try again tomorrow": cadence steps stay due, queue rows stay approved.
+ * no sender has capacity or a pinned sender needs credentials. Cadence
+ * steps stay due and queue rows stay approved so they can be retried.
  */
 export class SendDeferredError extends Error {
   constructor(message: string) {
@@ -457,7 +457,7 @@ export function resolveSenderSlot(
     const picked = best?.identity ?? overflow;
     if (!picked) {
       throw new SendDeferredError(
-        "all sender identities have reached their daily cap — send deferred until tomorrow",
+        "no sender has capacity — check daily caps and mailbox credentials",
       );
     }
     const winner = ledger.assignSender(to, picked.id);
