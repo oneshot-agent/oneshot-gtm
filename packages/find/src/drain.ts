@@ -111,8 +111,8 @@ export interface DrainOutcome {
   held?: Record<string, number>;
   /**
    * Set when the install-wide daily spend ceiling (issue #481) was already
-   * reached before this drain could claim any rows. The named reason
-   * surfaced on trigger cards / in `doctor`. Rows stay approved untouched;
+   * reached before any paid dispatch. Already accepted sends still settle.
+   * Rows needing paid work stay approved untouched;
    * a manual `/queue` send-draft or mark-sent for an individual row still
    * works, only this BATCH drain path is bound by the ceiling.
    */
@@ -144,7 +144,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // But those rows still occupy the oldest-first claim slice, so keep claiming
   // further batches past them. Otherwise an un-hand-sent backlog the size of
   // one batch starves every newer row of drafting.
-  const rows: QueueRow[] = [];
+  let rows: QueueRow[] = [];
+  const recoveries = new Map<number, OutboundSend>();
   let deferred = 0;
   for (;;) {
     const need = limit - rows.length;
@@ -156,14 +157,13 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       // letting an email play dispatch it.
       if (sender === "unavailable") continue;
       if (sender === "manual" && hasCleanDraft(row)) continue;
-      // Another workspace emailed them inside the hold window: no redraft until it lapses.
-      if (sender === "api" && waitingOutTouchElsewhere(row)) {
-        const email = !opts.dryRun && channelOf(row.channel) === "email" && queueEmail(row);
-        if (!email || !acceptedFirstTouch(row, email)) continue;
-      }
-      if (batch.length === need && !opts.dryRun && channelOf(row.channel) === "email") {
-        const email = queueEmail(row);
-        if (email && senderCredentialIssue(email) && !acceptedFirstTouch(row, email)) {
+      const email = !opts.dryRun && channelOf(row.channel) === "email" && queueEmail(row);
+      const prior = email && acceptedFirstTouch(row, email);
+      if (prior) {
+        recoveries.set(row.id, prior);
+      } else {
+        if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
+        if (batch.length === need && email && senderCredentialIssue(email)) {
           deferred++;
           continue;
         }
@@ -187,10 +187,23 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
 
   if (rows.length === 0) return outcome;
 
+  function senderUnavailable(email: string | null): boolean {
+    return (
+      ((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity()) ||
+      !!senderCredentialIssue(email)
+    );
+  }
+  rows = rows.filter((row) => {
+    if (opts.dryRun || recoveries.has(row.id) || channelOf(row.channel) !== "email") return true;
+    if (!senderUnavailable(queueEmail(row))) return true;
+    outcome.deferred++;
+    return false;
+  });
+
   // Install-wide daily spend ceiling (issue #481): a drain is an AUTOMATED
   // paid path (whether fired by the button, `find drain`, or a cron-driven
   // `--once`), so it's bound by the same ceiling as finder trigger runs.
-  // Reserved for the whole claimed batch up front. A conservative
+  // Reserved for paid dispatch only, never for receipt recovery. A conservative
   // worst-case per row, and released once every row's actual spend has
   // posted to `receipts`. When refused, the claimed rows are left approved
   // untouched (dequeueApproved's lease self-expires) so the next drain
@@ -204,8 +217,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // ceiling instead of none. The retry is still one atomic
   // reserveSpendIfUnderCeiling call. This only changes how large a batch
   // we ask it to reserve, never how the reservation itself is checked.
-  let reservation = tryReserveDailySpend(rows.length * DEFAULT_DRAIN_ROW_RESERVATION_USD);
-  if (!reservation.granted) {
+  const paidCount = rows.length - recoveries.size;
+  let reservation = paidCount
+    ? tryReserveDailySpend(paidCount * DEFAULT_DRAIN_ROW_RESERVATION_USD)
+    : null;
+  if (reservation && !reservation.granted) {
     const rowCost = DEFAULT_DRAIN_ROW_RESERVATION_USD;
     const remainingUsd = reservation.status.remainingUsd ?? 0;
     // Subtract a tiny epsilon before flooring so a remainingUsd that's an
@@ -214,13 +230,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     // strict (`>=` refuses), so the affordable batch must cost strictly
     // less than remainingUsd, not merely no more than it.
     const affordableRows = Math.max(0, Math.floor((remainingUsd - 1e-9) / rowCost));
-    if (affordableRows > 0 && affordableRows < rows.length) {
-      rows.length = affordableRows;
-      reservation = tryReserveDailySpend(rows.length * rowCost);
+    if (affordableRows > 0 && affordableRows < paidCount) {
+      reservation = tryReserveDailySpend(affordableRows * rowCost);
     }
-    if (!reservation.granted) {
-      return { ...outcome, haltedReason: reservation.reason };
-    }
+    if (!reservation.granted) outcome.haltedReason = reservation.reason;
+    let remaining = reservation.granted ? affordableRows : 0;
+    rows = rows.filter((row) => recoveries.has(row.id) || remaining-- > 0);
   }
 
   try {
@@ -229,7 +244,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
-        const prior = email && acceptedFirstTouch(row, email);
+        const prior = recoveries.get(row.id) ?? (email && acceptedFirstTouch(row, email));
         if (email && prior) {
           accepted = {
             email: email.trim(),
@@ -240,11 +255,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             sent: true,
             receiptIds: prior.receiptId == null ? [] : [prior.receiptId],
           };
-        } else if (
-          !dispatchStopped &&
-          (((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity()) ||
-            senderCredentialIssue(email))
-        ) {
+        } else if (!dispatchStopped && outcome.drained > 0 && senderUnavailable(email)) {
           outcome.deferred++;
           continue;
         }
@@ -481,7 +492,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       }
     }
   } finally {
-    reservation.release();
+    if (reservation?.granted) reservation.release();
   }
 
   if (opts.dryRun)

@@ -141,11 +141,13 @@ export async function commandFindDrain(opts: {
   }
 
   // The daily ceiling blocks batch sends until local midnight or a higher limit.
-  // Approved rows remain queued; manual sends from /queue are still allowed.
+  // Paid work remains queued, but recovery may have settled accepted sends.
   if (result.haltedReason) {
     warn(`find drain ${opts.play}: ${result.haltedReason}`);
-    if (opts.failOnEmpty) bail(`find drain ${opts.play}: ${result.haltedReason}`);
-    return;
+    if (!result.drained && !result.errors.length) {
+      if (opts.failOnEmpty) bail(`find drain ${opts.play}: ${result.haltedReason}`);
+      return;
+    }
   }
 
   // Check errors before emptiness: an invalid play with no rows must exit 1, not 2.
