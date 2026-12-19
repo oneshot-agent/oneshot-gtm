@@ -3,6 +3,7 @@ export {
   firstTouchContext,
   queueFirstTouchFields,
   recordEmailFirstTouch,
+  step0Carries,
 } from "./_email-first-touch.ts";
 export * from "./_cadence.ts";
 export * from "./_calls.ts";

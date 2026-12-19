@@ -86,3 +86,35 @@ export function recordEmailFirstTouch(
   });
   return prospectId;
 }
+
+/**
+ * Whether the persisted step 0 is this receipt's and carries `evidence`: one
+ * another row's settlement wrote first has none of it, and the follow-ups
+ * would read a known fact (a notice's deadline) as unknown.
+ */
+export function step0Carries(
+  ledger: Ledger,
+  prospectId: number,
+  playName: string,
+  receiptId: number,
+  evidence: Record<string, unknown> = {},
+): boolean {
+  // `receipt_id` is on the stored row; the record type does not name it.
+  const event = (
+    ledger.listSequenceEventsForProspectPlay(prospectId, playName) as Array<{
+      step_index: number;
+      metadata_json: string | null;
+      receipt_id?: number | null;
+    }>
+  ).find((e) => e.step_index === 0);
+  if (!event || event.receipt_id !== receiptId) return false;
+  let kept: Record<string, unknown>;
+  try {
+    kept = JSON.parse(event.metadata_json ?? "{}") as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  return Object.entries(evidence).every(
+    ([key, value]) => JSON.stringify(kept[key]) === JSON.stringify(value),
+  );
+}

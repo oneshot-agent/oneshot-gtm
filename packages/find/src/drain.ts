@@ -39,6 +39,7 @@ import {
   PLAYS,
   queueFirstTouchFields,
   recordEmailFirstTouch,
+  step0Carries,
   recordKnownConnection,
   sendLinkedInInvite,
   NO_OFFER_FLAG,
@@ -355,7 +356,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 !ledger.getCadence(draft.prospectId, row.play_name) &&
                 getSequence(row.play_name)?.steps.length
               ) {
-                if (proven && step0Carries(draft.prospectId, row, receiptId, fields.metadata)) {
+                if (
+                  proven &&
+                  step0Carries(ledger, draft.prospectId, row.play_name, receiptId, fields.metadata)
+                ) {
                   const offer = offerOf(payload);
                   enrollInCadence({
                     prospectId: draft.prospectId,
@@ -530,37 +534,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       owner.play_name === row.play_name &&
       sentFromRow(owner, prior) &&
       matchingDraft(owner, prior).subject !== undefined
-    );
-  }
-
-  /**
-   * Whether the persisted step 0 is this receipt's and carries the intro's
-   * evidence: one another row's settlement wrote first has none of it, and the
-   * follow-ups would read a known deadline as unknown.
-   */
-  function step0Carries(
-    prospectId: number,
-    row: QueueRow,
-    receiptId: number,
-    evidence: Record<string, unknown> = {},
-  ): boolean {
-    // `receipt_id` is on the stored row; the record type does not name it.
-    const event = (
-      ledger.listSequenceEventsForProspectPlay(prospectId, row.play_name) as Array<{
-        step_index: number;
-        metadata_json: string | null;
-        receipt_id?: number | null;
-      }>
-    ).find((e) => e.step_index === 0);
-    if (!event || event.receipt_id !== receiptId) return false;
-    let kept: Record<string, unknown>;
-    try {
-      kept = JSON.parse(event.metadata_json ?? "{}") as Record<string, unknown>;
-    } catch {
-      return false;
-    }
-    return Object.entries(evidence).every(
-      ([key, value]) => JSON.stringify(kept[key]) === JSON.stringify(value),
     );
   }
 

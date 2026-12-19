@@ -28,7 +28,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
-import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
+import { firstTouchContext, recordEmailFirstTouch, step0Carries } from "./_email-first-touch.ts";
 
 /** The shape safeEnrich returns when enrichment failed (live or remembered by the paid cache). */
 const FAILED_ENRICH = { status: "failed", profile: null, cost: 0 };
@@ -2088,7 +2088,11 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           kept.submittedAt,
         );
       } else {
-        recordEmailFirstTouch(ledger, opts, send.receiptId);
+        const prospectId = recordEmailFirstTouch(ledger, opts, send.receiptId);
+        // Another row's settlement of this email may have written step 0
+        // first, without this row's evidence: then this one holds as well.
+        if (kept && !step0Carries(ledger, prospectId, opts.playName, send.receiptId, opts.metadata))
+          resent = { subject: kept.subject, body: kept.body };
       }
       return send.receiptId;
     });
