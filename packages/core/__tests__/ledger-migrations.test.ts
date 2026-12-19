@@ -1011,3 +1011,96 @@ it("v70 fences older schedulers from settling direct-SMTP confirmations as not_f
     ledger.close();
   }
 });
+
+it("v71 isolates tentative first-send pins from older senders and fences their inserts until settled", () => {
+  withRaw((db) => {
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version <= 70),
+    );
+    db.exec(`
+      INSERT INTO sender_assignments(email, identity_id, first_send_holds)
+        VALUES ('settled@acme.example', 'smartlead:a@example.com', NULL),
+               ('inflight@acme.example', 'smartlead:a@example.com', 1);
+    `);
+  });
+  const ledger = new Ledger(dbPath);
+  try {
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    // Settled pins stay in sender_assignments; tentative holds move out of it.
+    expect(
+      withRaw((db) =>
+        db
+          .query("SELECT identity_id FROM sender_assignments WHERE email = ?")
+          .get("settled@acme.example"),
+      ),
+    ).toEqual({ identity_id: "smartlead:a@example.com" });
+    expect(
+      withRaw((db) =>
+        db
+          .query("SELECT identity_id FROM sender_assignments WHERE email = ?")
+          .get("inflight@acme.example"),
+      ),
+    ).toBeNull();
+    // An older sender cannot adopt the tentative pin or insert a competing pin while held.
+    expect(() =>
+      withRaw((db) =>
+        db
+          .prepare("INSERT OR IGNORE INTO sender_assignments(email, identity_id) VALUES(?, ?)")
+          .run("inflight@acme.example", "smartlead:b@example.com"),
+      ),
+    ).toThrow(/upgrade/);
+    // A current sender joins the hold cleanly; releasing both clears it and lifts the fence.
+    expect(ledger.joinSenderAssignment("inflight@acme.example")).toEqual({
+      identityId: "smartlead:a@example.com",
+      held: true,
+    });
+    expect(ledger.clearSenderAssignment("inflight@acme.example", "smartlead:a@example.com")).toBe(
+      false,
+    );
+    expect(ledger.clearSenderAssignment("inflight@acme.example", "smartlead:a@example.com")).toBe(
+      true,
+    );
+    expect(ledger.getSenderAssignment("inflight@acme.example")).toBeNull();
+    withRaw((db) =>
+      db
+        .prepare("INSERT OR IGNORE INTO sender_assignments(email, identity_id) VALUES(?, ?)")
+        .run("inflight@acme.example", "smartlead:b@example.com"),
+    );
+    expect(ledger.getSenderAssignment("inflight@acme.example")).toBe("smartlead:b@example.com");
+
+    // Settling a fresh hold moves it atomically into sender_assignments.
+    expect(
+      ledger.assignSender("settle@acme.example", "smartlead:a@example.com", {
+        firstSendHold: true,
+      }),
+    ).toBe("smartlead:a@example.com");
+    expect(
+      withRaw((db) =>
+        db
+          .query("SELECT identity_id FROM sender_assignments WHERE email = ?")
+          .get("settle@acme.example"),
+      ),
+    ).toBeNull();
+    expect(() =>
+      withRaw((db) =>
+        db
+          .prepare("INSERT OR IGNORE INTO sender_assignments(email, identity_id) VALUES(?, ?)")
+          .run("settle@acme.example", "smartlead:b@example.com"),
+      ),
+    ).toThrow(/upgrade/);
+    ledger.settleSenderAssignment("settle@acme.example");
+    expect(
+      withRaw((db) =>
+        db
+          .query("SELECT identity_id FROM sender_assignments WHERE email = ?")
+          .get("settle@acme.example"),
+      ),
+    ).toEqual({ identity_id: "smartlead:a@example.com" });
+    expect(ledger.clearSenderAssignment("settle@acme.example", "smartlead:a@example.com")).toBe(
+      false,
+    );
+  } finally {
+    ledger.close();
+  }
+});

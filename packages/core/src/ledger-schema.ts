@@ -1485,6 +1485,33 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 71,
+    name: "sender-assignment-holds-fence",
+    up: (db) => {
+      // Keep tentative first-send pins out of sender_assignments so older
+      // builds cannot adopt them uncounted; fence their inserts until settled.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS sender_assignment_holds (
+          email TEXT PRIMARY KEY,
+          identity_id TEXT NOT NULL,
+          holds INTEGER NOT NULL CHECK(holds > 0),
+          assigned_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT OR IGNORE INTO sender_assignment_holds(email, identity_id, holds, assigned_at)
+          SELECT email, identity_id, first_send_holds, assigned_at
+            FROM sender_assignments
+           WHERE first_send_holds > 0;
+        DELETE FROM sender_assignments WHERE first_send_holds > 0;
+        CREATE TRIGGER IF NOT EXISTS sender_assignment_hold_fence
+        BEFORE INSERT ON sender_assignments
+        WHEN EXISTS (SELECT 1 FROM sender_assignment_holds h WHERE h.email = NEW.email)
+        BEGIN
+          SELECT RAISE(ABORT, 'sender pin is held by an in-flight first send: upgrade oneshot-gtm before sending');
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

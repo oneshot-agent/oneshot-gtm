@@ -20,18 +20,24 @@ function canonEmail(email: string): string {
 }
 
 export function getSenderAssignment(db: Database, email: string): string | null {
-  const row = db
-    .query("SELECT identity_id FROM sender_assignments WHERE email = ?")
-    .get(canonEmail(email)) as { identity_id: string } | undefined;
-  return row?.identity_id ?? null;
+  const canon = canonEmail(email);
+  const row = db.query("SELECT identity_id FROM sender_assignments WHERE email = ?").get(canon) as
+    | { identity_id: string }
+    | undefined;
+  if (row) return row.identity_id;
+  const held = db
+    .query("SELECT identity_id FROM sender_assignment_holds WHERE email = ?")
+    .get(canon) as { identity_id: string } | undefined;
+  return held?.identity_id ?? null;
 }
 
 /**
  * Pin a prospect email to a sending identity. INSERT OR IGNORE + read-back
  * makes concurrent first-touches race-safe: both callers end up using the
  * single winning assignment instead of splitting the thread across senders.
- * `firstSendHold`: the creator's first send is in flight and holds the pin
- * until `clearSenderAssignment` or `settleSenderAssignment`.
+ * `firstSendHold`: keep the pin in `sender_assignment_holds` until
+ * `clearSenderAssignment` or `settleSenderAssignment` so older builds cannot
+ * adopt it without joining the hold count.
  */
 export function assignSender(
   db: Database,
@@ -40,10 +46,29 @@ export function assignSender(
   opts: { firstSendHold?: boolean } = {},
 ): string {
   const canon = canonEmail(email);
-  db.prepare(
-    "INSERT OR IGNORE INTO sender_assignments(email, identity_id, first_send_holds) VALUES(?, ?, ?)",
-  ).run(canon, identityId, opts.firstSendHold ? 1 : null);
-  return getSenderAssignment(db, canon) ?? identityId;
+  return db
+    .transaction(() => {
+      const settled = db
+        .query("SELECT identity_id FROM sender_assignments WHERE email = ?")
+        .get(canon) as { identity_id: string } | undefined;
+      if (settled) return settled.identity_id;
+      const held = db
+        .query("SELECT identity_id FROM sender_assignment_holds WHERE email = ?")
+        .get(canon) as { identity_id: string } | undefined;
+      if (held) return held.identity_id;
+      if (opts.firstSendHold) {
+        db.prepare(
+          "INSERT INTO sender_assignment_holds(email, identity_id, holds) VALUES(?, ?, 1)",
+        ).run(canon, identityId);
+      } else {
+        db.prepare("INSERT OR IGNORE INTO sender_assignments(email, identity_id) VALUES(?, ?)").run(
+          canon,
+          identityId,
+        );
+      }
+      return getSenderAssignment(db, canon) ?? identityId;
+    })
+    .immediate();
 }
 
 /**
@@ -57,31 +82,42 @@ export function joinSenderAssignment(
   email: string,
 ): { identityId: string; held: boolean } | null {
   const canon = canonEmail(email);
-  const read = () =>
+  const readSettled = () =>
+    db.query("SELECT identity_id FROM sender_assignments WHERE email = ?").get(canon) as
+      | { identity_id: string }
+      | undefined;
+  const settled = readSettled();
+  if (settled) return { identityId: settled.identity_id, held: false };
+  const readHold = () =>
     db
-      .query("SELECT identity_id, first_send_holds FROM sender_assignments WHERE email = ?")
-      .get(canon) as { identity_id: string; first_send_holds: number | null } | undefined;
-  const settled = read();
-  if (!settled) return null;
-  if (!settled.first_send_holds) return { identityId: settled.identity_id, held: false };
+      .query("SELECT identity_id, holds FROM sender_assignment_holds WHERE email = ?")
+      .get(canon) as { identity_id: string; holds: number } | undefined;
+  if (!readHold()) return null;
   return db
     .transaction(() => {
-      const live = read();
-      if (!live) return null;
-      if (!live.first_send_holds) return { identityId: live.identity_id, held: false };
-      db.prepare(
-        "UPDATE sender_assignments SET first_send_holds = first_send_holds + 1 WHERE email = ?",
-      ).run(canon);
-      return { identityId: live.identity_id, held: true };
+      const liveSettled = readSettled();
+      if (liveSettled) return { identityId: liveSettled.identity_id, held: false };
+      const liveHold = readHold();
+      if (!liveHold) return null;
+      db.prepare("UPDATE sender_assignment_holds SET holds = holds + 1 WHERE email = ?").run(canon);
+      return { identityId: liveHold.identity_id, held: true };
     })
     .immediate();
 }
 
 /** A first send on this pin reached a provider attempt: the pin is permanent. */
 export function settleSenderAssignment(db: Database, email: string): void {
-  db.prepare(
-    "UPDATE sender_assignments SET first_send_holds = NULL WHERE email = ? AND first_send_holds IS NOT NULL",
-  ).run(canonEmail(email));
+  const canon = canonEmail(email);
+  db.transaction(() => {
+    const held = db
+      .query("SELECT identity_id, assigned_at FROM sender_assignment_holds WHERE email = ?")
+      .get(canon) as { identity_id: string; assigned_at: string } | undefined;
+    if (!held) return;
+    db.prepare("DELETE FROM sender_assignment_holds WHERE email = ?").run(canon);
+    db.prepare(
+      "INSERT OR IGNORE INTO sender_assignments(email, identity_id, assigned_at) VALUES(?, ?, ?)",
+    ).run(canon, held.identity_id, held.assigned_at);
+  }).immediate();
 }
 
 /**
@@ -95,13 +131,18 @@ export function clearSenderAssignment(db: Database, email: string, identityId: s
   const canon = canonEmail(email);
   return db
     .transaction(() => {
-      const dec = db
-        .prepare(
-          `UPDATE sender_assignments SET first_send_holds = first_send_holds - 1
-           WHERE email = ? AND identity_id = ? AND first_send_holds > 0`,
+      const row = db
+        .query(
+          "SELECT holds, assigned_at FROM sender_assignment_holds WHERE email = ? AND identity_id = ?",
         )
-        .run(canon, identityId);
-      if (dec.changes === 0) return false;
+        .get(canon, identityId) as { holds: number; assigned_at: string } | undefined;
+      if (!row || row.holds <= 0) return false;
+      if (row.holds > 1) {
+        db.prepare(
+          "UPDATE sender_assignment_holds SET holds = holds - 1 WHERE email = ? AND identity_id = ?",
+        ).run(canon, identityId);
+        return false;
+      }
       const keepPin =
         hasPriorEmailSend(db, canon) ||
         db
@@ -111,18 +152,17 @@ export function clearSenderAssignment(db: Database, email: string, identityId: s
              LIMIT 1`,
           )
           .get(canon, identityId) != null;
+      db.prepare("DELETE FROM sender_assignment_holds WHERE email = ? AND identity_id = ?").run(
+        canon,
+        identityId,
+      );
       if (keepPin) {
         db.prepare(
-          "UPDATE sender_assignments SET first_send_holds = NULL WHERE email = ? AND identity_id = ? AND first_send_holds = 0",
-        ).run(canon, identityId);
+          "INSERT OR IGNORE INTO sender_assignments(email, identity_id, assigned_at) VALUES(?, ?, ?)",
+        ).run(canon, identityId, row.assigned_at);
         return false;
       }
-      const res = db
-        .prepare(
-          "DELETE FROM sender_assignments WHERE email = ? AND identity_id = ? AND first_send_holds = 0",
-        )
-        .run(canon, identityId);
-      return res.changes > 0;
+      return true;
     })
     .immediate();
 }

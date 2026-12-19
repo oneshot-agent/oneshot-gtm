@@ -1148,6 +1148,7 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   let attempted = false;
   const markAttempt = () => {
     attempted = true;
+    if (assignedFresh) settleSenderPin(input.to);
   };
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
