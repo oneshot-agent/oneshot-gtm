@@ -1,3 +1,4 @@
+import { CADENCE_REVIEW_FLAG } from "@oneshot-gtm/shared-types";
 import { getLedger, isSendDeferred, loadConfig, sendSms } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
@@ -95,7 +96,10 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
       });
       receiptIds.push(...send.receiptIds);
 
-      if (send.sent) {
+      // An earlier attempt's email is what they have, not this draft: it is
+      // the one reported, and its follow-up waits for review.
+      if (send.resent) flags.push(CADENCE_REVIEW_FLAG);
+      if (send.sent && !send.resent) {
         const ledger = getLedger();
         const prospect = ledger.findProspectByEmail(t.email);
         if (prospect) {
@@ -107,8 +111,8 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
         target: t,
         sms: smsResult,
         email: {
-          subject: draft.subject,
-          body: draft.body,
+          subject: (send.resent ?? draft).subject,
+          body: (send.resent ?? draft).body,
           sent: send.sent,
           flags,
         },

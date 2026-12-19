@@ -1,3 +1,4 @@
+import { CADENCE_REVIEW_FLAG } from "@oneshot-gtm/shared-types";
 import {
   getLedger,
   isRunCancelled,
@@ -143,17 +144,20 @@ export async function runBreakupRevive(
         allowRecontact: true,
       });
 
+      // An earlier attempt's email is what they have: this draft and the
+      // guidance it was written with are not that email's.
+      if (send.resent) flags.push(CADENCE_REVIEW_FLAG);
       result = {
         prospectEmail: t.email,
         prospectName: t.name,
         daysCold: t.daysCold,
-        subject: draft.subject,
-        body: draft.body,
+        subject: (send.resent ?? draft).subject,
+        body: (send.resent ?? draft).body,
         receiptIds: send.receiptIds,
         sent: send.sent,
         flags,
         originalTargetIndex: index,
-        ...(learned ? { learningKey: learned.key } : {}),
+        ...(learned && !send.resent ? { learningKey: learned.key } : {}),
       };
     } catch (err) {
       // Daily-cap deferral is not a per-target failure: abort the run so the
