@@ -1446,6 +1446,26 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       );
     },
   },
+  {
+    version: 72,
+    name: "outbound-queue-row-revision",
+    up: (db) => {
+      addColumnIfMissing(db, "outbound_sends", "queue_row_revision", "INTEGER");
+      // An older build's retry replaces the content or the row and leaves the
+      // revision it cannot see: that revision no longer describes what was sent.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS outbound_queue_revision_outlived
+        AFTER UPDATE OF subject, body, queue_id ON outbound_sends
+        WHEN OLD.queue_row_revision IS NOT NULL
+          AND NEW.queue_row_revision IS OLD.queue_row_revision
+          AND (NEW.subject IS NOT OLD.subject OR NEW.body IS NOT OLD.body
+            OR NEW.queue_id IS NOT OLD.queue_id)
+        BEGIN
+          UPDATE outbound_sends SET queue_row_revision = NULL WHERE key = NEW.key;
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

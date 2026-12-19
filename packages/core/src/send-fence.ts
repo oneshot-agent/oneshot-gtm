@@ -8,7 +8,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * so a send that runs in another process (a LinkedIn account another
  * workspace owns) can ask the same question there.
  */
-export type SendClaimTicket = { ledger: string; queueId: number; marker: string };
+export type SendClaimTicket = {
+  ledger: string;
+  queueId: number;
+  marker: string;
+  /**
+   * Set by a sender that sends the row's saved draft and payload as stored at
+   * this revision. One that redrafts, or reads its offer anew, sets none.
+   */
+  revision?: number | null;
+};
 
 const fence = new AsyncLocalStorage<{ stillOwned: () => boolean; ticket: SendClaimTicket }>();
 

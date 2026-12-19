@@ -110,6 +110,8 @@ export interface OutboundSend {
   observed: number | null;
   receiptId: number | null;
   queueId: number | null;
+  /** The revision of row `queueId` this attempt sent as stored (`SendClaimTicket.revision`). */
+  queueRevision: number | null;
   prospectId: number | null;
   error: string | null;
   kind: OutboundKind;
@@ -144,6 +146,7 @@ interface Row {
   observed: number | null;
   receipt_id: number | null;
   queue_id: number | null;
+  queue_row_revision: number | null;
   prospect_id: number | null;
   error: string | null;
   kind: string | null;
@@ -190,6 +193,7 @@ function toSend(row: Row): OutboundSend {
     observed: row.observed,
     receiptId: row.receipt_id,
     queueId: row.queue_id,
+    queueRevision: row.queue_id == null ? null : row.queue_row_revision,
     prospectId: row.prospect_id,
     error: row.error,
     kind: row.kind === "reply" ? "reply" : "initial",
@@ -243,6 +247,8 @@ export interface ClaimInput {
   /** The provider's thread id (a Gmail reply's threadId). Kept like inReplyTo. */
   threadKey?: string | null;
   queueId?: number | null;
+  /** See `OutboundSend.queueRevision`. Kept or replaced together with `queueId`. */
+  queueRevision?: number | null;
   prospectId?: number | null;
   /** Injected clock for tests. */
   now?: Date;
@@ -272,7 +278,8 @@ export class OutboundSendStore {
    * index `outbound_reply_inflight` holds the same rule in the database.
    */
   claimReply(
-    input: Omit<ClaimInput, "queueId" | "prospectId"> & ReplyThreading & { messageId: string },
+    input: Omit<ClaimInput, "queueId" | "queueRevision" | "prospectId"> &
+      ReplyThreading & { messageId: string },
   ): ReplyClaim {
     const now = input.now ?? new Date();
     const nowIso = now.toISOString();
@@ -366,6 +373,8 @@ export class OutboundSendStore {
   claim(input: ClaimInput): OutboundClaim {
     const now = input.now ?? new Date();
     const nowIso = now.toISOString();
+    const queueId = input.queueId ?? null;
+    const queueRevision = queueId == null ? null : (input.queueRevision ?? null);
     const run = this.db.transaction((): OutboundClaim => {
       const existing = this.settleStalePending(input.key, now);
       if (!existing) {
@@ -373,9 +382,9 @@ export class OutboundSendStore {
           .query(
             `INSERT INTO outbound_sends
                (key, identity_id, transport, recipient, subject, body, message_id, status,
-                sent_evidence, attempts, first_attempt_at, last_attempt_at, queue_id, prospect_id,
-                in_reply_to, references_json, thread_key)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+                sent_evidence, attempts, first_attempt_at, last_attempt_at, queue_id,
+                queue_row_revision, prospect_id, in_reply_to, references_json, thread_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             input.key,
@@ -388,7 +397,8 @@ export class OutboundSendStore {
             input.sentEvidence ? 1 : 0,
             nowIso,
             nowIso,
-            input.queueId ?? null,
+            queueId,
+            queueRevision,
             input.prospectId ?? null,
             input.inReplyTo ?? null,
             referencesJson(input.references),
@@ -400,7 +410,7 @@ export class OutboundSendStore {
         case "failed": {
           // A definite failure never reached the server: retry under the same
           // Message-ID, so even a misjudged "definite" is still one message.
-          // After an unknown outcome the stored content and its queue row are kept as is.
+          // After an unknown outcome the stored content, queue row and revision are kept as is.
           this.db
             .query(
               `UPDATE outbound_sends
@@ -409,6 +419,7 @@ export class OutboundSendStore {
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
                       queue_id = CASE WHEN exact_resend = 1 THEN queue_id ELSE ? END,
+                      queue_row_revision = CASE WHEN exact_resend = 1 THEN queue_row_revision ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
                       references_json = CASE WHEN exact_resend = 1 THEN references_json ELSE ? END,
                       thread_key = CASE WHEN exact_resend = 1 THEN thread_key ELSE ? END,
@@ -422,7 +433,8 @@ export class OutboundSendStore {
               input.sentEvidence ? 1 : 0,
               input.subject,
               input.body,
-              input.queueId ?? null,
+              queueId,
+              queueRevision,
               input.inReplyTo ?? null,
               referencesJson(input.references),
               input.threadKey ?? null,

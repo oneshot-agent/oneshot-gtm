@@ -64,6 +64,38 @@ describe("runLedgerMigrations", () => {
     expect(versions.every((v, i) => i === 0 || v > versions[i - 1]!)).toBe(true);
   });
 
+  it("leaves a send claimed before claims recorded a queue revision without one", () => {
+    const ledger = new Ledger(dbPath);
+    ledger.outboundSends.claim({
+      key: "earlier",
+      identityId: "sender",
+      transport: "smtp",
+      recipient: "a@b.example",
+      subject: "s",
+      body: "b",
+      messageId: null,
+      sentEvidence: true,
+      queueId: 5,
+    });
+    ledger.outboundSends.mark("earlier", "submitted");
+    ledger.close();
+    withRaw((db) => {
+      db.exec("DROP TRIGGER outbound_queue_revision_outlived");
+      db.exec("ALTER TABLE outbound_sends DROP COLUMN queue_row_revision");
+      db.exec("PRAGMA user_version = 67");
+    });
+    adoptLedgerBunRelease(dbPath);
+    const upgraded = new Ledger(dbPath);
+    expect(upgraded.outboundSends.get("earlier")).toMatchObject({
+      status: "submitted",
+      queueId: 5,
+      queueRevision: null,
+    });
+    upgraded.close();
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw((db) => columns(db, "outbound_sends"))).toContain("queue_row_revision");
+  });
+
   it("adds provider key generations to an existing ledger without changing its sends", () => {
     const ledger = new Ledger(dbPath);
     ledger.outboundSends.claim({

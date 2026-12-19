@@ -36,6 +36,7 @@ describe("migrations v10 + v11", () => {
     expect(names).toEqual([
       "idx_outbound_sends_receipt",
       "idx_outbound_sends_status",
+      "outbound_queue_revision_outlived",
       "outbound_reply_inflight",
       "outbound_sends",
       "outbound_unresolved_accepted",
@@ -320,7 +321,7 @@ describe("OutboundSendStore.claim", () => {
 
   it("after an unknown outcome a retry keeps the first attempt's content", () => {
     const store = ledger.outboundSends;
-    store.claim(input({ queueId: 7 }));
+    store.claim(input({ queueId: 7, queueRevision: 3 }));
     store.mark(input().key, "uncertain", { now: t0 });
     store.mark(input().key, "failed", { now: at(10 * 60_000) });
     const retry = store.claim(
@@ -328,6 +329,7 @@ describe("OutboundSendStore.claim", () => {
         subject: "Rewritten",
         body: "new",
         queueId: 8,
+        queueRevision: 9,
         now: at(11 * 60_000),
       }),
     );
@@ -336,25 +338,62 @@ describe("OutboundSendStore.claim", () => {
       body: "Hi there",
       exactResend: true,
       queueId: 7,
+      queueRevision: 3,
     });
   });
 
   it("after a definite failure a retry records its own queue row with its content", () => {
     const store = ledger.outboundSends;
-    store.claim(input({ queueId: 7 }));
+    store.claim(input({ queueId: 7, queueRevision: 3 }));
+    expect(store.get(input().key)).toMatchObject({ queueId: 7, queueRevision: 3 });
     store.mark(input().key, "failed", { error: "550", now: t0 });
     const retry = store.claim(
-      input({ subject: "Rewritten", body: "new", queueId: 8, now: at(60_000) }),
+      input({ subject: "Rewritten", body: "new", queueId: 8, queueRevision: 9, now: at(60_000) }),
     );
     expect(retry.send).toMatchObject({
       subject: "Rewritten",
       body: "new",
       exactResend: false,
       queueId: 8,
+      queueRevision: 9,
     });
     store.mark(input().key, "failed", { error: "550", now: at(2 * 60_000) });
-    // A retry outside any row's claim is no row's send.
-    expect(store.claim(input({ now: at(3 * 60_000) })).send.queueId).toBeNull();
+    // A retry that read no stored draft leaves no revision behind for its content.
+    const redraft = store.claim(input({ queueId: 8, now: at(3 * 60_000) }));
+    expect(redraft.send).toMatchObject({ subject: "Hello", queueId: 8, queueRevision: null });
+    store.mark(input().key, "failed", { error: "550", now: at(4 * 60_000) });
+    // A retry outside any row's claim is no row's send, whatever revision it names.
+    const outside = store.claim(input({ queueRevision: 9, now: at(5 * 60_000) }));
+    expect(outside.send).toMatchObject({ queueId: null, queueRevision: null });
+  });
+
+  it("drops the revision when a build that cannot see it replaces the content or the row", () => {
+    const store = ledger.outboundSends;
+    const db = rawDb(ledger);
+    const { key } = input();
+    const revision = () => store.get(key)!.queueRevision;
+    const claimed = () => {
+      db.query("DELETE FROM outbound_sends WHERE key = ?").run(key);
+      store.claim(input({ queueId: 7, queueRevision: 3 }));
+    };
+
+    claimed();
+    // An older build's retry after a definite failure: the claim's own statement, without the column.
+    db.query(
+      "UPDATE outbound_sends SET status = 'pending', attempts = attempts + 1, subject = ?, body = ? WHERE key = ?",
+    ).run("Rewritten", "new", key);
+    expect(store.get(key)).toMatchObject({ subject: "Rewritten", queueId: 7 });
+    expect(revision()).toBeNull();
+
+    claimed();
+    db.query("UPDATE outbound_sends SET queue_id = 8 WHERE key = ?").run(key);
+    expect(revision()).toBeNull();
+
+    claimed();
+    // The same content again, and a status write, change nothing the revision describes.
+    db.query("UPDATE outbound_sends SET subject = subject, body = body WHERE key = ?").run(key);
+    store.mark(key, "submitted", { now: t0 });
+    expect(revision()).toBe(3);
   });
 
   it("a provider thread id is kept after an unknown outcome and takes the new value after a definite failure (#905)", () => {

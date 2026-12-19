@@ -169,7 +169,12 @@ describe("sendVia smtp", () => {
   });
 
   it("a retry after a definite rejection records the row it runs under; an exact resend keeps the first", async () => {
-    const ticket = (queueId: number) => ({ ledger: ledger.ledgerFile(), queueId, marker: "m" });
+    const ticket = (queueId: number) => ({
+      ledger: ledger.ledgerFile(),
+      queueId,
+      marker: "m",
+      revision: queueId + 100,
+    });
     const send = (step: number, subject: string) => () =>
       sendEmail({ to, subject, body: "hello", idempotencyKey: keyFor(step) }, ctx);
     mocks.smtp.sendMail.mockRejectedValueOnce(
@@ -178,12 +183,17 @@ describe("sendVia smtp", () => {
     await expect(withSendFence(ticket(77), send(0, "first"), () => true)).rejects.toThrow(
       /rejected/,
     );
-    expect(ledger.outboundSends.get(keyFor(0))).toMatchObject({ status: "failed", queueId: 77 });
+    expect(ledger.outboundSends.get(keyFor(0))).toMatchObject({
+      status: "failed",
+      queueId: 77,
+      queueRevision: 177,
+    });
     await withSendFence(ticket(78), send(0, "second"), () => true);
     expect(ledger.outboundSends.get(keyFor(0))).toMatchObject({
       status: "submitted",
       subject: "second",
       queueId: 78,
+      queueRevision: 178,
     });
 
     mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
@@ -196,6 +206,15 @@ describe("sendVia smtp", () => {
       status: "submitted",
       subject: "first",
       queueId: 77,
+      queueRevision: 177,
+    });
+
+    // A claim on another ledger's row names nothing in this one.
+    await withSendFence({ ...ticket(77), ledger: "elsewhere" }, send(2, "third"), () => true);
+    expect(ledger.outboundSends.get(keyFor(2))).toMatchObject({
+      status: "submitted",
+      queueId: null,
+      queueRevision: null,
     });
   });
 

@@ -631,10 +631,12 @@ async function keyedSend(args: {
   assertSendClaim(`email to ${args.input.to}`);
   const store = getLedger().outboundSends;
   // A ticket from another ledger names a row id that means nothing in this one.
-  const ticket = currentSendClaim();
+  const held = currentSendClaim();
+  const ticket = held && held.ledger === getLedger().ledgerFile() ? held : null;
   const claim = store.claim({
     key: args.key,
-    queueId: ticket && ticket.ledger === getLedger().ledgerFile() ? ticket.queueId : null,
+    queueId: ticket?.queueId ?? null,
+    queueRevision: ticket?.revision ?? null,
     identityId: args.identity.id,
     transport: args.transport,
     recipient: args.input.to.trim().toLowerCase(),
