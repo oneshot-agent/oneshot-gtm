@@ -1582,6 +1582,7 @@ export function blockingFlags(flags: string[]): string[] {
  * the draft goes as written once that sequence has ended.
  */
 export const LIVE_ELSEWHERE_FLAG = "live-elsewhere";
+export const CADENCE_REVIEW_FLAG = "cadence-review";
 
 /** Reason codes of the LinkedIn invite guard (core's `LinkedInGuardReason`). */
 const INVITE_GUARD_REASONS: ReadonlySet<string> = new Set([
@@ -2302,7 +2303,7 @@ export interface DrainResult {
   errors: Array<{ id: number; message: string }>;
   /** Rows the LinkedIn invite guard refused, by reason: never sent, back to pending with the reason as a flag. */
   skipped?: Record<string, number>;
-  /** Rows held for the founder, by hold code (`weak-offer`, `no-offer`, `flagged`, ...): never sent, back to pending with their draft. */
+  /** Holds by code. `cadence-review` holds only follow-ups after a recovered send; other holds return unsent drafts to pending. */
   held?: Record<string, number>;
   /** Named reason the daily spend ceiling (issue #481) blocked this drain, if it did. */
   haltedReason?: string;

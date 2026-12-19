@@ -320,8 +320,7 @@ describe("OutboundSendStore.claim", () => {
 
   it("after an unknown outcome a retry keeps the first attempt's content", () => {
     const store = ledger.outboundSends;
-    const intro = { queueSource: "trigger:first", offer: { offer: "Audit", steps: "Review" } };
-    store.claim(input({ queueId: 7, intro }));
+    store.claim(input({ queueId: 7 }));
     store.mark(input().key, "uncertain", { now: t0 });
     store.mark(input().key, "failed", { now: at(10 * 60_000) });
     const retry = store.claim(
@@ -329,7 +328,6 @@ describe("OutboundSendStore.claim", () => {
         subject: "Rewritten",
         body: "new",
         queueId: 8,
-        intro: { queueSource: "other" },
         now: at(11 * 60_000),
       }),
     );
@@ -338,7 +336,6 @@ describe("OutboundSendStore.claim", () => {
       body: "Hi there",
       exactResend: true,
       queueId: 7,
-      intro,
     });
   });
 

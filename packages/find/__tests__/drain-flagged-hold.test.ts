@@ -169,6 +169,51 @@ it("retries accepted settlement atomically but holds cadence when the queue offe
   expect(ledger.getCadence(prospectId, PLAY)).toBeNull();
 });
 
+it("keeps the original event without taking a later row's trigger or offer", async () => {
+  const ledger = getLedger();
+  const recipient = "earlier@acme.example";
+  const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+  const intro = { subject: "Intro", body: "Hello" };
+  ledger.outboundSends.claim({
+    key,
+    recipient,
+    identityId: "smtp:a",
+    transport: "smtp",
+    ...intro,
+    messageId: "<earlier@acme.example>",
+    sentEvidence: true,
+  });
+  ledger.outboundSends.mark(key, "submitted");
+  const prospectId = ledger.upsertProspect({ email: recipient });
+  const metadata = { ...intro, offer: "Audit", offerSteps: "Review the stack" };
+  ledger.recordSequenceEvent({
+    prospectId,
+    playName: PLAY,
+    stepIndex: 0,
+    channel: "email",
+    status: "sent",
+    metadata,
+  });
+  const id = ledger.enqueueTarget({
+    playName: PLAY,
+    payload: { email: recipient, offer: { offer: "Replacement", steps: "Different steps" } },
+    dedupeKey: recipient,
+    source: "trigger:later",
+  })!;
+  ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+  const lookup = vi.spyOn(ledger, "latestQueueSource");
+  try {
+    expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
+    expect(lookup).not.toHaveBeenCalled();
+  } finally {
+    lookup.mockRestore();
+  }
+  expect(ledger.getCadence(prospectId, PLAY)).toBeNull();
+  expect(ledger.listSequenceEventsForProspectPlay(prospectId, PLAY)).toMatchObject([
+    { metadata_json: JSON.stringify(metadata) },
+  ]);
+});
+
 describe("drainQueue: an approved row a send-time check keeps flagging", () => {
   it("one a redraft cannot clear goes back to pending on its first pass and is never drafted again", async () => {
     const id = approve();

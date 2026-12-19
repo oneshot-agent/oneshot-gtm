@@ -25,16 +25,14 @@ import {
   type DraftedRow,
   draftLinkedInNote,
   draftXDm,
-  enrollInCadence,
   firstTouchContext,
+  getSequence,
   type LinkedInNoteDraft,
   isSupportedPlay,
   knownConnection,
   knownConnectionDraft,
   linkedInProfileOf,
   type LinkedInSender,
-  offerCandidatesOf,
-  offerOf,
   PLAYS,
   queueFirstTouchFields,
   recordEmailFirstTouch,
@@ -47,7 +45,11 @@ import {
   queueDraftConfigKey,
   isRedraftProofFlag,
 } from "@oneshot-gtm/plays";
-import { LIVE_ELSEWHERE_FLAG, MISSING_CREDENTIALS_PREFIX } from "@oneshot-gtm/shared-types";
+import {
+  CADENCE_REVIEW_FLAG,
+  LIVE_ELSEWHERE_FLAG,
+  MISSING_CREDENTIALS_PREFIX,
+} from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
 export interface DrainOpts {
@@ -69,8 +71,9 @@ type DrainDraft = DraftedRow & {
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
   guard?: LinkedInGuardReason;
-  /** The send was held for the founder (a weak offer, none, an address at none of their companies, a live sequence elsewhere): counted per code in `DrainOutcome.held`. */
+  /** The send or its follow-ups need founder review. */
   hold?:
+    | typeof CADENCE_REVIEW_FLAG
     | typeof WEAK_OFFER_FLAG
     | typeof NO_OFFER_FLAG
     | typeof EMAIL_MISMATCH_FLAG
@@ -93,11 +96,12 @@ export interface DrainOutcome {
    */
   skipped?: Record<string, number>;
   /**
-   * Rows whose send was held for the founder, by hold code (`weak-offer`: the
+   * Holds for the founder, by hold code (`weak-offer`: the
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
    * offer could be written; `live-elsewhere`: another workspace's sequence
    * with them is live; `flagged`: any other send-time flag). They go back to
-   * pending with their draft: never sent. Absent when none were held.
+   * pending with their draft. `cadence-review` holds only follow-ups: the
+   * intro was already sent, but its original offer and trigger are unproven.
    */
   held?: Record<string, number>;
   /**
@@ -319,6 +323,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 payload,
                 accepted.email,
                 matchingDraft(row, accepted),
+                "recovery",
               );
               const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
               const receiptId =
@@ -335,16 +340,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 receiptId,
                 accepted.prior.submittedAt,
               );
-              if (!ledger.getCadence(draft.prospectId, row.play_name)) {
-                const snapshot = accepted.prior.intro;
-                const offer = snapshot && offerOf(snapshot);
-                enrollInCadence({
-                  prospectId: draft.prospectId,
-                  playName: row.play_name,
-                  queueSource: snapshot?.queueSource ?? null,
-                  queueId: accepted.prior.queueId,
-                  ...(offer ? { offer, offerCandidates: offerCandidatesOf(snapshot) } : {}),
-                });
+              if (
+                !ledger.getCadence(draft.prospectId, row.play_name) &&
+                getSequence(row.play_name)?.steps.length
+              ) {
+                draft.hold = CADENCE_REVIEW_FLAG;
+                draft.flags.push(CADENCE_REVIEW_FLAG);
               }
             }
             ledger.setQueueDraft({

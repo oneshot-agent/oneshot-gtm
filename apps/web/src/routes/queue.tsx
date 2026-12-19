@@ -39,6 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   blockingFlags,
+  CADENCE_REVIEW_FLAG,
   isQueueImportInProgress,
   isRunnablePlay,
   type PackApplyResult,
@@ -1579,6 +1580,14 @@ export function QueueRow({
                 title="No live LinkedIn read yet; opening the row reads it"
               >
                 not read
+              </Badge>
+            )}
+            {row.lastDraft?.sent && row.lastDraft.flags.includes(CADENCE_REVIEW_FLAG) && (
+              <Badge
+                tone="spend"
+                title="The original offer and trigger could not be verified. No cadence was started."
+              >
+                follow-ups held for review
               </Badge>
             )}
             {!expanded &&

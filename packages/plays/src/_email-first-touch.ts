@@ -24,6 +24,7 @@ export function queueFirstTouchFields(
   payload: Record<string, unknown>,
   email: string,
   draft: Parameters<typeof reviewedIntroMetadata>[2],
+  mode: "review" | "recovery" = "review",
 ): Pick<SendDraftedOpts, "prospectMeta" | "icp" | "metadata"> {
   const str = (key: string) => (typeof payload[key] === "string" ? payload[key] : null);
   const playFields = playProspectFields(row.play_name, payload);
@@ -41,7 +42,7 @@ export function queueFirstTouchFields(
       title: str("title"),
     },
     ...icpFromTarget(payload),
-    metadata: reviewedIntroMetadata(row.play_name, payload, draft),
+    metadata: reviewedIntroMetadata(row.play_name, mode === "recovery" ? {} : payload, draft),
   };
 }
 

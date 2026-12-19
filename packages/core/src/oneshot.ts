@@ -68,7 +68,6 @@ import {
   transportAccepted,
   type OutboundStatus,
   type OutboundSend,
-  type OutboundIntro,
 } from "./ledger-outbound.ts";
 import {
   listMailboxInbox,
@@ -116,8 +115,6 @@ export type {
 } from "@oneshot-agent/sdk";
 
 export interface SendEmailInput {
-  queueId?: number | null;
-  intro?: OutboundIntro;
   to: string;
   subject: string;
   body: string;
@@ -638,8 +635,6 @@ async function keyedSend(args: {
     identityId: args.identity.id,
     transport: args.transport,
     recipient: args.input.to.trim().toLowerCase(),
-    queueId: args.input.queueId,
-    intro: args.input.intro,
     subject: args.input.subject,
     body: args.input.body,
     messageId: args.messageId,

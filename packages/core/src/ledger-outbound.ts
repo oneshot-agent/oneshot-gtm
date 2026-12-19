@@ -78,12 +78,6 @@ export interface ReplyThreading {
   dateHeader: string;
 }
 
-export type OutboundIntro = {
-  queueSource: string | null;
-  offer?: unknown;
-  offerCandidates?: unknown[];
-};
-
 export interface OutboundSend {
   key: string;
   identityId: string;
@@ -116,7 +110,6 @@ export interface OutboundSend {
   observed: number | null;
   receiptId: number | null;
   queueId: number | null;
-  intro?: OutboundIntro;
   prospectId: number | null;
   error: string | null;
   kind: OutboundKind;
@@ -151,7 +144,6 @@ interface Row {
   observed: number | null;
   receipt_id: number | null;
   queue_id: number | null;
-  intro_json: string | null;
   prospect_id: number | null;
   error: string | null;
   kind: string | null;
@@ -198,7 +190,6 @@ function toSend(row: Row): OutboundSend {
     observed: row.observed,
     receiptId: row.receipt_id,
     queueId: row.queue_id,
-    ...(row.intro_json ? { intro: JSON.parse(row.intro_json) as OutboundIntro } : {}),
     prospectId: row.prospect_id,
     error: row.error,
     kind: row.kind === "reply" ? "reply" : "initial",
@@ -252,7 +243,6 @@ export interface ClaimInput {
   /** The provider's thread id (a Gmail reply's threadId). Kept like inReplyTo. */
   threadKey?: string | null;
   queueId?: number | null;
-  intro?: OutboundIntro;
   prospectId?: number | null;
   /** Injected clock for tests. */
   now?: Date;
@@ -384,8 +374,8 @@ export class OutboundSendStore {
             `INSERT INTO outbound_sends
                (key, identity_id, transport, recipient, subject, body, message_id, status,
                 sent_evidence, attempts, first_attempt_at, last_attempt_at, queue_id, prospect_id,
-                in_reply_to, references_json, thread_key, intro_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                in_reply_to, references_json, thread_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             input.key,
@@ -403,7 +393,6 @@ export class OutboundSendStore {
             input.inReplyTo ?? null,
             referencesJson(input.references),
             input.threadKey ?? null,
-            input.intro ? JSON.stringify(input.intro) : null,
           );
         return { verdict: "send", send: this.get(input.key)!, retry: false };
       }
@@ -419,8 +408,6 @@ export class OutboundSendStore {
                       identity_id = ?, transport = ?, error = NULL, sent_evidence = ?,
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
-                      queue_id = CASE WHEN exact_resend = 1 THEN queue_id ELSE ? END,
-                      intro_json = CASE WHEN exact_resend = 1 THEN intro_json ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
                       references_json = CASE WHEN exact_resend = 1 THEN references_json ELSE ? END,
                       thread_key = CASE WHEN exact_resend = 1 THEN thread_key ELSE ? END,
@@ -434,8 +421,6 @@ export class OutboundSendStore {
               input.sentEvidence ? 1 : 0,
               input.subject,
               input.body,
-              input.queueId ?? null,
-              input.intro ? JSON.stringify(input.intro) : null,
               input.inReplyTo ?? null,
               referencesJson(input.references),
               input.threadKey ?? null,

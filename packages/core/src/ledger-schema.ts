@@ -1446,11 +1446,6 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       );
     },
   },
-  {
-    version: 68,
-    name: "outbound-intro",
-    up: (db) => addColumnIfMissing(db, "outbound_sends", "intro_json", "TEXT"),
-  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
