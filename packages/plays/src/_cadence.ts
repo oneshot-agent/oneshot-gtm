@@ -2012,14 +2012,14 @@ function stillOnStep(
   );
 }
 
-async function reconcileRequiredEmailStep(
+async function reconcileEmailStep(
   opts: Pick<RunCadenceStepOptions, "prospectId" | "playName">,
   seq: Sequence,
   stepEntryIndex: number,
   step: SequenceStep,
   claim: EmailStepClaim,
 ): Promise<RunCadenceStepResult | null> {
-  if (!seq.threadRequired || step.channel !== "email") return null;
+  if (step.channel !== "email") return null;
   const ledger = getLedger();
   if (!withEmailStepClaim(opts, claim, () => {}))
     return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
@@ -2040,9 +2040,12 @@ async function reconcileRequiredEmailStep(
       note: moved ? "already sent — reconciled without re-send" : CLAIM_MOVED,
     };
   }
-  const prior = ledger.outboundSends.settleStalePending(key);
+  const prior = seq.threadRequired
+    ? ledger.outboundSends.settleStalePending(key)
+    : ledger.outboundSends.get(key);
   if (prior && prior.status !== "failed") {
     if (!transportAccepted(prior)) {
+      if (!seq.threadRequired) return null;
       // A sweep that ran out of checks proved nothing: no event, no advance.
       const note =
         prior.status === "not_found" || prior.status === "unresolved"
@@ -2092,7 +2095,7 @@ async function reconcileRequiredEmailStep(
     if (!acknowledged)
       return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
     return {
-      action: "step-sent",
+      action: isBreakupStepAt(seq, stepEntryIndex) ? "breakup" : "step-sent",
       payload: null,
       receiptIds: [sent.receiptId],
       note: "accepted email reconciled without re-send",
@@ -2326,14 +2329,8 @@ export async function runCadenceStepForProspect(
     };
   }
 
-  if (!opts.dryRun) {
-    const reconciled = await reconcileRequiredEmailStep(
-      opts,
-      seq,
-      stepEntryIndex,
-      step,
-      emailClaim,
-    );
+  if (!opts.dryRun && seq.threadRequired) {
+    const reconciled = await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim);
     if (reconciled) return reconciled;
   }
 
@@ -2506,6 +2503,10 @@ export async function runCadenceStepForProspect(
       cadence.prospect_email,
       seq.threadRequired ? stored?.identityId : undefined,
     );
+    if (!seq.threadRequired && (issue || opts.noEmailCapacity)) {
+      const reconciled = await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim);
+      if (reconciled) return reconciled;
+    }
     if (issue) return skipForCredentials(issue);
     const previousError = cadence.last_send_error;
     if (previousError?.startsWith(MISSING_CREDENTIALS_PREFIX)) {
@@ -3289,8 +3290,8 @@ export async function sendCadenceStep(input: {
   const cadence = ledger.getCadence(input.prospectId, input.playName);
   const seq = effectiveSequence(input.playName, input.prospectId);
   const step = cadence && seq?.steps[cadence.current_step];
-  if (cadence?.status === "active" && seq && step) {
-    const reconciled = await reconcileRequiredEmailStep(input, seq, cadence.current_step, step, {
+  if (cadence?.status === "active" && seq?.threadRequired && step) {
+    const reconciled = await reconcileEmailStep(input, seq, cadence.current_step, step, {
       enrolledAt: cadence.enrolled_at,
       currentStep: cadence.current_step,
       sendingStartedAt: input.sendingStartedAt ?? cadence.sending_started_at,

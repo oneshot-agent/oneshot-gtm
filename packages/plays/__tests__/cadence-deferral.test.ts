@@ -149,6 +149,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       ],
       recordSequenceEvent: () => 0,
       hasSentSequenceEvent: () => false,
+      outboundSends: { get: () => null },
       setCadenceStatus: () => {},
       advanceCadence: (input: { prospectId: number; playName: string }) => {
         advanceCalls.push(input);
