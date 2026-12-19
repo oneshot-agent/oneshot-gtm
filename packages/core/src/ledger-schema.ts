@@ -1447,7 +1447,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     },
   },
   {
-    version: 72,
+    version: 68,
     name: "outbound-queue-row-revision",
     up: (db) => {
       addColumnIfMissing(db, "outbound_sends", "queue_row_revision", "INTEGER");
