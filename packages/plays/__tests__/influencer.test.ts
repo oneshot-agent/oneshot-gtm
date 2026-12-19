@@ -17,6 +17,8 @@ let founderCohort: string | null = null;
 let queueRows: Record<number, { dedupe_key: string; channel?: string }> = {};
 /** Their cached feed, as a capture finishing in the background leaves it. */
 let feed: unknown = null;
+/** The email an earlier attempt left under the first touch's key, which the send resends as stored. */
+let earlier: { subject: string; body: string } | null = null;
 /** Runs when the model is called: what changes while a draft is being written. */
 let duringModel: (() => void) | null = null;
 const calls = {
@@ -51,9 +53,10 @@ vi.mock("@oneshot-gtm/core", async () => {
     },
     sendEmail: async () => {
       calls.sends++;
-      return { receiptId: 3 };
+      return { receiptId: 3, ...(earlier ? { resent: true } : {}) };
     },
     getLedger: () => ({
+      outboundSends: { get: () => earlier },
       upsertProspect: () => 1,
       recordSequenceEvent: (e: { stepIndex: number; metadata: Record<string, unknown> }) => {
         calls.events.push(e);
@@ -128,6 +131,7 @@ beforeEach(() => {
   queueRows = {};
   feed = null;
   duringModel = null;
+  earlier = null;
   calls.inputs = [];
   calls.replies = [];
   calls.enrich = 0;
@@ -679,6 +683,21 @@ describe("the ask used is recorded", () => {
     expect(drafted[0]).toMatchObject({ sent: true, askKey: "paid" });
     expect(calls.events).toHaveLength(1);
     expect(calls.events[0]).toMatchObject({ stepIndex: 0, metadata: { influencerAsk: "paid" } });
+  });
+
+  it("not on an earlier attempt's email resent after the mode changed", async () => {
+    // Written under the goal ask; the workspace asks for rates by the time it is resent.
+    earlier = { subject: "one goal for your project", body: "The email the first attempt sent." };
+    mode = "paid";
+    const { drafted } = await runInfluencer({ dryRun: false, targets: [withEmail] });
+    expect(drafted[0]).toMatchObject({
+      ...earlier,
+      sent: true,
+      flags: ["cadence-review"],
+      channel: "email",
+    });
+    expect(drafted[0]).not.toHaveProperty("askKey");
+    expect(calls.events.map((e) => e.metadata)).toEqual([earlier]);
   });
 
   it("a reviewed send and Mark sent read it from the stored draft", () => {

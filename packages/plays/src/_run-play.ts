@@ -588,13 +588,15 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           // The recipient has an earlier attempt's email: this draft, its angle and
           // its offer are not that intro's, and start no row or sequence.
           flags.push(CADENCE_REVIEW_FLAG);
+          // Nor is the ask this attempt would have made.
+          const { askKey: _ask, ...extra } = (prep.extra ?? {}) as { askKey?: unknown };
           return {
             target,
             ...send.resent,
             receiptIds: [...prep.receiptIds, ...send.receiptIds],
             sent: true,
             flags,
-            ...(prep.extra ?? ({} as X)),
+            ...extra,
           } as PlayDraft<T, X>;
         }
 
