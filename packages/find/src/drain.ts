@@ -280,13 +280,15 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           // The provider is called only while this drain still holds the row's claim.
           draft =
             accepted ??
-            (opts.dryRun
-              ? await dispatchOneTarget(opts, row)
-              : await withSendFence(
-                  { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                  () => dispatchOneTarget(opts, row),
-                  () => stillClaimed(row.id, claimedAt),
-                ));
+            (unconfirmed
+              ? heldAsSaved(row, UNCONFIRMED_SEND_FLAG)
+              : opts.dryRun
+                ? await dispatchOneTarget(opts, row)
+                : await withSendFence(
+                    { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
+                    () => dispatchOneTarget(opts, row),
+                    () => stillClaimed(row.id, claimedAt),
+                  ));
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
           // approved with their reviewed drafts intact. The 15-min drain lease
@@ -329,7 +331,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
               const saved = matchingDraft(row, accepted);
               const proven = saved.subject !== undefined && sentFromRow(row, accepted.prior);
-              // Only a proven row's payload is the intro's evidence (a notice's deadline).
+              // Only a proven row's payload and draft are the intro's evidence
+              // (a notice's deadline, the draft's angle and ask).
               const fields = queueFirstTouchFields(
                 row,
                 payload,
