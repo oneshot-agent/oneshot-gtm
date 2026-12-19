@@ -2297,6 +2297,7 @@ export interface DrainRequest {
 
 export interface DrainResult {
   drained: number;
+  deferred: number;
   sent: number;
   errors: Array<{ id: number; message: string }>;
   /** Rows the LinkedIn invite guard refused, by reason: never sent, back to pending with the reason as a flag. */

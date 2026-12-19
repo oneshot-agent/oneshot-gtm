@@ -2380,6 +2380,7 @@ export async function drainQueueRoute(req: Request): Promise<Response> {
     });
     const view: DrainResult = {
       drained: result.drained,
+      deferred: result.deferred,
       sent: result.sent,
       errors: result.errors,
       ...(result.skipped ? { skipped: result.skipped } : {}),

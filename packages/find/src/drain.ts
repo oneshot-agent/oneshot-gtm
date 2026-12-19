@@ -163,7 +163,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     }
     if (batch.length < need) break;
   }
-  const outcome: DrainOutcome = { drained: rows.length + deferred, sent: 0, deferred, errors: [] };
+  const outcome: DrainOutcome = { drained: 0, sent: 0, deferred, errors: [] };
 
   // Global precondition: the play must exist. Validate after initializing outcome
   // but before checking whether rows are empty, so an unknown play adds an error
@@ -207,11 +207,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     const affordableRows = Math.max(0, Math.floor((remainingUsd - 1e-9) / rowCost));
     if (affordableRows > 0 && affordableRows < rows.length) {
       rows.length = affordableRows;
-      outcome.drained = rows.length + deferred;
       reservation = tryReserveDailySpend(rows.length * rowCost);
     }
     if (!reservation.granted) {
-      return { ...outcome, drained: deferred, haltedReason: reservation.reason };
+      return { ...outcome, haltedReason: reservation.reason };
     }
   }
 
@@ -257,11 +256,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           });
           continue;
         }
-        if (!claimed) {
-          outcome.drained--;
-          continue;
-        }
+        if (!claimed) continue;
       }
+      outcome.drained++;
       try {
         // Read before the row is drafted: a setup saved meanwhile leaves it stale.
         const configKey = queueDraftConfigKey(row.play_name, row.channel);

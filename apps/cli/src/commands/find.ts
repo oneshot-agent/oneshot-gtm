@@ -155,8 +155,10 @@ export async function commandFindDrain(opts: {
     // Errors exit 0 unless --fail-on-empty is set.
   }
 
+  if (result.deferred) note(`${result.deferred} row(s) deferred; still approved.`);
   if (result.drained === 0) {
-    note(`No approved rows for ${c.cyan(opts.play)}. Approve some in the dashboard at /queue.`);
+    if (!result.deferred)
+      note(`No approved rows for ${c.cyan(opts.play)}. Approve some in the dashboard at /queue.`);
     if (opts.failOnEmpty) bailEmpty(`find drain ${opts.play}: 0 rows drained`);
     return;
   }

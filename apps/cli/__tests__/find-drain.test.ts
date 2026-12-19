@@ -83,6 +83,15 @@ describe("commandFindDrain without --fail-on-empty", () => {
 });
 
 describe("commandFindDrain --fail-on-empty", () => {
+  it("exits 2 and reports approved rows deferred before dispatch", async () => {
+    nextOutcome = outcome({ deferred: 2 });
+    await expect(
+      commandFindDrain({ play: "podcast-guest", dryRun: false, failOnEmpty: true }),
+    ).rejects.toMatchObject({ code: 2 });
+    expect(stdout.join("")).toContain("2 row(s) deferred");
+    expect(stdout.join("")).not.toContain("No approved rows");
+  });
+
   it("exits 2 and names the play when nothing was drained", async () => {
     nextOutcome = outcome({ drained: 0 });
     const err = await commandFindDrain({

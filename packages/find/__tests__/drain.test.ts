@@ -714,7 +714,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
     });
     const out = await drainQueue({ playName: "stack-consolidation", dryRun: false, limit: 2 });
-    expect(out).toMatchObject({ sent: 2, deferred: 2, errors: [] });
+    expect(out).toMatchObject({ drained: 2, sent: 2, deferred: 2, errors: [] });
     expect(runStackConsolidationMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ queueId: 40 }),
     );

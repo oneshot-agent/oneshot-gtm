@@ -10,7 +10,7 @@ import { configDir, getLedger, loadConfig, saveConfig } from "@oneshot-gtm/core"
 // `fetch` is replaced, in both: Smartlead's answer to the drain is held, and
 // every request either process submits to it is written to one file.
 
-const { sendDraftRoute } = await import("../src/api/queue.ts");
+const { drainQueueRoute, sendDraftRoute } = await import("../src/api/queue.ts");
 
 const PLAY = "stack-consolidation";
 const TO = "ada@example.com";
@@ -195,3 +195,29 @@ it("a dashboard booted while a drain's Smartlead send is out leaves its marker, 
   expect(JSON.parse(sent.last_draft_json!)).toMatchObject({ sent: true, subject: DRAFTED.subject });
   expect(ledger.sweepStaleQueueSends({ now: new Date(), maxAgeMs: 0 })).toEqual([]);
 }, 60_000);
+
+it("reports approved rows skipped for missing SMTP credentials as deferred, not drained", async () => {
+  const config = loadConfig();
+  const identity = { ...config.emailIdentities![0]!, sendVia: "smtp" as const };
+  saveConfig({ ...config, emailIdentities: [identity] });
+  ledger.mailboxes.setState(`health:${identity.id}`, {
+    address: identity.address,
+    status: "credentials_missing",
+  });
+  const email = "held@example.com";
+  const id = ledger.enqueueTarget({
+    playName: PLAY,
+    dedupeKey: email,
+    source: "manual",
+    payload: { email },
+  })!;
+  ledger.setQueueStatus({ id, status: "approved" });
+  const response = await drainQueueRoute(
+    new Request("http://localhost/api/queue/drain", {
+      method: "POST",
+      body: JSON.stringify({ playName: PLAY }),
+    }),
+  );
+  expect(await response.json()).toMatchObject({ drained: 0, sent: 0, deferred: 1, errors: [] });
+  expect(ledger.getQueueRow(id)?.status).toBe("approved");
+});
