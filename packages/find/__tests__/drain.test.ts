@@ -66,6 +66,9 @@ const credentials = vi.fn<() => string | null>(() => null);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
+  extractBusinessAddress: (
+    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
+  ).extractBusinessAddress,
   hasAnySendCapacity: capacity,
   senderCredentialIssue: credentials,
   outboundSendKey: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
@@ -103,7 +106,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
   tryReserveDailySpend: vi.fn(() => ({ granted: true, status: {}, release: () => {} })),
 }));
 
-vi.mock("@oneshot-gtm/plays", () => {
+vi.mock("@oneshot-gtm/plays", async () => {
   const PLAYS: Record<string, { run: (o: unknown) => unknown }> = {
     "stack-consolidation": { run: (opts: unknown) => runStackConsolidationMock(opts) },
     "show-hn": { run: vi.fn() },
@@ -118,6 +121,7 @@ vi.mock("@oneshot-gtm/plays", () => {
     influencer: { run: vi.fn() },
   };
   return {
+    ...(await import("../../plays/src/_email-first-touch.ts")),
     PLAYS,
     draftLinkedInNote: (...args: unknown[]) => draftLinkedInNoteMock(...args),
     draftXDm: (...args: unknown[]) => draftXDmMock(...args),
@@ -563,7 +567,13 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(credentials).toHaveBeenCalledWith("s30@x.dev");
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
     expect(ledgerStub.upsertProspect).toHaveBeenCalledWith(
-      expect.objectContaining({ email, name: "Sam", company: "Acme", title: "Founder", source: play }),
+      expect.objectContaining({
+        email,
+        name: "Sam",
+        company: "Acme",
+        title: "Founder",
+        source: play,
+      }),
     );
     expect(ledgerStub.setProspectIcpVerdict).toHaveBeenCalledWith(42, "pass", "decision maker");
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledWith({
@@ -594,7 +604,11 @@ describe("drainQueue per-target dispatch + persistence", () => {
   it("retries interrupted acceptance bookkeeping without recording step zero twice", async () => {
     const playName = "stack-consolidation";
     ledgerStub.dequeueApproved.mockReturnValue([row(10)]);
-    ledgerStub.outboundSends.get.mockReturnValue({ status: "confirmed", subject: "hi", body: "body" });
+    ledgerStub.outboundSends.get.mockReturnValue({
+      status: "confirmed",
+      subject: "hi",
+      body: "body",
+    });
     ledgerStub.recordSequenceEvent.mockImplementationOnce(() => {
       throw new Error("event write failed");
     });

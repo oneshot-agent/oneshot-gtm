@@ -29,6 +29,8 @@ import {
   linkedInProfileOf,
   type LinkedInSender,
   PLAYS,
+  queueFirstTouchFields,
+  recordEmailFirstTouch,
   recordKnownConnection,
   sendLinkedInInvite,
   NO_OFFER_FLAG,
@@ -53,7 +55,7 @@ export interface DrainOpts {
   linkedIn?: LinkedInSender | null;
 }
 
-/** A drafted row, plus the prospect a non-email send already recorded. */
+/** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
@@ -192,14 +194,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
-      let accepted: DrainDraft | undefined;
+      let accepted: (DrainDraft & { email: string; submittedAt: string | null }) | undefined;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
         const prior =
           email &&
           ledger.outboundSends.get(outboundSendKey({ play: row.play_name, who: email, step: 0 }));
-        if (prior && transportAccepted(prior)) {
+        if (email && prior && transportAccepted(prior)) {
           accepted = {
+            email: email.trim(),
+            submittedAt: prior.submittedAt,
             subject: prior.subject,
             body: prior.body,
             flags: [],
@@ -275,7 +279,29 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         }
 
         try {
-          const persist = (): void => {
+          const persist = (): boolean => {
+            // A dry run holds no claim: never overwrite a draft saved since its read.
+            if (!draft.sent) {
+              const current = opts.dryRun
+                ? ledger.getQueueRow(row.id)?.last_draft_json === row.last_draft_json
+                : stillClaimed(row.id, claimedAt);
+              if (!current) return false;
+            }
+            if (accepted) {
+              const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+              const fields = queueFirstTouchFields(
+                row,
+                payload,
+                accepted.email,
+                matchingDraft(row, accepted),
+              );
+              draft.prospectId = recordEmailFirstTouch(
+                ledger,
+                { playName: row.play_name, draft, ...fields },
+                accepted.receiptIds[0],
+                accepted.submittedAt,
+              );
+            }
             ledger.setQueueDraft({
               id: row.id,
               draft: {
@@ -329,7 +355,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                   // best-effort backfill. A schema mismatch shouldn't break the drain
                 }
               }
-              outcome.sent++;
             }
             if (draft.hold && !opts.dryRun) {
               outcome.held = {
@@ -343,24 +368,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 [draft.guard]: (outcome.skipped?.[draft.guard] ?? 0) + 1,
               };
             }
+            return true;
           };
-          // An unsent draft lands only while this drain's claim holds, checked
-          // in the write that saves it: a drain that outlived its marker leaves
-          // the row and its draft history to the sender that took it over. A
-          // sent one is recorded as it went out.
-          // A dry run holds no claim: it must not write its snapshot over a draft saved since.
-          const kept = draft.sent
-            ? (persist(), true)
-            : ledger.inTransaction(() => {
-                if (
-                  opts.dryRun
-                    ? ledger.getQueueRow(row.id)?.last_draft_json !== row.last_draft_json
-                    : !stillClaimed(row.id, claimedAt)
-                )
-                  return false;
-                persist();
-                return true;
-              });
+          const kept = draft.sent && !accepted ? persist() : ledger.inTransaction(persist);
           if (!kept) {
             outcome.errors.push({
               id: row.id,
@@ -370,6 +380,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             });
             continue;
           }
+          if (draft.sent && !opts.dryRun) outcome.sent++;
         } catch (err) {
           outcome.errors.push({
             id: row.id,
@@ -510,6 +521,16 @@ function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
 function spendsRedraft(flags: readonly string[]): boolean {
   if (flags.some(isErrorFlag)) return false;
   return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
+}
+
+function matchingDraft(row: QueueRow, sent: DrainDraft): Partial<DrainDraft> {
+  if (!row.last_draft_json) return {};
+  try {
+    const saved = JSON.parse(row.last_draft_json) as DrainDraft;
+    return saved.subject === sent.subject && saved.body === sent.body ? saved : {};
+  } catch {
+    return {};
+  }
 }
 
 function queueEmail(row: QueueRow): string | null {

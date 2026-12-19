@@ -1,4 +1,5 @@
 export * from "./_lib.ts";
+export { queueFirstTouchFields, recordEmailFirstTouch } from "./_email-first-touch.ts";
 export * from "./_cadence.ts";
 export * from "./_calls.ts";
 export * from "./_call-technique.ts";
