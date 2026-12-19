@@ -133,3 +133,23 @@ it("restores capacity when a saved override resolves, even if IMAP is down", asy
   expect(poolSendCapacity().capToday).toBe(50);
   expect(lookup).toHaveBeenCalledTimes(1);
 });
+
+it("a forced sync after saving waits out an older lookup and applies the override", async () => {
+  const identity = { ...smtp, id: "connecting" };
+  saveConfig({ ...loadConfig(), emailIdentities: [identity] });
+  const pending = Promise.withResolvers<Response>();
+  lookup.mockReturnValueOnce(pending.promise);
+  const poll = syncSmartleadMailboxes();
+  expect(lookup).toHaveBeenCalledOnce();
+  const auth = { user: smtp.address, pass: "local", secure: true };
+  saveMailboxConnection(identity.id, {
+    address: smtp.address,
+    imap: { ...auth, host: account.imap_host, port: 993 },
+    smtp: { ...auth, host: account.smtp_host, port: 465 },
+  });
+  const refresh = syncSmartleadMailboxes(true);
+  pending.resolve(Response.json([account]));
+  await Promise.all([poll, refresh]);
+  expect(mailboxHealth()[0]?.status).toBe("error");
+  expect(poolSendCapacity().capToday).toBe(50);
+});

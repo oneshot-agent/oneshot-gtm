@@ -388,12 +388,14 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
   }
   await parallelMap(identities, 3, async (identity) => {
     const previous = syncs.get(identity.id);
-    if (previous?.pending) return previous.pending;
+    if (previous?.pending && !force) return previous.pending;
     // Counted from when the last sync finished: counted from its start, a
     // round slower than a minute re-armed every identity mid-poll.
     if (!force && previous && Date.now() - previous.finished < 60_000) return;
     const entry = { finished: 0, pending: null as Promise<void> | null };
-    entry.pending = syncIdentity(identity, ledger).finally(() => {
+    const refresh = () => syncIdentity(identity, ledger);
+    const pending = previous?.pending ? previous.pending.then(refresh) : refresh();
+    entry.pending = pending.finally(() => {
       entry.pending = null;
       entry.finished = Date.now();
     });
