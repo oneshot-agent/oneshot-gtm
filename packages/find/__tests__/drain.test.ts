@@ -82,7 +82,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
   ).transportAccepted,
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
-  recentTouchElsewhere: () => null,
+  recentTouchElsewhere: vi.fn(() => null),
   channelOf: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .channelOf,
   firstTouchSender: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
@@ -162,6 +162,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
 const { drainQueue, idsForSentDrafts } = await import("../src/drain.ts");
 const {
   outboundSendKey,
+  recentTouchElsewhere,
   recordContactTouch,
   tryReserveDailySpend: tryReserveDailySpendMock,
 } = await import("@oneshot-gtm/core");
@@ -617,6 +618,30 @@ describe("drainQueue per-target dispatch + persistence", () => {
         }),
       }),
     );
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
+  });
+
+  it("settles an accepted override while another workspace's touch still holds redrafts", async () => {
+    const saved = { flags: ["contacted-elsewhere"], sent: false };
+    ledgerStub.dequeueApproved.mockReturnValue([
+      { ...row(10), last_draft_json: JSON.stringify(saved) },
+    ]);
+    vi.mocked(recentTouchElsewhere).mockReturnValueOnce({
+      workspace: "beta",
+      play_name: "other",
+      sent_at: new Date().toISOString(),
+      status: "sent",
+    });
+    ledgerStub.outboundSends.get.mockReturnValue({
+      status: "submitted",
+      subject: "hi",
+      body: "body",
+    });
+    expect(await drainQueue({ playName: "stack-consolidation", dryRun: false })).toMatchObject({
+      sent: 1,
+      errors: [],
+    });
+    expect(runStackConsolidationMock).not.toHaveBeenCalled();
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
   });
 

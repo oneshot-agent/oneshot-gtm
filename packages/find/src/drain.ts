@@ -147,7 +147,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       if (sender === "unavailable") continue;
       if (sender === "manual" && hasCleanDraft(row)) continue;
       // Another workspace emailed them inside the hold window: no redraft until it lapses.
-      if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
+      if (sender === "api" && waitingOutTouchElsewhere(row)) {
+        const email = !opts.dryRun && channelOf(row.channel) === "email" && queueEmail(row);
+        if (!email || !acceptedFirstTouch(row, email)) continue;
+      }
       if (batch.length === need && !opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
         if (email && senderCredentialIssue(email) && !acceptedFirstTouch(row, email)) {
