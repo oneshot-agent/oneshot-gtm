@@ -168,6 +168,37 @@ describe("sendVia smtp", () => {
     expect(ledger.outboundSends.get(keyFor(2))?.queueId).toBeNull();
   });
 
+  it("a retry after a definite rejection records the row it runs under; an exact resend keeps the first", async () => {
+    const ticket = (queueId: number) => ({ ledger: ledger.ledgerFile(), queueId, marker: "m" });
+    const send = (step: number, subject: string) => () =>
+      sendEmail({ to, subject, body: "hello", idempotencyKey: keyFor(step) }, ctx);
+    mocks.smtp.sendMail.mockRejectedValueOnce(
+      Object.assign(new Error("550 rejected"), { responseCode: 550 }),
+    );
+    await expect(withSendFence(ticket(77), send(0, "first"), () => true)).rejects.toThrow(
+      /rejected/,
+    );
+    expect(ledger.outboundSends.get(keyFor(0))).toMatchObject({ status: "failed", queueId: 77 });
+    await withSendFence(ticket(78), send(0, "second"), () => true);
+    expect(ledger.outboundSends.get(keyFor(0))).toMatchObject({
+      status: "submitted",
+      subject: "second",
+      queueId: 78,
+    });
+
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(withSendFence(ticket(77), send(1, "first"), () => true)).rejects.toBeInstanceOf(
+      UncertainSendError,
+    );
+    ledger.outboundSends.mark(keyFor(1), "failed", { error: "not in Sent" });
+    await withSendFence(ticket(78), send(1, "second"), () => true);
+    expect(ledger.outboundSends.get(keyFor(1))).toMatchObject({
+      status: "submitted",
+      subject: "first",
+      queueId: 77,
+    });
+  });
+
   it("replays a re-drafted email under the same key instead of sending it again", async () => {
     const key = keyFor();
     const first = await sendEmail({ to, subject: "v1", body: "one", idempotencyKey: key }, ctx);

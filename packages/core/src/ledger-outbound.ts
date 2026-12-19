@@ -400,7 +400,7 @@ export class OutboundSendStore {
         case "failed": {
           // A definite failure never reached the server: retry under the same
           // Message-ID, so even a misjudged "definite" is still one message.
-          // After an unknown outcome the stored content is resent as is.
+          // After an unknown outcome the stored content and its queue row are kept as is.
           this.db
             .query(
               `UPDATE outbound_sends
@@ -408,6 +408,7 @@ export class OutboundSendStore {
                       identity_id = ?, transport = ?, error = NULL, sent_evidence = ?,
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
+                      queue_id = CASE WHEN exact_resend = 1 THEN queue_id ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
                       references_json = CASE WHEN exact_resend = 1 THEN references_json ELSE ? END,
                       thread_key = CASE WHEN exact_resend = 1 THEN thread_key ELSE ? END,
@@ -421,6 +422,7 @@ export class OutboundSendStore {
               input.sentEvidence ? 1 : 0,
               input.subject,
               input.body,
+              input.queueId ?? null,
               input.inReplyTo ?? null,
               referencesJson(input.references),
               input.threadKey ?? null,

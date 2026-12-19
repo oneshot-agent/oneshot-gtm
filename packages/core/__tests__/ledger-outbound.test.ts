@@ -339,6 +339,24 @@ describe("OutboundSendStore.claim", () => {
     });
   });
 
+  it("after a definite failure a retry records its own queue row with its content", () => {
+    const store = ledger.outboundSends;
+    store.claim(input({ queueId: 7 }));
+    store.mark(input().key, "failed", { error: "550", now: t0 });
+    const retry = store.claim(
+      input({ subject: "Rewritten", body: "new", queueId: 8, now: at(60_000) }),
+    );
+    expect(retry.send).toMatchObject({
+      subject: "Rewritten",
+      body: "new",
+      exactResend: false,
+      queueId: 8,
+    });
+    store.mark(input().key, "failed", { error: "550", now: at(2 * 60_000) });
+    // A retry outside any row's claim is no row's send.
+    expect(store.claim(input({ now: at(3 * 60_000) })).send.queueId).toBeNull();
+  });
+
   it("a provider thread id is kept after an unknown outcome and takes the new value after a definite failure (#905)", () => {
     const store = ledger.outboundSends;
     store.claim(input({ threadKey: "t-1" }));
