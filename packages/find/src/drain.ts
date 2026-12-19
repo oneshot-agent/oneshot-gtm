@@ -342,9 +342,13 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 !ledger.getCadence(draft.prospectId, row.play_name) &&
                 getSequence(row.play_name)?.steps.length
               ) {
-                // Claimed for this row, and its saved draft is what went out:
-                // the row's offer and trigger are the intro's.
-                if (accepted.prior.queueId === row.id && saved.subject !== undefined) {
+                if (
+                  accepted.prior.queueId === row.id &&
+                  accepted.prior.queueRevision != null &&
+                  accepted.prior.queueRevision === row.revision &&
+                  accepted.prior.queueSource === row.source &&
+                  saved.subject !== undefined
+                ) {
                   const offer = offerOf(payload);
                   enrollInCadence({
                     prospectId: draft.prospectId,

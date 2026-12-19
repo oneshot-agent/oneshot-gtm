@@ -215,6 +215,27 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     expect(JSON.parse(cadence.offer_json!)).toMatchObject({ offer, candidates: [offer] });
   });
 
+  it("holds follow-ups after an offer edit that kept the accepted draft", async () => {
+    const ledger = getLedger();
+    const id = acceptedFrom("edited@acme.example", (row) => row);
+    const draft = ledger.getQueueRow(id)!.last_draft_json;
+    expect(
+      ledger.patchLiveQueuePayload({
+        id,
+        patch: { offer: { offer: "Replacement", steps: "Different steps" } },
+      }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)!.last_draft_json).toBe(draft);
+    expect(await drainNextLease()).toMatchObject({
+      sent: 1,
+      held: { "cadence-review": 1 },
+      errors: [],
+    });
+    const row = ledger.getQueueRow(id)!;
+    expect(ledger.hasSentSequenceEvent(row.prospect_id!, PLAY, 0)).toBe(true);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
+  });
+
   it("holds the cadence when the send was claimed for another row", async () => {
     const ledger = getLedger();
     const id = acceptedFrom("unproven@acme.example", (row) => row + 1000);
