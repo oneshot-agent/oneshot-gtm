@@ -8,6 +8,8 @@ import { classifyReply } from "./reply-classify.ts";
 import { parallelMap } from "./parallel.ts";
 import {
   mailboxConnection,
+  MailboxCredentialsMissingError,
+  MailboxLookupError,
   resetMailboxConnections,
   smartleadMailboxIdentities,
   type MailboxConnection,
@@ -21,6 +23,7 @@ import {
 import { outboundMessageId, type OutboundSend } from "./ledger-outbound.ts";
 import { currentWorkspaceName } from "./shared-db.ts";
 import type { AnnotatedInboxListResult, BounceListResult } from "./oneshot.ts";
+import type { EmailIdentity } from "./types.ts";
 
 export type { MailboxMessage, MailboxHealth } from "./mailbox-store.ts";
 const DAY = 86_400_000;
@@ -260,9 +263,11 @@ async function capture(
 }
 
 /** Resume incremental folder sync and reconcile sends for one identity. */
-async function syncIdentity(identityId: string, address: string, ledger: Ledger): Promise<void> {
+async function syncIdentity(identity: EmailIdentity, ledger: Ledger): Promise<void> {
+  const identityId = identity.id;
+  const address = identity.address ?? "";
   const store = ledger.mailboxes;
-  const prior = store.state<MailboxHealth>(`health:${identityId}`);
+  const prior = store.health(identity);
   const health: MailboxHealth = {
     identityId,
     address,
@@ -272,10 +277,14 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     backfillRemaining: false,
     messages: prior?.messages ?? 0,
   };
-  store.setState(`health:${identityId}`, health);
+  const wasMissing = prior?.status === "credentials_missing" || prior?.credentialsUnresolved;
+  if (!wasMissing) store.setState(`health:${identityId}`, health);
   let client: ImapFlow | null = null;
+  let resolved = false;
   try {
     const connection = await mailboxConnection(identityId);
+    resolved = true;
+    if (wasMissing) store.setState(`health:${identityId}`, health);
     client = mailboxClient(connection);
     await client.connect();
     const folders = mailboxFolders(await client.list());
@@ -327,7 +336,18 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     // identity's took seconds per sync on an 80k-message workspace.
     health.messages = store.countForIdentity(identityId);
   } catch (err) {
+    if (identity.sendVia === "smtp" && err instanceof MailboxCredentialsMissingError) {
+      health.status = "credentials_missing";
+      health.prefill = err.prefill;
+      health.error = err.message;
+      return;
+    }
     resetMailboxConnections();
+    if (wasMissing && !resolved && err instanceof MailboxLookupError) {
+      Object.assign(health, prior);
+      return;
+    }
+    if (wasMissing && !resolved) health.credentialsUnresolved = true;
     health.status = "error";
     // Connection library errors may include credentials or protocol responses.
     health.error =
@@ -348,6 +368,7 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
  */
 export async function syncSmartleadMailboxes(force = false, only?: string[]): Promise<void> {
   const ledger = getLedger();
+  if (force) resetMailboxConnections();
   const all = smartleadMailboxIdentities();
   const identities = only ? all.filter((i) => only.includes(i.id)) : all;
   if (!reclassifiedStores.has(ledger.mailboxes)) {
@@ -369,12 +390,14 @@ export async function syncSmartleadMailboxes(force = false, only?: string[]): Pr
   }
   await parallelMap(identities, 3, async (identity) => {
     const previous = syncs.get(identity.id);
-    if (previous?.pending) return previous.pending;
+    if (previous?.pending && !force) return previous.pending;
     // Counted from when the last sync finished: counted from its start, a
     // round slower than a minute re-armed every identity mid-poll.
     if (!force && previous && Date.now() - previous.finished < 60_000) return;
     const entry = { finished: 0, pending: null as Promise<void> | null };
-    entry.pending = syncIdentity(identity.id, identity.address ?? "", ledger).finally(() => {
+    const refresh = () => syncIdentity(identity, ledger);
+    const pending = previous?.pending ? previous.pending.then(refresh) : refresh();
+    entry.pending = pending.finally(() => {
       entry.pending = null;
       entry.finished = Date.now();
     });
@@ -388,7 +411,7 @@ export function mailboxHealth(): MailboxHealth[] {
   const store = getLedger().mailboxes;
   return smartleadMailboxIdentities().map(
     (i) =>
-      store.state<MailboxHealth>(`health:${i.id}`) ?? {
+      store.health(i) ?? {
         identityId: i.id,
         address: i.address ?? "",
         lastSyncAt: null,

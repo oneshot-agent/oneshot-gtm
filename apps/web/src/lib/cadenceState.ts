@@ -9,6 +9,7 @@ import {
   CADENCE_SEND_UNCONFIRMED,
   CADENCE_SEND_UNRESOLVED,
   LINKEDIN_SEND_PENDING,
+  MISSING_CREDENTIALS_PREFIX,
   type CadenceEndReason,
   type CadenceHeldElsewhere,
   type CadenceStopReason,
@@ -22,12 +23,13 @@ import { timeAgo } from "./cn.ts";
  * until then), "outcome pending" while LinkedIn has not finished a send
  * OneShot accepted (the LinkedIn sweep records it; Send checks it again and
  * never sends twice), "not confirmed" once those checks ran out without an
- * answer (Send never resends it), "send failed" for everything else (Send
- * retries).
+ * answer (Send never resends it). Missing credentials require reconnection,
+ * not a manual retry.
  */
 export function sendErrorLabel(
   lastSendError: string,
-): "checking sent" | "outcome pending" | "not confirmed" | "send failed" {
+): "checking sent" | "outcome pending" | "not confirmed" | "send failed" | "credentials missing" {
+  if (lastSendError.startsWith(MISSING_CREDENTIALS_PREFIX)) return "credentials missing";
   if (lastSendError === CADENCE_SEND_UNCONFIRMED) return "checking sent";
   if (lastSendError === CADENCE_SEND_UNRESOLVED) return "not confirmed";
   return lastSendError === LINKEDIN_SEND_PENDING ? "outcome pending" : "send failed";

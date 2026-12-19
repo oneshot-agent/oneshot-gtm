@@ -1,3 +1,4 @@
+import { MISSING_CREDENTIALS_PREFIX } from "@oneshot-gtm/shared-types";
 import { isSettlementAmbiguous } from "./payment-holds.ts";
 import { loadConfig } from "./config.ts";
 import { logEvent } from "./events.ts";
@@ -9,8 +10,8 @@ import type { EmailIdentity } from "./types.ts";
 
 /**
  * Thrown by sendEmail (pre-flight, before any network or LLM spend) when
- * every identity in the pool has exhausted its daily cap. Callers treat it
- * as "try again tomorrow": cadence steps stay due, queue rows stay approved.
+ * no sender has capacity or a pinned sender needs credentials. Cadence
+ * steps stay due and queue rows stay approved so they can be retried.
  */
 export class SendDeferredError extends Error {
   constructor(message: string) {
@@ -211,6 +212,26 @@ interface PoolCapacity {
   identitySent: Map<string, number>;
 }
 
+export function missingCredentialsMessage(address: string): string {
+  return `${MISSING_CREDENTIALS_PREFIX}${address}. Connect this mailbox in Replies to resume sending.`;
+}
+
+function credentialIssue(identity: EmailIdentity): string | null {
+  if (identity.provider !== "smartlead" || identity.sendVia !== "smtp") return null;
+  const health = getLedger().mailboxes.health(identity);
+  return health?.status === "credentials_missing" || health?.credentialsUnresolved
+    ? missingCredentialsMessage(identity.address ?? identity.id)
+    : null;
+}
+
+export function senderCredentialIssue(to: string | null, requiredThreadId?: string): string | null {
+  const assigned = to ? getLedger().getSenderAssignment(to) : null;
+  const senderId = assigned ?? requiredThreadId;
+  if (!senderId) return null;
+  const sender = resolveIdentities(loadConfig()).find((identity) => identity.id === senderId);
+  return sender ? credentialIssue(sender) : null;
+}
+
 /**
  * Today's capacity per cap-group: ceiling = MAX member warm-up cap, anchor =
  * EARLIEST member first-send, used = SUM of member sends. An uncapped member
@@ -240,7 +261,8 @@ function computeCapacities(
   const todayStart = todayStartSqliteUtc(now);
   const reserved = getLedger().liveSendReservations(now);
   for (const [key, group] of members) {
-    const uncapped = group.some((i) => i.maxPerDay == null && i.warmup == null);
+    const available = group.filter((identity) => !credentialIssue(identity));
+    const uncapped = available.some((i) => i.maxPerDay == null && i.warmup == null);
     if (uncapped && !opts.countUncapped) {
       byGroup.set(key, { cap: Infinity, sent: 0, remaining: Infinity });
       for (const i of group) identitySent.set(i.id, 0);
@@ -260,7 +282,9 @@ function computeCapacities(
       identitySent.set(i.id, confirmed + (reserved.byIdentity.get(i.id) ?? 0));
       sent += confirmed;
     }
-    const cap = uncapped ? Infinity : Math.max(...group.map((i) => warmupCap(i, firstSendAt, now)));
+    const cap = uncapped
+      ? Infinity
+      : Math.max(0, ...available.map((i) => warmupCap(i, firstSendAt, now)));
     byGroup.set(key, {
       cap,
       sent,
@@ -371,11 +395,17 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
 export function resolveSenderSlot(
   to: string,
   now = new Date(),
+  resolvedSmtp?: ReadonlySet<string>,
 ): { identity: EmailIdentity; reservationId: number | null } {
   const cfg = loadConfig();
   const identities = resolveIdentities(cfg);
   const ledger = getLedger();
   const byId = new Map(identities.map((i) => [i.id, i]));
+  const pinned = (identity: EmailIdentity) => {
+    const issue = credentialIssue(identity);
+    if (issue) throw new SendDeferredError(issue);
+    return { identity, reservationId: null };
+  };
 
   // Pinned senders (sender_assignments: the follow-up / same-thread path)
   // bypass the capacity picker BY DESIGN: a live thread must keep its From
@@ -389,7 +419,7 @@ export function resolveSenderSlot(
         `prospect ${to} is pinned to sender identity '${assigned}' which is no longer configured — restore it in emailIdentities or reassign explicitly`,
       );
     }
-    return { identity, reservationId: null };
+    return pinned(identity);
   }
 
   if (ledger.hasPriorEmailSend(to)) {
@@ -399,7 +429,7 @@ export function resolveSenderSlot(
       identities.find((i) => i.provider === (cfg.emailProvider === "gmail" ? "gmail" : "oneshot"));
     if (legacy) {
       const winner = ledger.assignSender(to, legacy.id);
-      return { identity: byId.get(winner) ?? legacy, reservationId: null };
+      return pinned(byId.get(winner) ?? legacy);
     }
     // No identity of the legacy provider left in the pool: fall through to
     // the capacity picker rather than stranding the prospect forever. This
@@ -413,6 +443,13 @@ export function resolveSenderSlot(
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
     let overflow: EmailIdentity | null = null;
     for (const identity of identities) {
+      if (
+        identity.provider === "smartlead" &&
+        identity.sendVia === "smtp" &&
+        !resolvedSmtp?.has(identity.id) &&
+        ledger.mailboxes.health(identity)?.status === "syncing"
+      )
+        continue;
       const { remaining, sent } = capacityFor(pool, identity);
       if (remaining <= 0) continue;
       if (remaining === Infinity) {
@@ -430,17 +467,15 @@ export function resolveSenderSlot(
     const picked = best?.identity ?? overflow;
     if (!picked) {
       throw new SendDeferredError(
-        "all sender identities have reached their daily cap — send deferred until tomorrow",
+        "no sender has capacity — check daily caps and mailbox credentials",
       );
     }
     const winner = ledger.assignSender(to, picked.id);
+    if (winner !== picked.id) return pinned(byId.get(winner) ?? picked);
     // Uncapped groups have no budget to hold; a lost first-touch race means
     // the winner's own pick already holds its slot.
-    const reservationId =
-      best && winner === picked.id
-        ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now)
-        : null;
-    return { identity: byId.get(winner) ?? picked, reservationId };
+    const reservationId = best ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now) : null;
+    return { identity: picked, reservationId };
   });
 }
 

@@ -13,7 +13,7 @@ type Tone = "receipt" | "spend" | "blocked" | "neutral";
 
 /**
  * A live strip of doctor-health pills: wallet · llm · ledger. Clicking
- * any pill opens /setup. If a check fails, the pill turns oxblood and
+ * a setup pill opens /setup. If a check fails, the pill turns oxblood and
  * signals the founder to fix something before the next run.
  *
  * The wallet pill shows the USDC balance itself (lib/walletPill.ts): an
@@ -22,7 +22,7 @@ type Tone = "receipt" | "spend" | "blocked" | "neutral";
  * doctor caches the read for a day; the small refresh control re-reads it,
  * for right after a top-up.
  */
-export function StatusBar() {
+export function StatusBar({ missingMailboxes = 0 }: { missingMailboxes?: number | undefined }) {
   const doctor = useQuery({
     queryKey: ["doctor"],
     queryFn: api.doctor,
@@ -36,11 +36,28 @@ export function StatusBar() {
   const delivery = pickCheck(checks, (c) => c.name === "send delivery");
 
   return (
-    <div className="flex items-center gap-1.5">
-      <WalletPill checks={checks} loading={doctor.isLoading} />
-      <HealthPill label="llm" check={llm} loading={doctor.isLoading} />
-      <HealthPill label="ledger" check={ledger} loading={doctor.isLoading} />
-      {delivery && delivery.severity !== "ok" && <DeliveryPill check={delivery} />}
+    <div className="contents items-center gap-1.5 sm:flex">
+      <div className="hidden items-center gap-1.5 sm:flex">
+        <WalletPill checks={checks} loading={doctor.isLoading} />
+        <HealthPill label="llm" check={llm} loading={doctor.isLoading} />
+        <HealthPill label="ledger" check={ledger} loading={doctor.isLoading} />
+        {delivery && delivery.severity !== "ok" && <DeliveryPill check={delivery} />}
+      </div>
+      {missingMailboxes > 0 && (
+        <Link
+          to="/inbox"
+          className="max-sm:basis-full"
+          search={{ connect: "mailbox" }}
+          aria-label="Connect mailboxes with missing credentials"
+        >
+          <StatusPill
+            label={`mailboxes: ${missingMailboxes}`}
+            value="credentials missing"
+            tone="blocked"
+            title="Connect missing mailbox credentials in Replies"
+          />
+        </Link>
+      )}
     </div>
   );
 }

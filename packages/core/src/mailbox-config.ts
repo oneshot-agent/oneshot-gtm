@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { MailboxHealthView } from "@oneshot-gtm/shared-types";
 import { configDir, loadConfig } from "./config.ts";
 import { resolveIdentities } from "./identities.ts";
 import { smartleadApiKey } from "./smartlead.ts";
@@ -21,6 +22,15 @@ export function smartleadMailboxIdentities() {
  */
 export class MailboxLookupError extends Error {}
 
+export class MailboxCredentialsMissingError extends Error {
+  constructor(readonly prefill: NonNullable<MailboxHealthView["prefill"]>) {
+    super(
+      "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+    );
+  }
+}
+
+let cacheGeneration = 0;
 let cached: {
   workspace: string;
   apiKey: string;
@@ -44,6 +54,7 @@ async function accounts(): Promise<Record<string, unknown>[]> {
     Date.now() - cached.at < 5 * 60_000
   )
     return cached.rows;
+  const generation = cacheGeneration;
   const rows: Record<string, unknown>[] = [];
   for (let page = 0; page < 50; page++) {
     const query = new URLSearchParams({
@@ -76,7 +87,7 @@ async function accounts(): Promise<Record<string, unknown>[]> {
       throw new MailboxLookupError("Smartlead returned an invalid mailbox list.");
     rows.push(...data);
     if (data.length < 100) {
-      cached = { workspace, apiKey, at: Date.now(), rows };
+      if (generation === cacheGeneration) cached = { workspace, apiKey, at: Date.now(), rows };
       return rows;
     }
   }
@@ -85,6 +96,7 @@ async function accounts(): Promise<Record<string, unknown>[]> {
 
 /** Clear the workspace-scoped Smartlead account cache. */
 export function resetMailboxConnections(): void {
+  cacheGeneration++;
   cached = null;
 }
 
@@ -112,6 +124,14 @@ export function validateMailboxConnection(input: MailboxConnection): MailboxConn
 function overrides(): Record<string, MailboxConnection> {
   const path = join(configDir(), "mailbox-connections.json");
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+}
+
+export function mailboxOverride(
+  identityId: string,
+  address: string,
+): MailboxConnection | undefined {
+  const saved = overrides()[identityId];
+  return saved?.address.toLowerCase() === address ? saved : undefined;
 }
 
 /** Persist a verified mailbox connection with owner-only permissions. */
@@ -147,9 +167,8 @@ export async function mailboxConnectionForAddress(
 ): Promise<MailboxConnection> {
   const address = rawAddress.trim().toLowerCase();
   if (!address) throw new Error("Mailbox address is required.");
-  const override = overrides()[identityId];
-  if (override && override.address.toLowerCase() === address)
-    return validateMailboxConnection(override);
+  const override = mailboxOverride(identityId, address);
+  if (override) return validateMailboxConnection(override);
   const row = (await accounts()).find((a) => str(a["from_email"]).toLowerCase() === address);
   if (!row) throw new Error("This mailbox is missing from this workspace's Smartlead account.");
   const pass = decode(row["password"]);
@@ -171,8 +190,11 @@ export async function mailboxConnectionForAddress(
   try {
     return validateMailboxConnection(connection);
   } catch {
-    throw new Error(
-      "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
-    );
+    throw new MailboxCredentialsMissingError({
+      imapHost: connection.imap.host,
+      imapPort,
+      smtpHost: connection.smtp.host,
+      smtpPort,
+    });
   }
 }

@@ -16,8 +16,9 @@ afterEach(() => {
 });
 
 /** The whole root layout as the router mounts it, with `/api/me` already answered. */
-async function header(me: CurrentMember | null): Promise<string> {
+async function header(me: CurrentMember | null, missingMailboxCredentials = 0): Promise<string> {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["nav-summary"], { missingMailboxCredentials });
   if (me) queryClient.setQueryData(["me"], me);
   const router = createRouter({
     routeTree: Route,
@@ -36,6 +37,15 @@ async function header(me: CurrentMember | null): Promise<string> {
   if (!found) throw new Error("the layout rendered no header");
   return found[0];
 }
+
+it("links the missing credentials warning to mailbox setup in Replies", async () => {
+  const html = await header(null, 2);
+  expect(html).toContain("mailboxes: 2");
+  expect(html).toContain("credentials missing");
+  expect(textShownBelowMd(html)).toContain("credentials missing");
+  expect(html).toContain('href="/inbox?connect=mailbox"');
+  expect(await header(null)).not.toContain("credentials missing");
+});
 
 const VOID = new Set(["br", "hr", "img", "input"]);
 

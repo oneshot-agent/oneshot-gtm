@@ -1,4 +1,4 @@
-import { assertSendClaim, SendClaimLostError } from "./send-fence.ts";
+import { assertSendClaim, currentSendClaim, SendClaimLostError } from "./send-fence.ts";
 import {
   protectPayments,
   isSettlementAmbiguous,
@@ -72,20 +72,29 @@ import {
 import {
   listMailboxInbox,
   listMailboxBounces,
+  type MailboxHealth,
   MailboxSubmitError,
   replySendKey,
   sendMailboxInitial,
   sendMailboxReply,
   serverKeepsSentCopy,
 } from "./mailbox.ts";
-import { mailboxConnection } from "./mailbox-config.ts";
+import {
+  mailboxConnection,
+  MailboxCredentialsMissingError,
+  MailboxLookupError,
+  mailboxOverride,
+} from "./mailbox-config.ts";
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
+  hasAnySendCapacity,
   isTransientToolError,
+  missingCredentialsMessage,
   RecentlyContactedError,
   releaseSendReservation,
   resolveSenderSlot,
+  SendDeferredError,
   SuppressedRecipientError,
 } from "./send-routing.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -621,8 +630,11 @@ async function keyedSend(args: {
   // Ahead of the claim, so a send that lost its row records no attempt.
   assertSendClaim(`email to ${args.input.to}`);
   const store = getLedger().outboundSends;
+  // A ticket from another ledger names a row id that means nothing in this one.
+  const ticket = currentSendClaim();
   const claim = store.claim({
     key: args.key,
+    queueId: ticket && ticket.ledger === getLedger().ledgerFile() ? ticket.queueId : null,
     identityId: args.identity.id,
     transport: args.transport,
     recipient: args.input.to.trim().toLowerCase(),
@@ -706,6 +718,12 @@ async function keyedSend(args: {
   }
 }
 
+export function recoverAcceptedEmailReceipt(key: string, to: string, ctx: CallContext): number {
+  const prior = getLedger().outboundSends.get(key);
+  if (!prior || !transportAccepted(prior)) throw new Error("Email acceptance not recorded");
+  return replayKeyedSend(prior, to, ctx).receiptId;
+}
+
 function replayKeyedSend(
   prior: OutboundSend,
   requestedTo: string,
@@ -753,6 +771,27 @@ function hashKey(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 12);
 }
 
+function smtpConnectionForSend(identity: EmailIdentity, fromEmail: string) {
+  return mailboxConnection(identity.id).catch((err: unknown) => {
+    if (!(err instanceof MailboxCredentialsMissingError)) throw err;
+    if (!mailboxOverride(identity.id, fromEmail)) {
+      const store = getLedger().mailboxes;
+      const prior = store.health(identity);
+      store.setState(`health:${identity.id}`, {
+        identityId: identity.id,
+        address: fromEmail,
+        lastSyncAt: prior?.lastSyncAt ?? null,
+        messages: prior?.messages ?? 0,
+        backfillRemaining: prior?.backfillRemaining ?? true,
+        status: "credentials_missing",
+        error: err.message,
+        prefill: err.prefill,
+      } satisfies MailboxHealth);
+    }
+    throw new SendDeferredError(missingCredentialsMessage(fromEmail));
+  });
+}
+
 /**
  * Direct-SMTP send through a Smartlead mailbox (`sendVia: "smtp"`): the
  * mailbox's own SMTP, a deterministic Message-ID, and the `outbound_sends`
@@ -773,7 +812,7 @@ async function sendEmailViaMailboxSmtp(
   }
   // Resolved before the claim: no credentials means nothing is attempted, and
   // the server decides whether Sent can prove an interrupted send went out.
-  const connection = await mailboxConnection(identity.id);
+  const connection = await smtpConnectionForSend(identity, fromEmail);
   // Once the server has accepted the message, nothing after it (the receipt
   // write) can make the failure definite: a retry would be a second email.
   let accepted = false;
@@ -1108,9 +1147,27 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       );
     }
   }
-  // Sender rotation: resolve the sticky per-prospect identity BEFORE any
-  // network call. Throws SendDeferredError when every identity is at its
-  // daily cap: callers leave the work queued for tomorrow.
+  assertSendClaim(`email to ${input.to}`);
+  const resolvedSmtp = new Set<string>();
+  if (!getLedger().getSenderAssignment(input.to)) {
+    let missing: SendDeferredError | undefined;
+    for (const identity of resolveIdentities(loadConfig())) {
+      if (identity.provider !== "smartlead" || identity.sendVia !== "smtp" || !identity.address)
+        continue;
+      const health = getLedger().mailboxes.health(identity);
+      if (health && health.status !== "syncing") continue;
+      try {
+        await smtpConnectionForSend(identity, identity.address.trim().toLowerCase());
+        resolvedSmtp.add(identity.id);
+      } catch (err) {
+        if (err instanceof MailboxLookupError) break;
+        if (err instanceof SendDeferredError) missing = err;
+      } finally {
+        assertSendClaim(`email to ${input.to}`);
+      }
+    }
+    if (missing && !hasAnySendCapacity()) throw missing;
+  }
   // A reply that only goes out in its thread is held, not failed, while the
   // recipient's sender is out of the pool: restoring the sender frees it.
   if (input.requireThread) {
@@ -1119,9 +1176,7 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
-  // The last check before the provider, synchronous with the dispatch below.
-  assertSendClaim(`email to ${input.to}`);
-  const { identity, reservationId } = resolveSenderSlot(input.to);
+  const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
   // that ends the attempt frees it here. An UncertainSendError keeps it: the

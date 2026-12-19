@@ -4,7 +4,6 @@ import { draftAngleFor, parseDraftAngle } from "./_draft-angle.ts";
 import { toDraftVersionView } from "./_draft-versions.ts";
 import {
   companyRecordFromResearch,
-  extractBusinessAddress,
   isPersonResearchDossier,
   personRecordFromResearch,
   channelOf,
@@ -79,7 +78,7 @@ import {
   offerOf,
   offerSkipOf,
   playMakesOffer,
-  playProspectFields,
+  queueFirstTouchFields,
   reviewedIntroMetadata,
   sendDraftedEmail,
   draftLinkedInNote,
@@ -2381,6 +2380,7 @@ export async function drainQueueRoute(req: Request): Promise<Response> {
     });
     const view: DrainResult = {
       drained: result.drained,
+      deferred: result.deferred,
       sent: result.sent,
       errors: result.errors,
       ...(result.skipped ? { skipped: result.skipped } : {}),
@@ -3065,10 +3065,6 @@ export async function sendDraftRoute(
   const str = (k: string): string | null => (typeof payload[k] === "string" ? payload[k] : null);
   const email = str("email")?.trim() || str("founderEmail")?.trim();
   if (!email) return jsonResponse({ error: "row has no recipient email" }, 400, req);
-  // What the play maps from its row rather than reading generically (the
-  // multiplier play's organization as company, `multiplier-<orgType>` as
-  // source), so a reviewed send records the prospect an unattended run does.
-  const playFields = playProspectFields(row.play_name, payload);
 
   // Exactly one telemetry event per send attempt; declared after pre-send
   // validation so bad-request returns don't count as executions.
@@ -3094,43 +3090,7 @@ export async function sendDraftRoute(
           to: email,
           draft: { subject, body },
           flags: sendFlags,
-          prospectMeta: {
-            businessAddress: extractBusinessAddress(payload),
-            businessAddressSource: str("businessAddressSource") ?? row.source,
-            name: str("name") ?? str("founderName"),
-            email,
-            // The play's own map first, when it has one: a blank or stale
-            // `company` on a multiplier payload must not displace the
-            // organization, which the letter's eligibility reads as the company.
-            company: playFields.company !== undefined ? playFields.company : str("company"),
-            // Falls back to twitter/github URL. The column is the de-facto
-            // social-profile URL (mirrors the play's own prospectMeta).
-            linkedin_url: str("linkedinUrl") ?? str("twitterUrl") ?? str("githubUrl"),
-            phone: str("phone"),
-            source: playFields.source ?? row.play_name,
-            // Read generically so any finder that sets it gets it persisted.
-            source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
-            // Stamped on the payload by the person-level ICP gate in the finders.
-            title: str("title"),
-          },
-          // The verdict from that same gate. Read generically, like `title`, so
-          // approving a row on /queue enforces and records it exactly as an
-          // unattended play run does.
-          ...(str("icpVerdict") === "pass" ||
-          str("icpVerdict") === "reject" ||
-          str("icpVerdict") === "unclear"
-            ? {
-                icp: {
-                  verdict: str("icpVerdict") as "pass" | "reject" | "unclear",
-                  reason: str("icpVerdictReason"),
-                },
-              }
-            : {}),
-          // Include evidence keys (repo, eventTitle, vendorStack, etc.); downstream
-          // step-0 readers depend on them. Plus the row's offer and the reviewed
-          // draft's angle, the fields an unattended run records: every follow-up
-          // restates the offer the intro opened with.
-          metadata: reviewedIntroMetadata(row.play_name, payload, parsed),
+          ...queueFirstTouchFields(row, payload, email, parsed),
           dryRun: false,
           // This route IS the review-then-send override for `contacted-elsewhere`.
           allowContactedElsewhere: true,

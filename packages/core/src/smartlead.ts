@@ -11,7 +11,7 @@ import { withDeadline } from "./parallel.ts";
  *  - Smartlead authenticates via an `api_key` QUERY PARAM. The key must never
  *    appear in thrown errors, logs, receipts, or telemetry: error messages
  *    are built from a pre-computed path with the query string stripped.
- *  - The accounts listing response includes base64 mailbox passwords. Rows are
+ *  - The accounts listing response can include mailbox passwords. Rows are
  *    whitelist-destructured into SmartleadAccount at parse time; the raw
  *    objects never escape this module.
  */

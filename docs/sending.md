@@ -8,7 +8,7 @@ Mail leaves through a pool of sender identities: OneShot sending domains, your o
 
 - **OneShot domain and mailbox.** Setup, or `identities add`. Pick an active address on a provisioned domain, or review and buy domain/address setup separately. Setup never sends an email. `domains list`, `pause` and `resume` manage them.
 - **Gmail or Workspace.** `gmail auth`, a one-time OAuth, or **Connect Gmail account** in Setup. Enable the Gmail API on your Google Cloud client. A Desktop client supports the CLI and loopback Setup; Setup from another machine needs a Web application client. With Web-client credentials, host connections also need registered loopback redirect URIs, as described below.
-- **Smartlead.** `smartlead connect`, or Setup. Smartlead warms and hosts the mailbox. oneshot-gtm sends through the mailbox's own SMTP when its credentials resolve, and through the Smartlead API otherwise. `doctor` names every mailbox still on the API and the command that switches it: `identities send-via <id> smtp`.
+- **Smartlead.** `smartlead connect`, or Setup. Smartlead warms and hosts the mailbox. New mailboxes start on direct SMTP when credentials resolve, otherwise on the Smartlead API. An existing SMTP sender never falls back to the API. `doctor` names every mailbox still on the API and the command that switches it: `identities send-via <id> smtp`.
 
 `identities test-send <id> --to you@example.com --dry-run` shows what a test would send.
 
@@ -107,7 +107,8 @@ An edit applies on the next send without a restart. `find do-not-contact` applie
 
 While a workspace's dashboard runs, it syncs each Smartlead mailbox about once a minute. Smartlead keeps doing warm-up. **Replies** shows connection status, last sync and import progress. The first import covers 30 days.
 
-- **Connection settings** is for a mailbox whose IMAP or SMTP credentials Smartlead does not expose. Both are verified before saving, and stored in the workspace's `mailbox-connections.json`, mode 600.
+- If Smartlead stops providing passwords for a direct SMTP sender, sync marks it **credentials missing**. It contributes no daily capacity. New prospects rotate to available senders. With none available, the drain leaves email rows approved without drafting. Follow-ups stay due and name the missing mailbox in Cadences rather than switching senders.
+- Click **credentials missing** in the status bar to open the first affected mailbox, or open **Replies → Connections & reply preferences → Email** and choose **Connect mailbox**. Check the hosts and ports supplied by Smartlead, enter the app password under IMAP and leave the SMTP password blank to reuse it. Both connections are verified before saving in the workspace's `mailbox-connections.json`, mode 600. Sync returns the mailbox to rotation when credentials resolve.
 - Mail that matches no prospect sits under **No match**, where you can attach it to one.
 - Read, archive and draft state belong to the workspace. They do not change the mailbox.
 - Removing an identity stops its sync and keeps its conversations.

@@ -1,4 +1,5 @@
 import type { DraftAngle } from "@oneshot-gtm/shared-types";
+import { icpFromTarget } from "./_email-first-touch.ts";
 import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
 import {
   deepResearch,
@@ -927,27 +928,6 @@ export async function standardEnrich(opts: {
   }
 
   return { receiptIds, dossier, ...(enrichmentFailed ? { enrichmentFailed: true } : {}) };
-}
-
-/**
- * Read the person-level ICP verdict a finder stamped on its target payload.
- *
- * Finders spread `icpFields(contact)` (see `find/_contact.ts`) alongside
- * `title`; this is the reader on the send side. Unknown or missing values
- * yield `{}` so a play whose finder has no person gate is unaffected.
- */
-function icpFromTarget(target: unknown): {
-  icp?: { verdict: "pass" | "reject" | "unclear"; reason?: string | null };
-} {
-  const row = target as { icpVerdict?: unknown; icpVerdictReason?: unknown };
-  const verdict = row?.icpVerdict;
-  if (verdict !== "pass" && verdict !== "reject" && verdict !== "unclear") return {};
-  return {
-    icp: {
-      verdict,
-      reason: typeof row.icpVerdictReason === "string" ? row.icpVerdictReason : null,
-    },
-  };
 }
 
 /**

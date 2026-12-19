@@ -5,6 +5,7 @@ const state = {
   callsEnabled: false,
   calendarIdentityId: null as string | null,
   pending: 0,
+  mailboxes: [] as { address: string; status: string }[],
   noOffer: 0,
   pendingMeetings: [] as unknown[],
   emailThreads: [] as Array<Record<string, unknown>>,
@@ -18,6 +19,7 @@ vi.mock("@oneshot-gtm/core", async () => {
     ...actual,
     demoMode: () => false,
     currentWorkspaceName: () => "default",
+    mailboxHealth: () => state.mailboxes,
     loadConfig: () => ({
       calls: { enabled: state.callsEnabled },
       calendarIdentityId: state.calendarIdentityId,
@@ -48,6 +50,7 @@ describe("GET /api/nav-summary", () => {
     state.callsEnabled = false;
     state.calendarIdentityId = null;
     state.pending = 0;
+    state.mailboxes = [];
     state.noOffer = 0;
     state.pendingMeetings = [];
     state.emailThreads = [];
@@ -65,6 +68,15 @@ describe("GET /api/nav-summary", () => {
       meetingsAwaitingOutcome: 0,
       callsEnabled: false,
     });
+  });
+
+  it("counts only mailboxes needing credentials for the status bar", async () => {
+    state.mailboxes = [
+      { address: "me@example.com", status: "credentials_missing" },
+      { address: "other@example.com", status: "error" },
+    ];
+    const res = navSummaryRoute(new Request("http://127.0.0.1/api/nav-summary"));
+    expect((await res.json()).missingMailboxCredentials).toBe(1);
   });
 
   it("subtracts no-strong-offer rows from pending review and reports attention flags", async () => {

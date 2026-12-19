@@ -34,6 +34,8 @@ export type CadenceStopReason = "bad_timing" | "other" | "not_a_fit" | "do_not_c
  */
 export type CadenceEndReason = CadenceStopReason | "invite_timeout" | "invite_expired";
 
+export const MISSING_CREDENTIALS_PREFIX = "Missing credentials for ";
+
 /**
  * `lastSendError` for a send whose outcome is unknown (the mail server gave
  * no clear answer). Every resend is refused until the confirm sweep has read
@@ -570,6 +572,7 @@ export interface PlayDescriptor {
 export interface NavSummary {
   queuePendingReview: number;
   inboxNeedsAttention: boolean;
+  missingMailboxCredentials?: number;
   meetingsAwaitingOutcome: number;
   callsEnabled: boolean;
 }
@@ -878,7 +881,7 @@ export interface DomainActionResult {
 
 /**
  * One Smartlead-connected mailbox as seen by the browser/CLI: sanitized
- * (Smartlead's raw rows carry mailbox passwords; those never leave core).
+ * (Smartlead's raw rows can carry mailbox passwords; those never leave core).
  */
 export interface SmartleadAccountView {
   id: number;
@@ -1579,6 +1582,7 @@ export function blockingFlags(flags: string[]): string[] {
  * the draft goes as written once that sequence has ended.
  */
 export const LIVE_ELSEWHERE_FLAG = "live-elsewhere";
+export const CADENCE_REVIEW_FLAG = "cadence-review";
 
 /** Reason codes of the LinkedIn invite guard (core's `LinkedInGuardReason`). */
 const INVITE_GUARD_REASONS: ReadonlySet<string> = new Set([
@@ -2132,7 +2136,8 @@ export interface MailboxHealthView {
   identityId: string;
   address: string;
   lastSyncAt: string | null;
-  status: "syncing" | "connected" | "error" | "disconnected";
+  status: "syncing" | "connected" | "error" | "disconnected" | "credentials_missing";
+  prefill?: { imapHost: string; imapPort: number; smtpHost: string; smtpPort: number };
   error: string | null;
   backfillRemaining: boolean;
   messages: number;
@@ -2293,11 +2298,12 @@ export interface DrainRequest {
 
 export interface DrainResult {
   drained: number;
+  deferred: number;
   sent: number;
   errors: Array<{ id: number; message: string }>;
   /** Rows the LinkedIn invite guard refused, by reason: never sent, back to pending with the reason as a flag. */
   skipped?: Record<string, number>;
-  /** Rows held for the founder, by hold code (`weak-offer`, `no-offer`, `flagged`, ...): never sent, back to pending with their draft. */
+  /** Holds by code. `cadence-review` holds only follow-ups after a recovered send; other holds return unsent drafts to pending. */
   held?: Record<string, number>;
   /** Named reason the daily spend ceiling (issue #481) blocked this drain, if it did. */
   haltedReason?: string;
