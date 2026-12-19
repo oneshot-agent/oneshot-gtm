@@ -406,6 +406,7 @@ export class OutboundSendStore {
               `UPDATE outbound_sends
                   SET status = 'pending', attempts = attempts + 1, last_attempt_at = ?,
                       identity_id = ?, transport = ?, error = NULL, sent_evidence = ?,
+                      queue_id = CASE WHEN exact_resend = 1 THEN queue_id ELSE ? END,
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
@@ -419,6 +420,7 @@ export class OutboundSendStore {
               input.identityId,
               input.transport,
               input.sentEvidence ? 1 : 0,
+              input.queueId ?? null,
               input.subject,
               input.body,
               input.inReplyTo ?? null,
