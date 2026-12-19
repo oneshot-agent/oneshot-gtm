@@ -62,6 +62,7 @@ import {
 import { gmailAccountFor, resolveIdentities } from "./identities.ts";
 import { validateSendVia } from "./identity-send-via.ts";
 import {
+  acceptedSendTime,
   outboundMessageId,
   legacyOneShotReplyMissingTarget,
   LEGACY_REPLY_UNRESOLVED,
@@ -1349,7 +1350,8 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
       }
       // Reconciliation records an accepted delivery; it needs no current sender or thread.
       const out = replayKeyedSend(prior, input.to, ctx);
-      recordContactTouch(out.to, ctx.playName);
+      const sentAt = acceptedSendTime(prior);
+      if (sentAt) recordContactTouch(out.to, ctx.playName, sentAt);
       return out;
     }
   }

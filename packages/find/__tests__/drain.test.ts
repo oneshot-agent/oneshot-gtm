@@ -74,6 +74,8 @@ vi.mock("@oneshot-gtm/core", async () => ({
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).extractBusinessAddress,
   hasAnySendCapacity: capacity,
+  acceptedSendTime: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
+    .acceptedSendTime,
   senderCredentialIssue: credentials,
   outboundSendKey: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .outboundSendKey,

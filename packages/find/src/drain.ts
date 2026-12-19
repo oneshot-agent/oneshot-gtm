@@ -1,5 +1,6 @@
 import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
+  acceptedSendTime,
   getLedger,
   hasAnySendCapacity,
   outboundSendKey,
@@ -450,10 +451,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           }
           if (accepted) {
             const prior = accepted.prior;
-            const sentAt =
-              prior.submittedAt ??
-              (prior.checkedAt ? prior.lastAttemptAt : prior.confirmedAt) ??
-              prior.lastAttemptAt;
+            const sentAt = acceptedSendTime(prior);
             if (sentAt) recordContactTouch(prior.recipient, row.play_name, sentAt);
           }
           if (draft.sent && !opts.dryRun) outcome.sent++;

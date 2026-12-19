@@ -433,6 +433,7 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
 
   it("recovers an accepted delivery's missing receipt and cross-workspace touch", async () => {
     const key = keyFor(1);
+    const sentAt = new Date(Date.now() - 30 * 86_400_000);
     ledger.outboundSends.claim({
       key,
       identityId: SMTP_ID.id,
@@ -441,10 +442,11 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
       subject: "Re: alpha pipeline",
       body: "accepted body",
       messageId: "<accepted@mail.example>",
+      now: sentAt,
       sentEvidence: true,
       inReplyTo: INTRO_ID,
     });
-    ledger.outboundSends.mark(key, "submitted");
+    ledger.outboundSends.mark(key, "submitted", { now: sentAt });
     mocks.identities = [];
     mocks.creds = false;
     expect(getSharedDb().touchesFor(to)).toEqual([]);
@@ -459,8 +461,13 @@ describe("a follow-up that only goes out in the first email's thread (requireThr
       attempts: 1,
     });
     expect(getSharedDb().touchesFor(to)).toEqual([
-      expect.objectContaining({ status: "sent", play_name: ctx.playName }),
+      expect.objectContaining({
+        status: "sent",
+        play_name: ctx.playName,
+        sent_at: sentAt.toISOString(),
+      }),
     ]);
+    expect(getSharedDb().recentTouchElsewhere(to, "another-workspace")).toBeNull();
     expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
   });
 

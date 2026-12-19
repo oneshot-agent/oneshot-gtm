@@ -38,6 +38,14 @@ export function transportAccepted(send: Pick<OutboundSend, "status" | "submitted
   );
 }
 
+export function acceptedSendTime(send: OutboundSend): string {
+  return (
+    send.submittedAt ??
+    (send.checkedAt ? send.lastAttemptAt : send.confirmedAt) ??
+    send.lastAttemptAt
+  );
+}
+
 export const LEGACY_REPLY_UNRESOLVED =
   "unresolved: legacy OneShot reply has no recorded target; use sends resolve with a matching accepted receipt";
 
