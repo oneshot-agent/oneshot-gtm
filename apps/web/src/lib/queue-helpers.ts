@@ -375,3 +375,15 @@ export function reviewedQueueSelection(
     [...selected].map((id) => [id, previous.has(id) ? previous.get(id) : revisions.get(id)]),
   );
 }
+
+/**
+ * What a successful Send says. The server's answer decides, not the draft on
+ * screen: a `resent` answer means the recipient has an earlier attempt's email.
+ */
+export function sendSuccessMessage(res: { status?: string; resent?: { subject: string } }): string {
+  if (res.status === "already_connected")
+    return "recorded · already connected, no request sent; the first message is on /cadences";
+  if (res.resent)
+    return `sent · an earlier attempt's email went out (“${res.resent.subject}”), not this draft; follow-ups are held for review`;
+  return "sent · the reviewed draft went out as-is";
+}

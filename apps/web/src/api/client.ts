@@ -871,10 +871,14 @@ export const api = {
   // An email answers `sent`/`receiptIds`; a LinkedIn row answers its `status`
   // (`already_connected` when a known connection was recorded and no invite went out).
   // A draft written under an older setup needs `confirmStale` (409 otherwise).
+  // `resent`: the recipient has an earlier attempt's email, not this draft, and
+  // the follow-ups are `held` for review.
   sendDraft: (id: number, confirmStale = false) =>
     postJson<{
       sent?: boolean;
       receiptIds?: number[];
+      resent?: { subject: string };
+      held?: string;
       ok?: boolean;
       prospectId?: number;
       invitationId?: string;

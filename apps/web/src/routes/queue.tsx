@@ -103,6 +103,7 @@ import {
   queueRequest,
   queueSelectionState,
   selectVisibleQueueRows,
+  sendSuccessMessage,
   toggleQueueSelection,
   type QueueChannelFilter,
   type QueueStatusFilter,
@@ -1944,11 +1945,7 @@ export function DraftSection({
       // The server read the profile again at send: its answer, not the draft, says what happened.
       const connected = res.status === "already_connected";
       setConnectedOnSend(connected);
-      toast.success(
-        connected
-          ? "recorded · already connected, no request sent; the first message is on /cadences"
-          : "sent · the reviewed draft went out as-is",
-      );
+      toast.success(sendSuccessMessage(res));
     },
     onError: (err) => {
       // Refetch failed sends so rows claimed or sent elsewhere update their controls.

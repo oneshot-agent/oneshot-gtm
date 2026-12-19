@@ -3270,36 +3270,71 @@ export async function sendDraftRoute(
       // best-effort backfill. The send is already recorded
     }
   }
-  // The human read this draft and clicked Send. A per-row judgment.
-  ledger.setQueueStatus({
-    id,
-    status: "sent",
-    decidedBy: "human",
-    member: currentMember(req)?.email ?? null,
-  });
-  ledger.setQueueDraft({
-    id,
-    draft: {
-      sent: true,
-      receiptIds: result.receiptIds,
-      dryRun: false,
-      ...(resent
-        ? { ...resent, flags: [CADENCE_REVIEW_FLAG] }
-        : {
-            subject,
-            body,
-            flags: [],
-            editedBy: typeof parsed.editedBy === "string" ? parsed.editedBy : null,
-            ...(parseDraftAngle(parsed.angle) ? { angle: parseDraftAngle(parsed.angle)! } : {}),
-            ...(typeof parsed.askKey === "string" && parsed.askKey
-              ? { askKey: parsed.askKey }
-              : {}),
-          }),
-    },
-    sentBy: "human",
-  });
+  try {
+    // One write: a row marked sent with the draft that did not go out, and no
+    // hold, could be neither sent again nor settled by the drain.
+    ledger.inTransaction(() => {
+      // The human read this draft and clicked Send. A per-row judgment.
+      ledger.setQueueStatus({
+        id,
+        status: "sent",
+        decidedBy: "human",
+        member: currentMember(req)?.email ?? null,
+      });
+      ledger.setQueueDraft({
+        id,
+        draft: {
+          sent: true,
+          receiptIds: result.receiptIds,
+          dryRun: false,
+          ...(resent
+            ? { ...resent, flags: [CADENCE_REVIEW_FLAG] }
+            : {
+                subject,
+                body,
+                flags: [],
+                editedBy: typeof parsed.editedBy === "string" ? parsed.editedBy : null,
+                ...(parseDraftAngle(parsed.angle) ? { angle: parseDraftAngle(parsed.angle)! } : {}),
+                ...(typeof parsed.askKey === "string" && parsed.askKey
+                  ? { askKey: parsed.askKey }
+                  : {}),
+              }),
+        },
+        sentBy: "human",
+      });
+    });
+  } catch (err) {
+    // The email is out and on record; the row stays approved for the drain to settle.
+    try {
+      ledger.clearQueueSendingMarker(id, claimedAt);
+    } catch {
+      /* sweeper safety net */
+    }
+    return done(
+      "error",
+      jsonResponse(
+        {
+          error: `sent, but the row was not updated (${(err as Error).message ?? "write failed"}); the next drain records it`,
+        },
+        500,
+        req,
+      ),
+    );
+  }
 
-  return done("ok", jsonResponse({ sent: true, receiptIds: result.receiptIds }, 200, req));
+  return done(
+    "ok",
+    jsonResponse(
+      {
+        sent: true,
+        receiptIds: result.receiptIds,
+        // What they have is an earlier attempt's email, not the draft just reviewed.
+        ...(resent ? { resent: { subject: resent.subject }, held: CADENCE_REVIEW_FLAG } : {}),
+      },
+      200,
+      req,
+    ),
+  );
 }
 
 /**

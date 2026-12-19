@@ -17,6 +17,7 @@ import {
   queueRequest,
   queueSelectionState,
   selectVisibleQueueRows,
+  sendSuccessMessage,
   toggleQueueSelection,
 } from "./queue-helpers.ts";
 
@@ -441,4 +442,23 @@ it("retains the selected revision across filters and refetches until reselected"
   expect(
     reviewedQueueSelection(deselected, new Set([1, 2]), [{ id: 1, revision: 10 }]).get(1)?.revision,
   ).toBe(10);
+});
+
+describe("sendSuccessMessage", () => {
+  it("says the reviewed draft went out only when the server did not say otherwise", () => {
+    expect(sendSuccessMessage({ sent: true, receiptIds: [7] } as never)).toBe(
+      "sent · the reviewed draft went out as-is",
+    );
+  });
+
+  it("names the earlier email a resent answer went out with, and the held follow-ups", () => {
+    const message = sendSuccessMessage({ resent: { subject: "Intro" } });
+    expect(message).toContain("an earlier attempt's email went out (“Intro”), not this draft");
+    expect(message).toContain("follow-ups are held for review");
+    expect(message).not.toContain("as-is");
+  });
+
+  it("keeps the known-connection answer of a LinkedIn row", () => {
+    expect(sendSuccessMessage({ status: "already_connected" })).toContain("already connected");
+  });
 });
