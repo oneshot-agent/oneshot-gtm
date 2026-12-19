@@ -18,6 +18,7 @@ import {
   bail,
   bailEmpty,
   c,
+  CommandExit,
   emitJson,
   fail,
   header,
@@ -141,11 +142,13 @@ export async function commandFindDrain(opts: {
   }
 
   // The daily ceiling blocks batch sends until local midnight or a higher limit.
-  // Approved rows remain queued; manual sends from /queue are still allowed.
+  // Paid work remains queued, but recovery may have settled accepted sends.
   if (result.haltedReason) {
     warn(`find drain ${opts.play}: ${result.haltedReason}`);
-    if (opts.failOnEmpty) bail(`find drain ${opts.play}: ${result.haltedReason}`);
-    return;
+    if (!result.drained && !result.errors.length) {
+      if (opts.failOnEmpty) bail(`find drain ${opts.play}: ${result.haltedReason}`);
+      return;
+    }
   }
 
   // Check errors before emptiness: an invalid play with no rows must exit 1, not 2.
@@ -168,7 +171,7 @@ export async function commandFindDrain(opts: {
   const recovered = result.held?.["cadence-review"] ?? 0;
   if (recovered > 0)
     note(
-      `${recovered} recovered send(s): follow-ups held for review. See sent rows in /queue. The original offer and trigger could not be verified.`,
+      `${recovered} recovered send(s): follow-ups held for review. Check sent rows in /queue for an unverified introduction or a live sequence in another workspace.`,
     );
   const mismatch = result.held?.["email-mismatch"] ?? 0;
   if (mismatch > 0)
@@ -195,6 +198,7 @@ export async function commandFindDrain(opts: {
     note(
       `held on a send-time flag a redraft would not clear: ${flagged} row(s) back to pending with their flags. Review them on /queue.`,
     );
+  if (opts.failOnEmpty && result.haltedReason) throw new CommandExit(1);
 }
 
 export async function commandFindWatch(opts: {

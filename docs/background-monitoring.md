@@ -131,7 +131,7 @@ esac
 Per-run caps bound one run. They do not stop several finders from overspending across a day. `config spend-ceiling <amount>`, or the Wallet card on Setup, sets a daily limit in USD for the whole workspace.
 
 - Checked before every finder run and every batch send. Spend is reserved first, so two runs at once cannot both slip under it.
-- Once reached, finders and batches stop with a named reason, `daily spend ceiling reached`, shown on the trigger cards and in `doctor`. Approved rows stay approved.
+- Once reached, finders and paid batch work stop with a named reason, `daily spend ceiling reached`, shown on the trigger cards and in `doctor`. Rows needing paid work stay approved. A drain still records emails the transport already accepted, without sending again or reserving spend.
 - A single send you make by hand is never blocked. That is a decision, and the ceiling is for what runs without one.
 - Posted spend resets at local midnight. Unsettled following-list and post-read payments, plus other attributed audience-finder purchases, stay counted in the buying workspace until a matching receipt posts or the payment hold is reconciled and released with `payments resolve`. Ending a run does not release those amounts. Unset means no limit.
 - If the unresolved holds cannot be read, the ceiling reads as reached and automated work is refused with `daily spend ceiling reached (unresolved payments could not be read)`.

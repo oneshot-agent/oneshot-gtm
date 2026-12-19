@@ -373,11 +373,14 @@ describe("OutboundSendStore.claim", () => {
     expect(ledger.countEmailSendsSince(id, "2026-10-02 00:00:00")).toBe(0);
   });
 
-  it("after a definite failure a retry takes the new draft", () => {
+  it("after a definite failure a retry takes the new draft and its queue owner", () => {
     const store = ledger.outboundSends;
-    store.claim(input());
+    store.claim(input({ queueId: 7 }));
     store.mark(input().key, "failed", { now: t0 });
-    const retry = store.claim(input({ subject: "Rewritten", body: "new", now: at(60_000) }));
+    const retry = store.claim(
+      input({ subject: "Rewritten", body: "new", queueId: 8, now: at(60_000) }),
+    );
+    expect(retry.send.queueId).toBe(8);
     expect(retry.send).toMatchObject({ subject: "Rewritten", body: "new", exactResend: false });
   });
 

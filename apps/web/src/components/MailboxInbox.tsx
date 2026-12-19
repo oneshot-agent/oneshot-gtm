@@ -88,7 +88,9 @@ function MailboxConnectionForm({
   onDone: () => void;
 }) {
   const queryClient = useQueryClient();
-  const { imapHost = "", imapPort = 993, smtpHost = "", smtpPort = 587 } = mailbox.prefill ?? {};
+  const [prefill] = useState(mailbox.prefill);
+  const [confirmed, setConfirmed] = useState(false);
+  const { imapHost = "", imapPort = 993, smtpHost = "", smtpPort = 587 } = prefill ?? {};
   const [form, setForm] = useState<MailboxConnectionRequest>({
     identityId: mailbox.identityId,
     address: mailbox.address,
@@ -107,12 +109,12 @@ function MailboxConnectionForm({
       pass: "",
     },
   });
+  const reusePassword = !!prefill && !form.smtp.pass;
   const save = useMutation({
     mutationFn: () =>
-      api.mailboxConnect({
-        ...form,
-        smtp: { ...form.smtp, pass: form.smtp.pass || form.imap.pass },
-      }),
+      api.mailboxConnect(
+        reusePassword ? { ...form, smtp: { ...form.smtp, pass: form.imap.pass } } : form,
+      ),
     onSuccess: () => {
       toast.success("Mailbox connected");
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
@@ -127,6 +129,7 @@ function MailboxConnectionForm({
       className="mt-3 space-y-3 border border-ink-rule/60 p-3"
       onSubmit={(e) => {
         e.preventDefault();
+        if (prefill && !confirmed) return;
         save.mutate();
       }}
     >
@@ -135,7 +138,11 @@ function MailboxConnectionForm({
         for this workspace.
       </p>
       {(["imap", "smtp"] as const).map((kind) => (
-        <fieldset key={kind} className="grid gap-2 sm:grid-cols-2">
+        <fieldset
+          key={kind}
+          className="grid gap-2 sm:grid-cols-2"
+          onChange={() => setConfirmed(false)}
+        >
           <legend className="mb-2 uppercase">{kind}</legend>
           {(["host", "port", "user", "pass"] as const).map((field) => (
             <label key={field}>
@@ -143,10 +150,8 @@ function MailboxConnectionForm({
                 {field === "pass" ? "App password" : field === "user" ? "Username" : field}
               </span>
               <Input
-                required={kind !== "smtp" || field !== "pass" || !mailbox.prefill}
-                placeholder={
-                  kind === "smtp" && field === "pass" && mailbox.prefill ? "Same as IMAP" : ""
-                }
+                required={kind !== "smtp" || field !== "pass" || !prefill}
+                placeholder={kind === "smtp" && field === "pass" && prefill ? "Same as IMAP" : ""}
                 type={field === "pass" ? "password" : field === "port" ? "number" : "text"}
                 autoComplete={field === "pass" ? "new-password" : "off"}
                 value={form[kind][field]}
@@ -174,7 +179,37 @@ function MailboxConnectionForm({
           </label>
         </fieldset>
       ))}
-      <Button type="submit" size="sm" disabled={save.isPending} {...readOnly}>
+      {prefill && (
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            required
+            checked={confirmed}
+            onChange={(event) => setConfirmed(event.target.checked)}
+          />
+          <span className="break-all">
+            I checked Smartlead’s suggestions against my mailbox provider’s settings. Send
+            credentials to IMAP{" "}
+            <bdi>
+              {form.imap.host}:{form.imap.port}
+            </bdi>{" "}
+            and SMTP{" "}
+            <bdi>
+              {form.smtp.host}:{form.smtp.port}
+            </bdi>
+            .{" "}
+            {reusePassword
+              ? "Use my IMAP password for both logins."
+              : "Use the separate SMTP password for SMTP."}
+          </span>
+        </label>
+      )}
+      <Button
+        type="submit"
+        size="sm"
+        disabled={save.isPending || (!!prefill && !confirmed)}
+        {...readOnly}
+      >
         {save.isPending ? "Checking connections…" : "Verify and connect"}
       </Button>
     </form>

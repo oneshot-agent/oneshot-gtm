@@ -173,11 +173,16 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
   const offer = { offer: "Audit", steps: "Review the stack" };
   const intro = { subject: "Intro", body: "Hello" };
 
-  function acceptedFrom(recipient: string, origin: (id: number) => number) {
+  function acceptedFrom(
+    recipient: string,
+    origin: (id: number) => number,
+    playName = PLAY,
+    extra = {},
+  ) {
     const ledger = getLedger();
     const id = ledger.enqueueTarget({
-      playName: PLAY,
-      payload: { email: recipient, offer, offerCandidates: [offer] },
+      playName,
+      payload: { email: recipient, offer, offerCandidates: [offer], ...extra },
       dedupeKey: recipient,
       source: "test",
     })!;
@@ -186,7 +191,7 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
       id,
       draft: { ...intro, flags: [], sent: false, receiptIds: [], dryRun: false },
     });
-    const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+    const key = outboundSendKey({ play: playName, who: recipient, step: 0 });
     ledger.outboundSends.claim({
       key,
       recipient,
@@ -201,6 +206,18 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     return id;
   }
 
+  it("records the notice response deadline on recovered sources-sought step zero", async () => {
+    const ledger = getLedger();
+    const playName = "sources-sought";
+    const responseDeadline = "2026-07-01";
+    const id = acceptedFrom("notice@acme.example", (row) => row, playName, { responseDeadline });
+    expect(await drainQueue({ playName, dryRun: false })).toMatchObject({ sent: 1, errors: [] });
+    const prospectId = ledger.getQueueRow(id)!.prospect_id!;
+    const [event] = ledger.listSequenceEventsForProspectPlay(prospectId, playName);
+    expect(event!.step_index).toBe(0);
+    expect(JSON.parse(event!.metadata_json!)).toMatchObject({ responseDeadline });
+  });
+
   it("enrolls the cadence with the row's offer when the send was claimed for that row", async () => {
     const ledger = getLedger();
     const id = acceptedFrom("proven@acme.example", (row) => row);
@@ -213,6 +230,50 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     const cadence = ledger.getCadence(row.prospect_id!, PLAY)!;
     expect(cadence).toMatchObject({ status: "active", queue_id: id });
     expect(JSON.parse(cadence.offer_json!)).toMatchObject({ offer, candidates: [offer] });
+  });
+
+  it("settles the intro without starting a second live cadence across workspaces", async () => {
+    const ledger = getLedger();
+    const email = "overlap@acme.example";
+    const id = acceptedFrom(email, (row) => row);
+    getSharedDb().syncCadencePresence(
+      "other-workspace",
+      [{ prospectId: 1, playName: PLAY, email, linkedinUrl: null, status: "active" }],
+      { prospectIds: [1] },
+    );
+    expect(await drainNextLease()).toMatchObject({
+      sent: 1,
+      held: { "cadence-review": 1 },
+      errors: [],
+    });
+    const row = ledger.getQueueRow(id)!;
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({
+      sent: true,
+      flags: ["cadence-review", "live-elsewhere"],
+    });
+    expect(ledger.hasSentSequenceEvent(row.prospect_id!, PLAY, 0)).toBe(true);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
+  });
+
+  it("holds follow-ups after an offer edit that kept the accepted draft", async () => {
+    const ledger = getLedger();
+    const id = acceptedFrom("edited@acme.example", (row) => row);
+    const draft = ledger.getQueueRow(id)!.last_draft_json;
+    expect(
+      ledger.patchLiveQueuePayload({
+        id,
+        patch: { offer: { offer: "Replacement", steps: "Different steps" } },
+      }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(id)!.last_draft_json).toBe(draft);
+    expect(await drainNextLease()).toMatchObject({
+      sent: 1,
+      held: { "cadence-review": 1 },
+      errors: [],
+    });
+    const row = ledger.getQueueRow(id)!;
+    expect(ledger.hasSentSequenceEvent(row.prospect_id!, PLAY, 0)).toBe(true);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
   });
 
   it("holds the cadence when the send was claimed for another row", async () => {

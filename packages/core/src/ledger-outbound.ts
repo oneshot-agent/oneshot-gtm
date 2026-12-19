@@ -38,6 +38,14 @@ export function transportAccepted(send: Pick<OutboundSend, "status" | "submitted
   );
 }
 
+export function acceptedSendTime(send: OutboundSend): string {
+  return (
+    send.submittedAt ??
+    (send.checkedAt ? send.lastAttemptAt : send.confirmedAt) ??
+    send.lastAttemptAt
+  );
+}
+
 export const LEGACY_REPLY_UNRESOLVED =
   "unresolved: legacy OneShot reply has no recorded target; use sends resolve with a matching accepted receipt";
 
@@ -110,6 +118,8 @@ export interface OutboundSend {
   observed: number | null;
   receiptId: number | null;
   queueId: number | null;
+  queueRevision: number | null;
+  queueSource: string | null;
   prospectId: number | null;
   error: string | null;
   kind: OutboundKind;
@@ -144,6 +154,8 @@ interface Row {
   observed: number | null;
   receipt_id: number | null;
   queue_id: number | null;
+  queue_revision: number | null;
+  queue_source: string | null;
   prospect_id: number | null;
   error: string | null;
   kind: string | null;
@@ -190,6 +202,8 @@ function toSend(row: Row): OutboundSend {
     observed: row.observed,
     receiptId: row.receipt_id,
     queueId: row.queue_id,
+    queueRevision: row.queue_revision,
+    queueSource: row.queue_source,
     prospectId: row.prospect_id,
     error: row.error,
     kind: row.kind === "reply" ? "reply" : "initial",
@@ -368,14 +382,22 @@ export class OutboundSendStore {
     const nowIso = now.toISOString();
     const run = this.db.transaction((): OutboundClaim => {
       const existing = this.settleStalePending(input.key, now);
+      const owner =
+        input.queueId == null || existing?.exactResend
+          ? null
+          : this.db
+              .query<{ revision: number; source: string }, [number]>(
+                "SELECT revision, source FROM target_queue WHERE id = ?",
+              )
+              .get(input.queueId);
       if (!existing) {
         this.db
           .query(
             `INSERT INTO outbound_sends
                (key, identity_id, transport, recipient, subject, body, message_id, status,
                 sent_evidence, attempts, first_attempt_at, last_attempt_at, queue_id, prospect_id,
-                in_reply_to, references_json, thread_key)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+                in_reply_to, references_json, thread_key, queue_revision, queue_source)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             input.key,
@@ -393,6 +415,8 @@ export class OutboundSendStore {
             input.inReplyTo ?? null,
             referencesJson(input.references),
             input.threadKey ?? null,
+            owner?.revision ?? null,
+            owner?.source ?? null,
           );
         return { verdict: "send", send: this.get(input.key)!, retry: false };
       }
@@ -406,6 +430,9 @@ export class OutboundSendStore {
               `UPDATE outbound_sends
                   SET status = 'pending', attempts = attempts + 1, last_attempt_at = ?,
                       identity_id = ?, transport = ?, error = NULL, sent_evidence = ?,
+                      queue_id = CASE WHEN exact_resend = 1 THEN queue_id ELSE ? END,
+                      queue_revision = CASE WHEN exact_resend = 1 THEN queue_revision ELSE ? END,
+                      queue_source = CASE WHEN exact_resend = 1 THEN queue_source ELSE ? END,
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
@@ -419,6 +446,9 @@ export class OutboundSendStore {
               input.identityId,
               input.transport,
               input.sentEvidence ? 1 : 0,
+              input.queueId ?? null,
+              owner?.revision ?? null,
+              owner?.source ?? null,
               input.subject,
               input.body,
               input.inReplyTo ?? null,

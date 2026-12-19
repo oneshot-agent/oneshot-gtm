@@ -42,7 +42,11 @@ export function queueFirstTouchFields(
       title: str("title"),
     },
     ...icpFromTarget(payload),
-    metadata: reviewedIntroMetadata(row.play_name, mode === "recovery" ? {} : payload, draft),
+    metadata: reviewedIntroMetadata(
+      row.play_name,
+      mode === "recovery" ? { responseDeadline: payload.responseDeadline } : payload,
+      draft,
+    ),
   };
 }
 

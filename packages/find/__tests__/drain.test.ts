@@ -34,6 +34,7 @@ function row(id: number, payload: Record<string, unknown> = {}): QueueRow {
 
 const ledgerStub = {
   outboundSends: { get: vi.fn() },
+  getSenderAssignment: vi.fn<(email: string) => string | null>(() => null),
   getCadence: vi.fn(),
   getTrigger: vi.fn(),
   dequeueApproved: vi.fn<(opts: { playName: string; limit?: number }) => QueueRow[]>(),
@@ -74,6 +75,8 @@ vi.mock("@oneshot-gtm/core", async () => ({
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).extractBusinessAddress,
   hasAnySendCapacity: capacity,
+  acceptedSendTime: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
+    .acceptedSendTime,
   senderCredentialIssue: credentials,
   outboundSendKey: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .outboundSendKey,
@@ -83,6 +86,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: vi.fn(() => null),
+  liveCadenceElsewhere: vi.fn(() => null),
   channelOf: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .channelOf,
   firstTouchSender: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
@@ -172,6 +176,7 @@ beforeEach(() => {
   vi.mocked(recordContactTouch).mockClear();
   credentials.mockReset();
   ledgerStub.outboundSends.get.mockReset();
+  ledgerStub.getSenderAssignment.mockReset();
   ledgerStub.getTrigger.mockReset();
   ledgerStub.dequeueApproved.mockReset();
   ledgerStub.setQueueDraft.mockReset();
@@ -586,6 +591,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
     const out = await drainQueue({ playName: play, dryRun: false });
     expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
     expect(capacity).toHaveBeenCalledTimes(2);
+    expect(tryReserveDailySpendMock).not.toHaveBeenCalled();
     expect(credentials).toHaveBeenCalledWith("s30@x.dev");
     expect(recordContactTouch).toHaveBeenCalledExactlyOnceWith(
       email,
@@ -682,6 +688,25 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(ledgerStub.hasSentSequenceEvent).toHaveBeenCalledWith(42, playName, 0);
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledTimes(1);
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
+  });
+
+  it("bypasses pool capacity only for healthy pinned senders", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20), row(30)]);
+    ledgerStub.getSenderAssignment.mockImplementation((email) =>
+      email === "s30@x.dev" ? null : "pinned",
+    );
+    credentials.mockImplementation((email) =>
+      email === "s20@x.dev" ? "Missing credentials" : null,
+    );
+    capacity.mockReturnValueOnce(false);
+    runStackConsolidationMock.mockResolvedValue({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledExactlyOnceWith({ id: 10, status: "sent" });
+    expect(capacity).toHaveBeenCalledTimes(1);
+    expect(tryReserveDailySpendMock).toHaveBeenCalledExactlyOnceWith(2);
   });
 
   it("defers email before drafting for a missing pin or an empty pool", async () => {
@@ -822,6 +847,38 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(out.errors[0]?.message).toMatch(/unsupported/);
     expect(ledgerStub.setQueueDraft).not.toHaveBeenCalled();
   });
+
+  it.each([0, 3])(
+    "settles a trailing acceptance with $%i left for paid dispatch",
+    async (remainingUsd) => {
+      const playName = "stack-consolidation";
+      const key = outboundSendKey({ play: playName, who: "s30@x.dev", step: 0 });
+      ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20), row(30)]);
+      ledgerStub.outboundSends.get.mockImplementation((lookup) =>
+        lookup === key ? { status: "submitted", subject: "intro", body: "accepted" } : null,
+      );
+      vi.mocked(tryReserveDailySpendMock).mockReturnValueOnce({
+        granted: false,
+        reason: "ceiling",
+        status: { remainingUsd } as never,
+      });
+      runStackConsolidationMock.mockResolvedValue({
+        drafted: [{ subject: "new", body: "body", flags: [], sent: true, receiptIds: [1] }],
+      });
+      const result = await drainQueue({ playName, dryRun: false });
+      expect(result.errors).toEqual([]);
+      expect(result.sent).toBe(remainingUsd ? 2 : 1);
+      expect(result.haltedReason).toBe(remainingUsd ? undefined : "ceiling");
+      expect(vi.mocked(tryReserveDailySpendMock).mock.calls).toEqual(
+        remainingUsd ? [[4], [2]] : [[4]],
+      );
+      expect(runStackConsolidationMock).toHaveBeenCalledTimes(remainingUsd ? 1 : 0);
+      expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 30, status: "sent" });
+      expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 30, draft: expect.objectContaining({ receiptIds: [8] }) }),
+      );
+    },
+  );
 
   it("downsizes the batch to headroom instead of refusing outright (issue #481 finding)", async () => {
     // $10 ceiling, $0 spent, 10 rows at $2/row = a $20 ask that the ceiling

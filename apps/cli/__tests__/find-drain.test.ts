@@ -90,6 +90,15 @@ describe("commandFindDrain without --fail-on-empty", () => {
 });
 
 describe("commandFindDrain --fail-on-empty", () => {
+  it("reports a settled send and exits 1 when the ceiling halted paid work", async () => {
+    nextOutcome = outcome({ drained: 1, sent: 1, haltedReason: "daily spend ceiling reached" });
+    await expect(
+      commandFindDrain({ play: "podcast-guest", dryRun: false, failOnEmpty: true }),
+    ).rejects.toMatchObject({ code: 1 });
+    expect(stdout.join("")).toContain("1 sent");
+    expect([...stderr, ...stdout].join("")).toContain("daily spend ceiling reached");
+  });
+
   it("exits 2 and reports approved rows deferred before dispatch", async () => {
     nextOutcome = outcome({ deferred: 2 });
     await expect(
