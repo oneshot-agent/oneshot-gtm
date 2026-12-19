@@ -235,6 +235,32 @@ describe("a second Send of an intro the provider already accepted", () => {
 });
 
 describe("a Send whose row or key cannot go out as read", () => {
+  it("sends nothing when the draft was replaced and approved before the claim", async () => {
+    const { id, key } = reviewed();
+    const rewritten = { subject: "Second draft", body: "Hello again" };
+    const claim = ledger.claimQueueSendingMarker.bind(ledger);
+    const raced = vi.spyOn(ledger, "claimQueueSendingMarker").mockImplementationOnce((input) => {
+      ledger.setQueueDraft({ id, draft: draftOf(rewritten) });
+      ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+      return claim(input);
+    });
+    try {
+      const res = await click(id);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining("row changed") });
+      expect(raced).toHaveBeenCalledTimes(1);
+    } finally {
+      raced.mockRestore();
+    }
+    expect(sdk.email).not.toHaveBeenCalled();
+    expect(ledger.outboundSends.get(key)).toBeNull();
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: null });
+
+    // The next Send reads the replacement and sends that.
+    expect((await click(id)).status).toBe(200);
+    expect(ledger.outboundSends.get(key)).toMatchObject(rewritten);
+  });
+
   it("refuses a key whose earlier attempt was never confirmed accepted, and records no send", async () => {
     const { id, email, key } = reviewed();
     sdk.email.mockRejectedValueOnce(new Error("socket hang up"));

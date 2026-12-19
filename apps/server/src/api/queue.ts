@@ -2973,9 +2973,15 @@ export async function sendDraftRoute(
     );
   }
   // The claim itself requires status='approved'. Re-read so an expiry that
-  // raced immediately after the claim is observed before provider dispatch.
+  // raced immediately after the claim is observed before provider dispatch,
+  // and so is a draft, payload or channel written since the read above: what
+  // goes out is that read, and the claim holds only the row as it is now.
   const claimedRow = ledger.getQueueRow(id);
-  if (claimedRow?.status !== "approved") {
+  if (
+    claimedRow?.status !== "approved" ||
+    (claimedRow.revision ?? null) !== (row.revision ?? null) ||
+    claimedRow.channel !== row.channel
+  ) {
     ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: "row changed while sending; refresh and retry" }, 409, req);
   }
