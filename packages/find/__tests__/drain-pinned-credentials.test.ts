@@ -548,4 +548,30 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
       writer.close();
     }
   });
+
+  it("releases the drain lease when dispatch defers on credentials_missing after passing the pre-dispatch recheck", async () => {
+    const ledger = core.getLedger();
+    setHealth(SL_MISSING, "connected");
+    const email = "mid-dispatch-missing@target.example";
+    ledger.assignSender(email, SL_MISSING.id);
+    const rowId = enqueueApproved(email, {
+      reviewedDraft: { subject: "Reviewed subject", body: "Reviewed body" },
+    });
+
+    runMock.mockRejectedValueOnce(
+      new core.SendDeferredError(
+        `sender identity '${SL_MISSING.id}' is missing direct mailbox credentials`,
+        { reason: "credentials_missing", identityId: SL_MISSING.id },
+      ),
+    );
+
+    const out = await drainQueue({ playName: PLAY, dryRun: false, limit: 2 });
+
+    expect(out).toEqual({ drained: 1, sent: 0, deferred: 1, errors: [] });
+    const row = ledger.getQueueRow(rowId)!;
+    expect(row.status).toBe("approved");
+    expect(row.drain_claimed_at).toBeNull();
+    expect(JSON.parse(row.last_draft_json!).subject).toBe("Reviewed subject");
+    expect(ledger.setQueueChannel(rowId, "linkedin")).toBe("changed");
+  });
 });
