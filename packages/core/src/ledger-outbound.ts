@@ -405,7 +405,7 @@ export class OutboundSendStore {
             .query(
               `UPDATE outbound_sends
                   SET status = 'pending', attempts = attempts + 1, last_attempt_at = ?,
-                      identity_id = ?, transport = ?, error = NULL, sent_evidence = ?,
+                      identity_id = ?, transport = ?, error = NULL, observed = NULL, sent_evidence = ?,
                       subject = CASE WHEN exact_resend = 1 THEN subject ELSE ? END,
                       body = CASE WHEN exact_resend = 1 THEN body ELSE ? END,
                       in_reply_to = CASE WHEN exact_resend = 1 THEN in_reply_to ELSE ? END,
@@ -506,7 +506,8 @@ export class OutboundSendStore {
                 confirmed_at = CASE WHEN ? = 'confirmed' THEN ? ELSE confirmed_at END,
                 exact_resend = CASE WHEN ? = 'uncertain' THEN 1 ELSE exact_resend END,
                 provider_key_generation = provider_key_generation + ?,
-                checked_at = CASE WHEN ? = 1 THEN ? ELSE checked_at END
+                checked_at = CASE WHEN ? = 1 THEN ? ELSE checked_at END,
+                confirm_write = confirm_write + 1
           WHERE key = ? AND (? != 'unresolved' OR
             (status IN ('failed', 'uncertain', 'not_found') AND submitted_at IS NULL))`,
       )

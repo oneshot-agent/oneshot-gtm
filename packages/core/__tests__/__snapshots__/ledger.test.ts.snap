@@ -1168,7 +1168,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           queue_id INTEGER,
           prospect_id INTEGER,
           error TEXT
-        , kind TEXT NOT NULL DEFAULT 'initial', inbound_id TEXT, thread_key TEXT, in_reply_to TEXT, references_json TEXT, date_header TEXT, provider_key_generation INTEGER NOT NULL DEFAULT 0, unresolved INTEGER NOT NULL DEFAULT 0)",
+        , kind TEXT NOT NULL DEFAULT 'initial', inbound_id TEXT, thread_key TEXT, in_reply_to TEXT, references_json TEXT, date_header TEXT, provider_key_generation INTEGER NOT NULL DEFAULT 0, unresolved INTEGER NOT NULL DEFAULT 0, confirm_write INTEGER NOT NULL DEFAULT 0)",
       "tbl_name": "outbound_sends",
       "type": "table",
     },
@@ -1474,6 +1474,24 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           SELECT RAISE(ABORT, 'LinkedIn message requires the current oneshot-gtm build: upgrade to send it');
         END",
       "tbl_name": "linkedin_send_attempts",
+      "type": "trigger",
+    },
+    {
+      "name": "outbound_smtp_confirm_fence",
+      "sql": "CREATE TRIGGER outbound_smtp_confirm_fence
+        BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.transport = 'smtp'
+          AND OLD.status IN ('submitted', 'uncertain')
+          AND NEW.status = 'not_found'
+          AND NEW.confirm_write IS OLD.confirm_write
+          AND (
+            NEW.observed IS NULL
+            OR lower(COALESCE(NEW.error, '')) LIKE '%direct mailbox credentials are unavailable%'
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'SMTP confirmation without reading Sent requires the current oneshot-gtm build: upgrade to settle it');
+        END",
+      "tbl_name": "outbound_sends",
       "type": "trigger",
     },
     {

@@ -1460,6 +1460,31 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "cadence_state", "credentials_wait_identity", "TEXT");
     },
   },
+  {
+    version: 70,
+    name: "outbound-smtp-confirm-fence",
+    up: (db) => {
+      addColumnIfMissing(db, "outbound_sends", "confirm_write", "INTEGER NOT NULL DEFAULT 0");
+      // Older schedulers settle missing direct-SMTP credentials as terminal
+      // not_found without reading Sent; fence unverified writes unless this
+      // build advances confirm_write so restored credentials still confirm.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS outbound_smtp_confirm_fence
+        BEFORE UPDATE OF status ON outbound_sends
+        WHEN OLD.transport = 'smtp'
+          AND OLD.status IN ('submitted', 'uncertain')
+          AND NEW.status = 'not_found'
+          AND NEW.confirm_write IS OLD.confirm_write
+          AND (
+            NEW.observed IS NULL
+            OR lower(COALESCE(NEW.error, '')) LIKE '%direct mailbox credentials are unavailable%'
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'SMTP confirmation without reading Sent requires the current oneshot-gtm build: upgrade to settle it');
+        END;
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

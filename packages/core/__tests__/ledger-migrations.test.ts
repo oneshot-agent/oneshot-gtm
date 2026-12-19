@@ -931,3 +931,83 @@ it("v69 adds cadence_state.credentials_wait_identity when upgrading an existing 
     ledger.close();
   }
 });
+
+it("v70 fences older schedulers from settling direct-SMTP confirmations as not_found without reading Sent", () => {
+  withRaw((db) => {
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version <= 69),
+    );
+    expect(columns(db, "outbound_sends")).not.toContain("confirm_write");
+  });
+  const ledger = new Ledger(dbPath);
+  const t0 = new Date("2026-10-01T10:00:00.000Z");
+  try {
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw((db) => columns(db, "outbound_sends"))).toContain("confirm_write");
+    for (const [key, status] of [
+      ["smtp-submitted", "submitted"],
+      ["smtp-uncertain", "uncertain"],
+    ] as const) {
+      ledger.outboundSends.claim({
+        key,
+        identityId: "smartlead:a@example.com",
+        transport: "smtp",
+        recipient: "alice@acme.example",
+        subject: "Hi",
+        body: "Body",
+        messageId: `<${key}@example.com>`,
+        sentEvidence: true,
+        now: t0,
+      });
+      ledger.outboundSends.mark(key, status, { now: t0 });
+    }
+    // Simulate a merge-base scheduler writing terminal not_found without touching confirm_write.
+    const legacyMark = (key: string, observed: number | null, error: string) =>
+      withRaw((db) =>
+        db
+          .query(
+            `UPDATE outbound_sends
+                SET status = 'not_found',
+                    error = ?,
+                    observed = COALESCE(?, observed),
+                    checked_at = ?
+              WHERE key = ?`,
+          )
+          .run(error, observed, new Date(t0.getTime() + 40 * 60_000).toISOString(), key),
+      );
+    const missingCredsMsg =
+      "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.";
+    expect(() => legacyMark("smtp-submitted", null, missingCredsMsg)).toThrow(/upgrade/);
+    expect(() => legacyMark("smtp-uncertain", null, missingCredsMsg)).toThrow(/upgrade/);
+    // Even if an earlier attempt left observed = 0, missing-credentials settlement is still fenced.
+    withRaw((db) =>
+      db.query("UPDATE outbound_sends SET observed = 0 WHERE key = 'smtp-uncertain'").run(),
+    );
+    expect(() => legacyMark("smtp-uncertain", null, missingCredsMsg)).toThrow(/upgrade/);
+    // Both rows remain selectable for confirmation once credentials are restored.
+    expect(ledger.outboundSends.get("smtp-submitted")?.status).toBe("submitted");
+    expect(ledger.outboundSends.get("smtp-uncertain")?.status).toBe("uncertain");
+    expect(
+      ledger.outboundSends
+        .listUnconfirmed({ minAgeMs: 0, limit: 10, now: new Date(t0.getTime() + 40 * 60_000) })
+        .map((r) => r.key)
+        .toSorted(),
+    ).toEqual(["smtp-submitted", "smtp-uncertain"]);
+    // An older scheduler that actually read Sent (observed = 0) can still settle missing mail.
+    legacyMark("smtp-submitted", 0, "accepted by the mail server but not found in Sent");
+    expect(ledger.outboundSends.get("smtp-submitted")).toMatchObject({
+      status: "not_found",
+      observed: 0,
+    });
+    // The current build's mark() advances confirm_write so genuine permanent errors still settle.
+    ledger.outboundSends.mark("smtp-uncertain", "not_found", {
+      error: "sender identity no longer configured",
+      observed: null,
+      now: new Date(t0.getTime() + 45 * 60_000),
+    });
+    expect(ledger.outboundSends.get("smtp-uncertain")?.status).toBe("not_found");
+  } finally {
+    ledger.close();
+  }
+});
