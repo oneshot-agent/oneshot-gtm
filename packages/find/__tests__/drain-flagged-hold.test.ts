@@ -182,7 +182,10 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
       source: "test",
     })!;
     ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
-    ledger.setQueueDraft({ id, draft: { ...intro, flags: [], sent: false, receiptIds: [] } });
+    ledger.setQueueDraft({
+      id,
+      draft: { ...intro, flags: [], sent: false, receiptIds: [], dryRun: false },
+    });
     const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
     ledger.outboundSends.claim({
       key,

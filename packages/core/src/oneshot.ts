@@ -1,4 +1,4 @@
-import { assertSendClaim, SendClaimLostError } from "./send-fence.ts";
+import { assertSendClaim, currentSendClaim, SendClaimLostError } from "./send-fence.ts";
 import {
   protectPayments,
   isSettlementAmbiguous,
@@ -630,8 +630,11 @@ async function keyedSend(args: {
   // Ahead of the claim, so a send that lost its row records no attempt.
   assertSendClaim(`email to ${args.input.to}`);
   const store = getLedger().outboundSends;
+  // A ticket from another ledger names a row id that means nothing in this one.
+  const ticket = currentSendClaim();
   const claim = store.claim({
     key: args.key,
+    queueId: ticket?.ledger === getLedger().ledgerFile() ? ticket.queueId : null,
     identityId: args.identity.id,
     transport: args.transport,
     recipient: args.input.to.trim().toLowerCase(),

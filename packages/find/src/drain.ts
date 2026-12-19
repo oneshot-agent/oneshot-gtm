@@ -25,6 +25,7 @@ import {
   type DraftedRow,
   draftLinkedInNote,
   draftXDm,
+  enrollInCadence,
   firstTouchContext,
   getSequence,
   type LinkedInNoteDraft,
@@ -33,6 +34,8 @@ import {
   knownConnectionDraft,
   linkedInProfileOf,
   type LinkedInSender,
+  offerCandidatesOf,
+  offerOf,
   PLAYS,
   queueFirstTouchFields,
   recordEmailFirstTouch,
@@ -318,13 +321,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             }
             if (accepted) {
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
-              const fields = queueFirstTouchFields(
-                row,
-                payload,
-                accepted.email,
-                matchingDraft(row, accepted),
-                "recovery",
-              );
+              const saved = matchingDraft(row, accepted);
+              const fields = queueFirstTouchFields(row, payload, accepted.email, saved, "recovery");
               const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
               const receiptId =
                 accepted.receiptIds[0] ??
@@ -344,8 +342,21 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 !ledger.getCadence(draft.prospectId, row.play_name) &&
                 getSequence(row.play_name)?.steps.length
               ) {
-                draft.hold = CADENCE_REVIEW_FLAG;
-                draft.flags.push(CADENCE_REVIEW_FLAG);
+                // Claimed for this row, and its saved draft is what went out:
+                // the row's offer and trigger are the intro's.
+                if (accepted.prior.queueId === row.id && saved.subject !== undefined) {
+                  const offer = offerOf(payload);
+                  enrollInCadence({
+                    prospectId: draft.prospectId,
+                    playName: row.play_name,
+                    queueSource: row.source,
+                    queueId: row.id,
+                    ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+                  });
+                } else {
+                  draft.hold = CADENCE_REVIEW_FLAG;
+                  draft.flags.push(CADENCE_REVIEW_FLAG);
+                }
               }
             }
             ledger.setQueueDraft({
