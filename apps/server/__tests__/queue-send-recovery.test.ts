@@ -1,5 +1,14 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getLedger, getSharedDb, loadConfig, outboundSendKey, saveConfig } from "@oneshot-gtm/core";
+import {
+  configDir,
+  getLedger,
+  getSharedDb,
+  loadConfig,
+  outboundSendKey,
+  saveConfig,
+} from "@oneshot-gtm/core";
 import { getSequence, sequenceOfferRecord } from "@oneshot-gtm/plays";
 
 // A founder's Send that stopped between the provider's acceptance and its own
@@ -103,6 +112,8 @@ async function drain(play = PLAY) {
   return (await res.json()) as { sent: number; errors: unknown[]; held?: Record<string, number> };
 }
 
+const savedDraft = (id: number): Record<string, unknown> =>
+  JSON.parse(ledger.getQueueRow(id)!.last_draft_json!);
 const prospectOf = (id: number): number => ledger.getQueueRow(id)!.prospect_id!;
 const step0 = (id: number, play = PLAY): Record<string, unknown> =>
   JSON.parse(ledger.listSequenceEventsForProspectPlay(prospectOf(id), play)[0]!.metadata_json!);
@@ -257,6 +268,56 @@ describe("a second Send of an intro the provider already accepted", () => {
     expect(ledger.getCadence(prospectOf(owner.id), NOTICES)).toBeNull();
     expect(step0(owner.id, NOTICES)).not.toHaveProperty("responseDeadline");
   });
+
+  it("holds the row it was sent from when its own Send overlaps another row's", async () => {
+    const older = reviewed(NOTICES, { noticeNumber: "N-0" });
+    sdk.email.mockRejectedValueOnce(new ValidationError("recipient refused", "to"));
+    expect((await click(older.id)).status).toBe(400);
+    const owner = reviewed(NOTICES, { ...NOTICE, email: older.email });
+    await acceptedThenInterrupted(owner.id);
+
+    // Both Sends pass the already-sent check before either records step 0, and
+    // the older row's finishes first: the owner's check read no prospect yet.
+    expect((await click(older.id)).status).toBe(200);
+    const preflight = vi.spyOn(ledger, "findProspectByEmail").mockImplementationOnce(() => null);
+    let res: Response;
+    try {
+      res = await click(owner.id);
+    } finally {
+      preflight.mockRestore();
+    }
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      sent: true,
+      held: "cadence-review",
+      resent: { subject: INTRO.subject },
+    });
+    expect(sdk.email).toHaveBeenCalledTimes(2);
+    expect(ledger.getQueueRow(owner.id)!.status).toBe("sent");
+    // The step 0 on record is the older row's: it has no deadline to gate a follow-up.
+    expect(step0(owner.id, NOTICES)).toEqual(INTRO);
+    expect(ledger.getCadence(prospectOf(owner.id), NOTICES)).toBeNull();
+    expect(savedDraft(owner.id)).toMatchObject({ ...INTRO, sent: true, flags: ["cadence-review"] });
+  });
+
+  it("records none of a rewritten draft's angle or format, its text kept", async () => {
+    const { id } = reviewed();
+    await acceptedThenInterrupted(id);
+    ledger.setQueueDraft({
+      id,
+      draft: {
+        ...draftOf(INTRO),
+        angle: { text: "An argument the sent email never made", index: 1, count: 2 },
+        formatKey: "question-first",
+      },
+    });
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+
+    expect(await drain()).toMatchObject({ sent: 1, errors: [], held: { "cadence-review": 1 } });
+    expect(step0(id)).toEqual(INTRO);
+    expect(savedDraft(id)).not.toHaveProperty("angle");
+    expect(ledger.getCadence(prospectOf(id), PLAY)).toBeNull();
+  });
 });
 
 describe("a Send whose row or key cannot go out as read", () => {
@@ -332,6 +393,20 @@ describe("a Send whose row or key cannot go out as read", () => {
       send_started_at: null,
       prospect_id: null,
     });
+
+    // The refusal is logged for diagnosis with the recipient's domain only.
+    const events = readFileSync(join(configDir(), "events.jsonl"), "utf8");
+    expect(events).toContain("…@acme.example could not be confirmed");
+    expect(events).not.toContain(email);
+
+    // The drain drafts nothing for a key no send can use: back to the founder, once.
+    expect(await drain()).toMatchObject({ sent: 0, errors: [], held: { flagged: 1 } });
+    expect(sdk.email).toHaveBeenCalledTimes(1);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", send_started_at: null });
+    expect(savedDraft(id)).toMatchObject({ ...INTRO, sent: false, flags: ["unconfirmed-send"] });
+    const later = await drain();
+    expect(later).toMatchObject({ sent: 0, errors: [] });
+    expect(later.held).toBeUndefined();
   });
 });
 
@@ -415,7 +490,21 @@ describe("a Send retried after an earlier attempt of the same email", () => {
     ledger.setQueueDraft({ id, draft: draftOf({ subject: "Second try", body: "Hello again" }) });
     ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
 
-    expect((await click(id)).status).toBe(200);
+    const res = await click(id);
+    expect(res.status).toBe(200);
+    // The answer says which email went out: not the draft just reviewed.
+    const answer = (await res.json()) as { receiptIds: number[] };
+    expect(answer).toEqual({
+      sent: true,
+      receiptIds: [expect.any(Number)],
+      resent: { subject: INTRO.subject },
+      held: "cadence-review",
+    });
+    // So does the receipt's audit context: the subject sent, not the replacement's.
+    expect(JSON.parse(ledger.getReceipt(answer.receiptIds[0]!)!.decision_context!)).toMatchObject({
+      source: "play.initial",
+      subject: INTRO.subject,
+    });
     expect(sdk.email).toHaveBeenCalledTimes(2);
     expect(ledger.outboundSends.get(key)).toMatchObject({ ...INTRO, attempts: 2 });
     expect(step0(id, NOTICES)).toEqual(INTRO);
@@ -425,5 +514,50 @@ describe("a Send retried after an earlier attempt of the same email", () => {
       sent: true,
       flags: ["cadence-review"],
     });
+  });
+
+  it("answers a first Send of the reviewed draft with no resent marker", async () => {
+    const { id } = reviewed();
+    const res = await click(id);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sent: true, receiptIds: [expect.any(Number)] });
+  });
+
+  it("keeps the row approved when its settling write stops midway, for the drain to settle", async () => {
+    const { id, key } = reviewed(NOTICES, NOTICE);
+    sdk.email.mockRejectedValueOnce(new Error("socket hang up"));
+    expect((await click(id)).status).toBe(429);
+    for (const hold of getSharedDb().paymentHolds())
+      getSharedDb().releasePayment(hold.key, hold.claim_token);
+    ledger.outboundSends.mark(key, "failed", { error: "not delivered" });
+    const rewritten = { subject: "Second try", body: "Hello again" };
+    ledger.setQueueDraft({ id, draft: draftOf(rewritten) });
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+
+    // The first attempt's email goes out; the write of the row's sent draft fails.
+    const stop = vi.spyOn(ledger, "setQueueDraft").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    try {
+      const res = await click(id);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining("disk full") });
+      expect(stop).toHaveBeenCalledTimes(1);
+    } finally {
+      stop.mockRestore();
+    }
+    expect(sdk.email).toHaveBeenCalledTimes(2);
+    // Not sent with the draft that never went out: still approved, unclaimed.
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: null });
+    expect(savedDraft(id)).toMatchObject({ ...rewritten, sent: false });
+
+    expect(await drain(NOTICES)).toMatchObject({
+      sent: 1,
+      errors: [],
+      held: { "cadence-review": 1 },
+    });
+    expect(sdk.email).toHaveBeenCalledTimes(2);
+    expect(ledger.getQueueRow(id)!.status).toBe("sent");
+    expect(savedDraft(id)).toMatchObject({ ...INTRO, sent: true, flags: ["cadence-review"] });
   });
 });
