@@ -39,6 +39,10 @@ const ledgerStub = {
   setQueueDraft: vi.fn(),
   setQueueStatus: vi.fn(),
   setQueueProspectId: vi.fn(),
+  upsertProspect: vi.fn(() => 42),
+  setProspectIcpVerdict: vi.fn(),
+  hasSentSequenceEvent: vi.fn(() => false),
+  recordSequenceEvent: vi.fn(),
   findProspectByEmail: vi.fn(() => null),
   claimQueueSendingMarker: vi.fn<(input: { id: number; startedAtIso: string }) => boolean>(
     () => true,
@@ -536,7 +540,13 @@ describe("drainQueue per-target dispatch + persistence", () => {
     const email = "founder@x.dev";
     const key = outboundSendKey({ play, who: email, step: 0 });
     ledgerStub.dequeueApproved.mockReturnValue([
-      row(10, { email: "", founderEmail: email }),
+      row(10, {
+        email: "",
+        founderEmail: email,
+        title: "Founder",
+        icpVerdict: "pass",
+        icpVerdictReason: "decision maker",
+      }),
       row(20),
       row(30),
     ]);
@@ -552,6 +562,21 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(capacity).toHaveBeenCalledTimes(2);
     expect(credentials).toHaveBeenCalledWith("s30@x.dev");
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
+    expect(ledgerStub.upsertProspect).toHaveBeenCalledWith(
+      expect.objectContaining({ email, name: "Sam", company: "Acme", title: "Founder", source: play }),
+    );
+    expect(ledgerStub.setProspectIcpVerdict).toHaveBeenCalledWith(42, "pass", "decision maker");
+    expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledWith({
+      prospectId: 42,
+      playName: play,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: 7,
+      metadata: { subject: "sent subject", body: "sent body", vendorStack: "playwright" },
+    });
+    expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledBefore(ledgerStub.setQueueStatus);
+    expect(ledgerStub.setQueueProspectId).toHaveBeenCalledWith(10, 42);
     expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 10,
@@ -564,6 +589,27 @@ describe("drainQueue per-target dispatch + persistence", () => {
       }),
     );
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 10, status: "sent" });
+  });
+
+  it("retries interrupted acceptance bookkeeping without recording step zero twice", async () => {
+    const playName = "stack-consolidation";
+    ledgerStub.dequeueApproved.mockReturnValue([row(10)]);
+    ledgerStub.outboundSends.get.mockReturnValue({ status: "confirmed", subject: "hi", body: "body" });
+    ledgerStub.recordSequenceEvent.mockImplementationOnce(() => {
+      throw new Error("event write failed");
+    });
+    expect(await drainQueue({ playName, dryRun: false })).toMatchObject({
+      sent: 0,
+      errors: [{ id: 10, message: "event write failed" }],
+    });
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalled();
+    ledgerStub.recordSequenceEvent.mockClear();
+    expect((await drainQueue({ playName, dryRun: false })).sent).toBe(1);
+    ledgerStub.hasSentSequenceEvent.mockReturnValueOnce(true);
+    expect((await drainQueue({ playName, dryRun: false })).sent).toBe(1);
+    expect(ledgerStub.hasSentSequenceEvent).toHaveBeenCalledWith(42, playName, 0);
+    expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledTimes(1);
+    expect(runStackConsolidationMock).not.toHaveBeenCalled();
   });
 
   it("defers email before drafting for a missing pin or an empty pool", async () => {
