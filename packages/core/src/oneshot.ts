@@ -585,7 +585,12 @@ function threadHeaders(
 type SendOut = { result: EmailResult; receiptId: number };
 /** A keyed send's outcome, with the subject the email went out under. */
 /** `to` is where the email went: the claimed recipient on a retry or replay. */
-type KeyedOut = SendOut & { subject: string; to: string };
+type KeyedOut = SendOut & {
+  subject: string;
+  to: string;
+  /** The recipient has an earlier attempt's stored email, not this call's: a replay or exact resend. */
+  resent: boolean;
+};
 /**
  * What a keyed attempt sends: the stored content after an unknown outcome,
  * else the caller's. `inReplyTo`/`references` are the thread headers on the
@@ -705,6 +710,7 @@ async function keyedSend(args: {
       receiptId: out.receiptId,
       subject: out.subject ?? claim.send.subject,
       to: claimedTo,
+      resent: claim.send.exactResend,
     };
   } catch (err) {
     if (
@@ -778,6 +784,7 @@ function replayKeyedSend(
     receiptId,
     subject: prior.subject,
     to: priorTo,
+    resent: true,
   };
 }
 
@@ -1224,6 +1231,7 @@ async function dispatchViaIdentity(
       ...(await sendEmailViaSmartlead(input, ctx, identity)),
       subject: input.subject,
       to: input.to,
+      resent: false,
     };
   }
   // Explicit guard: a provider this branch doesn't know must NEVER fall

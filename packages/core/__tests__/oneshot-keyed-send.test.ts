@@ -228,6 +228,9 @@ describe("sendVia smtp", () => {
     expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
     expect(again.receiptId).toBe(first.receiptId);
     expect(again.result.request_id).toBe(first.result.request_id);
+    // The caller is told the first attempt's email is the one that went out.
+    expect(first.resent).toBe(false);
+    expect(again).toMatchObject({ resent: true, subject: "v1" });
   });
 
   it("refuses to replay an attempt the transport never accepted, for a sender that asks", async () => {

@@ -6,6 +6,7 @@ import {
   enrichProfile,
   DEFAULT_FOUNDER_GREETING,
   founderGreetingOf,
+  currentSendClaim,
   getLedger,
   isCachedPaidFailure,
   LIVE_ELSEWHERE_FLAG,
@@ -21,6 +22,7 @@ import {
   trackSend,
   verifyEmail,
   withDeadline,
+  type OutboundSend,
   outboundSendKey,
   productNameOf,
 } from "@oneshot-gtm/core";
@@ -1911,6 +1913,30 @@ export interface SendDraftedOpts {
 export interface SendDraftedResult {
   receiptIds: number[];
   sent: boolean;
+  /**
+   * The email on record, set when the recipient has an earlier attempt's (a
+   * replay, or an exact resend) that is not provably this draft sent from this
+   * caller's queue row. Step 0 carries it without the caller's metadata; the
+   * caller starts no sequence from its own offer or trigger.
+   */
+  resent?: DraftedEmail;
+}
+
+/**
+ * Whether an earlier attempt's stored email is this caller's own draft from
+ * its own queue row: the same text, claimed for the row at the revision this
+ * send holds. A sender that holds no revision (a redraft) proves neither.
+ */
+function resentOwnDraft(kept: OutboundSend, draft: DraftedEmail): boolean {
+  const ticket = currentSendClaim();
+  return (
+    kept.subject === draft.subject &&
+    kept.body === draft.body &&
+    ticket?.revision != null &&
+    ticket.ledger === getLedger().ledgerFile() &&
+    kept.queueId === ticket.queueId &&
+    kept.queueRevision === ticket.revision
+  );
 }
 
 export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraftedResult> {
@@ -1921,6 +1947,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
   }
   const receiptIds: number[] = [];
   let sent = false;
+  let resent: DraftedEmail | undefined;
   if (
     !opts.dryRun &&
     opts.weakOffer &&
@@ -2010,6 +2037,8 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     // Track as in-flight for the WHOLE send-and-record span (SDK call →
     // sequence_events row), so a graceful shutdown drains it before exiting and
     // never leaves a sent-but-unrecorded email the dedup can't see.
+    // One first touch per (play, recipient): a re-draft keeps the key.
+    const key = outboundSendKey({ play: opts.playName, who: opts.to, step: 0 });
     const receiptId = await trackSend(async () => {
       const send = await sendEmail(
         {
@@ -2017,19 +2046,30 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           ...(opts.allowContactedElsewhere ? { allowContactedElsewhere: true } : {}),
           subject: opts.draft.subject,
           body: opts.draft.body,
-          // One first touch per (play, recipient): a re-draft keeps the key.
-          idempotencyKey: outboundSendKey({ play: opts.playName, who: opts.to, step: 0 }),
+          idempotencyKey: key,
           acceptedOnly: true,
         },
         firstTouchContext(opts),
       );
-      recordEmailFirstTouch(ledger, opts, send.receiptId);
+      const kept = send.resent ? ledger.outboundSends.get(key) : null;
+      if (kept && !resentOwnDraft(kept, opts.draft)) {
+        resent = { subject: kept.subject, body: kept.body };
+        const { metadata: _unproven, ...intro } = opts;
+        recordEmailFirstTouch(
+          ledger,
+          { ...intro, draft: resent },
+          send.receiptId,
+          kept.submittedAt,
+        );
+      } else {
+        recordEmailFirstTouch(ledger, opts, send.receiptId);
+      }
       return send.receiptId;
     });
     receiptIds.push(receiptId);
     sent = true;
   }
-  return { receiptIds, sent };
+  return { receiptIds, sent, ...(resent ? { resent } : {}) };
 }
 
 export function receiptUrls(receiptIds: number[]): string[] {

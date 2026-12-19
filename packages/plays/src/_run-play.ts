@@ -1,4 +1,4 @@
-import type { DraftAngle } from "@oneshot-gtm/shared-types";
+import { CADENCE_REVIEW_FLAG, type DraftAngle } from "@oneshot-gtm/shared-types";
 import { icpFromTarget } from "./_email-first-touch.ts";
 import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
 import {
@@ -584,6 +584,19 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           ...(emailMismatchHold(target) ? { emailMismatch: true } : {}),
           dryRun: opts.dryRun,
         });
+        if (send.resent) {
+          // The recipient has an earlier attempt's email: this draft, its angle and
+          // its offer are not that intro's, and start no row or sequence.
+          flags.push(CADENCE_REVIEW_FLAG);
+          return {
+            target,
+            ...send.resent,
+            receiptIds: [...prep.receiptIds, ...send.receiptIds],
+            sent: true,
+            flags,
+            ...(prep.extra ?? ({} as X)),
+          } as PlayDraft<T, X>;
+        }
 
         // The pool was the offer's own angles when the edge it was picked
         // from is them (the queue overlays them, `overlayOfferAngles`).

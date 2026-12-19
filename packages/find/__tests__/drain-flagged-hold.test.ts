@@ -395,6 +395,18 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     const followUp = getSequence(play)!.steps[0]!;
     expect(await followUp.builder({ prospect: { id: prospectId } } as never)).toBeNull();
   });
+
+  it("counts a row sent as an earlier attempt's email as held for cadence review", async () => {
+    const id = approve();
+    runMock.mockResolvedValueOnce(drafted(["cadence-review"], true));
+    expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
+    const row = getLedger().getQueueRow(id)!;
+    expect(row.status).toBe("sent");
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({
+      sent: true,
+      flags: ["cadence-review"],
+    });
+  });
 });
 
 it("keeps the original event without taking a later row's trigger or offer", async () => {

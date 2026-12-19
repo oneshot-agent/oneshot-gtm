@@ -200,6 +200,40 @@ describe("a Send accepted by the provider and interrupted before its records", (
   });
 });
 
+describe("a second Send of an intro the provider already accepted", () => {
+  it("settles the unchanged row with its own offer and trigger, without sending again", async () => {
+    const { id } = reviewed(NOTICES, NOTICE);
+    await acceptedThenInterrupted(id);
+
+    expect((await click(id)).status).toBe(200);
+    expect(sdk.email).toHaveBeenCalledTimes(1);
+    expect(ledger.getQueueRow(id)!.status).toBe("sent");
+    expect(step0(id, NOTICES)).toMatchObject({ ...INTRO, ...NOTICE });
+    expect(ledger.getCadence(prospectOf(id), NOTICES)).toMatchObject({ status: "active" });
+    expect(sequenceOfferRecord({ prospectId: prospectOf(id), playName: NOTICES })).toMatchObject({
+      queueRowId: id,
+      offer: A,
+    });
+  });
+
+  it("holds the sequence when the offer and deadline were replaced since, the text kept", async () => {
+    const { id } = reviewed(NOTICES, NOTICE);
+    await acceptedThenInterrupted(id);
+    replaceOffer(id, { responseDeadline: "2099-01-01" });
+
+    expect((await click(id)).status).toBe(200);
+    expect(sdk.email).toHaveBeenCalledTimes(1);
+    expect(ledger.getQueueRow(id)!.status).toBe("sent");
+    expect(ledger.getCadence(prospectOf(id), NOTICES)).toBeNull();
+    expect(step0(id, NOTICES)).toEqual(INTRO);
+    expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!)).toMatchObject({
+      ...INTRO,
+      sent: true,
+      flags: ["cadence-review"],
+    });
+  });
+});
+
 describe("a Send whose row or key cannot go out as read", () => {
   it("refuses a key whose earlier attempt was never confirmed accepted, and records no send", async () => {
     const { id, email, key } = reviewed();
@@ -292,5 +326,30 @@ describe("a Send retried after an earlier attempt of the same email", () => {
 
     expect(await drain()).toMatchObject({ sent: 1, errors: [], held: { "cadence-review": 1 } });
     expect(ledger.getCadence(prospectOf(id), PLAY)).toBeNull();
+  });
+
+  it("after an unknown outcome, settles an uninterrupted resend as the first attempt's email", async () => {
+    const { id, key } = reviewed(NOTICES, NOTICE);
+    sdk.email.mockRejectedValueOnce(new Error("socket hang up"));
+    expect((await click(id)).status).toBe(429);
+    for (const hold of getSharedDb().paymentHolds())
+      getSharedDb().releasePayment(hold.key, hold.claim_token);
+    ledger.outboundSends.mark(key, "failed", { error: "not delivered" });
+
+    vi.setSystemTime(new Date(T0 + 60_000));
+    replaceOffer(id, { responseDeadline: "2099-01-01" });
+    ledger.setQueueDraft({ id, draft: draftOf({ subject: "Second try", body: "Hello again" }) });
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+
+    expect((await click(id)).status).toBe(200);
+    expect(sdk.email).toHaveBeenCalledTimes(2);
+    expect(ledger.outboundSends.get(key)).toMatchObject({ ...INTRO, attempts: 2 });
+    expect(step0(id, NOTICES)).toEqual(INTRO);
+    expect(ledger.getCadence(prospectOf(id), NOTICES)).toBeNull();
+    expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!)).toMatchObject({
+      ...INTRO,
+      sent: true,
+      flags: ["cadence-review"],
+    });
   });
 });

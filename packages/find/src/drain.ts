@@ -562,6 +562,9 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     ...(row.play_name === "community-reply" ? { spendReserved: true } : {}),
   });
   const drafted = firstDraft(result.drafted);
+  // Sent as an earlier attempt's email: the row is sent, its follow-ups wait for review.
+  if (drafted.sent && drafted.flags.includes(CADENCE_REVIEW_FLAG))
+    return { ...drafted, hold: CADENCE_REVIEW_FLAG };
   // The send gate held it for its offer (a weak one, or none written), its
   // address (at none of their current companies) or another workspace's live
   // sequence: back to pending for the founder, or every later drain would

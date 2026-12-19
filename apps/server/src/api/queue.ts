@@ -131,6 +131,7 @@ import {
   type QueueRowView,
   type RunPlayRequest,
   type SendDeliveryView,
+  CADENCE_REVIEW_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { DECISION_REASONS, isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import {
@@ -3237,17 +3238,21 @@ export async function sendDraftRoute(
     return done("error", jsonResponse({ error: "send did not complete" }, 500, req));
   }
 
+  // An earlier attempt's email went out, not provably this row's draft: the
+  // row's offer and trigger start no sequence, and its follow-ups wait for review.
+  const resent = result.resent;
   const prospect = ledger.findProspectByEmail(email);
   if (prospect) {
     // The sequence starts with the offer this draft opened with, linked to the row.
     const offer = offerOf(payload);
-    enrollInCadence({
-      prospectId: prospect.id,
-      playName: row.play_name,
-      queueSource: row.source,
-      queueId: id,
-      ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
-    });
+    if (!resent)
+      enrollInCadence({
+        prospectId: prospect.id,
+        playName: row.play_name,
+        queueSource: row.source,
+        queueId: id,
+        ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+      });
     // Link the row to the person, as the LinkedIn branch above and the drain do.
     try {
       ledger.setQueueProspectId(id, prospect.id);
@@ -3265,15 +3270,21 @@ export async function sendDraftRoute(
   ledger.setQueueDraft({
     id,
     draft: {
-      subject,
-      body,
-      flags: [],
       sent: true,
       receiptIds: result.receiptIds,
       dryRun: false,
-      editedBy: typeof parsed.editedBy === "string" ? parsed.editedBy : null,
-      ...(parseDraftAngle(parsed.angle) ? { angle: parseDraftAngle(parsed.angle)! } : {}),
-      ...(typeof parsed.askKey === "string" && parsed.askKey ? { askKey: parsed.askKey } : {}),
+      ...(resent
+        ? { ...resent, flags: [CADENCE_REVIEW_FLAG] }
+        : {
+            subject,
+            body,
+            flags: [],
+            editedBy: typeof parsed.editedBy === "string" ? parsed.editedBy : null,
+            ...(parseDraftAngle(parsed.angle) ? { angle: parseDraftAngle(parsed.angle)! } : {}),
+            ...(typeof parsed.askKey === "string" && parsed.askKey
+              ? { askKey: parsed.askKey }
+              : {}),
+          }),
     },
     sentBy: "human",
   });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isHumanDecision } from "@oneshot-gtm/core";
+import { isHumanDecision, outboundSendKey } from "@oneshot-gtm/core";
 import { Ledger } from "../../core/src/ledger.ts";
 
 // Every sent intro of an offer-making play keeps a sent queue row with its
@@ -12,6 +12,8 @@ import { Ledger } from "../../core/src/ledger.ts";
 
 let ledger: Ledger;
 const llm = { offers: "" as string, drafts: [] as string[] };
+/** Whether the keyed send reports an earlier attempt's email as the one that went out. */
+const mail = { resent: false };
 const events: unknown[][] = [];
 const BRIEF = "Thing drafts quotes, checks price lists and sends them for approval.";
 const cfg: Record<string, unknown> = {};
@@ -40,7 +42,12 @@ vi.mock("@oneshot-gtm/core", async () => {
         callType: "email.send",
         signedReceipt: { provider: "test" },
       });
-      return { receiptId, result: { status: "sent", cost: 0 }, subject: input.subject };
+      return {
+        receiptId,
+        result: { status: "sent", cost: 0 },
+        subject: input.subject,
+        resent: mail.resent,
+      };
     },
   };
 });
@@ -98,6 +105,7 @@ beforeEach(() => {
   ledger = new Ledger(":memory:");
   llm.offers = JSON.stringify({ offers: [OFFER] });
   llm.drafts = [];
+  mail.resent = false;
   events.length = 0;
   for (const k of Object.keys(cfg)) delete cfg[k];
   Object.assign(cfg, {
@@ -198,6 +206,34 @@ describe("an intro sent from no queue row", () => {
     const dry = target();
     await runDesignPartnerLoi({ dryRun: true, targets: [dry] });
     expect(introRow(dry.email)).toBeNull();
+  });
+});
+
+describe("an intro whose send went out as an earlier attempt's email", () => {
+  it("records that email at step 0 and starts no row or sequence from this draft", async () => {
+    const t = target();
+    const earlier = { subject: "first attempt", body: "The letter the first attempt sent." };
+    const key = outboundSendKey({ play: PLAY, who: t.email, step: 0 });
+    ledger.outboundSends.claim({
+      key,
+      identityId: "oneshot:agent",
+      transport: "oneshot",
+      recipient: t.email,
+      ...earlier,
+      messageId: null,
+      sentEvidence: false,
+    });
+    ledger.outboundSends.mark(key, "submitted");
+    mail.resent = true;
+
+    const out = await runDesignPartnerLoi({ dryRun: false, targets: [t] });
+    expect(out.drafted[0]).toMatchObject({ ...earlier, sent: true, flags: ["cadence-review"] });
+    expect(out.drafted[0]).not.toHaveProperty("offer");
+    const prospect = ledger.findProspectByEmail(t.email)!;
+    const step0 = ledger.listSequenceEventsForProspectPlay(prospect.id, PLAY)[0]!;
+    expect(JSON.parse(step0.metadata_json!)).toEqual(earlier);
+    expect(ledger.getCadence(prospect.id, PLAY)).toBeNull();
+    expect(introRow(t.email)).toBeNull();
   });
 });
 
