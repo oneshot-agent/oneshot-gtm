@@ -18,6 +18,7 @@ import {
   bail,
   bailEmpty,
   c,
+  CommandExit,
   emitJson,
   fail,
   header,
@@ -197,6 +198,7 @@ export async function commandFindDrain(opts: {
     note(
       `held on a send-time flag a redraft would not clear: ${flagged} row(s) back to pending with their flags. Review them on /queue.`,
     );
+  if (opts.failOnEmpty && result.haltedReason) throw new CommandExit(1);
 }
 
 export async function commandFindWatch(opts: {
