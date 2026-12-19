@@ -1,4 +1,9 @@
-import { extractBusinessAddress, type Ledger, type QueueRow } from "@oneshot-gtm/core";
+import {
+  cadenceGoalId,
+  extractBusinessAddress,
+  type Ledger,
+  type QueueRow,
+} from "@oneshot-gtm/core";
 import type { SendDraftedOpts } from "./_lib.ts";
 import { playProspectFields, reviewedIntroMetadata } from "./_metadata.ts";
 
@@ -40,10 +45,27 @@ export function queueFirstTouchFields(
   };
 }
 
+export function firstTouchContext(
+  opts: Pick<SendDraftedOpts, "playName" | "to" | "draft" | "prospectMeta">,
+) {
+  return {
+    playName: opts.playName,
+    memo: `${opts.playName} step 0 → ${opts.to}`,
+    decisionContext: {
+      source: "play.initial",
+      goalId: cadenceGoalId(opts.playName, opts.to),
+      prospectEmail: opts.to,
+      prospectName: opts.prospectMeta.name ?? null,
+      company: opts.prospectMeta.company ?? null,
+      subject: opts.draft.subject,
+    },
+  };
+}
+
 export function recordEmailFirstTouch(
   ledger: Ledger,
   opts: Pick<SendDraftedOpts, "playName" | "draft" | "prospectMeta" | "icp" | "metadata">,
-  receiptId: number | undefined,
+  receiptId: number,
   submittedAt?: string | null,
 ): number {
   const prospectId = ledger.upsertProspect(opts.prospectMeta);
@@ -57,7 +79,7 @@ export function recordEmailFirstTouch(
     stepIndex: 0,
     channel: "email",
     status: "sent",
-    ...(receiptId != null ? { receiptId } : {}),
+    receiptId,
     ...(submittedAt ? { createdAt: submittedAt } : {}),
     metadata: { subject: opts.draft.subject, body: opts.draft.body, ...opts.metadata },
   });

@@ -34,6 +34,7 @@ function row(id: number, payload: Record<string, unknown> = {}): QueueRow {
 
 const ledgerStub = {
   outboundSends: { get: vi.fn() },
+  getCadence: vi.fn(),
   getTrigger: vi.fn(),
   dequeueApproved: vi.fn<(opts: { playName: string; limit?: number }) => QueueRow[]>(),
   setQueueDraft: vi.fn(),
@@ -66,6 +67,8 @@ const credentials = vi.fn<() => string | null>(() => null);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
+  cadenceGoalId: () => "goal",
+  recoverAcceptedEmailReceipt: () => 8,
   extractBusinessAddress: (
     await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
   ).extractBusinessAddress,
@@ -122,6 +125,8 @@ vi.mock("@oneshot-gtm/plays", async () => {
   };
   return {
     ...(await import("../../plays/src/_email-first-touch.ts")),
+    enrollInCadence: vi.fn(),
+    offerOf: () => null,
     PLAYS,
     draftLinkedInNote: (...args: unknown[]) => draftLinkedInNoteMock(...args),
     draftXDm: (...args: unknown[]) => draftXDmMock(...args),
@@ -586,6 +591,12 @@ describe("drainQueue per-target dispatch + persistence", () => {
       metadata: { subject: "sent subject", body: "sent body", vendorStack: "playwright" },
     });
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledBefore(ledgerStub.setQueueStatus);
+    expect((await import("@oneshot-gtm/plays")).enrollInCadence).toHaveBeenCalledWith({
+      prospectId: 42,
+      playName: play,
+      queueSource: "test",
+      queueId: 10,
+    });
     expect(ledgerStub.setQueueProspectId).toHaveBeenCalledWith(10, 42);
     expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
       expect.objectContaining({

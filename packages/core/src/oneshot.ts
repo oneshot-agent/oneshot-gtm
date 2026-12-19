@@ -706,6 +706,12 @@ async function keyedSend(args: {
   }
 }
 
+export function recoverAcceptedEmailReceipt(key: string, to: string, ctx: CallContext): number {
+  const prior = getLedger().outboundSends.get(key);
+  if (!prior || !transportAccepted(prior)) throw new Error("Email acceptance not recorded");
+  return replayKeyedSend(prior, to, ctx).receiptId;
+}
+
 function replayKeyedSend(
   prior: OutboundSend,
   requestedTo: string,

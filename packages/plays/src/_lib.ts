@@ -1,5 +1,4 @@
 import {
-  cadenceGoalId,
   draftLearningContext,
   type DraftLearningInput,
   type DemoDay,
@@ -27,7 +26,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
-import { recordEmailFirstTouch } from "./_email-first-touch.ts";
+import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
 
 /** The shape safeEnrich returns when enrichment failed (live or remembered by the paid cache). */
 const FAILED_ENRICH = { status: "failed", profile: null, cost: 0 };
@@ -2021,18 +2020,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           // One first touch per (play, recipient): a re-draft keeps the key.
           idempotencyKey: outboundSendKey({ play: opts.playName, who: opts.to, step: 0 }),
         },
-        {
-          playName: opts.playName,
-          memo: `${opts.playName} step 0 → ${opts.to}`,
-          decisionContext: {
-            source: "play.initial",
-            goalId: cadenceGoalId(opts.playName, opts.to),
-            prospectEmail: opts.to,
-            prospectName: opts.prospectMeta.name ?? null,
-            company: opts.prospectMeta.company ?? null,
-            subject: opts.draft.subject,
-          },
-        },
+        firstTouchContext(opts),
       );
       recordEmailFirstTouch(ledger, opts, send.receiptId);
       return send.receiptId;

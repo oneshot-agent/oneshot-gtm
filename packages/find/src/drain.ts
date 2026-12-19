@@ -3,6 +3,7 @@ import {
   getLedger,
   hasAnySendCapacity,
   outboundSendKey,
+  recoverAcceptedEmailReceipt,
   senderCredentialIssue,
   transportAccepted,
   isSendDeferred,
@@ -22,12 +23,16 @@ import {
   type DraftedRow,
   draftLinkedInNote,
   draftXDm,
+  enrollInCadence,
+  firstTouchContext,
   type LinkedInNoteDraft,
   isSupportedPlay,
   knownConnection,
   knownConnectionDraft,
   linkedInProfileOf,
   type LinkedInSender,
+  offerCandidatesOf,
+  offerOf,
   PLAYS,
   queueFirstTouchFields,
   recordEmailFirstTouch,
@@ -194,7 +199,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]!;
-      let accepted: (DrainDraft & { email: string; submittedAt: string | null }) | undefined;
+      let accepted:
+        | (DrainDraft & { email: string; key: string; submittedAt: string | null })
+        | undefined;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
         const prior =
@@ -203,6 +210,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         if (email && prior && transportAccepted(prior)) {
           accepted = {
             email: email.trim(),
+            key: prior.key,
             submittedAt: prior.submittedAt,
             subject: prior.subject,
             body: prior.body,
@@ -295,12 +303,27 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 accepted.email,
                 matchingDraft(row, accepted),
               );
+              const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
+              const receiptId =
+                accepted.receiptIds[0] ??
+                recoverAcceptedEmailReceipt(accepted.key, accepted.email, firstTouchContext(intro));
+              draft.receiptIds = [receiptId];
               draft.prospectId = recordEmailFirstTouch(
                 ledger,
-                { playName: row.play_name, draft, ...fields },
-                accepted.receiptIds[0],
+                intro,
+                receiptId,
                 accepted.submittedAt,
               );
+              if (!ledger.getCadence(draft.prospectId, row.play_name)) {
+                const offer = offerOf(payload);
+                enrollInCadence({
+                  prospectId: draft.prospectId,
+                  playName: row.play_name,
+                  queueSource: row.source,
+                  queueId: row.id,
+                  ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+                });
+              }
             }
             ledger.setQueueDraft({
               id: row.id,
