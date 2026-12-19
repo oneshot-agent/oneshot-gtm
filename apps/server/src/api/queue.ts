@@ -3065,6 +3065,12 @@ export async function sendDraftRoute(
   const email = str("email")?.trim() || str("founderEmail")?.trim();
   if (!email) return jsonResponse({ error: "row has no recipient email" }, 400, req);
 
+  const offer = offerOf(payload);
+  const intro = {
+    queueSource: row.source,
+    ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+  };
+
   // Exactly one telemetry event per send attempt; declared after pre-send
   // validation so bad-request returns don't count as executions.
   const t0 = performance.now();
@@ -3089,6 +3095,8 @@ export async function sendDraftRoute(
           to: email,
           draft: { subject, body },
           flags: sendFlags,
+          queueId: id,
+          intro,
           ...queueFirstTouchFields(row, payload, email, parsed),
           dryRun: false,
           // This route IS the review-then-send override for `contacted-elsewhere`.
@@ -3233,13 +3241,11 @@ export async function sendDraftRoute(
   const prospect = ledger.findProspectByEmail(email);
   if (prospect) {
     // The sequence starts with the offer this draft opened with, linked to the row.
-    const offer = offerOf(payload);
     enrollInCadence({
       prospectId: prospect.id,
       playName: row.play_name,
-      queueSource: row.source,
       queueId: id,
-      ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+      ...intro,
     });
     // Link the row to the person, as the LinkedIn branch above and the drain do.
     try {

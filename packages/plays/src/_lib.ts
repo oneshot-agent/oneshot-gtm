@@ -2,6 +2,7 @@ import {
   draftLearningContext,
   type DraftLearningInput,
   type DemoDay,
+  type OutboundIntro,
   ENRICH_DEADLINE_MS,
   enrichProfile,
   DEFAULT_FOUNDER_GREETING,
@@ -1853,6 +1854,8 @@ export function emailMismatchHold(payload: unknown): boolean {
 }
 
 export interface SendDraftedOpts {
+  queueId?: number | null;
+  intro?: OutboundIntro;
   playName: string;
   to: string;
   draft: DraftedEmail;
@@ -2019,6 +2022,8 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           body: opts.draft.body,
           // One first touch per (play, recipient): a re-draft keeps the key.
           idempotencyKey: outboundSendKey({ play: opts.playName, who: opts.to, step: 0 }),
+          queueId: opts.queueId,
+          intro: opts.intro,
         },
         firstTouchContext(opts),
       );

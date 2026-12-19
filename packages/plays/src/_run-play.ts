@@ -532,8 +532,13 @@ export async function runEmailPlay<T, X = Record<string, never>>(
 
         // Check cancellation before the send, which bills and contacts the prospect.
         throwIfCancelled(opts.signal, `${def.playName} send`);
+        const queueSource = opts.queueSources?.[index] ?? opts.queueSource;
+        const sourceRowId = opts.queueIds?.[index] ?? opts.queueId;
+        const introOffer = offer ? { offer, offerCandidates: offerSet?.candidates ?? [] } : {};
         const send = await sendDraftedEmail({
           playName: def.playName,
+          queueId: sourceRowId,
+          intro: { queueSource: queueSource ?? null, ...introOffer },
           to: def.toEmail(target),
           draft,
           flags,
@@ -637,8 +642,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
             getSequence(def.playName)?.steps.some((s) => s.channel === "direct_mail"))
         ) {
           const prospect = getLedger().findProspectByEmail(def.toEmail(target));
-          const queueSource = opts.queueSources?.[index] ?? opts.queueSource;
-          const queueId = opts.queueIds?.[index] ?? opts.queueId ?? introRowId;
+          const queueId = sourceRowId ?? introRowId;
           // The sequence starts with the offer the intro opened with.
           if (prospect)
             enrollInCadence({
@@ -646,7 +650,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
               playName: def.playName,
               ...(queueSource !== undefined ? { queueSource } : {}),
               ...(queueId != null ? { queueId } : {}),
-              ...(offer ? { offer, offerCandidates: offerSet?.candidates ?? [] } : {}),
+              ...introOffer,
             });
         }
 

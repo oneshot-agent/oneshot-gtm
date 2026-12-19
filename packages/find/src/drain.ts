@@ -11,6 +11,7 @@ import {
   isLinkedInSendPending,
   tryReserveDailySpend,
   type LinkedInGuardReason,
+  type OutboundSend,
   type ProspectRecord,
   type QueueRow,
   channelOf,
@@ -217,17 +218,14 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   try {
     let dispatchStopped = false;
     for (const row of rows) {
-      let accepted:
-        | (DrainDraft & { email: string; key: string; submittedAt: string | null })
-        | undefined;
+      let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
         const prior = email && acceptedFirstTouch(row, email);
         if (email && prior) {
           accepted = {
             email: email.trim(),
-            key: prior.key,
-            submittedAt: prior.submittedAt,
+            prior,
             subject: prior.subject,
             body: prior.body,
             flags: [],
@@ -329,22 +327,27 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
               const receiptId =
                 accepted.receiptIds[0] ??
-                recoverAcceptedEmailReceipt(accepted.key, accepted.email, firstTouchContext(intro));
+                recoverAcceptedEmailReceipt(
+                  accepted.prior.key,
+                  accepted.email,
+                  firstTouchContext(intro),
+                );
               draft.receiptIds = [receiptId];
               draft.prospectId = recordEmailFirstTouch(
                 ledger,
                 intro,
                 receiptId,
-                accepted.submittedAt,
+                accepted.prior.submittedAt,
               );
               if (!ledger.getCadence(draft.prospectId, row.play_name)) {
-                const offer = offerOf(payload);
+                const snapshot = accepted.prior.intro;
+                const offer = snapshot && offerOf(snapshot);
                 enrollInCadence({
                   prospectId: draft.prospectId,
                   playName: row.play_name,
-                  queueSource: row.source,
-                  queueId: row.id,
-                  ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+                  queueSource: snapshot?.queueSource ?? null,
+                  queueId: accepted.prior.queueId,
+                  ...(offer ? { offer, offerCandidates: offerCandidatesOf(snapshot) } : {}),
                 });
               }
             }

@@ -93,10 +93,13 @@ it("settles later acceptances but stops dispatching after an uncertain send", as
   expect(draftedIds()).toEqual([first]);
   expect(ledger.getQueueRow(next)?.status).toBe("approved");
   expect(ledger.outboundSends.get(key)?.receiptId).toBeTypeOf("number");
-  expect(ledger.getCadence(ledger.getQueueRow(accepted)!.prospect_id!, PLAY)).toBeTruthy();
+  expect(ledger.getCadence(ledger.getQueueRow(accepted)!.prospect_id!, PLAY)).toMatchObject({
+    queue_id: null,
+    offer_json: null,
+  });
 });
 
-it("retries accepted settlement atomically with a threadable receipt and the queue's cadence offer", async () => {
+it("retries accepted settlement atomically with a threadable receipt and the original cadence offer", async () => {
   const ledger = getLedger();
   const recipient = "accepted@acme.example";
   const offer = { offer: "Audit", steps: "Review the stack" };
@@ -118,6 +121,8 @@ it("retries accepted settlement atomically with a threadable receipt and the que
     body: "Hello",
     messageId,
     sentEvidence: true,
+    queueId: id,
+    intro: { queueSource: "test", offer, offerCandidates: [offer] },
   });
   ledger.outboundSends.mark(key, "submitted");
   const enroll = vi.spyOn(ledger, "enrollCadence").mockImplementationOnce(() => {
@@ -130,6 +135,11 @@ it("retries accepted settlement atomically with a threadable receipt and the que
   } finally {
     enroll.mockRestore();
   }
+  ledger.updateQueuePayload({
+    id,
+    payload: { email: recipient, offer: { offer: "Replacement", steps: "Different steps" } },
+  });
+  ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
   expect(await drainNextLease()).toMatchObject({ sent: 1, errors: [] });
   expect(runMock).not.toHaveBeenCalled();
   const prospectId = ledger.getQueueRow(id)!.prospect_id!;

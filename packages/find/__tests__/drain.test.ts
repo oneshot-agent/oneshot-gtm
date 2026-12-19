@@ -568,7 +568,14 @@ describe("drainQueue per-target dispatch + persistence", () => {
     ]);
     ledgerStub.outboundSends.get.mockImplementation((lookup) =>
       lookup === key
-        ? { status: "submitted", subject: "sent subject", body: "sent body", receiptId: 7 }
+        ? {
+            status: "submitted",
+            subject: "sent subject",
+            body: "sent body",
+            receiptId: 7,
+            queueId: 5,
+            intro: { queueSource: "original" },
+          }
         : { status: "not_found", submittedAt: null },
     );
     capacity.mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -603,8 +610,8 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect((await import("@oneshot-gtm/plays")).enrollInCadence).toHaveBeenCalledWith({
       prospectId: 42,
       playName: play,
-      queueSource: "test",
-      queueId: 10,
+      queueSource: "original",
+      queueId: 5,
     });
     expect(ledgerStub.setQueueProspectId).toHaveBeenCalledWith(10, 42);
     expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
