@@ -1318,15 +1318,7 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
       } else if (identity.provider === "smartlead") {
         const address = identity.address?.trim().toLowerCase() ?? "";
         const account = address ? smartleadByAddress?.get(address) : undefined;
-        if (identity.sendVia === "smtp" && missingCredentials.has(identity.id)) {
-          results.push({
-            name,
-            group: "senders",
-            severity: "warn",
-            message: `${address} credentials missing — excluded from sender rotation`,
-            hint: "Open Replies → Connections & reply preferences → Email and connect this mailbox.",
-          });
-        } else if (!smartleadApiKey()) {
+        if (!smartleadApiKey()) {
           results.push({
             name,
             group: "senders",
@@ -1341,6 +1333,14 @@ export async function runDoctor(opts: { refreshBalance?: boolean } = {}): Promis
             severity: "fail",
             message: `${address || identity.id} is no longer connected in Smartlead`,
             hint: "Reconnect the mailbox in Smartlead, or remove the identity from the pool.",
+          });
+        } else if (identity.sendVia === "smtp" && missingCredentials.has(identity.id)) {
+          results.push({
+            name,
+            group: "senders",
+            severity: "warn",
+            message: `${address} credentials missing — excluded from sender rotation`,
+            hint: "Open Replies → Connections & reply preferences → Email and connect this mailbox.",
           });
         } else if (account && !account.isSmtpSuccess) {
           results.push({

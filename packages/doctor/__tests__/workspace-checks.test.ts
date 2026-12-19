@@ -340,6 +340,21 @@ describe("smartlead identities in doctor", () => {
       });
     });
 
+    it("reports live Smartlead failures ahead of a cached missing-credentials warning", async () => {
+      cfgOverride = { emailIdentities: [{ ...SL, sendVia: "smtp" }] };
+      mailboxHealthRows = [{ identityId: SL.id, status: "credentials_missing" }];
+      smartleadAccounts = [];
+      expect(await sender()).toMatchObject({
+        severity: "fail",
+        message: expect.stringContaining("no longer connected in Smartlead"),
+      });
+      delete process.env["SMARTLEAD_API_KEY"];
+      expect(await sender()).toMatchObject({
+        severity: "fail",
+        message: expect.stringContaining("SMARTLEAD_API_KEY not set"),
+      });
+    });
+
     it("a direct-SMTP mailbox is ok, with no API note", async () => {
       cfgOverride = { emailIdentities: [{ ...SL, sendVia: "smtp" }] };
       const line = await sender();
