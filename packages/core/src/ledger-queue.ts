@@ -1512,12 +1512,18 @@ export class QueueStore {
     // Never longer than the shared lease: the payload and channel writers
     // treat a claim older than it as expired.
     const leaseSeconds = Math.min(opts.leaseSeconds ?? DRAIN_LEASE_SECONDS, DRAIN_LEASE_SECONDS);
-    const claimedAt = new Date().toISOString();
-    const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
     if (limit <= 0) return [];
+    const leaseWindow = () => {
+      const nowMs = Date.now();
+      return {
+        leasedAt: new Date(nowMs).toISOString(),
+        cutoff: new Date(nowMs - leaseSeconds * 1000).toISOString(),
+      };
+    };
     if (!opts.accept) {
       const txn = this.db.transaction((): QueueRow[] => {
+        const { leasedAt, cutoff } = leaseWindow();
         const rows = this.db
           .query(
             `SELECT * FROM target_queue
@@ -1533,8 +1539,8 @@ export class QueueStore {
         const placeholders = ids.map(() => "?").join(",");
         this.db
           .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${placeholders})`)
-          .run(...([claimedAt, ...ids] as never[]));
-        for (const row of rows) row.drain_claimed_at = claimedAt;
+          .run(...([leasedAt, ...ids] as never[]));
+        for (const row of rows) row.drain_claimed_at = leasedAt;
         return rows;
       });
       // BEGIN IMMEDIATE takes a RESERVED lock at the start of the transaction
@@ -1557,6 +1563,7 @@ export class QueueStore {
     // never holds the SQLite write lock.
     const claimCandidates = this.db.transaction((ids: number[]): QueueRow[] => {
       if (ids.length === 0) return [];
+      const { leasedAt, cutoff: claimCutoff } = leaseWindow();
       const placeholders = ids.map(() => "?").join(",");
       const eligible = this.db
         .query(
@@ -1567,64 +1574,78 @@ export class QueueStore {
              AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
            ORDER BY found_at ASC, id ASC`,
         )
-        .all(...([...ids, opts.playName, cutoff] as never[])) as QueueRow[];
+        .all(...([...ids, opts.playName, claimCutoff] as never[])) as QueueRow[];
       if (eligible.length === 0) return [];
       const eligibleIds = eligible.map((r) => r.id);
       const updatePlaceholders = eligibleIds.map(() => "?").join(",");
       this.db
         .prepare(`UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (${updatePlaceholders})`)
-        .run(...([claimedAt, ...eligibleIds] as never[]));
-      for (const row of eligible) row.drain_claimed_at = claimedAt;
+        .run(...([leasedAt, ...eligibleIds] as never[]));
+      for (const row of eligible) row.drain_claimed_at = leasedAt;
       return eligible;
     });
 
-    while (claimed.length < limit && !exhausted) {
-      const need = Math.min(limit - claimed.length, 500);
-      const candidateIds: number[] = [];
-      while (candidateIds.length < need) {
-        const page = (
-          cursorFoundAt === null
-            ? this.db
-                .query(
-                  `SELECT * FROM target_queue
-                   WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-                     AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-                     AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-                   ORDER BY found_at ASC, id ASC
-                   LIMIT ?`,
-                )
-                .all(opts.playName, cutoff, pageSize)
-            : this.db
-                .query(
-                  `SELECT * FROM target_queue
-                   WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-                     AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-                     AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-                     AND (found_at > ? OR (found_at = ? AND id > ?))
-                   ORDER BY found_at ASC, id ASC
-                   LIMIT ?`,
-                )
-                .all(opts.playName, cutoff, cursorFoundAt, cursorFoundAt, cursorId, pageSize)
-        ) as QueueRow[];
-        if (page.length === 0) {
-          exhausted = true;
-          break;
-        }
-        for (const row of page) {
-          cursorFoundAt = row.found_at;
-          cursorId = row.id;
-          if (opts.accept(row)) {
-            candidateIds.push(row.id);
-            if (candidateIds.length >= need) break;
+    try {
+      while (claimed.length < limit && !exhausted) {
+        const need = Math.min(limit - claimed.length, 500);
+        const candidateIds: number[] = [];
+        while (candidateIds.length < need) {
+          const scanCutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
+          const page = (
+            cursorFoundAt === null
+              ? this.db
+                  .query(
+                    `SELECT * FROM target_queue
+                     WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                       AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                       AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+                     ORDER BY found_at ASC, id ASC
+                     LIMIT ?`,
+                  )
+                  .all(opts.playName, scanCutoff, pageSize)
+              : this.db
+                  .query(
+                    `SELECT * FROM target_queue
+                     WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+                       AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+                       AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
+                       AND (found_at > ? OR (found_at = ? AND id > ?))
+                     ORDER BY found_at ASC, id ASC
+                     LIMIT ?`,
+                  )
+                  .all(opts.playName, scanCutoff, cursorFoundAt, cursorFoundAt, cursorId, pageSize)
+          ) as QueueRow[];
+          if (page.length === 0) {
+            exhausted = true;
+            break;
+          }
+          for (const row of page) {
+            cursorFoundAt = row.found_at;
+            cursorId = row.id;
+            if (opts.accept(row)) {
+              candidateIds.push(row.id);
+              if (candidateIds.length >= need) break;
+            }
+          }
+          if (candidateIds.length < need && page.length < pageSize) {
+            exhausted = true;
+            break;
           }
         }
-        if (candidateIds.length < need && page.length < pageSize) {
-          exhausted = true;
-          break;
+        if (candidateIds.length === 0) break;
+        claimed.push(...claimCandidates.immediate(candidateIds));
+      }
+    } catch (err) {
+      for (const row of claimed) {
+        if (row.drain_claimed_at != null) {
+          try {
+            this.releaseDrainLease(row.id, row.drain_claimed_at);
+          } catch {
+            // preserve the original error; any unreleased lease expires on its own
+          }
         }
       }
-      if (candidateIds.length === 0) break;
-      claimed.push(...claimCandidates.immediate(candidateIds));
+      throw err;
     }
     return claimed;
   }

@@ -479,4 +479,73 @@ describe("drainQueue with pinned credentials_missing identity in a mixed pool", 
       writer.close();
     }
   });
+
+  it("stamps dequeueApproved drain leases inside the claim transaction after slow accept scans", () => {
+    const ledger = core.getLedger();
+    const slowId = enqueueApproved("slow-scan@target.example");
+    const targetId = enqueueApproved("fresh-lease@target.example");
+
+    let nowMs = Date.parse("2026-10-01T12:00:00.000Z");
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    try {
+      const claimed = ledger.dequeueApproved({
+        playName: PLAY,
+        limit: 1,
+        accept: (row) => {
+          if (row.id === slowId) {
+            // Advance past the 15-minute lease while scanning.
+            nowMs += 20 * 60_000;
+            return false;
+          }
+          return true;
+        },
+      });
+      expect(claimed.map((r) => r.id)).toEqual([targetId]);
+      expect(claimed[0]!.drain_claimed_at).toBe(new Date(nowMs).toISOString());
+      expect(ledger.getQueueRow(targetId)!.drain_claimed_at).toBe(new Date(nowMs).toISOString());
+      // A concurrent drain immediately after cannot reclaim the fresh lease.
+      expect(
+        ledger.dequeueApproved({ playName: PLAY, limit: 1, accept: (r) => r.id === targetId }),
+      ).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("releases earlier slices' committed leases when a later dequeueApproved slice throws", () => {
+    const ledger = core.getLedger();
+    const firstId = enqueueApproved("slice-1@target.example");
+    const racedId = enqueueApproved("slice-1-raced@target.example");
+    const boomId = enqueueApproved("slice-2-boom@target.example");
+
+    const writer = new Database(ledger.ledgerFile());
+    writer.exec("PRAGMA busy_timeout = 0;");
+    try {
+      expect(() =>
+        ledger.dequeueApproved({
+          playName: PLAY,
+          limit: 2,
+          accept: (row) => {
+            if (row.id === racedId) {
+              // Force slice 1 to claim only firstId so the loop runs a second slice.
+              writer
+                .prepare("UPDATE target_queue SET status = 'rejected' WHERE id = ?")
+                .run(racedId);
+              return true;
+            }
+            if (row.id === boomId) {
+              expect(ledger.getQueueRow(firstId)!.drain_claimed_at).not.toBeNull();
+              throw new Error("slice 2 accept failed");
+            }
+            return true;
+          },
+        }),
+      ).toThrow("slice 2 accept failed");
+
+      expect(ledger.getQueueRow(firstId)!.drain_claimed_at).toBeNull();
+      expect(ledger.setQueueChannel(firstId, "linkedin")).toBe("changed");
+    } finally {
+      writer.close();
+    }
+  });
 });
