@@ -49,6 +49,8 @@ import { linkedinUrlFor } from "../lib/payloadIdentity.ts";
 
 export const Route = createFileRoute("/inbox")({
   staticData: { title: "Replies" },
+  validateSearch: (search: Record<string, unknown>): { connect?: "mailbox" } =>
+    search["connect"] === "mailbox" ? { connect: "mailbox" } : {},
   loader: ({ context: { queryClient } }) => {
     void queryClient.prefetchQuery(repliesQueryOptions());
   },
@@ -67,7 +69,18 @@ function InboxPage() {
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editingMailbox, setEditingMailbox] = useState<string | null>(null);
+  const { connect } = Route.useSearch();
   const inbox = useQuery({ queryKey: ["replies"], queryFn: api.replies, refetchInterval: 60_000 });
+  useEffect(() => {
+    if (!connect || !inbox.data) return;
+    const missing = inbox.data.mailboxes.find(
+      (mailbox) => mailbox.status === "credentials_missing",
+    );
+    setSettingsOpen(true);
+    setEditingMailbox(missing?.identityId ?? null);
+    void navigate({ to: "/inbox", search: {}, replace: true });
+  }, [connect, inbox.data, navigate]);
   const threads = inbox.data?.threads ?? EMPTY_THREADS;
   const searchLower = search.toLowerCase();
   const scoped = useMemo(
@@ -186,6 +199,7 @@ function InboxPage() {
         </header>
         <details
           className="replies-settings"
+          open={settingsOpen}
           onToggle={(e) => setSettingsOpen(e.currentTarget.open)}
         >
           <summary>
@@ -200,7 +214,11 @@ function InboxPage() {
           </summary>
           {settingsOpen && (
             <>
-              <MailboxConnections mailboxes={inbox.data?.mailboxes ?? []} />
+              <MailboxConnections
+                mailboxes={inbox.data?.mailboxes ?? []}
+                editing={editingMailbox}
+                setEditing={setEditingMailbox}
+              />
               <LinkedInConnections accounts={inbox.data?.accounts ?? []} />
               {inbox.data && (
                 <ReplyPreferences

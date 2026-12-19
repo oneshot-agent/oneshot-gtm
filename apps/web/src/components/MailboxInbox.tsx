@@ -18,13 +18,23 @@ import { readOnly } from "../lib/readOnly.ts";
 import { IS_DEMO } from "../api/demo.ts";
 
 /** Render connection health and settings for the workspace's receiving mailboxes. */
-export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView[] }) {
-  const [editing, setEditing] = useState<string | null>(null);
+export function MailboxConnections({
+  mailboxes,
+  editing,
+  setEditing,
+}: {
+  mailboxes: MailboxHealthView[];
+  editing: string | null;
+  setEditing: (identityId: string | null) => void;
+}) {
   if (!mailboxes.length) return null;
   return (
     <details
       className="border-b border-ink-rule/60 px-6 py-3"
-      open={mailboxes.some((m) => m.status === "error")}
+      open={
+        !!editing ||
+        mailboxes.some((m) => m.status === "error" || m.status === "credentials_missing")
+      }
     >
       <summary className="cursor-pointer text-[12px] text-ink-muted">
         Email{" "}
@@ -38,7 +48,13 @@ export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView
           <div key={m.identityId} className="text-[12px] text-ink-muted">
             <div className="flex flex-wrap items-center gap-2">
               <span>{m.address}</span>
-              <Badge tone={m.status === "error" ? "blocked" : "neutral"}>{m.status}</Badge>
+              <Badge
+                tone={
+                  m.status === "error" || m.status === "credentials_missing" ? "blocked" : "neutral"
+                }
+              >
+                {m.status === "credentials_missing" ? "credentials missing" : m.status}
+              </Badge>
               <span>
                 {m.lastSyncAt ? `synced ${timeAgo(m.lastSyncAt)}` : "waiting for first sync"}
               </span>
@@ -49,7 +65,7 @@ export function MailboxConnections({ mailboxes }: { mailboxes: MailboxHealthView
                 onClick={() => setEditing(editing === m.identityId ? null : m.identityId)}
                 {...readOnly}
               >
-                Connection settings
+                {m.status === "credentials_missing" ? "Connect mailbox" : "Connection settings"}
               </Button>
             </div>
             {m.error && <p className="mt-1 text-[color:var(--ink-blocked-2)]">{m.error}</p>}
@@ -72,17 +88,36 @@ function MailboxConnectionForm({
   onDone: () => void;
 }) {
   const queryClient = useQueryClient();
+  const { imapHost = "", imapPort = 993, smtpHost = "", smtpPort = 587 } = mailbox.prefill ?? {};
   const [form, setForm] = useState<MailboxConnectionRequest>({
     identityId: mailbox.identityId,
     address: mailbox.address,
-    imap: { host: "", port: 993, secure: true, user: mailbox.address, pass: "" },
-    smtp: { host: "", port: 587, secure: false, user: mailbox.address, pass: "" },
+    imap: {
+      host: imapHost,
+      port: imapPort,
+      secure: imapPort === 993,
+      user: mailbox.address,
+      pass: "",
+    },
+    smtp: {
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      user: mailbox.address,
+      pass: "",
+    },
   });
   const save = useMutation({
-    mutationFn: () => api.mailboxConnect(form),
+    mutationFn: () =>
+      api.mailboxConnect({
+        ...form,
+        smtp: { ...form.smtp, pass: form.smtp.pass || form.imap.pass },
+      }),
     onSuccess: () => {
       toast.success("Mailbox connected");
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
+      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void queryClient.invalidateQueries({ queryKey: ["nav-summary"] });
       onDone();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -108,7 +143,10 @@ function MailboxConnectionForm({
                 {field === "pass" ? "App password" : field === "user" ? "Username" : field}
               </span>
               <Input
-                required
+                required={kind !== "smtp" || field !== "pass" || !mailbox.prefill}
+                placeholder={
+                  kind === "smtp" && field === "pass" && mailbox.prefill ? "Same as IMAP" : ""
+                }
                 type={field === "pass" ? "password" : field === "port" ? "number" : "text"}
                 autoComplete={field === "pass" ? "new-password" : "off"}
                 value={form[kind][field]}

@@ -394,7 +394,7 @@ function RootLayout() {
               <div className="flex items-center gap-3">
                 <PrivacyToggle />
                 <div className="hidden sm:block">
-                  <StatusBar />
+                  <StatusBar missingMailboxes={navSummary.data?.missingMailboxCredentials} />
                 </div>
               </div>
             </header>

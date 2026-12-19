@@ -572,6 +572,7 @@ export interface PlayDescriptor {
 export interface NavSummary {
   queuePendingReview: number;
   inboxNeedsAttention: boolean;
+  missingMailboxCredentials?: number;
   meetingsAwaitingOutcome: number;
   callsEnabled: boolean;
 }
