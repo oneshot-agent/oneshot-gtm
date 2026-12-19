@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loadConfig, saveConfig } from "../src/config.ts";
+import { getLedger } from "../src/ledger.ts";
+import { resetMailboxConnections, saveMailboxConnection } from "../src/mailbox-config.ts";
+import { mailboxHealth, syncSmartleadMailboxes } from "../src/mailbox.ts";
+import {
+  hasAnySendCapacity,
+  identityCapacities,
+  poolSendCapacity,
+  resolveSenderSlot,
+  senderCredentialIssue,
+  SendDeferredError,
+} from "../src/send-routing.ts";
+
+vi.mock("imapflow", () => ({
+  ImapFlow: class {
+    on() {}
+    async connect() {
+      throw new Error("unrelated IMAP outage");
+    }
+    close() {}
+  },
+}));
+
+const smtp = {
+  id: "smartlead:me@example.com",
+  address: "me@example.com",
+  provider: "smartlead",
+  sendVia: "smtp",
+  maxPerDay: 50,
+  warmup: null,
+} as const;
+const account = {
+  from_email: smtp.address,
+  password: null,
+  imap_password: null,
+  imap_host: "imap.example.com",
+  imap_port: "143",
+  smtp_host: "smtp.example.com",
+  smtp_port: 465,
+  username: "private-user",
+};
+const lookup = vi.fn(async () => Response.json([account]));
+
+beforeEach(() => {
+  saveConfig({ ...loadConfig(), emailIdentities: [smtp] });
+  resetMailboxConnections();
+  vi.stubEnv("SMARTLEAD_API_KEY", "test-key");
+  vi.stubGlobal("fetch", lookup.mockClear());
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+it("records missing SMTP credentials and only the four public connection defaults", async () => {
+  await syncSmartleadMailboxes(true);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(mailboxHealth()[0]).toMatchObject({
+    status: "credentials_missing",
+    prefill: {
+      imapHost: "imap.example.com",
+      imapPort: 143,
+      smtpHost: "smtp.example.com",
+      smtpPort: 465,
+    },
+  });
+  expect(JSON.stringify(mailboxHealth())).not.toMatch(/private-user|test-key|password/);
+  lookup.mockRejectedValueOnce(new Error("offline"));
+  await syncSmartleadMailboxes(true);
+  expect(mailboxHealth()[0]?.status).toBe("credentials_missing");
+});
+
+it("excludes missing SMTP senders from rotation and cap without changing their pins", async () => {
+  await syncSmartleadMailboxes(true);
+  const to = "p@example.org";
+  getLedger().assignSender(to, smtp.id);
+  expect(senderCredentialIssue(to)).toContain(smtp.address);
+  expect(senderCredentialIssue(null, smtp.id)).toContain(smtp.address);
+  expect(hasAnySendCapacity()).toBe(false);
+  expect(identityCapacities().get(smtp.id)?.remaining).toBe(0);
+  expect(() => resolveSenderSlot("new@example.org")).toThrow(SendDeferredError);
+  const api = { ...smtp, id: "other", address: "other@example.com", sendVia: "provider" as const };
+  saveConfig({ ...loadConfig(), emailIdentities: [smtp, api] });
+  expect(poolSendCapacity().capToday).toBe(50);
+  expect(resolveSenderSlot("new@example.org").identity.id).toBe(api.id);
+  expect(() => resolveSenderSlot(to)).toThrow(/me@example.com/);
+  expect(getLedger().getSenderAssignment(to)).toBe(smtp.id);
+});
+
+it("keeps provider sending available when the same mailbox lacks direct credentials", async () => {
+  await syncSmartleadMailboxes(true);
+  saveConfig({ ...loadConfig(), emailIdentities: [{ ...smtp, sendVia: "provider" }] });
+  expect(hasAnySendCapacity()).toBe(true);
+  await syncSmartleadMailboxes(true);
+  expect(mailboxHealth()[0]?.status).toBe("error");
+  expect(poolSendCapacity().capToday).toBe(50);
+});
+
+it("restores capacity when a saved override resolves, even if IMAP is down", async () => {
+  const identity = { ...smtp, id: "overridden" };
+  saveConfig({ ...loadConfig(), emailIdentities: [identity] });
+  await syncSmartleadMailboxes(true);
+  expect(poolSendCapacity().capToday).toBe(0);
+  const auth = { user: smtp.address, pass: "local", secure: true };
+  saveMailboxConnection(identity.id, {
+    address: smtp.address,
+    imap: { ...auth, host: account.imap_host, port: 993 },
+    smtp: { ...auth, host: account.smtp_host, port: 465 },
+  });
+  await syncSmartleadMailboxes(true);
+  expect(mailboxHealth()[0]?.status).toBe("error");
+  expect(poolSendCapacity().capToday).toBe(50);
+  expect(lookup).toHaveBeenCalledTimes(1);
+});

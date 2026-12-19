@@ -2132,7 +2132,8 @@ export interface MailboxHealthView {
   identityId: string;
   address: string;
   lastSyncAt: string | null;
-  status: "syncing" | "connected" | "error" | "disconnected";
+  status: "syncing" | "connected" | "error" | "disconnected" | "credentials_missing";
+  prefill?: { imapHost: string; imapPort: number; smtpHost: string; smtpPort: number };
   error: string | null;
   backfillRemaining: boolean;
   messages: number;

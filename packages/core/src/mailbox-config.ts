@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { MailboxHealthView } from "@oneshot-gtm/shared-types";
 import { configDir, loadConfig } from "./config.ts";
 import { resolveIdentities } from "./identities.ts";
 import { smartleadApiKey } from "./smartlead.ts";
@@ -20,6 +21,14 @@ export function smartleadMailboxIdentities() {
  * HTTP error, a malformed reply). Says nothing about the mailbox's credentials.
  */
 export class MailboxLookupError extends Error {}
+
+export class MailboxCredentialsMissingError extends Error {
+  constructor(readonly prefill: NonNullable<MailboxHealthView["prefill"]>) {
+    super(
+      "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
+    );
+  }
+}
 
 let cached: {
   workspace: string;
@@ -171,8 +180,11 @@ export async function mailboxConnectionForAddress(
   try {
     return validateMailboxConnection(connection);
   } catch {
-    throw new Error(
-      "Direct mailbox credentials are unavailable. Connect IMAP and SMTP in the inbox's mailbox settings.",
-    );
+    throw new MailboxCredentialsMissingError({
+      imapHost: connection.imap.host,
+      imapPort,
+      smtpHost: connection.smtp.host,
+      smtpPort,
+    });
   }
 }
