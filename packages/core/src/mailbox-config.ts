@@ -123,7 +123,10 @@ function overrides(): Record<string, MailboxConnection> {
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 }
 
-export function mailboxOverride(identityId: string, address: string): MailboxConnection | undefined {
+export function mailboxOverride(
+  identityId: string,
+  address: string,
+): MailboxConnection | undefined {
   const saved = overrides()[identityId];
   return saved?.address.toLowerCase() === address ? saved : undefined;
 }
