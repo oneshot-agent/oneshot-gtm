@@ -63,13 +63,34 @@ it("opens the missing mailbox with editable server defaults and accepts one app 
       );
       passwords[0]!.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => host.querySelector("form")!.requestSubmit());
+    const form = host.querySelector("form")!;
+    const confirm = form.querySelector<HTMLInputElement>('input[type="checkbox"][required]')!;
+    expect(form.textContent).toContain("IMAP imap.example.com:143");
+    expect(form.textContent).toContain("SMTP smtp.example.com:465");
+    expect(form.textContent).toContain("Use my IMAP password for both logins");
+    await act(async () => form.requestSubmit());
+    expect(connect).not.toHaveBeenCalled();
+    await act(async () => confirm.click());
+    const smtpHost = form.querySelectorAll<HTMLInputElement>('input[type="text"]')[2]!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        smtpHost,
+        "out.example.com",
+      );
+      smtpHost.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(confirm.checked).toBe(false);
+    expect(form.textContent).toContain("SMTP out.example.com:465");
+    await act(async () => form.requestSubmit());
+    expect(connect).not.toHaveBeenCalled();
+    await act(async () => confirm.click());
+    await act(async () => form.requestSubmit());
     const auth = { user: mailbox.address, pass: "local" };
     expect(connect).toHaveBeenCalledWith({
       identityId: mailbox.identityId,
       address: mailbox.address,
       imap: { host: "imap.example.com", port: 143, secure: false, ...auth },
-      smtp: { host: "smtp.example.com", port: 465, secure: true, ...auth },
+      smtp: { host: "out.example.com", port: 465, secure: true, ...auth },
     });
   } finally {
     await act(async () => root.unmount());
