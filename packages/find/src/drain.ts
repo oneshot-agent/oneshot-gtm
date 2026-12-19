@@ -240,7 +240,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             sent: true,
             receiptIds: prior.receiptId == null ? [] : [prior.receiptId],
           };
-        } else if (!dispatchStopped && (!hasAnySendCapacity() || senderCredentialIssue(email))) {
+        } else if (
+          !dispatchStopped &&
+          (((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity()) ||
+            senderCredentialIssue(email))
+        ) {
           outcome.deferred++;
           continue;
         }

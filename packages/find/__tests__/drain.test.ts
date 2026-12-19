@@ -34,6 +34,7 @@ function row(id: number, payload: Record<string, unknown> = {}): QueueRow {
 
 const ledgerStub = {
   outboundSends: { get: vi.fn() },
+  getSenderAssignment: vi.fn<(email: string) => string | null>(() => null),
   getCadence: vi.fn(),
   getTrigger: vi.fn(),
   dequeueApproved: vi.fn<(opts: { playName: string; limit?: number }) => QueueRow[]>(),
@@ -175,6 +176,7 @@ beforeEach(() => {
   vi.mocked(recordContactTouch).mockClear();
   credentials.mockReset();
   ledgerStub.outboundSends.get.mockReset();
+  ledgerStub.getSenderAssignment.mockReset();
   ledgerStub.getTrigger.mockReset();
   ledgerStub.dequeueApproved.mockReset();
   ledgerStub.setQueueDraft.mockReset();
@@ -685,6 +687,24 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(ledgerStub.hasSentSequenceEvent).toHaveBeenCalledWith(42, playName, 0);
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledTimes(1);
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
+  });
+
+  it("bypasses pool capacity only for healthy pinned senders", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20), row(30)]);
+    ledgerStub.getSenderAssignment.mockImplementation((email) =>
+      email === "s30@x.dev" ? null : "pinned",
+    );
+    credentials.mockImplementation((email) =>
+      email === "s20@x.dev" ? "Missing credentials" : null,
+    );
+    capacity.mockReturnValueOnce(false);
+    runStackConsolidationMock.mockResolvedValue({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledExactlyOnceWith({ id: 10, status: "sent" });
+    expect(capacity).toHaveBeenCalledTimes(1);
   });
 
   it("defers email before drafting for a missing pin or an empty pool", async () => {

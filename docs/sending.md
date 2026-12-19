@@ -107,7 +107,7 @@ An edit applies on the next send without a restart. `find do-not-contact` applie
 
 While a workspace's dashboard runs, it syncs each Smartlead mailbox about once a minute. Smartlead keeps doing warm-up. **Replies** shows connection status, last sync and import progress. The first import covers 30 days.
 
-- If Smartlead stops providing passwords for a direct SMTP sender, sync marks it **credentials missing**. It contributes no daily capacity. New prospects rotate to available senders. With none available, the drain leaves email rows approved without drafting. Follow-ups stay due and name the missing mailbox in Cadences rather than switching senders.
+- If Smartlead stops providing passwords for a direct SMTP sender, sync marks it **credentials missing**. It contributes no daily capacity. New prospects rotate to available senders. With none available, the drain leaves rows needing a new sender approved without drafting. A pinned retry keeps its sender even at capacity, but still needs working credentials. Follow-ups stay due and name the missing mailbox in Cadences rather than switching senders.
 - Click **credentials missing** in the status bar to open the first affected mailbox, or open **Replies → Connections & reply preferences → Email** and choose **Connect mailbox**. Check the hosts and ports supplied by Smartlead, enter the app password under IMAP and leave the SMTP password blank to reuse it. Both connections are verified before saving in the workspace's `mailbox-connections.json`, mode 600. Sync returns the mailbox to rotation when credentials resolve.
 - Mail that matches no prospect sits under **No match**, where you can attach it to one.
 - Read, archive and draft state belong to the workspace. They do not change the mailbox.
