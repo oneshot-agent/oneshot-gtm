@@ -49,6 +49,8 @@ export class TransientDeliveryError extends Error {}
 class CredentialsMissingDeliveryError extends TransientDeliveryError {}
 /** The mailbox can never be read for this send (identity removed, no credentials): recorded as skipped. */
 export class PermanentDeliveryError extends Error {}
+/** Provider-mode missing credentials settle as skipped without opening IMAP, so they do not consume the read budget. */
+class ProviderCredentialsMissingDeliveryError extends PermanentDeliveryError {}
 
 /** Reads the Sent copies to one recipient in a time window, for one identity. */
 export type SentFolderReader = (input: {
@@ -124,6 +126,7 @@ async function searchSentFolder(
   identity: EmailIdentity,
   query: SearchObject,
   keep: (iso: string) => boolean,
+  opts: { skipProviderModeMissingCredentials?: boolean } = {},
 ): Promise<SentCopy[]> {
   let connection;
   try {
@@ -131,11 +134,17 @@ async function searchSentFolder(
   } catch (err) {
     const msg = (err as Error)?.message ?? "";
     if (isMailboxCredentialsMissing(err)) {
-      // Provider-API Smartlead identities do not require direct IMAP/SMTP
-      // credentials to send, so settle their Sent-folder checks as skipped
-      // instead of retrying transiently until the 48h sweep window expires.
-      if (identity.provider === "smartlead" && identity.sendVia !== "smtp") {
-        throw new PermanentDeliveryError(msg || "Direct mailbox credentials are unavailable.");
+      // Receipt Sent-folder checks for provider-API Smartlead identities do not
+      // require direct credentials to send, so settle them as skipped; keyed SMTP
+      // confirmations stay retryable even if the identity later moved to provider mode.
+      if (
+        opts.skipProviderModeMissingCredentials &&
+        identity.provider === "smartlead" &&
+        identity.sendVia !== "smtp"
+      ) {
+        throw new ProviderCredentialsMissingDeliveryError(
+          msg || "Direct mailbox credentials are unavailable.",
+        );
       }
       throw new CredentialsMissingDeliveryError(msg || "mailbox credentials missing");
     }
@@ -191,6 +200,7 @@ export const imapSentReader: SentFolderReader = ({ identity, recipient, afterIso
     identity,
     { to: recipient, since: new Date(Date.parse(afterIso) - 24 * 60 * 60_000) },
     (iso) => iso >= afterIso && iso <= beforeIso,
+    { skipProviderModeMissingCredentials: true },
   );
 
 /** Gmail identity: the API's Sent search, metadata only. */
@@ -371,6 +381,7 @@ export async function runDeliveryChecks(opts: {
       } catch (err) {
         const message = ((err as Error).message ?? "").slice(0, 200);
         if (err instanceof PermanentDeliveryError) {
+          if (err instanceof ProviderCredentialsMissingDeliveryError) reads--;
           result = {
             candidate,
             outcome: "skipped",

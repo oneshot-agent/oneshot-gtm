@@ -49,11 +49,13 @@ vi.mock("imapflow", () => ({
 const { MailboxCredentialsMissingError } = await import("../src/mailbox-config.ts");
 const {
   CONFIRM_MIN_AGE_MS,
+  DELIVERY_FINAL_AFTER_MS,
   PermanentDeliveryError,
   TransientDeliveryError,
   UNCERTAIN_SETTLE_MS,
   imapMessageIdReader,
   imapSentReader,
+  runDeliveryChecks,
   runOutboundConfirmations,
 } = await import("../src/send-delivery.ts");
 const identity: EmailIdentity = {
@@ -363,6 +365,64 @@ describe("imapMessageIdReader", () => {
       ledger.close();
     }
   });
+
+  it("keeps SMTP confirmations retryable when the identity later switches to provider mode without credentials", async () => {
+    const t0 = Date.parse("2026-10-01T10:00:00.000Z");
+    const providerModeIdentity: EmailIdentity = { ...identity, sendVia: "provider" };
+    const ledger = new Ledger(":memory:");
+    try {
+      ledger.outboundSends.claim({
+        key: "send:smtp-switched-provider",
+        identityId: identity.id,
+        transport: "smtp",
+        recipient: "a@example.org",
+        subject: "Hello",
+        body: "Body",
+        messageId: "<abc@mail.example>",
+        sentEvidence: true,
+        now: new Date(t0),
+      });
+      ledger.outboundSends.mark("send:smtp-switched-provider", "uncertain", { now: new Date(t0) });
+
+      mocks.mailboxConnection.mockRejectedValueOnce(
+        new MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable.",
+          missingDefaults,
+        ),
+      );
+      const readers = { smtp: imapMessageIdReader, gmail: vi.fn(async () => []) };
+      const whileMissing = await runOutboundConfirmations({
+        outbound: ledger.outboundSends,
+        delivery: ledger.sendDelivery,
+        nowMs: t0 + UNCERTAIN_SETTLE_MS + 60_000,
+        readers,
+        identities: [providerModeIdentity],
+      });
+      expect(whileMissing[0]).toMatchObject({
+        key: "send:smtp-switched-provider",
+        before: "uncertain",
+        after: "unchanged",
+      });
+      expect(ledger.outboundSends.get("send:smtp-switched-provider")?.status).toBe("uncertain");
+
+      // Once credentials are restored, the next sweep still selects and confirms it.
+      const recovered = await runOutboundConfirmations({
+        outbound: ledger.outboundSends,
+        delivery: ledger.sendDelivery,
+        nowMs: t0 + UNCERTAIN_SETTLE_MS + 120_000,
+        readers,
+        identities: [providerModeIdentity],
+      });
+      expect(recovered[0]).toMatchObject({
+        key: "send:smtp-switched-provider",
+        before: "uncertain",
+        after: "confirmed",
+        observed: 1,
+      });
+    } finally {
+      ledger.close();
+    }
+  });
 });
 
 describe("imapSentReader", () => {
@@ -376,5 +436,98 @@ describe("imapSentReader", () => {
     expect(mocks.search.mock.calls[0]![0]).toMatchObject({ to: "a@example.org" });
     // The one copy is before the window.
     expect(copies).toEqual([]);
+  });
+
+  it("refunds the read budget for provider-mode credential skips so healthy mailboxes behind them are checked", async () => {
+    const t0 = Date.parse("2026-10-01T10:00:00.000Z");
+    const slApi: EmailIdentity = {
+      id: "smartlead:api@mail.example",
+      provider: "smartlead",
+      address: "api@mail.example",
+      maxPerDay: null,
+      warmup: null,
+      sendVia: "provider",
+    };
+    const gmailId: EmailIdentity = {
+      id: "gmail:founder@mail.example",
+      provider: "gmail",
+      address: "founder@mail.example",
+      maxPerDay: null,
+      warmup: null,
+    };
+    const ledger = new Ledger(":memory:");
+    try {
+      const db = (ledger as unknown as { db: Database }).db;
+      const insertReceipt = (
+        provider: "smartlead" | "gmail",
+        senderIdentity: string,
+        recipient: string,
+        atIso: string,
+      ) => {
+        const prospectId = ledger.upsertProspect({ email: recipient });
+        const receiptId = ledger.recordReceipt({
+          playName: "show-hn",
+          callType: "email.send",
+          senderIdentity,
+          signedReceipt: { provider, to: recipient, subject: "Hello" },
+        });
+        const sqliteAt = atIso.slice(0, 19).replace("T", " ");
+        db.prepare("UPDATE receipts SET created_at = ? WHERE id = ?").run(sqliteAt, receiptId);
+        ledger.recordSequenceEvent({
+          prospectId,
+          playName: "show-hn",
+          stepIndex: 0,
+          channel: "email",
+          status: "sent",
+          receiptId,
+          metadata: { subject: "Hello" },
+        });
+        return receiptId;
+      };
+      const sl1 = insertReceipt("smartlead", slApi.id, "p1@example.org", "2026-10-01T10:00:00.000Z");
+      const sl2 = insertReceipt("smartlead", slApi.id, "p2@example.org", "2026-10-01T10:01:00.000Z");
+      const gm1 = insertReceipt("gmail", gmailId.id, "p3@example.org", "2026-10-01T10:02:00.000Z");
+
+      mocks.mailboxConnection.mockRejectedValue(
+        new MailboxCredentialsMissingError(
+          "Direct mailbox credentials are unavailable.",
+          missingDefaults,
+        ),
+      );
+      const gmailReader = vi.fn(async () => [
+        { messageId: "<gm1@mail.example>", date: "2026-10-01T10:02:10.000Z", subject: "Hello" },
+      ]);
+
+      const first = await runDeliveryChecks({
+        store: ledger.sendDelivery,
+        nowMs: t0 + DELIVERY_FINAL_AFTER_MS + 5 * 60_000,
+        limit: 2,
+        readers: { smartlead: imapSentReader, gmail: gmailReader },
+        identities: [slApi, gmailId],
+      });
+      expect(first.skipped).toBe(2);
+      expect(first.ok).toBe(1);
+      expect(first.results.map((r) => [r.candidate.receiptId, r.outcome])).toEqual([
+        [sl1, "skipped"],
+        [sl2, "skipped"],
+        [gm1, "ok"],
+      ]);
+      expect(gmailReader).toHaveBeenCalledTimes(1);
+
+      // Repeating with includeChecked: true still reaches the Gmail receipt past the skipped slots.
+      const recheck = await runDeliveryChecks({
+        store: ledger.sendDelivery,
+        nowMs: t0 + DELIVERY_FINAL_AFTER_MS + 6 * 60_000,
+        limit: 2,
+        includeChecked: true,
+        readers: { smartlead: imapSentReader, gmail: gmailReader },
+        identities: [slApi, gmailId],
+      });
+      expect(recheck.skipped).toBe(2);
+      expect(recheck.ok).toBe(1);
+      expect(gmailReader).toHaveBeenCalledTimes(2);
+    } finally {
+      ledger.close();
+    }
   });
 });
