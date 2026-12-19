@@ -3077,7 +3077,11 @@ export async function sendDraftRoute(
 
   const str = (k: string): string | null => (typeof payload[k] === "string" ? payload[k] : null);
   const email = str("email")?.trim() || str("founderEmail")?.trim();
-  if (!email) return jsonResponse({ error: "row has no recipient email" }, 400, req);
+  if (!email) {
+    // Released here, or the row could not be given an address until the marker went stale.
+    ledger.clearQueueSendingMarker(id, claimedAt);
+    return jsonResponse({ error: "row has no recipient email" }, 400, req);
+  }
 
   // Exactly one telemetry event per send attempt; declared after pre-send
   // validation so bad-request returns don't count as executions.

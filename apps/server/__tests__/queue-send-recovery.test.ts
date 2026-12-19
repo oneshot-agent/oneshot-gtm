@@ -261,6 +261,29 @@ describe("a Send whose row or key cannot go out as read", () => {
     expect(ledger.outboundSends.get(key)).toMatchObject(rewritten);
   });
 
+  it("releases its claim when the row has no recipient, so an address can be added and sent", async () => {
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      payload: { company: "Acme", offer: A, offerCandidates: [A] },
+      dedupeKey: `no-address#${++n}`,
+      source: "test",
+    })!;
+    ledger.setQueueDraft({ id, draft: draftOf(INTRO) });
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+
+    const res = await click(id);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "row has no recipient email" });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", send_started_at: null });
+
+    const email = `found${++n}@acme.example`;
+    expect(ledger.patchLiveQueuePayload({ id, patch: { email } })).toBe(true);
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+    expect((await click(id)).status).toBe(200);
+    expect(sdk.email).toHaveBeenCalledTimes(1);
+    expect(ledger.getQueueRow(id)!.status).toBe("sent");
+  });
+
   it("refuses a key whose earlier attempt was never confirmed accepted, and records no send", async () => {
     const { id, email, key } = reviewed();
     sdk.email.mockRejectedValueOnce(new Error("socket hang up"));
