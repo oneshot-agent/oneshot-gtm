@@ -64,6 +64,13 @@ afterEach(() => {
 });
 
 describe("commandFindDrain without --fail-on-empty", () => {
+  it("distinguishes a recovered send from follow-ups held for review", async () => {
+    nextOutcome = outcome({ drained: 1, sent: 1, held: { "cadence-review": 1 } });
+    await commandFindDrain({ play: "podcast-guest", dryRun: false });
+    expect(stdout.join("")).toContain("1 sent");
+    expect(stdout.join("")).toContain("follow-ups held for review");
+  });
+
   it("exits 0 when nothing was drained", async () => {
     nextOutcome = outcome({ drained: 0 });
     await expect(

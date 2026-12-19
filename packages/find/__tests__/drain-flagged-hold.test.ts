@@ -89,17 +89,21 @@ it("settles later acceptances but stops dispatching after an uncertain send", as
   runMock.mockRejectedValueOnce(
     Object.assign(new Error("unknown"), { name: "UncertainSendError" }),
   );
-  expect(await drainNextLease()).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+  expect(await drainNextLease()).toMatchObject({
+    sent: 1,
+    deferred: 2,
+    held: { "cadence-review": 1 },
+    errors: [],
+  });
   expect(draftedIds()).toEqual([first]);
   expect(ledger.getQueueRow(next)?.status).toBe("approved");
   expect(ledger.outboundSends.get(key)?.receiptId).toBeTypeOf("number");
-  expect(ledger.getCadence(ledger.getQueueRow(accepted)!.prospect_id!, PLAY)).toMatchObject({
-    queue_id: null,
-    offer_json: null,
-  });
+  const prospectId = ledger.getQueueRow(accepted)!.prospect_id!;
+  expect(ledger.hasSentSequenceEvent(prospectId, PLAY, 0)).toBe(true);
+  expect(ledger.getCadence(prospectId, PLAY)).toBeNull();
 });
 
-it("retries accepted settlement atomically with a threadable receipt and the original cadence offer", async () => {
+it("retries accepted settlement atomically but holds cadence when the queue offer changed", async () => {
   const ledger = getLedger();
   const recipient = "accepted@acme.example";
   const offer = { offer: "Audit", steps: "Review the stack" };
@@ -122,42 +126,47 @@ it("retries accepted settlement atomically with a threadable receipt and the ori
     messageId,
     sentEvidence: true,
     queueId: id,
-    intro: { queueSource: "test", offer, offerCandidates: [offer] },
   });
   ledger.outboundSends.mark(key, "submitted");
   const submittedAt = ledger.outboundSends.get(key)!.submittedAt;
   vi.setSystemTime(new Date(Date.now() + CONTACT_TOUCH_WINDOW_MS));
-  const enroll = vi.spyOn(ledger, "enrollCadence").mockImplementationOnce(() => {
-    throw new Error("enrollment interrupted");
+  const persist = vi.spyOn(ledger, "setQueueDraft").mockImplementationOnce(() => {
+    throw new Error("settlement interrupted");
   });
   try {
-    expect((await drainNextLease()).errors).toEqual([{ id, message: "enrollment interrupted" }]);
+    expect((await drainNextLease()).errors).toEqual([{ id, message: "settlement interrupted" }]);
     expect(ledger.getQueueRow(id)?.status).toBe("approved");
     expect(ledger.outboundSends.get(key)?.receiptId).toBeNull();
     expect(getSharedDb().touchesFor(recipient)).toEqual([]);
   } finally {
-    enroll.mockRestore();
+    persist.mockRestore();
   }
   ledger.updateQueuePayload({
     id,
     payload: { email: recipient, offer: { offer: "Replacement", steps: "Different steps" } },
   });
   ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
-  expect(await drainNextLease()).toMatchObject({ sent: 1, errors: [] });
+  expect(await drainNextLease()).toMatchObject({
+    sent: 1,
+    held: { "cadence-review": 1 },
+    errors: [],
+  });
   expect(getSharedDb().touchesFor(recipient)).toMatchObject([{ sent_at: submittedAt }]);
   expect(getSharedDb().recentTouchElsewhere(recipient, "beta")).toBeNull();
   expect(runMock).not.toHaveBeenCalled();
   const prospectId = ledger.getQueueRow(id)!.prospect_id!;
   const receiptId = ledger.outboundSends.get(key)!.receiptId;
   expect(receiptId).toBeTypeOf("number");
-  expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!).receiptIds).toEqual([receiptId]);
+  expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!)).toMatchObject({
+    receiptIds: [receiptId],
+    sent: true,
+    flags: ["cadence-review"],
+  });
   expect(ledger.listSequenceEventsForProspectPlay(prospectId, PLAY)).toMatchObject([
     { step_index: 0, receipt_id: receiptId },
   ]);
   expect(await introThreadFor(prospectId, PLAY)).toMatchObject({ inReplyTo: messageId });
-  const cadence = ledger.getCadence(prospectId, PLAY)!;
-  expect(cadence.queue_id).toBe(id);
-  expect(JSON.parse(cadence.offer_json!)).toMatchObject({ offer, candidates: [offer] });
+  expect(ledger.getCadence(prospectId, PLAY)).toBeNull();
 });
 
 describe("drainQueue: an approved row a send-time check keeps flagging", () => {

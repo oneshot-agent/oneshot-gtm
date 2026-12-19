@@ -127,6 +127,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
   return {
     ...(await import("../../plays/src/_email-first-touch.ts")),
     enrollInCadence: vi.fn(),
+    getSequence: () => ({ steps: [{}] }),
     offerOf: () => null,
     PLAYS,
     draftLinkedInNote: (...args: unknown[]) => draftLinkedInNoteMock(...args),
@@ -562,6 +563,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
         title: "Founder",
         icpVerdict: "pass",
         icpVerdictReason: "decision maker",
+        offer: { offer: "Later offer", steps: "New steps" },
       }),
       row(20),
       row(30),
@@ -576,7 +578,6 @@ describe("drainQueue per-target dispatch + persistence", () => {
             body: "sent body",
             receiptId: 7,
             queueId: 5,
-            intro: { queueSource: "original" },
           }
         : { status: "not_found", submittedAt: null },
     );
@@ -611,15 +612,11 @@ describe("drainQueue per-target dispatch + persistence", () => {
       status: "sent",
       receiptId: 7,
       createdAt: "2026-04-02T10:00:00.000Z",
-      metadata: { subject: "sent subject", body: "sent body", vendorStack: "playwright" },
+      metadata: { subject: "sent subject", body: "sent body" },
     });
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledBefore(ledgerStub.setQueueStatus);
-    expect((await import("@oneshot-gtm/plays")).enrollInCadence).toHaveBeenCalledWith({
-      prospectId: 42,
-      playName: play,
-      queueSource: "original",
-      queueId: 5,
-    });
+    expect((await import("@oneshot-gtm/plays")).enrollInCadence).not.toHaveBeenCalled();
+    expect(out.held).toEqual({ "cadence-review": 1 });
     expect(ledgerStub.setQueueProspectId).toHaveBeenCalledWith(10, 42);
     expect(ledgerStub.setQueueDraft).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -678,7 +675,10 @@ describe("drainQueue per-target dispatch + persistence", () => {
     ledgerStub.recordSequenceEvent.mockClear();
     expect((await drainQueue({ playName, dryRun: false })).sent).toBe(1);
     ledgerStub.hasSentSequenceEvent.mockReturnValueOnce(true);
-    expect((await drainQueue({ playName, dryRun: false })).sent).toBe(1);
+    ledgerStub.getCadence.mockReturnValueOnce({ queue_id: 5 });
+    const settled = await drainQueue({ playName, dryRun: false });
+    expect(settled.sent).toBe(1);
+    expect(settled.held).toBeUndefined();
     expect(ledgerStub.hasSentSequenceEvent).toHaveBeenCalledWith(42, playName, 0);
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledTimes(1);
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
