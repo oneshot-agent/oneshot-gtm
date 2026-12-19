@@ -591,7 +591,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       play,
       "2026-04-02T10:00:00.000Z",
     );
-    expect(ledgerStub.setQueueStatus).toHaveBeenCalledBefore(recordContactTouch);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledBefore(vi.mocked(recordContactTouch));
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
     expect(ledgerStub.upsertProspect).toHaveBeenCalledWith(
       expect.objectContaining({
