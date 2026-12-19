@@ -24,6 +24,21 @@ vi.mock("@oneshot-agent/sdk", async (original) => ({
   },
 }));
 vi.mock("../src/telemetry.ts", () => ({ reportServerExecution: () => {} }));
+// The span a first touch sends and records under opens after its already-sent
+// check: stopping a Send at its start overlaps two requests past that check.
+const span = vi.hoisted(() => ({ hold: null as (() => Promise<void>) | null }));
+type Tracked = { trackSend: <T>(fn: () => Promise<T>) => Promise<T> };
+vi.mock("../../../packages/core/src/inflight.ts", async (original) => {
+  const actual = await original<Tracked>();
+  return {
+    ...actual,
+    trackSend: <T>(fn: () => Promise<T>) =>
+      actual.trackSend(async () => {
+        await span.hold?.();
+        return fn();
+      }),
+  } satisfies Tracked;
+});
 
 const { ValidationError } = await import("@oneshot-agent/sdk");
 const { drainQueueRoute, sendDraftRoute } = await import("../src/api/queue.ts");
@@ -75,6 +90,23 @@ function click(id: number): Promise<Response> {
     }),
     { id: String(id) },
   );
+}
+
+/** A Send stopped past its already-sent check, ahead of its keyed send and step 0. */
+async function clickHeld(id: number) {
+  let arrive!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>((done) => (arrive = done));
+  const held = new Promise<void>((done) => (release = done));
+  span.hold = () => {
+    span.hold = null;
+    arrive();
+    return held;
+  };
+  const response = click(id);
+  // A Response here is a Send that ended without reaching its send.
+  expect(await Promise.race([arrived, response])).toBeUndefined();
+  return { response, release };
 }
 
 /** A Send the provider accepts, whose process stops before recording the first touch. */
@@ -138,6 +170,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  span.hold = null;
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
@@ -276,16 +309,24 @@ describe("a second Send of an intro the provider already accepted", () => {
     const owner = reviewed(NOTICES, { ...NOTICE, email: older.email });
     await acceptedThenInterrupted(owner.id);
 
-    // Both Sends pass the already-sent check before either records step 0, and
-    // the older row's finishes first: the owner's check read no prospect yet.
-    expect((await click(older.id)).status).toBe(200);
-    const preflight = vi.spyOn(ledger, "findProspectByEmail").mockImplementationOnce(() => null);
-    let res: Response;
-    try {
-      res = await click(owner.id);
-    } finally {
-      preflight.mockRestore();
-    }
+    // Both requests are past the already-sent check before either records step 0.
+    const first = await clickHeld(older.id);
+    const second = await clickHeld(owner.id);
+    expect(ledger.findProspectByEmail(owner.email)).toBeNull();
+    for (const row of [older, owner])
+      expect(ledger.getQueueRow(row.id)).toMatchObject({
+        status: "approved",
+        send_started_at: expect.any(String),
+      });
+
+    // The older row's request finishes first: step 0 is its replay, with no notice.
+    first.release();
+    expect((await first.response).status).toBe(200);
+    expect(step0(older.id, NOTICES)).toEqual(INTRO);
+    expect(ledger.getQueueRow(owner.id)).toMatchObject({ status: "approved", prospect_id: null });
+
+    second.release();
+    const res = await second.response;
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       sent: true,
@@ -296,8 +337,14 @@ describe("a second Send of an intro the provider already accepted", () => {
     expect(ledger.getQueueRow(owner.id)!.status).toBe("sent");
     // The step 0 on record is the older row's: it has no deadline to gate a follow-up.
     expect(step0(owner.id, NOTICES)).toEqual(INTRO);
+    expect(step0(owner.id, NOTICES)).not.toHaveProperty("responseDeadline");
     expect(ledger.getCadence(prospectOf(owner.id), NOTICES)).toBeNull();
     expect(savedDraft(owner.id)).toMatchObject({ ...INTRO, sent: true, flags: ["cadence-review"] });
+
+    // Nothing later enrolls it either: both rows are settled, the sequence unstarted.
+    expect(prospectOf(older.id)).toBe(prospectOf(owner.id));
+    expect(await drain(NOTICES)).toMatchObject({ sent: 0, errors: [] });
+    expect(ledger.getCadence(prospectOf(owner.id), NOTICES)).toBeNull();
   });
 
   it("records none of a rewritten draft's angle or format, its text kept", async () => {
