@@ -676,6 +676,45 @@ describe("per-domain capping (OneShot mailboxes share a domain budget)", () => {
     expect(ledger.getSenderAssignment(email)).toBeNull();
   });
 
+  it("preserves the SendDeferredError when tentative-pin cleanup throws in resolvePinned", () => {
+    const email = "cleanup-fail-pin@target.example";
+    const slMissing: EmailIdentity = {
+      id: "smartlead:cleanup-fail@acme.example",
+      provider: "smartlead",
+      address: "cleanup-fail@acme.example",
+      maxPerDay: 50,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    mockCfg = { emailProvider: "oneshot", emailIdentities: [slMissing] };
+    ledger.mailboxes.setState(`health:${slMissing.id}`, {
+      identityId: slMissing.id,
+      address: slMissing.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+    ledger.assignSender(email, slMissing.id, { firstSendHold: true });
+
+    const clearSpy = vi.spyOn(ledger, "clearSenderAssignment").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY");
+    });
+    try {
+      let caught: unknown;
+      try {
+        resolveSenderSlot(email);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SendDeferredError);
+      expect(isCredentialsMissingDeferred(caught)).toBe(true);
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+
   it("isEmailSendDeferred allows healthy pinned senders when pool capacity is exhausted while deferring unpinned and missing-credential rows", () => {
     const slMissing: EmailIdentity = {
       id: "smartlead:miss-check@acme.example",

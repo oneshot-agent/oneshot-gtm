@@ -901,4 +901,23 @@ describe("first-send MailboxCredentialsMissingError deferral", () => {
     expect(isCredentialsMissingDeferred(caught)).toBe(true);
     expect(ledger.getSenderAssignment(to)).toBe(SMTP_ID.id);
   });
+
+  it("preserves the credentials_missing SendDeferredError when clearSenderAssignment throws during cleanup", async () => {
+    mocks.creds = "missing";
+    const key = keyFor();
+    const clearSpy = vi.spyOn(ledger, "clearSenderAssignment").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY");
+    });
+    try {
+      let caught: unknown;
+      try {
+        await sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: key }, ctx);
+      } catch (err) {
+        caught = err;
+      }
+      expect(isCredentialsMissingDeferred(caught)).toBe(true);
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
 });

@@ -1169,7 +1169,7 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       if (attempted || err instanceof UncertainSendError) {
         settleSenderPin(input.to);
       } else {
-        getLedger().clearSenderAssignment?.(input.to, identity.id);
+        clearSenderPin(input.to, identity.id);
       }
     }
     throw err;
@@ -1180,6 +1180,15 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
 function settleSenderPin(to: string): void {
   try {
     getLedger().settleSenderAssignment?.(to);
+  } catch {
+    // the send's own outcome stands
+  }
+}
+
+/** Best effort: never mask a typed deferral or send error with a ledger cleanup failure. */
+function clearSenderPin(to: string, identityId: string): void {
+  try {
+    getLedger().clearSenderAssignment?.(to, identityId);
   } catch {
     // the send's own outcome stands
   }

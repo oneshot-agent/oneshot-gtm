@@ -485,7 +485,13 @@ function resolvePinned(
   try {
     return { ...resolveAssigned(to, pin.identityId, byId), assignedFresh: pin.held };
   } catch (err) {
-    if (pin.held) ledger.clearSenderAssignment(to, pin.identityId);
+    if (pin.held) {
+      try {
+        ledger.clearSenderAssignment(to, pin.identityId);
+      } catch {
+        // preserve the routing deferral/error if cleanup fails
+      }
+    }
     throw err;
   }
 }
