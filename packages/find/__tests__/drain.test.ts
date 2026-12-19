@@ -63,7 +63,7 @@ const sendLinkedInInviteMock = vi.fn();
 const knownConnectionMock = vi.fn<(url: string | null) => { readAt: string } | null>(() => null);
 const recordKnownConnectionMock = vi.fn();
 const capacity = vi.fn(() => true);
-const credentials = vi.fn<() => string | null>(() => null);
+const credentials = vi.fn<(to: string | null) => string | null>(() => null);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   getLedger: () => ledgerStub,
@@ -163,6 +163,7 @@ const { outboundSendKey, tryReserveDailySpend: tryReserveDailySpendMock } =
   await import("@oneshot-gtm/core");
 
 beforeEach(() => {
+  credentials.mockReset();
   ledgerStub.outboundSends.get.mockReset();
   ledgerStub.getTrigger.mockReset();
   ledgerStub.dequeueApproved.mockReset();
@@ -650,6 +651,42 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(runStackConsolidationMock).toHaveBeenCalledTimes(1);
     expect(ledgerStub.setQueueDraft).toHaveBeenCalledTimes(1);
     expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 20, status: "sent" });
+  });
+
+  it("claims past a full slice pinned to unavailable mailboxes without bypassing accepted sends", async () => {
+    ledgerStub.dequeueApproved
+      .mockReturnValueOnce([row(10), row(20)])
+      .mockReturnValueOnce([row(30), row(40)]);
+    const key = outboundSendKey({ play: "stack-consolidation", who: "s30@x.dev", step: 0 });
+    ledgerStub.outboundSends.get.mockImplementation((lookup) =>
+      lookup === key ? { status: "submitted", subject: "hi", body: "body", receiptId: 7 } : null,
+    );
+    credentials.mockImplementation((to) =>
+      to === "s40@x.dev" ? null : "Missing credentials for me@example.com",
+    );
+    runStackConsolidationMock.mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false, limit: 2 });
+    expect(out).toMatchObject({ sent: 2, deferred: 2, errors: [] });
+    expect(runStackConsolidationMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ queueId: 40 }),
+    );
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith({ id: 30, status: "sent" });
+  });
+
+  it("a late credentials deferral leaves only that sender's draft untouched", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+    const deferred = new Error("Missing credentials for me@example.com");
+    deferred.name = "SendDeferredError";
+    runStackConsolidationMock.mockRejectedValueOnce(deferred).mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out).toMatchObject({ sent: 1, deferred: 1, errors: [] });
+    expect(ledgerStub.setQueueDraft).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 20 }),
+    );
   });
 
   it("daily-cap deferral stops the batch and leaves remaining rows untouched (no draft stomp)", async () => {

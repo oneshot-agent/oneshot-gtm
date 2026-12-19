@@ -45,7 +45,7 @@ import {
   queueDraftConfigKey,
   isRedraftProofFlag,
 } from "@oneshot-gtm/plays";
-import { LIVE_ELSEWHERE_FLAG } from "@oneshot-gtm/shared-types";
+import { LIVE_ELSEWHERE_FLAG, MISSING_CREDENTIALS_PREFIX } from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
 export interface DrainOpts {
@@ -119,6 +119,12 @@ export interface DrainOutcome {
 export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   const ledger = getLedger();
   const limit = opts.limit ?? 50;
+  function acceptedFirstTouch(row: QueueRow, email: string) {
+    const prior = ledger.outboundSends.get(
+      outboundSendKey({ play: row.play_name, who: email, step: 0 }),
+    );
+    return prior && transportAccepted(prior) ? prior : null;
+  }
   // Rows on a hand-sent channel (X DMs today; see channels.ts) never flip to
   // sent on drain: their rows stay
   // approved until the founder hand-sends and hits Mark sent. Once such a row
@@ -128,6 +134,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // further batches past them. Otherwise an un-hand-sent backlog the size of
   // one batch starves every newer row of drafting.
   const rows: QueueRow[] = [];
+  let deferred = 0;
   for (;;) {
     const need = limit - rows.length;
     if (need <= 0) break;
@@ -140,11 +147,18 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       if (sender === "manual" && hasCleanDraft(row)) continue;
       // Another workspace emailed them inside the hold window: no redraft until it lapses.
       if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
+      if (batch.length === need && !opts.dryRun && channelOf(row.channel) === "email") {
+        const email = queueEmail(row);
+        if (email && senderCredentialIssue(email) && !acceptedFirstTouch(row, email)) {
+          deferred++;
+          continue;
+        }
+      }
       rows.push(row);
     }
     if (batch.length < need) break;
   }
-  const outcome: DrainOutcome = { drained: rows.length, sent: 0, deferred: 0, errors: [] };
+  const outcome: DrainOutcome = { drained: rows.length + deferred, sent: 0, deferred, errors: [] };
 
   // Global precondition: the play must exist. Validate after initializing outcome
   // but before checking whether rows are empty, so an unknown play adds an error
@@ -188,11 +202,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     const affordableRows = Math.max(0, Math.floor((remainingUsd - 1e-9) / rowCost));
     if (affordableRows > 0 && affordableRows < rows.length) {
       rows.length = affordableRows;
-      outcome.drained = rows.length;
+      outcome.drained = rows.length + deferred;
       reservation = tryReserveDailySpend(rows.length * rowCost);
     }
     if (!reservation.granted) {
-      return { drained: 0, sent: 0, deferred: 0, errors: [], haltedReason: reservation.reason };
+      return { ...outcome, drained: deferred, haltedReason: reservation.reason };
     }
   }
 
@@ -204,10 +218,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         | undefined;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
-        const prior =
-          email &&
-          ledger.outboundSends.get(outboundSendKey({ play: row.play_name, who: email, step: 0 }));
-        if (email && prior && transportAccepted(prior)) {
+        const prior = email && acceptedFirstTouch(row, email);
+        if (email && prior) {
           accepted = {
             email: email.trim(),
             key: prior.key,
@@ -265,6 +277,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           // expires and tomorrow's drain picks them up with fresh capacity.
           // Writing the "(error)" stub here would stomp a founder-reviewed draft.
           if (isSendDeferred(err)) {
+            if ((err as Error).message.startsWith(MISSING_CREDENTIALS_PREFIX)) {
+              outcome.deferred++;
+              continue;
+            }
             outcome.deferred += rows.length - r;
             break;
           }
