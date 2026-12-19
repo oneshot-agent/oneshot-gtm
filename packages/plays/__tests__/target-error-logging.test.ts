@@ -59,6 +59,30 @@ describe("logTargetError", () => {
     expect(errorDraft(toolError().message).flags).toEqual(["error: Tool request failed"]);
   });
 
+  it("keeps only the domain of an address the error itself names", () => {
+    logged.length = 0;
+    const to = "Dana.Lee+intro@acme.example";
+    const err = Object.assign(
+      new Error(`an earlier attempt of this email to ${to} could not be confirmed`, {
+        cause: new Error(`450 mailbox <${to}> busy`),
+      }),
+      { responseBody: JSON.stringify({ rejected: [to] }) },
+    );
+    expect(err.stack).toContain(to);
+    logTargetError({ playName: "show-hn", to, err });
+
+    const ctx = logged[0]!.ctx;
+    expect(JSON.stringify(ctx)).not.toContain("Dana.Lee");
+    expect(ctx).toMatchObject({
+      to_domain: "acme.example",
+      message_200: "an earlier attempt of this email to …@acme.example could not be confirmed",
+      cause_200: "450 mailbox <…@acme.example> busy",
+    });
+    expect(String(ctx["stack_300"])).toContain("…@acme.example");
+    // A scoped package path in a stack frame is not an address.
+    expect(String(ctx["stack_300"])).toMatch(/target-error-logging\.test\.ts/);
+  });
+
   it("records a plain Error without inventing SDK fields", () => {
     logged.length = 0;
     logTargetError({ playName: "show-hn", to: "c@d.dev", err: new Error("boom") });

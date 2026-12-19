@@ -1029,6 +1029,31 @@ function text(v: unknown): string {
   return typeof v === "string" ? v : v == null ? "" : String(v);
 }
 
+/** What ends an address on either side. */
+const ADDRESS_EDGE = /[\s@/\\<>()[\]"',;:]/;
+
+/**
+ * A send's errors name their recipient. Only the domain survives, and the
+ * whole text is cleaned before it is cut, so no slice ends inside an address.
+ * A path's `@scope/` or `name@1.2.3` is not one. One pass from each `@`: the
+ * text is a provider's and has no bound.
+ */
+function withoutAddresses(value: string): string {
+  let out = "";
+  let from = 0;
+  for (let at = value.indexOf("@"); at !== -1; at = value.indexOf("@", at + 1)) {
+    let start = at;
+    while (start > from && !ADDRESS_EDGE.test(value[start - 1]!)) start--;
+    let end = at + 1;
+    while (end < value.length && !ADDRESS_EDGE.test(value[end]!)) end++;
+    const domain = /^.+\.\p{L}{2,}/u.exec(value.slice(at + 1, end))?.[0];
+    if (start === at || !domain) continue;
+    out += `${value.slice(from, start)}…@${domain}`;
+    from = at + 1 + domain.length;
+  }
+  return out + value.slice(from);
+}
+
 function logTargetErrorUnsafe(
   e: Error & { cause?: unknown; statusCode?: number; responseBody?: string },
   input: { playName: string; to?: string | null },
@@ -1042,13 +1067,14 @@ function logTargetErrorUnsafe(
       ...(typeof input.to === "string" && input.to.includes("@")
         ? { to_domain: input.to.split("@")[1] }
         : {}),
-      message_200: text(e?.message).slice(0, 200),
+      message_200: withoutAddresses(text(e?.message)).slice(0, 200),
       // OneShot SDK ToolError carries the failing call's HTTP status + server
       // response body. The real reason, vs the generic message.
       status_code: typeof e?.statusCode === "number" ? e.statusCode : null,
-      response_body_400: typeof e?.responseBody === "string" ? e.responseBody.slice(0, 400) : null,
-      cause_200: causeMsg ? causeMsg.slice(0, 200) : null,
-      stack_300: text(e?.stack).slice(0, 300),
+      response_body_400:
+        typeof e?.responseBody === "string" ? withoutAddresses(e.responseBody).slice(0, 400) : null,
+      cause_200: causeMsg ? withoutAddresses(causeMsg).slice(0, 200) : null,
+      stack_300: withoutAddresses(text(e?.stack)).slice(0, 300),
     },
     "error",
   );
