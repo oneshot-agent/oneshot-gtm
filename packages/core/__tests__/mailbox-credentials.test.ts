@@ -73,6 +73,22 @@ it("records missing SMTP credentials and only the four public connection default
   expect(mailboxHealth()[0]?.status).toBe("credentials_missing");
 });
 
+it.each(["key", "account"])(
+  "replaces stale prefill when the Smartlead %s is removed",
+  async (removed) => {
+    await syncSmartleadMailboxes(true);
+    expect(mailboxHealth()[0]?.status).toBe("credentials_missing");
+    if (removed === "key") vi.stubEnv("SMARTLEAD_API_KEY", "");
+    else lookup.mockResolvedValueOnce(Response.json([]));
+    await syncSmartleadMailboxes(true);
+    const health = mailboxHealth()[0];
+    expect(health?.status).toBe("error");
+    expect(health?.error).toMatch(removed === "key" ? /API key is missing/ : /missing from/);
+    expect(health?.prefill).toBeUndefined();
+    expect(hasAnySendCapacity()).toBe(false);
+  },
+);
+
 it("defers a missing SMTP sender discovered during a send before the first sync", async () => {
   const identity = { ...smtp, id: "cold" };
   saveConfig({ ...loadConfig(), emailIdentities: [identity] });

@@ -26,7 +26,7 @@ export interface MailboxMessage {
   bounces?: ParsedBounce[];
 }
 
-export type MailboxHealth = MailboxHealthView;
+export type MailboxHealth = MailboxHealthView & { credentialsUnresolved?: boolean };
 
 export interface MailboxCheckpoint {
   uidValidity: string;
@@ -268,7 +268,11 @@ export class MailboxStore {
   health(identity: EmailIdentity): MailboxHealth | null {
     const health = this.state<MailboxHealth>(`health:${identity.id}`);
     if (!health || health.address.toLowerCase() !== identity.address?.toLowerCase()) return null;
-    if (health.status === "credentials_missing" && identity.sendVia !== "smtp") return null;
+    if (
+      (health.status === "credentials_missing" || health.credentialsUnresolved) &&
+      identity.sendVia !== "smtp"
+    )
+      return null;
     return health;
   }
 

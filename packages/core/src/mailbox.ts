@@ -9,6 +9,7 @@ import { parallelMap } from "./parallel.ts";
 import {
   mailboxConnection,
   MailboxCredentialsMissingError,
+  MailboxLookupError,
   resetMailboxConnections,
   smartleadMailboxIdentities,
   type MailboxConnection,
@@ -276,7 +277,7 @@ async function syncIdentity(identity: EmailIdentity, ledger: Ledger): Promise<vo
     backfillRemaining: false,
     messages: prior?.messages ?? 0,
   };
-  const wasMissing = prior?.status === "credentials_missing";
+  const wasMissing = prior?.status === "credentials_missing" || prior?.credentialsUnresolved;
   if (!wasMissing) store.setState(`health:${identityId}`, health);
   let client: ImapFlow | null = null;
   let resolved = false;
@@ -342,10 +343,11 @@ async function syncIdentity(identity: EmailIdentity, ledger: Ledger): Promise<vo
       return;
     }
     resetMailboxConnections();
-    if (wasMissing && !resolved) {
+    if (wasMissing && !resolved && err instanceof MailboxLookupError) {
       Object.assign(health, prior);
       return;
     }
+    if (wasMissing && !resolved) health.credentialsUnresolved = true;
     health.status = "error";
     // Connection library errors may include credentials or protocol responses.
     health.error =

@@ -218,7 +218,8 @@ export function missingCredentialsMessage(address: string): string {
 
 function credentialIssue(identity: EmailIdentity): string | null {
   if (identity.provider !== "smartlead" || identity.sendVia !== "smtp") return null;
-  return getLedger().mailboxes.health(identity)?.status === "credentials_missing"
+  const health = getLedger().mailboxes.health(identity);
+  return health?.status === "credentials_missing" || health?.credentialsUnresolved
     ? missingCredentialsMessage(identity.address ?? identity.id)
     : null;
 }
