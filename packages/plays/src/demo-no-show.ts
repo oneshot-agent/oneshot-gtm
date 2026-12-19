@@ -1,9 +1,14 @@
-import { getLedger, isSendDeferred, loadConfig, sendSms } from "@oneshot-gtm/core";
+import {
+  getLedger,
+  isCredentialsMissingDeferred,
+  isSendDeferred,
+  loadConfig,
+  sendSms,
+} from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
   draftEmailFromPrompt,
   errorDraft,
-  isPerTargetCredentialsMissing,
   lintEmail,
   logTargetError,
   sendDraftedEmail,
@@ -115,9 +120,9 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
         receiptIds,
       });
     } catch (err) {
-      // Daily-cap and pool-wide deferrals abort the run; a per-target
-      // credentials_missing deferral only stops this target.
-      if (isSendDeferred(err) && !isPerTargetCredentialsMissing(err)) throw err;
+      // Daily-cap and uncertain deferrals abort the run; credentials_missing
+      // preserves already-sent SMS outcomes and lets remaining targets still text.
+      if (isSendDeferred(err) && !isCredentialsMissingDeferred(err)) throw err;
       logTargetError({ playName: PLAY_NAME, to: t.email, err });
       const stub = errorDraft((err as Error)?.message);
       outcomes.push({

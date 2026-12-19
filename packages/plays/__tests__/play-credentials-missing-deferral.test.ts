@@ -231,4 +231,44 @@ describe("play runner handling of per-target credentials_missing deferrals", () 
     expect(out.outcomes[0]?.email.sent).toBe(false);
     expect(out.outcomes[0]?.receiptIds).toEqual([77]);
   });
+
+  it("runDemoNoShow preserves SMS outcomes and continues texting later targets on a pool-wide credentials_missing deferral", async () => {
+    mocks.sendSms.mockResolvedValueOnce({ receiptId: 81 }).mockResolvedValueOnce({ receiptId: 82 });
+    mocks.sendEmail.mockRejectedValue(
+      new SendDeferredError(
+        "no sender identities with available mailbox credentials — send deferred until credentials are connected",
+        { reason: "credentials_missing" },
+      ),
+    );
+
+    const out = await runDemoNoShow({
+      dryRun: false,
+      targets: [
+        {
+          name: "Alex",
+          email: "first@target.example",
+          phone: "+15551234567",
+          company: "FirstCo",
+          missedAt: "2026-10-01T15:00:00Z",
+          rescheduleLink: "https://cal.example/reschedule",
+        },
+        {
+          name: "Sam",
+          email: "second@target.example",
+          phone: "+15559876543",
+          company: "SecondCo",
+          missedAt: "2026-10-01T16:00:00Z",
+          rescheduleLink: "https://cal.example/reschedule",
+        },
+      ],
+    });
+
+    expect(out.outcomes).toHaveLength(2);
+    expect(out.outcomes[0]?.sms).toMatchObject({ sent: true });
+    expect(out.outcomes[0]?.email.sent).toBe(false);
+    expect(out.outcomes[0]?.receiptIds).toEqual([81]);
+    expect(out.outcomes[1]?.sms).toMatchObject({ sent: true });
+    expect(out.outcomes[1]?.email.sent).toBe(false);
+    expect(out.outcomes[1]?.receiptIds).toEqual([82]);
+  });
 });
