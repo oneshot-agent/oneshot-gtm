@@ -160,8 +160,11 @@ vi.mock("@oneshot-gtm/plays", async () => {
 });
 
 const { drainQueue, idsForSentDrafts } = await import("../src/drain.ts");
-const { outboundSendKey, recordContactTouch, tryReserveDailySpend: tryReserveDailySpendMock } =
-  await import("@oneshot-gtm/core");
+const {
+  outboundSendKey,
+  recordContactTouch,
+  tryReserveDailySpend: tryReserveDailySpendMock,
+} = await import("@oneshot-gtm/core");
 
 beforeEach(() => {
   vi.mocked(recordContactTouch).mockClear();
