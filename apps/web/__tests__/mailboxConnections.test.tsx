@@ -3,9 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { MailboxConnections } from "../src/components/MailboxInbox.tsx";
+import { Route } from "../src/routes/inbox.tsx";
 import { api } from "../src/api/client.ts";
 import type { MailboxHealthView } from "@oneshot-gtm/shared-types";
+
+const navigate = vi.fn();
+vi.mock("@tanstack/react-router", async (original) => ({
+  ...(await original<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => navigate,
+  Link: () => null,
+}));
+vi.mock("../src/components/ReplyPreferences.tsx", () => ({ ReplyPreferences: () => null }));
 
 const mailbox: MailboxHealthView = {
   identityId: "smartlead:me@example.com",
@@ -28,19 +36,22 @@ it("opens the missing mailbox with editable server defaults and accepts one app 
   const host = document.createElement("div");
   const root = createRoot(host);
   const client = new QueryClient();
+  const InboxPage = Route.options.component!;
+  const search = vi.spyOn(Route, "useSearch").mockReturnValue({ connect: "mailbox" });
+  navigate.mockImplementation(() => search.mockReturnValue({}));
+  const empty = { workspace: "test", accounts: [], threads: [], mailboxes: [], hasMore: false };
+  client.setQueryData(["replies"], empty);
+  vi.spyOn(api, "replies").mockResolvedValue({ ...empty, mailboxes: [mailbox] });
   try {
     await act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <MailboxConnections
-            mailboxes={[mailbox]}
-            editing={mailbox.identityId}
-            setEditing={vi.fn()}
-          />
+          <InboxPage />
         </QueryClientProvider>,
       ),
     );
-    expect(host.querySelector("details")?.open).toBe(true);
+    await vi.waitFor(() => expect(host.querySelector("form")).not.toBeNull());
+    expect(host.querySelectorAll("details[open]").length).toBeGreaterThanOrEqual(2);
     expect(host.textContent).toContain("credentials missing");
     const passwords = host.querySelectorAll<HTMLInputElement>('input[type="password"]');
     expect([...passwords].map((input) => input.value)).toEqual(["", ""]);
@@ -63,6 +74,6 @@ it("opens the missing mailbox with editable server defaults and accepts one app 
   } finally {
     await act(async () => root.unmount());
     client.clear();
-    connect.mockRestore();
+    vi.restoreAllMocks();
   }
 });

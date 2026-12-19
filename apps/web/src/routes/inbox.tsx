@@ -77,10 +77,11 @@ function InboxPage() {
     const missing = inbox.data.mailboxes.find(
       (mailbox) => mailbox.status === "credentials_missing",
     );
+    if (!missing && inbox.isFetching) return;
     setSettingsOpen(true);
     setEditingMailbox(missing?.identityId ?? null);
     void navigate({ to: "/inbox", search: {}, replace: true });
-  }, [connect, inbox.data, navigate]);
+  }, [connect, inbox.data, inbox.isFetching, navigate]);
   const threads = inbox.data?.threads ?? EMPTY_THREADS;
   const searchLower = search.toLowerCase();
   const scoped = useMemo(
