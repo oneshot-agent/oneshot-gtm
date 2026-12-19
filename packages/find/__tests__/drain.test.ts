@@ -83,6 +83,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: vi.fn(() => null),
+  liveCadenceElsewhere: vi.fn(() => null),
   channelOf: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
     .channelOf,
   firstTouchSender: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))

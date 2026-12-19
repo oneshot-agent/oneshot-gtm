@@ -40,6 +40,7 @@ import { toast } from "sonner";
 import {
   blockingFlags,
   CADENCE_REVIEW_FLAG,
+  LIVE_ELSEWHERE_FLAG,
   isQueueImportInProgress,
   isRunnablePlay,
   type PackApplyResult,
@@ -1585,7 +1586,11 @@ export function QueueRow({
             {row.lastDraft?.sent && row.lastDraft.flags.includes(CADENCE_REVIEW_FLAG) && (
               <Badge
                 tone="spend"
-                title="The original offer and trigger could not be verified. No cadence was started."
+                title={
+                  row.lastDraft.flags.includes(LIVE_ELSEWHERE_FLAG)
+                    ? "Another workspace had a live sequence. No cadence was started."
+                    : "The original offer and trigger could not be verified. No cadence was started."
+                }
               >
                 follow-ups held for review
               </Badge>

@@ -232,6 +232,29 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     expect(JSON.parse(cadence.offer_json!)).toMatchObject({ offer, candidates: [offer] });
   });
 
+  it("settles the intro without starting a second live cadence across workspaces", async () => {
+    const ledger = getLedger();
+    const email = "overlap@acme.example";
+    const id = acceptedFrom(email, (row) => row);
+    getSharedDb().syncCadencePresence(
+      "other-workspace",
+      [{ prospectId: 1, playName: PLAY, email, linkedinUrl: null, status: "active" }],
+      { prospectIds: [1] },
+    );
+    expect(await drainNextLease()).toMatchObject({
+      sent: 1,
+      held: { "cadence-review": 1 },
+      errors: [],
+    });
+    const row = ledger.getQueueRow(id)!;
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({
+      sent: true,
+      flags: ["cadence-review", "live-elsewhere"],
+    });
+    expect(ledger.hasSentSequenceEvent(row.prospect_id!, PLAY, 0)).toBe(true);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
+  });
+
   it("holds follow-ups after an offer edit that kept the accepted draft", async () => {
     const ledger = getLedger();
     const id = acceptedFrom("edited@acme.example", (row) => row);

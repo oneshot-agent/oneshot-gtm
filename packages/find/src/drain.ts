@@ -18,6 +18,7 @@ import {
   CONTACTED_ELSEWHERE_FLAG,
   currentWorkspaceName,
   firstTouchSender,
+  liveCadenceElsewhere,
   recentTouchElsewhere,
   recordContactTouch,
 } from "@oneshot-gtm/core";
@@ -104,7 +105,7 @@ export interface DrainOutcome {
    * offer could be written; `live-elsewhere`: another workspace's sequence
    * with them is live; `flagged`: any other send-time flag). They go back to
    * pending with their draft. `cadence-review` holds only follow-ups: the
-   * intro was already sent, but its original offer and trigger are unproven.
+   * intro was already sent, but its provenance is unproven or another cadence is live.
    */
   held?: Record<string, number>;
   /**
@@ -342,7 +343,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 !ledger.getCadence(draft.prospectId, row.play_name) &&
                 getSequence(row.play_name)?.steps.length
               ) {
+                const live = liveCadenceElsewhere({
+                  email: accepted.email,
+                  linkedinUrl: fields.prospectMeta.linkedin_url ?? null,
+                });
                 if (
+                  !live &&
                   accepted.prior.queueId === row.id &&
                   accepted.prior.queueRevision != null &&
                   accepted.prior.queueRevision === row.revision &&
@@ -360,6 +366,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 } else {
                   draft.hold = CADENCE_REVIEW_FLAG;
                   draft.flags.push(CADENCE_REVIEW_FLAG);
+                  if (live) draft.flags.push(LIVE_ELSEWHERE_FLAG);
                 }
               }
             }
