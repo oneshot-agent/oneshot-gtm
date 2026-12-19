@@ -2498,7 +2498,10 @@ export async function runCadenceStepForProspect(
     };
   };
   if (!opts.dryRun && !mailDraft && step.channel === "email") {
-    const issue = senderCredentialIssue(cadence.prospect_email, thread?.identityId);
+    const issue = senderCredentialIssue(
+      cadence.prospect_email,
+      seq.threadRequired ? thread?.identityId : undefined,
+    );
     if (issue) return skipForCredentials(issue);
     if (opts.noEmailCapacity)
       return {

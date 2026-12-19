@@ -347,6 +347,22 @@ describe("preview and send", () => {
     expect(sends[0]?.thread).toBeUndefined();
   });
 
+  it("does not require credentials for an optional thread when routing a new sender", async () => {
+    const id = sentIntro(THREE.playName);
+    const core = await import("@oneshot-gtm/core");
+    const issue = vi
+      .spyOn(core, "senderCredentialIssue")
+      .mockImplementationOnce((_to, sender) =>
+        sender === "smtp:a" ? "Missing credentials for a@alpha.example" : null,
+      );
+    try {
+      await runCadenceStepForProspect({ prospectId: id, playName: THREE.playName, dryRun: false });
+      expect(sends).toHaveLength(1);
+    } finally {
+      issue.mockRestore();
+    }
+  });
+
   it("the unattended runner threads a middle follow-up too", async () => {
     const id = sentIntro(THREE.playName, "oneshot");
     await runCadenceStepForProspect({ prospectId: id, playName: THREE.playName, dryRun: false });

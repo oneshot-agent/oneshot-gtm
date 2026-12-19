@@ -89,6 +89,25 @@ it("excludes missing SMTP senders from rotation and cap without changing their p
   expect(getLedger().getSenderAssignment(to)).toBe(smtp.id);
 });
 
+it("checks the current pin even when the thread mailbox is also missing and later reconnects", async () => {
+  await syncSmartleadMailboxes(true);
+  const current = { ...smtp, id: "current", address: "current@example.com" };
+  saveConfig({ ...loadConfig(), emailIdentities: [smtp, current] });
+  const to = "reassigned@example.org";
+  const ledger = getLedger();
+  ledger.assignSender(to, current.id);
+  expect(senderCredentialIssue(to, smtp.id)).toBeNull();
+  const missing = mailboxHealth()[0]!;
+  ledger.mailboxes.setState(`health:${current.id}`, {
+    ...missing,
+    identityId: current.id,
+    address: current.address,
+  });
+  expect(senderCredentialIssue(to, smtp.id)).toContain(current.address);
+  ledger.mailboxes.setState(`health:${smtp.id}`, { ...missing, status: "connected" });
+  expect(senderCredentialIssue(to, smtp.id)).toContain(current.address);
+});
+
 it("keeps provider sending available when the same mailbox lacks direct credentials", async () => {
   await syncSmartleadMailboxes(true);
   saveConfig({ ...loadConfig(), emailIdentities: [{ ...smtp, sendVia: "provider" }] });

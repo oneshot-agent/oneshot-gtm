@@ -219,15 +219,12 @@ function credentialIssue(identity: EmailIdentity): string | null {
     : null;
 }
 
-export function senderCredentialIssue(to: string | null, threadIdentityId?: string): string | null {
-  const identities = resolveIdentities(loadConfig());
+export function senderCredentialIssue(to: string | null, requiredThreadId?: string): string | null {
   const assigned = to ? getLedger().getSenderAssignment(to) : null;
-  for (const identity of identities) {
-    if (identity.id !== assigned && identity.id !== threadIdentityId) continue;
-    const issue = credentialIssue(identity);
-    if (issue) return issue;
-  }
-  return null;
+  const senderId = assigned ?? requiredThreadId;
+  if (!senderId) return null;
+  const sender = resolveIdentities(loadConfig()).find((identity) => identity.id === senderId);
+  return sender ? credentialIssue(sender) : null;
 }
 
 /**
