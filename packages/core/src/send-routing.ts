@@ -395,6 +395,7 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
 export function resolveSenderSlot(
   to: string,
   now = new Date(),
+  resolvedSmtp?: ReadonlySet<string>,
 ): { identity: EmailIdentity; reservationId: number | null } {
   const cfg = loadConfig();
   const identities = resolveIdentities(cfg);
@@ -442,6 +443,13 @@ export function resolveSenderSlot(
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
     let overflow: EmailIdentity | null = null;
     for (const identity of identities) {
+      if (
+        identity.provider === "smartlead" &&
+        identity.sendVia === "smtp" &&
+        !resolvedSmtp?.has(identity.id) &&
+        ledger.mailboxes.health(identity)?.status === "syncing"
+      )
+        continue;
       const { remaining, sent } = capacityFor(pool, identity);
       if (remaining <= 0) continue;
       if (remaining === Infinity) {

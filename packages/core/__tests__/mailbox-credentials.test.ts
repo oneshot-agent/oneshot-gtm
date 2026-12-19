@@ -117,6 +117,27 @@ it("routes a fresh prospect past an unsynced missing mailbox before pinning", as
   expect(lookup).toHaveBeenCalledTimes(2);
 });
 
+it("checks a syncing SMTP mailbox before assigning a fresh prospect", async () => {
+  const syncing = { ...smtp, id: "syncing" };
+  const api = { ...smtp, id: "api", address: "other@example.com", sendVia: "provider" as const };
+  saveConfig({ ...loadConfig(), emailIdentities: [syncing, api] });
+  const pending = Promise.withResolvers<Response>();
+  lookup
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(Response.json([account]))
+    .mockResolvedValueOnce(Response.json({ id: "sent" }));
+  const poll = syncSmartleadMailboxes(false, [syncing.id]);
+  const to = "during-sync@example.org";
+  try {
+    expect(mailboxHealth()[0]?.status).toBe("syncing");
+    await sendEmail({ to, subject: "Hello", body: "Hi" }, { playName: "cold" });
+    expect(getLedger().getSenderAssignment(to)).toBe(api.id);
+  } finally {
+    pending.resolve(Response.json([account]));
+    await poll;
+  }
+});
+
 it("excludes missing SMTP senders from rotation and cap without changing their pins", async () => {
   await syncSmartleadMailboxes(true);
   const to = "p@example.org";

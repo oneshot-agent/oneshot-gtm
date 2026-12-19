@@ -1145,14 +1145,17 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
     }
   }
   assertSendClaim(`email to ${input.to}`);
+  const resolvedSmtp = new Set<string>();
   if (!getLedger().getSenderAssignment(input.to)) {
     let missing: SendDeferredError | undefined;
     for (const identity of resolveIdentities(loadConfig())) {
       if (identity.provider !== "smartlead" || identity.sendVia !== "smtp" || !identity.address)
         continue;
-      if (getLedger().mailboxes.health(identity)) continue;
+      const health = getLedger().mailboxes.health(identity);
+      if (health && health.status !== "syncing") continue;
       try {
         await smtpConnectionForSend(identity, identity.address.trim().toLowerCase());
+        resolvedSmtp.add(identity.id);
       } catch (err) {
         if (err instanceof MailboxLookupError) break;
         if (err instanceof SendDeferredError) missing = err;
@@ -1170,7 +1173,7 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
-  const { identity, reservationId } = resolveSenderSlot(input.to);
+  const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
   // that ends the attempt frees it here. An UncertainSendError keeps it: the
