@@ -173,11 +173,16 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
   const offer = { offer: "Audit", steps: "Review the stack" };
   const intro = { subject: "Intro", body: "Hello" };
 
-  function acceptedFrom(recipient: string, origin: (id: number) => number) {
+  function acceptedFrom(
+    recipient: string,
+    origin: (id: number) => number,
+    playName = PLAY,
+    extra = {},
+  ) {
     const ledger = getLedger();
     const id = ledger.enqueueTarget({
-      playName: PLAY,
-      payload: { email: recipient, offer, offerCandidates: [offer] },
+      playName,
+      payload: { email: recipient, offer, offerCandidates: [offer], ...extra },
       dedupeKey: recipient,
       source: "test",
     })!;
@@ -186,7 +191,7 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
       id,
       draft: { ...intro, flags: [], sent: false, receiptIds: [], dryRun: false },
     });
-    const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+    const key = outboundSendKey({ play: playName, who: recipient, step: 0 });
     ledger.outboundSends.claim({
       key,
       recipient,
@@ -200,6 +205,18 @@ describe("an accepted intro whose saved draft is the email that went out", () =>
     ledger.outboundSends.mark(key, "submitted");
     return id;
   }
+
+  it("records the notice response deadline on recovered sources-sought step zero", async () => {
+    const ledger = getLedger();
+    const playName = "sources-sought";
+    const responseDeadline = "2026-07-01";
+    const id = acceptedFrom("notice@acme.example", (row) => row, playName, { responseDeadline });
+    expect(await drainQueue({ playName, dryRun: false })).toMatchObject({ sent: 1, errors: [] });
+    const prospectId = ledger.getQueueRow(id)!.prospect_id!;
+    const [event] = ledger.listSequenceEventsForProspectPlay(prospectId, playName);
+    expect(event!.step_index).toBe(0);
+    expect(JSON.parse(event!.metadata_json!)).toMatchObject({ responseDeadline });
+  });
 
   it("enrolls the cadence with the row's offer when the send was claimed for that row", async () => {
     const ledger = getLedger();
