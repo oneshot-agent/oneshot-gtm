@@ -215,8 +215,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   }
 
   try {
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r]!;
+    let dispatchStopped = false;
+    for (const row of rows) {
       let accepted:
         | (DrainDraft & { email: string; key: string; submittedAt: string | null })
         | undefined;
@@ -234,10 +234,14 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             sent: true,
             receiptIds: prior.receiptId == null ? [] : [prior.receiptId],
           };
-        } else if (!hasAnySendCapacity() || senderCredentialIssue(email)) {
+        } else if (!dispatchStopped && (!hasAnySendCapacity() || senderCredentialIssue(email))) {
           outcome.deferred++;
           continue;
         }
+      }
+      if (dispatchStopped && !accepted) {
+        outcome.deferred++;
+        continue;
       }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
@@ -281,12 +285,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           // expires and tomorrow's drain picks them up with fresh capacity.
           // Writing the "(error)" stub here would stomp a founder-reviewed draft.
           if (isSendDeferred(err)) {
-            if ((err as Error).message.startsWith(MISSING_CREDENTIALS_PREFIX)) {
-              outcome.deferred++;
-              continue;
-            }
-            outcome.deferred += rows.length - r;
-            break;
+            if (!(err as Error).message.startsWith(MISSING_CREDENTIALS_PREFIX))
+              dispatchStopped = true;
+            outcome.deferred++;
+            continue;
           }
           const msg = ((err as Error).message ?? "play failed").slice(0, 200);
           // An invite OneShot accepted and had not finished: its reviewed draft

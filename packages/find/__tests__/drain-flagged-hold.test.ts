@@ -68,6 +68,34 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("settles later acceptances but stops dispatching after an uncertain send", async () => {
+  const first = approve();
+  const next = approve();
+  const accepted = approve();
+  const recipient = `sam${n}@acme.example`;
+  const ledger = getLedger();
+  const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+  ledger.outboundSends.claim({
+    key,
+    recipient,
+    identityId: "smtp:a",
+    transport: "smtp",
+    subject: "Intro",
+    body: "Hello",
+    messageId: "<later@acme.example>",
+    sentEvidence: true,
+  });
+  ledger.outboundSends.mark(key, "submitted");
+  runMock.mockRejectedValueOnce(
+    Object.assign(new Error("unknown"), { name: "UncertainSendError" }),
+  );
+  expect(await drainNextLease()).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+  expect(draftedIds()).toEqual([first]);
+  expect(ledger.getQueueRow(next)?.status).toBe("approved");
+  expect(ledger.outboundSends.get(key)?.receiptId).toBeTypeOf("number");
+  expect(ledger.getCadence(ledger.getQueueRow(accepted)!.prospect_id!, PLAY)).toBeTruthy();
+});
+
 it("retries accepted settlement atomically with a threadable receipt and the queue's cadence offer", async () => {
   const ledger = getLedger();
   const recipient = "accepted@acme.example";
