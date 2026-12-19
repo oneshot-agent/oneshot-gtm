@@ -41,6 +41,7 @@ const NAMED: Record<string, string> = {
   "weak-offer": "the offer was rated a weak fit",
   "no-offer": "no offer could be written",
   "no-thread": "the first email's thread can't be replied in",
+  "unconfirmed-send": "an earlier send to them could not be confirmed",
   "thin-body": "too thin to send",
   "no-product-line": "never says what the product is",
   "slogan-line": "slogan line",
@@ -92,6 +93,10 @@ export function flagAdvice(flag: string, opts: HeldOptions = {}): string {
   // The sender must carry the thread before a fresh preview can clear the hold.
   if (flag === "no-thread") {
     return "restore the sender that sent the first email (never possible after a Smartlead API send), then regenerate the held preview; or reply from that mailbox yourself and stop the sequence";
+  }
+  // No redraft is sent either: the earlier attempt holds this person's first email.
+  if (flag === "unconfirmed-send") {
+    return "look for the earlier email in the sending mailbox's Sent folder; nothing more is sent to them from this queue";
   }
   const offer = Object.hasOwn(OFFER_ADVICE, flag) ? OFFER_ADVICE[flag] : undefined;
   if (offer && (flag !== "weak-offer" || opts.offerHeld !== false)) return offer;

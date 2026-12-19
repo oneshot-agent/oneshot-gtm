@@ -53,6 +53,7 @@ import {
   CADENCE_REVIEW_FLAG,
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
+  UNCONFIRMED_SEND_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
@@ -134,6 +135,17 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       outboundSendKey({ play: row.play_name, who: email, step: 0 }),
     );
     return prior && transportAccepted(prior) ? prior : null;
+  }
+  /**
+   * Whether the confirm sweep gave up on the address's first touch with no
+   * transport on record accepting it: every send under that key is refused,
+   * so drafting for it again would be paid for and thrown away each lease.
+   */
+  function unconfirmedFirstTouch(row: QueueRow, email: string): boolean {
+    const prior = ledger.outboundSends.get(
+      outboundSendKey({ play: row.play_name, who: email, step: 0 }),
+    );
+    return prior?.status === "not_found" && !transportAccepted(prior);
   }
   // Rows on a hand-sent channel (X DMs today; see channels.ts) never flip to
   // sent on drain: their rows stay
@@ -231,6 +243,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     let dispatchStopped = false;
     for (const row of rows) {
       let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
+      let unconfirmed = false;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
         const email = queueEmail(row);
         const prior = email && acceptedFirstTouch(row, email);
@@ -247,6 +260,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         } else if (!dispatchStopped && (!hasAnySendCapacity() || senderCredentialIssue(email))) {
           outcome.deferred++;
           continue;
+        } else if (!dispatchStopped && email && unconfirmedFirstTouch(row, email)) {
+          // Only where the play would otherwise run: this decides before it drafts.
+          unconfirmed = true;
         }
       }
       if (dispatchStopped && !accepted) {
@@ -337,7 +353,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 row,
                 payload,
                 accepted.email,
-                saved,
+                proven ? saved : {},
                 proven ? "review" : "recovery",
               );
               const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
@@ -632,6 +648,29 @@ function sentFromRow(row: QueueRow, send: OutboundSend): boolean {
   return (
     send.queueId === row.id && send.queueRevision != null && send.queueRevision === row.revision
   );
+}
+
+/**
+ * The row's saved draft under a hold decided before any drafting, back with
+ * the founder: nothing is written for it, and a row with no draft gets a stub.
+ */
+function heldAsSaved(row: QueueRow, flag: string): DrainDraft {
+  let saved: Partial<DrainDraft> = {};
+  try {
+    saved = (JSON.parse(row.last_draft_json ?? "{}") as Partial<DrainDraft> | null) ?? {};
+  } catch {
+    // An unreadable draft is replaced by the stub.
+  }
+  return {
+    ...saved,
+    subject: typeof saved.subject === "string" ? saved.subject : "(held)",
+    body: typeof saved.body === "string" ? saved.body : "",
+    flags: [flag],
+    sent: false,
+    receiptIds: [],
+    needsReview: true,
+    hold: FLAGGED_HOLD,
+  };
 }
 
 function matchingDraft(

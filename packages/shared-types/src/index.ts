@@ -1583,6 +1583,12 @@ export function blockingFlags(flags: string[]): string[] {
  */
 export const LIVE_ELSEWHERE_FLAG = "live-elsewhere";
 export const CADENCE_REVIEW_FLAG = "cadence-review";
+/**
+ * The flag of a first touch whose earlier attempt no transport is on record
+ * accepting and none will send again. Nothing clears it from the queue: the
+ * founder checks the sending mailbox for that attempt.
+ */
+export const UNCONFIRMED_SEND_FLAG = "unconfirmed-send";
 
 /** Reason codes of the LinkedIn invite guard (core's `LinkedInGuardReason`). */
 const INVITE_GUARD_REASONS: ReadonlySet<string> = new Set([
