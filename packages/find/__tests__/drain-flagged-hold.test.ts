@@ -169,6 +169,59 @@ it("retries accepted settlement atomically but holds cadence when the queue offe
   expect(ledger.getCadence(prospectId, PLAY)).toBeNull();
 });
 
+describe("an accepted intro whose saved draft is the email that went out", () => {
+  const offer = { offer: "Audit", steps: "Review the stack" };
+  const intro = { subject: "Intro", body: "Hello" };
+
+  function acceptedFrom(recipient: string, origin: (id: number) => number) {
+    const ledger = getLedger();
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      payload: { email: recipient, offer, offerCandidates: [offer] },
+      dedupeKey: recipient,
+      source: "test",
+    })!;
+    ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+    ledger.setQueueDraft({ id, draft: { ...intro, flags: [], sent: false, receiptIds: [] } });
+    const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+    ledger.outboundSends.claim({
+      key,
+      recipient,
+      identityId: "smtp:a",
+      transport: "smtp",
+      ...intro,
+      messageId: `<${recipient}>`,
+      sentEvidence: true,
+      queueId: origin(id),
+    });
+    ledger.outboundSends.mark(key, "submitted");
+    return id;
+  }
+
+  it("enrolls the cadence with the row's offer when the send was claimed for that row", async () => {
+    const ledger = getLedger();
+    const id = acceptedFrom("proven@acme.example", (row) => row);
+    const out = await drainNextLease();
+    expect(out).toMatchObject({ sent: 1, errors: [] });
+    expect(out.held).toBeUndefined();
+    expect(runMock).not.toHaveBeenCalled();
+    const row = ledger.getQueueRow(id)!;
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({ sent: true, flags: [] });
+    const cadence = ledger.getCadence(row.prospect_id!, PLAY)!;
+    expect(cadence).toMatchObject({ status: "active", queue_id: id });
+    expect(JSON.parse(cadence.offer_json!)).toMatchObject({ offer, candidates: [offer] });
+  });
+
+  it("holds the cadence when the send was claimed for another row", async () => {
+    const ledger = getLedger();
+    const id = acceptedFrom("unproven@acme.example", (row) => row + 1000);
+    expect(await drainNextLease()).toMatchObject({ sent: 1, held: { "cadence-review": 1 } });
+    const row = ledger.getQueueRow(id)!;
+    expect(JSON.parse(row.last_draft_json!).flags).toEqual(["cadence-review"]);
+    expect(ledger.getCadence(row.prospect_id!, PLAY)).toBeNull();
+  });
+});
+
 it("keeps the original event without taking a later row's trigger or offer", async () => {
   const ledger = getLedger();
   const recipient = "earlier@acme.example";

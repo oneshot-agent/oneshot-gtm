@@ -68,6 +68,7 @@ const { parseMailboxMessage } = await import("../src/mailbox.ts");
 const { currentWorkspaceName } = await import("../src/shared-db.ts");
 const { isSendDeferred } = await import("../src/send-routing.ts");
 const { getSharedDb } = await import("../src/shared-db.ts");
+const { withSendFence } = await import("../src/send-fence.ts");
 
 const SMTP_ID: EmailIdentity = {
   id: "smartlead:jane@mail.example.com",
@@ -153,6 +154,18 @@ describe("sendVia smtp", () => {
       sentEvidence: true,
     });
     expect(getSharedDb().touchesFor(to)[0]?.status).toBe("sent");
+  });
+
+  it("records the queue row whose claim the send runs under, never another ledger's", async () => {
+    const ticket = { ledger: ledger.ledgerFile(), queueId: 77, marker: "claimed" };
+    const send = (step: number) => () =>
+      sendEmail({ to, subject: "hi", body: "hello", idempotencyKey: keyFor(step) }, ctx);
+    await withSendFence(ticket, send(0), () => true);
+    await withSendFence({ ...ticket, ledger: "/elsewhere/ledger.db" }, send(1), () => true);
+    await send(2)();
+    expect(ledger.outboundSends.get(keyFor(0))?.queueId).toBe(77);
+    expect(ledger.outboundSends.get(keyFor(1))?.queueId).toBeNull();
+    expect(ledger.outboundSends.get(keyFor(2))?.queueId).toBeNull();
   });
 
   it("replays a re-drafted email under the same key instead of sending it again", async () => {
