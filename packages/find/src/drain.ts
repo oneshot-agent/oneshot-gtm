@@ -316,7 +316,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               if (!current) return false;
             }
             if (accepted) {
-              recordContactTouch(accepted.email, row.play_name);
               const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
               const fields = queueFirstTouchFields(
                 row,
@@ -428,6 +427,14 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 : "another sender took the row over; this drain's draft was not kept",
             });
             continue;
+          }
+          if (accepted) {
+            const prior = accepted.prior;
+            const sentAt =
+              prior.submittedAt ??
+              (prior.checkedAt ? prior.lastAttemptAt : prior.confirmedAt) ??
+              prior.lastAttemptAt;
+            if (sentAt) recordContactTouch(prior.recipient, row.play_name, sentAt);
           }
           if (draft.sent && !opts.dryRun) outcome.sent++;
         } catch (err) {

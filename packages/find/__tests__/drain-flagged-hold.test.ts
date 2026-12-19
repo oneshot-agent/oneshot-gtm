@@ -125,6 +125,8 @@ it("retries accepted settlement atomically with a threadable receipt and the ori
     intro: { queueSource: "test", offer, offerCandidates: [offer] },
   });
   ledger.outboundSends.mark(key, "submitted");
+  const submittedAt = ledger.outboundSends.get(key)!.submittedAt;
+  vi.setSystemTime(new Date(Date.now() + CONTACT_TOUCH_WINDOW_MS));
   const enroll = vi.spyOn(ledger, "enrollCadence").mockImplementationOnce(() => {
     throw new Error("enrollment interrupted");
   });
@@ -132,6 +134,7 @@ it("retries accepted settlement atomically with a threadable receipt and the ori
     expect((await drainNextLease()).errors).toEqual([{ id, message: "enrollment interrupted" }]);
     expect(ledger.getQueueRow(id)?.status).toBe("approved");
     expect(ledger.outboundSends.get(key)?.receiptId).toBeNull();
+    expect(getSharedDb().touchesFor(recipient)).toEqual([]);
   } finally {
     enroll.mockRestore();
   }
@@ -141,6 +144,8 @@ it("retries accepted settlement atomically with a threadable receipt and the ori
   });
   ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
   expect(await drainNextLease()).toMatchObject({ sent: 1, errors: [] });
+  expect(getSharedDb().touchesFor(recipient)).toMatchObject([{ sent_at: submittedAt }]);
+  expect(getSharedDb().recentTouchElsewhere(recipient, "beta")).toBeNull();
   expect(runMock).not.toHaveBeenCalled();
   const prospectId = ledger.getQueueRow(id)!.prospect_id!;
   const receiptId = ledger.outboundSends.get(key)!.receiptId;

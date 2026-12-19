@@ -570,6 +570,8 @@ describe("drainQueue per-target dispatch + persistence", () => {
       lookup === key
         ? {
             status: "submitted",
+            recipient: email,
+            submittedAt: "2026-04-02T10:00:00.000Z",
             subject: "sent subject",
             body: "sent body",
             receiptId: 7,
@@ -584,8 +586,12 @@ describe("drainQueue per-target dispatch + persistence", () => {
     expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
     expect(capacity).toHaveBeenCalledTimes(2);
     expect(credentials).toHaveBeenCalledWith("s30@x.dev");
-    expect(recordContactTouch).toHaveBeenCalledExactlyOnceWith(email, play);
-    expect(recordContactTouch).toHaveBeenCalledBefore(ledgerStub.setQueueStatus);
+    expect(recordContactTouch).toHaveBeenCalledExactlyOnceWith(
+      email,
+      play,
+      "2026-04-02T10:00:00.000Z",
+    );
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledBefore(recordContactTouch);
     expect(runStackConsolidationMock).not.toHaveBeenCalled();
     expect(ledgerStub.upsertProspect).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -604,6 +610,7 @@ describe("drainQueue per-target dispatch + persistence", () => {
       channel: "email",
       status: "sent",
       receiptId: 7,
+      createdAt: "2026-04-02T10:00:00.000Z",
       metadata: { subject: "sent subject", body: "sent body", vendorStack: "playwright" },
     });
     expect(ledgerStub.recordSequenceEvent).toHaveBeenCalledBefore(ledgerStub.setQueueStatus);
