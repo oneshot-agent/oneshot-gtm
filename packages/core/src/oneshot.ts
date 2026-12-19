@@ -1144,18 +1144,20 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       );
     }
   }
+  assertSendClaim(`email to ${input.to}`);
   if (!getLedger().getSenderAssignment(input.to)) {
     let missing: SendDeferredError | undefined;
     for (const identity of resolveIdentities(loadConfig())) {
       if (identity.provider !== "smartlead" || identity.sendVia !== "smtp" || !identity.address)
         continue;
       if (getLedger().mailboxes.health(identity)) continue;
-      assertSendClaim(`email to ${input.to}`);
       try {
         await smtpConnectionForSend(identity, identity.address.trim().toLowerCase());
       } catch (err) {
         if (err instanceof MailboxLookupError) break;
         if (err instanceof SendDeferredError) missing = err;
+      } finally {
+        assertSendClaim(`email to ${input.to}`);
       }
     }
     if (missing && !hasAnySendCapacity()) throw missing;
@@ -1168,8 +1170,6 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
-  // The last check before the provider, synchronous with the dispatch below.
-  assertSendClaim(`email to ${input.to}`);
   const { identity, reservationId } = resolveSenderSlot(input.to);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
