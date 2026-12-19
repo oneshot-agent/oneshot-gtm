@@ -393,10 +393,10 @@ const due = (id: number) =>
 const HELD = new RegExp(`^held: ${NO_THREAD_FLAG} — .*Smartlead API.*stop the sequence`);
 
 describe("the follow-up only goes out in the first email's thread", () => {
-  function accepted(id: number) {
-    const key = outboundSendKey({ play: PLAY, who: `prospect:${id}`, step: 1 });
+  function accepted(id: number, playName = PLAY) {
+    const key = outboundSendKey({ play: playName, who: `prospect:${id}`, step: 1 });
     const receiptId = ledger.recordReceipt({
-      playName: PLAY,
+      playName,
       callType: "email.send",
       signedReceipt: { provider: "test" },
     });
@@ -413,6 +413,37 @@ describe("the follow-up only goes out in the first email's thread", () => {
     ledger.outboundSends.mark(key, "submitted", { receiptId });
     return receiptId;
   }
+
+  it("acknowledges an accepted email without a required thread before a credentials hold", async () => {
+    const playName = "job-change";
+    const prospectId = ledger.upsertProspect({ name: "Sam Roe", email: "sam@beta.example" });
+    enrollInCadence({ prospectId, playName });
+    const receiptId = accepted(prospectId, playName);
+    const core = await import("@oneshot-gtm/core");
+    const issue = vi
+      .spyOn(core, "senderCredentialIssue")
+      .mockReturnValue("Missing credentials for a@alpha.example");
+    try {
+      const result = await runCadenceStepForProspect({
+        prospectId,
+        playName,
+        dryRun: false,
+        noEmailCapacity: true,
+      });
+      expect(result.receiptIds).toEqual([receiptId]);
+      expect(ledger.getCadence(prospectId, playName)).toMatchObject({
+        current_step: 1,
+        last_send_error: null,
+      });
+      expect(ledger.listSequenceEventsForProspectPlay(prospectId, playName)).toContainEqual(
+        expect.objectContaining({ step_index: 1, status: "sent", receipt_id: receiptId }),
+      );
+      expect(inputs).toEqual([]);
+      expect(sends).toEqual([]);
+    } finally {
+      issue.mockRestore();
+    }
+  });
 
   it("manual recovery after an event-write crash counts the accepted send only once", async () => {
     workspace = mailbox("smtp");
@@ -732,6 +763,49 @@ describe("the follow-up only goes out in the first email's thread", () => {
       .map((r) => r.key);
     expect(awaitingSweep).toContain(stale.key);
     expect(awaitingSweep).not.toContain(fresh.key);
+  });
+
+  it("holds the original SMTP thread undrafted until its mailbox resolves", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    const core = await import("@oneshot-gtm/core");
+    const issue = vi
+      .spyOn(core, "senderCredentialIssue")
+      .mockImplementationOnce((_to, sender) =>
+        sender === "smtp:a" ? "Missing credentials for a@alpha.example" : null,
+      );
+    try {
+      await advanceCadence();
+      expect(inputs).toEqual([]);
+      expect(sends).toEqual([]);
+      expect(ledger.getCadence(id, PLAY)).toMatchObject({
+        status: "active",
+        current_step: 0,
+        last_send_error: "Missing credentials for a@alpha.example",
+      });
+    } finally {
+      issue.mockRestore();
+    }
+    await advanceCadence();
+    expect(sends).toMatchObject([{ thread: { identityId: "smtp:a" } }]);
+    expect(ledger.getCadence(id, PLAY)?.last_send_error).toBeNull();
+  });
+
+  it("clears the credential error when reconnected but still at the daily cap", async () => {
+    workspace = mailbox("smtp");
+    const id = sentIntro("paid");
+    due(id);
+    ledger.recordCadenceSendError({
+      prospectId: id,
+      playName: PLAY,
+      error: "Missing credentials for a@alpha.example",
+    });
+    capacity = false;
+    await advanceCadence();
+    expect(ledger.getCadence(id, PLAY)).toMatchObject({ current_step: 0, last_send_error: null });
+    expect(inputs).toEqual([]);
+    expect(sends).toEqual([]);
   });
 
   it("direct SMTP: previews clean, and both Send and the unattended pass reply in the thread", async () => {

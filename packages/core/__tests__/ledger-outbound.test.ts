@@ -320,11 +320,23 @@ describe("OutboundSendStore.claim", () => {
 
   it("after an unknown outcome a retry keeps the first attempt's content", () => {
     const store = ledger.outboundSends;
-    store.claim(input());
+    store.claim(input({ queueId: 7 }));
     store.mark(input().key, "uncertain", { now: t0 });
     store.mark(input().key, "failed", { now: at(10 * 60_000) });
-    const retry = store.claim(input({ subject: "Rewritten", body: "new", now: at(11 * 60_000) }));
-    expect(retry.send).toMatchObject({ subject: "Hello", body: "Hi there", exactResend: true });
+    const retry = store.claim(
+      input({
+        subject: "Rewritten",
+        body: "new",
+        queueId: 8,
+        now: at(11 * 60_000),
+      }),
+    );
+    expect(retry.send).toMatchObject({
+      subject: "Hello",
+      body: "Hi there",
+      exactResend: true,
+      queueId: 7,
+    });
   });
 
   it("a provider thread id is kept after an unknown outcome and takes the new value after a definite failure (#905)", () => {

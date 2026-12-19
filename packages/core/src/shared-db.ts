@@ -1019,6 +1019,19 @@ export class SharedDb {
       );
   }
 
+  restoreTouch(email: string, workspace: string, playName: string, sentAt: string): void {
+    const recipient = email.trim().toLowerCase();
+    this.db
+      .prepare(
+        `INSERT INTO contact_touches(email, workspace, play_name, sent_at, status)
+       SELECT ?, ?, ?, ?, 'sent' WHERE NOT EXISTS (
+         SELECT 1 FROM contact_touches WHERE email = ? AND workspace = ? AND play_name = ?
+           AND status = 'sent' AND sent_at >= ?
+       )`,
+      )
+      .run(recipient, workspace, playName, sentAt, recipient, workspace, playName, sentAt);
+  }
+
   /** Include every verified email alias of the shared person in contact protection. */
   private contactEmails(email: string): string[] {
     const normalized = email.trim().toLowerCase();
@@ -1944,11 +1957,13 @@ export function claimContactTouch(input: { email: string; playName: string; over
   }
 }
 
-/** Record that this workspace just emailed `email`. Best-effort; never in demo mode. */
-export function recordContactTouch(email: string, playName: string): void {
+/** Record a new touch or restore a missing historical one. Best-effort; never in demo mode. */
+export function recordContactTouch(email: string, playName: string, restoreAt?: string): void {
   if (demoMode()) return;
   try {
-    getSharedDb().recordTouch({ email, workspace: currentWorkspaceName(), playName });
+    const workspace = currentWorkspaceName();
+    if (restoreAt) getSharedDb().restoreTouch(email, workspace, playName, restoreAt);
+    else getSharedDb().recordTouch({ email, workspace, playName });
   } catch (err) {
     logEvent(
       "shared_db.write_failed",

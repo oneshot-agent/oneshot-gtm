@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite";
+import type { MailboxHealthView } from "@oneshot-gtm/shared-types";
+import type { EmailIdentity } from "./types.ts";
 import { createHash } from "node:crypto";
 import type { ReplyKind } from "./reply-classify.ts";
 import { addColumnIfMissing } from "./ledger-schema.ts";
@@ -24,15 +26,7 @@ export interface MailboxMessage {
   bounces?: ParsedBounce[];
 }
 
-export interface MailboxHealth {
-  identityId: string;
-  address: string;
-  lastSyncAt: string | null;
-  status: "syncing" | "connected" | "error" | "disconnected";
-  error: string | null;
-  backfillRemaining: boolean;
-  messages: number;
-}
+export type MailboxHealth = MailboxHealthView & { credentialsUnresolved?: boolean };
 
 export interface MailboxCheckpoint {
   uidValidity: string;
@@ -269,6 +263,17 @@ export class MailboxStore {
         data: string;
       }[]
     ).map((r) => JSON.parse(r.data));
+  }
+
+  health(identity: EmailIdentity): MailboxHealth | null {
+    const health = this.state<MailboxHealth>(`health:${identity.id}`);
+    if (!health || health.address.toLowerCase() !== identity.address?.toLowerCase()) return null;
+    if (
+      (health.status === "credentials_missing" || health.credentialsUnresolved) &&
+      identity.sendVia !== "smtp"
+    )
+      return null;
+    return health;
   }
 
   /** Read JSON state associated with an internal mailbox key. */

@@ -155,14 +155,21 @@ export async function commandFindDrain(opts: {
     // Errors exit 0 unless --fail-on-empty is set.
   }
 
+  if (result.deferred) note(`${result.deferred} row(s) deferred; still approved.`);
   if (result.drained === 0) {
-    note(`No approved rows for ${c.cyan(opts.play)}. Approve some in the dashboard at /queue.`);
+    if (!result.deferred)
+      note(`No approved rows for ${c.cyan(opts.play)}. Approve some in the dashboard at /queue.`);
     if (opts.failOnEmpty) bailEmpty(`find drain ${opts.play}: 0 rows drained`);
     return;
   }
   ok(`drained ${result.drained} row(s); ${result.sent} ${opts.dryRun ? "would be sent" : "sent"}.`);
   if (result.skipped)
     note(`skipped by the LinkedIn invite guard: ${describeGuardCounts(result.skipped)}`);
+  const recovered = result.held?.["cadence-review"] ?? 0;
+  if (recovered > 0)
+    note(
+      `${recovered} recovered send(s): follow-ups held for review. See sent rows in /queue. The original offer and trigger could not be verified.`,
+    );
   const mismatch = result.held?.["email-mismatch"] ?? 0;
   if (mismatch > 0)
     note(

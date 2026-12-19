@@ -96,6 +96,17 @@ describe("contact touches", () => {
     db.close();
   });
 
+  it("restores an accepted touch once without duplicating a confirmed reservation", () => {
+    const earlier = new Date(Date.now() - 60_000).toISOString();
+    recordContactTouch("restored@acme.dev", "show-hn", earlier);
+    recordContactTouch("restored@acme.dev", "show-hn", earlier);
+    expect(getSharedDb().touchesFor("restored@acme.dev")).toMatchObject([{ sent_at: earlier }]);
+    const email = "confirmed@acme.dev";
+    claimContactTouch({ email, playName: "show-hn", override: false }).finish(true);
+    recordContactTouch(email, "show-hn", earlier);
+    expect(getSharedDb().touchesFor(email)).toHaveLength(1);
+  });
+
   it("module helpers attribute to the current workspace name", () => {
     process.env["ONESHOT_GTM_WORKSPACE"] = "alpha";
     recordContactTouch("x@y.dev", "show-hn");

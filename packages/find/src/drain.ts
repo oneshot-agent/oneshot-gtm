@@ -1,11 +1,17 @@
 import {
   DEFAULT_DRAIN_ROW_RESERVATION_USD,
   getLedger,
+  hasAnySendCapacity,
+  outboundSendKey,
+  recoverAcceptedEmailReceipt,
+  senderCredentialIssue,
+  transportAccepted,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
   tryReserveDailySpend,
   type LinkedInGuardReason,
+  type OutboundSend,
   type ProspectRecord,
   type QueueRow,
   channelOf,
@@ -13,18 +19,26 @@ import {
   currentWorkspaceName,
   firstTouchSender,
   recentTouchElsewhere,
+  recordContactTouch,
 } from "@oneshot-gtm/core";
 import {
   type DraftedRow,
   draftLinkedInNote,
   draftXDm,
+  enrollInCadence,
+  firstTouchContext,
+  getSequence,
   type LinkedInNoteDraft,
   isSupportedPlay,
   knownConnection,
   knownConnectionDraft,
   linkedInProfileOf,
   type LinkedInSender,
+  offerCandidatesOf,
+  offerOf,
   PLAYS,
+  queueFirstTouchFields,
+  recordEmailFirstTouch,
   recordKnownConnection,
   sendLinkedInInvite,
   NO_OFFER_FLAG,
@@ -34,7 +48,11 @@ import {
   queueDraftConfigKey,
   isRedraftProofFlag,
 } from "@oneshot-gtm/plays";
-import { LIVE_ELSEWHERE_FLAG } from "@oneshot-gtm/shared-types";
+import {
+  CADENCE_REVIEW_FLAG,
+  LIVE_ELSEWHERE_FLAG,
+  MISSING_CREDENTIALS_PREFIX,
+} from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
 export interface DrainOpts {
@@ -49,15 +67,16 @@ export interface DrainOpts {
   linkedIn?: LinkedInSender | null;
 }
 
-/** A drafted row, plus the prospect a non-email send already recorded. */
+/** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
   guard?: LinkedInGuardReason;
-  /** The send was held for the founder (a weak offer, none, an address at none of their companies, a live sequence elsewhere): counted per code in `DrainOutcome.held`. */
+  /** The send or its follow-ups need founder review. */
   hold?:
+    | typeof CADENCE_REVIEW_FLAG
     | typeof WEAK_OFFER_FLAG
     | typeof NO_OFFER_FLAG
     | typeof EMAIL_MISMATCH_FLAG
@@ -70,7 +89,7 @@ export const FLAGGED_HOLD = "flagged";
 export interface DrainOutcome {
   drained: number;
   sent: number;
-  /** Rows left approved because every sender identity hit its daily cap. */
+  /** Rows left approved because their send was deferred. */
   deferred: number;
   errors: Array<{ id: number; message: string }>;
   /**
@@ -80,11 +99,12 @@ export interface DrainOutcome {
    */
   skipped?: Record<string, number>;
   /**
-   * Rows whose send was held for the founder, by hold code (`weak-offer`: the
+   * Holds for the founder, by hold code (`weak-offer`: the
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
    * offer could be written; `live-elsewhere`: another workspace's sequence
    * with them is live; `flagged`: any other send-time flag). They go back to
-   * pending with their draft: never sent. Absent when none were held.
+   * pending with their draft. `cadence-review` holds only follow-ups: the
+   * intro was already sent, but its original offer and trigger are unproven.
    */
   held?: Record<string, number>;
   /**
@@ -108,6 +128,12 @@ export interface DrainOutcome {
 export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   const ledger = getLedger();
   const limit = opts.limit ?? 50;
+  function acceptedFirstTouch(row: QueueRow, email: string) {
+    const prior = ledger.outboundSends.get(
+      outboundSendKey({ play: row.play_name, who: email, step: 0 }),
+    );
+    return prior && transportAccepted(prior) ? prior : null;
+  }
   // Rows on a hand-sent channel (X DMs today; see channels.ts) never flip to
   // sent on drain: their rows stay
   // approved until the founder hand-sends and hits Mark sent. Once such a row
@@ -117,6 +143,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // further batches past them. Otherwise an un-hand-sent backlog the size of
   // one batch starves every newer row of drafting.
   const rows: QueueRow[] = [];
+  let deferred = 0;
   for (;;) {
     const need = limit - rows.length;
     if (need <= 0) break;
@@ -128,12 +155,22 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       if (sender === "unavailable") continue;
       if (sender === "manual" && hasCleanDraft(row)) continue;
       // Another workspace emailed them inside the hold window: no redraft until it lapses.
-      if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
+      if (sender === "api" && waitingOutTouchElsewhere(row)) {
+        const email = !opts.dryRun && channelOf(row.channel) === "email" && queueEmail(row);
+        if (!email || !acceptedFirstTouch(row, email)) continue;
+      }
+      if (batch.length === need && !opts.dryRun && channelOf(row.channel) === "email") {
+        const email = queueEmail(row);
+        if (email && senderCredentialIssue(email) && !acceptedFirstTouch(row, email)) {
+          deferred++;
+          continue;
+        }
+      }
       rows.push(row);
     }
     if (batch.length < need) break;
   }
-  const outcome: DrainOutcome = { drained: rows.length, sent: 0, deferred: 0, errors: [] };
+  const outcome: DrainOutcome = { drained: 0, sent: 0, deferred, errors: [] };
 
   // Global precondition: the play must exist. Validate after initializing outcome
   // but before checking whether rows are empty, so an unknown play adds an error
@@ -177,17 +214,39 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     const affordableRows = Math.max(0, Math.floor((remainingUsd - 1e-9) / rowCost));
     if (affordableRows > 0 && affordableRows < rows.length) {
       rows.length = affordableRows;
-      outcome.drained = rows.length;
       reservation = tryReserveDailySpend(rows.length * rowCost);
     }
     if (!reservation.granted) {
-      return { drained: 0, sent: 0, deferred: 0, errors: [], haltedReason: reservation.reason };
+      return { ...outcome, haltedReason: reservation.reason };
     }
   }
 
   try {
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r]!;
+    let dispatchStopped = false;
+    for (const row of rows) {
+      let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
+      if (!opts.dryRun && channelOf(row.channel) === "email") {
+        const email = queueEmail(row);
+        const prior = email && acceptedFirstTouch(row, email);
+        if (email && prior) {
+          accepted = {
+            email: email.trim(),
+            prior,
+            subject: prior.subject,
+            body: prior.body,
+            flags: [],
+            sent: true,
+            receiptIds: prior.receiptId == null ? [] : [prior.receiptId],
+          };
+        } else if (!dispatchStopped && (!hasAnySendCapacity() || senderCredentialIssue(email))) {
+          outcome.deferred++;
+          continue;
+        }
+      }
+      if (dispatchStopped && !accepted) {
+        outcome.deferred++;
+        continue;
+      }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
       // still approved and unsent, keeps a move from reserving it until the
@@ -204,32 +263,34 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           });
           continue;
         }
-        if (!claimed) {
-          outcome.drained--;
-          continue;
-        }
+        if (!claimed) continue;
       }
+      outcome.drained++;
       try {
         // Read before the row is drafted: a setup saved meanwhile leaves it stale.
         const configKey = queueDraftConfigKey(row.play_name, row.channel);
         let draft: DrainDraft;
         try {
           // The provider is called only while this drain still holds the row's claim.
-          draft = opts.dryRun
-            ? await dispatchOneTarget(opts, row)
-            : await withSendFence(
-                { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                () => dispatchOneTarget(opts, row),
-                () => stillClaimed(row.id, claimedAt),
-              );
+          draft =
+            accepted ??
+            (opts.dryRun
+              ? await dispatchOneTarget(opts, row)
+              : await withSendFence(
+                  { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
+                  () => dispatchOneTarget(opts, row),
+                  () => stillClaimed(row.id, claimedAt),
+                ));
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
           // approved with their reviewed drafts intact. The 15-min drain lease
           // expires and tomorrow's drain picks them up with fresh capacity.
           // Writing the "(error)" stub here would stomp a founder-reviewed draft.
           if (isSendDeferred(err)) {
-            outcome.deferred += rows.length - r;
-            break;
+            if (!(err as Error).message.startsWith(MISSING_CREDENTIALS_PREFIX))
+              dispatchStopped = true;
+            outcome.deferred++;
+            continue;
           }
           const msg = ((err as Error).message ?? "play failed").slice(0, 200);
           // An invite OneShot accepted and had not finished: its reviewed draft
@@ -250,7 +311,54 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         }
 
         try {
-          const persist = (): void => {
+          const persist = (): boolean => {
+            // A dry run holds no claim: never overwrite a draft saved since its read.
+            if (!draft.sent) {
+              const current = opts.dryRun
+                ? ledger.getQueueRow(row.id)?.last_draft_json === row.last_draft_json
+                : stillClaimed(row.id, claimedAt);
+              if (!current) return false;
+            }
+            if (accepted) {
+              const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+              const saved = matchingDraft(row, accepted);
+              const fields = queueFirstTouchFields(row, payload, accepted.email, saved, "recovery");
+              const intro = { playName: row.play_name, to: accepted.email, draft, ...fields };
+              const receiptId =
+                accepted.receiptIds[0] ??
+                recoverAcceptedEmailReceipt(
+                  accepted.prior.key,
+                  accepted.email,
+                  firstTouchContext(intro),
+                );
+              draft.receiptIds = [receiptId];
+              draft.prospectId = recordEmailFirstTouch(
+                ledger,
+                intro,
+                receiptId,
+                accepted.prior.submittedAt,
+              );
+              if (
+                !ledger.getCadence(draft.prospectId, row.play_name) &&
+                getSequence(row.play_name)?.steps.length
+              ) {
+                // Claimed for this row, and its saved draft is what went out:
+                // the row's offer and trigger are the intro's.
+                if (accepted.prior.queueId === row.id && saved.subject !== undefined) {
+                  const offer = offerOf(payload);
+                  enrollInCadence({
+                    prospectId: draft.prospectId,
+                    playName: row.play_name,
+                    queueSource: row.source,
+                    queueId: row.id,
+                    ...(offer ? { offer, offerCandidates: offerCandidatesOf(payload) } : {}),
+                  });
+                } else {
+                  draft.hold = CADENCE_REVIEW_FLAG;
+                  draft.flags.push(CADENCE_REVIEW_FLAG);
+                }
+              }
+            }
             ledger.setQueueDraft({
               id: row.id,
               draft: {
@@ -304,7 +412,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                   // best-effort backfill. A schema mismatch shouldn't break the drain
                 }
               }
-              outcome.sent++;
             }
             if (draft.hold && !opts.dryRun) {
               outcome.held = {
@@ -318,24 +425,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 [draft.guard]: (outcome.skipped?.[draft.guard] ?? 0) + 1,
               };
             }
+            return true;
           };
-          // An unsent draft lands only while this drain's claim holds, checked
-          // in the write that saves it: a drain that outlived its marker leaves
-          // the row and its draft history to the sender that took it over. A
-          // sent one is recorded as it went out.
-          // A dry run holds no claim: it must not write its snapshot over a draft saved since.
-          const kept = draft.sent
-            ? (persist(), true)
-            : ledger.inTransaction(() => {
-                if (
-                  opts.dryRun
-                    ? ledger.getQueueRow(row.id)?.last_draft_json !== row.last_draft_json
-                    : !stillClaimed(row.id, claimedAt)
-                )
-                  return false;
-                persist();
-                return true;
-              });
+          const kept = draft.sent && !accepted ? persist() : ledger.inTransaction(persist);
           if (!kept) {
             outcome.errors.push({
               id: row.id,
@@ -345,6 +437,15 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             });
             continue;
           }
+          if (accepted) {
+            const prior = accepted.prior;
+            const sentAt =
+              prior.submittedAt ??
+              (prior.checkedAt ? prior.lastAttemptAt : prior.confirmedAt) ??
+              prior.lastAttemptAt;
+            if (sentAt) recordContactTouch(prior.recipient, row.play_name, sentAt);
+          }
+          if (draft.sent && !opts.dryRun) outcome.sent++;
         } catch (err) {
           outcome.errors.push({
             id: row.id,
@@ -487,6 +588,29 @@ function spendsRedraft(flags: readonly string[]): boolean {
   return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
 }
 
+function matchingDraft(row: QueueRow, sent: DrainDraft): Partial<DrainDraft> {
+  if (!row.last_draft_json) return {};
+  try {
+    const saved = JSON.parse(row.last_draft_json) as DrainDraft;
+    return saved.subject === sent.subject && saved.body === sent.body ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function queueEmail(row: QueueRow): string | null {
+  try {
+    const payload = JSON.parse(row.payload_json) as { email?: unknown; founderEmail?: unknown };
+    return (
+      [payload.email, payload.founderEmail].find(
+        (value): value is string => typeof value === "string" && value.trim() !== "",
+      ) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** The saved draft was held for another workspace's touch, and that touch is still inside its window. */
 function waitingOutTouchElsewhere(row: QueueRow): boolean {
   if (!row.last_draft_json) return false;
@@ -494,11 +618,8 @@ function waitingOutTouchElsewhere(row: QueueRow): boolean {
     const draft = JSON.parse(row.last_draft_json) as { flags?: unknown; sent?: unknown };
     if (draft.sent === true || !Array.isArray(draft.flags)) return false;
     if (!draft.flags.includes(CONTACTED_ELSEWHERE_FLAG)) return false;
-    const payload = JSON.parse(row.payload_json) as { email?: unknown; founderEmail?: unknown };
-    const email = [payload.email, payload.founderEmail].find(
-      (e): e is string => typeof e === "string" && e.trim() !== "",
-    );
-    return email !== undefined && recentTouchElsewhere(email) !== null;
+    const email = queueEmail(row);
+    return email !== null && recentTouchElsewhere(email) !== null;
   } catch {
     return false;
   }

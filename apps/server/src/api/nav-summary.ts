@@ -6,6 +6,7 @@ import {
   getLinkedInInboxStore,
   getReplyReviewStore,
   loadConfig,
+  mailboxHealth,
 } from "@oneshot-gtm/core";
 import type { NavSummary, ReplyThread } from "@oneshot-gtm/shared-types";
 import { linkedInViewer } from "../members.ts";
@@ -33,6 +34,7 @@ export function navSummaryRoute(req: Request): Response {
 
   let queuePendingReview = 0;
   let meetingsAwaitingOutcome = 0;
+  let missingMailboxCredentials = 0;
   try {
     const ledger = getLedger();
     const pending = ledger.countQueue({ status: "pending" });
@@ -43,6 +45,9 @@ export function navSummaryRoute(req: Request): Response {
     if (!demoMode() && cfg.calendarIdentityId) {
       meetingsAwaitingOutcome = ledger.listPendingOutcomeMeetings().length;
     }
+    missingMailboxCredentials = mailboxHealth().filter(
+      (health) => health.status === "credentials_missing",
+    ).length;
   } catch {
     // Degrade gracefully if ledger isn't initialized yet.
   }
@@ -78,6 +83,7 @@ export function navSummaryRoute(req: Request): Response {
   const body: NavSummary = {
     queuePendingReview,
     inboxNeedsAttention,
+    ...(missingMailboxCredentials ? { missingMailboxCredentials } : {}),
     meetingsAwaitingOutcome,
     callsEnabled,
   };
