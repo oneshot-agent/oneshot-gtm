@@ -30,6 +30,7 @@ export class MailboxCredentialsMissingError extends Error {
   }
 }
 
+let cacheGeneration = 0;
 let cached: {
   workspace: string;
   apiKey: string;
@@ -53,6 +54,7 @@ async function accounts(): Promise<Record<string, unknown>[]> {
     Date.now() - cached.at < 5 * 60_000
   )
     return cached.rows;
+  const generation = cacheGeneration;
   const rows: Record<string, unknown>[] = [];
   for (let page = 0; page < 50; page++) {
     const query = new URLSearchParams({
@@ -85,7 +87,7 @@ async function accounts(): Promise<Record<string, unknown>[]> {
       throw new MailboxLookupError("Smartlead returned an invalid mailbox list.");
     rows.push(...data);
     if (data.length < 100) {
-      cached = { workspace, apiKey, at: Date.now(), rows };
+      if (generation === cacheGeneration) cached = { workspace, apiKey, at: Date.now(), rows };
       return rows;
     }
   }
@@ -94,6 +96,7 @@ async function accounts(): Promise<Record<string, unknown>[]> {
 
 /** Clear the workspace-scoped Smartlead account cache. */
 export function resetMailboxConnections(): void {
+  cacheGeneration++;
   cached = null;
 }
 
