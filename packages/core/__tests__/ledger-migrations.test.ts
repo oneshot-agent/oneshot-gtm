@@ -897,3 +897,37 @@ it("v68 adds sender_assignments.first_send_holds when upgrading an existing v67 
     ledger.close();
   }
 });
+
+it("v69 adds cadence_state.credentials_wait_identity when upgrading an existing v68 ledger", async () => {
+  const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
+  withRaw((db) => {
+    runLedgerMigrations(
+      db,
+      LEDGER_MIGRATIONS.filter((m) => m.version <= 68),
+    );
+    expect(columns(db, "cadence_state")).not.toContain("credentials_wait_identity");
+    expect(userVersion(db)).toBe(68);
+  });
+  const ledger = new Ledger(dbPath);
+  try {
+    expect(withRaw(userVersion)).toBe(LEDGER_SCHEMA_VERSION);
+    expect(withRaw((db) => columns(db, "cadence_state"))).toContain("credentials_wait_identity");
+    const prospectId = ledger.upsertProspect({ email: "wait-col@acme.example" });
+    ledger.enrollCadence({
+      prospectId,
+      playName: "show-hn",
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    ledger.recordCadenceSendError({
+      prospectId,
+      playName: "show-hn",
+      error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+      waitIdentityId: "smartlead:missing@acme.example",
+    });
+    expect(ledger.getCadence(prospectId, "show-hn")?.credentials_wait_identity).toBe(
+      "smartlead:missing@acme.example",
+    );
+  } finally {
+    ledger.close();
+  }
+});

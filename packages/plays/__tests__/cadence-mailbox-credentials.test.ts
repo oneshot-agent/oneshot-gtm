@@ -704,4 +704,124 @@ describe("Smartlead password: null — threaded follow-up waiting state", () => 
       }),
     ).toBeGreaterThanOrEqual(1);
   });
+
+  it("persists the actual blocking mailbox identity so counts, display, and reconnect cleanup agree with execution", async () => {
+    const play = "test-persisted-wait-identity";
+    registerSequence({
+      playName: play,
+      threadRequired: true,
+      threadsLastEmail: true,
+      steps: [
+        {
+          dayOffset: 2,
+          channel: "email",
+          breakOnReply: true,
+          label: "threaded follow-up",
+          builder: async () => ({
+            kind: "email",
+            subject: "Re: Intro",
+            body: "Checking in.",
+          }),
+        },
+      ],
+    });
+    const SL_OTHER: core.EmailIdentity = {
+      id: "smartlead:other-healthy@acme.example",
+      provider: "smartlead",
+      address: "other-healthy@acme.example",
+      maxPerDay: 50,
+      warmup: null,
+      sendVia: "smtp",
+    };
+    core.saveConfig({
+      ...core.loadConfig(),
+      emailIdentities: [SL_SMTP, SL_OTHER],
+    });
+    const ledger = core.getLedger();
+    ledger.mailboxes.setState(`health:${SL_SMTP.id}`, {
+      identityId: SL_SMTP.id,
+      address: SL_SMTP.address,
+      lastSyncAt: null,
+      status: "credentials_missing",
+      error: "Direct mailbox credentials are unavailable.",
+      backfillRemaining: true,
+      messages: 0,
+    });
+    ledger.mailboxes.setState(`health:${SL_OTHER.id}`, {
+      identityId: SL_OTHER.id,
+      address: SL_OTHER.address,
+      lastSyncAt: new Date().toISOString(),
+      status: "connected",
+      error: null,
+      backfillRemaining: false,
+      messages: 0,
+    });
+
+    // Case 1: unpinned cadence whose reviewed payload threads on SL_SMTP even though
+    // a later step-0 receipt was sent from SL_OTHER.
+    const email = "mismatch-thread-wait@target.example";
+    const prospectId = ledger.upsertProspect({ email, name: "Taylor" });
+    const latestReceiptId = ledger.recordReceipt({
+      playName: play,
+      callType: "email.send",
+      senderIdentity: SL_OTHER.id,
+    });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: play,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: latestReceiptId,
+      metadata: { subject: "Intro" },
+    });
+    ledger.enrollCadence({
+      prospectId,
+      playName: play,
+      nextDueAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(ledger.getSenderAssignment(email)).toBeNull();
+
+    const res = await runCadenceStepForProspect({
+      prospectId,
+      playName: play,
+      dryRun: false,
+      persistedPayload: {
+        kind: "email",
+        subject: "Re: Intro",
+        body: "Following up in the original thread.",
+        thread: { identityId: SL_SMTP.id, inReplyTo: "<intro-1@acme.example>" },
+      },
+    });
+    expect(res.note).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+
+    const cad = ledger.getCadence(prospectId, play)!;
+    expect(cad.last_send_error).toBe(CADENCE_MAILBOX_CREDENTIALS_MISSING);
+    expect(cad.credentials_wait_identity).toBe(SL_SMTP.id);
+
+    const missingSnap = {
+      missingIds: new Set([SL_SMTP.id]),
+      allMissing: false,
+    };
+    const missingFilter = {
+      missingIdentityIds: missingSnap.missingIds,
+      allIdentitiesMissing: false,
+    };
+    expect(core.isCadenceWaitingForMailboxCredentials(cad, missingSnap, ledger)).toBe(true);
+    expect(ledger.countCadencesWaitingForMailboxCredentials(missingFilter)).toBeGreaterThanOrEqual(
+      1,
+    );
+
+    // Reconnecting the other mailbox (latest step-0 receipt) must NOT clear this hold.
+    ledger.clearMailboxCredentialsWaiting(SL_OTHER.id);
+    expect(ledger.getCadence(prospectId, play)?.last_send_error).toBe(
+      CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    );
+
+    // Reconnecting the mailbox that actually owns the hold clears both error and wait identity.
+    ledger.clearMailboxCredentialsWaiting(SL_SMTP.id);
+    const cleared = ledger.getCadence(prospectId, play)!;
+    expect(cleared.last_send_error).toBeNull();
+    expect(cleared.credentials_wait_identity).toBeNull();
+  });
 });

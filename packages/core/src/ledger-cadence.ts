@@ -21,6 +21,9 @@ import type { CadencePlanStep, ChannelEventRecord, SequenceEventRecord } from ".
  * cadence plans. Ledger delegates its cadence methods here.
  */
 
+/** Sentinel stored in `cadence_state.credentials_wait_identity` for a pool-wide wait (any mailbox clears it). */
+export const CADENCE_WAIT_ANY_MAILBOX = "*";
+
 /** A `cadence_state` row joined with the prospect details needed by cadence surfaces. */
 export interface CadenceWithProspect {
   prospect_id: number;
@@ -49,6 +52,8 @@ export interface CadenceWithProspect {
   last_send_error: string | null;
   /** ISO timestamp of `last_send_error`. */
   last_send_error_at: string | null;
+  /** Mailbox identity owning a credentials-missing wait, `*` for pool-wide, or null when unset. */
+  credentials_wait_identity?: string | null;
   /**
    * The offer the sequence carries, as JSON (`CadenceOfferJson`): written at
    * enrollment, changed only by `setCadenceOffer`, kept when the cadence
@@ -143,6 +148,7 @@ export function enrollCadence(
        stopped_at = NULL,
        last_send_error = NULL,
        last_send_error_at = NULL,
+       credentials_wait_identity = NULL,
        -- A sequence that ended (left, blocked) starts over without its old
        -- badge; a live one keeps an out-of-office hold.
        held_until = CASE WHEN cadence_state.status = 'active' THEN cadence_state.held_until END,
@@ -715,7 +721,8 @@ export function advanceCadence(
        SET current_step = ?, next_due_at = ?, last_polled_at = datetime('now'),
            next_step_draft_json = NULL, next_step_drafted_at = NULL,
            sending_started_at = NULL,
-           last_send_error = NULL, last_send_error_at = NULL
+           last_send_error = NULL, last_send_error_at = NULL,
+           credentials_wait_identity = NULL
        WHERE prospect_id = ? AND play_name = ?`,
     ).run(input.newStep, input.nextDueAt, input.prospectId, input.playName);
     // The step just advanced past is the one the open draft was for, and
@@ -774,13 +781,25 @@ function seedCadenceDraftVersion(
  */
 export function recordCadenceSendError(
   db: Database,
-  input: { prospectId: number; playName: string; error: string },
+  input: {
+    prospectId: number;
+    playName: string;
+    error: string;
+    /** Mailbox owning a credentials-missing wait (`null` = pool-wide; omitted = legacy fallback). */
+    waitIdentityId?: string | null;
+  },
 ): void {
+  const error = input.error.slice(0, 200);
+  const waitIdentity =
+    error === CADENCE_MAILBOX_CREDENTIALS_MISSING && input.waitIdentityId !== undefined
+      ? (input.waitIdentityId ?? CADENCE_WAIT_ANY_MAILBOX)
+      : null;
   db.prepare(
     `UPDATE cadence_state
-     SET last_send_error = ?, last_send_error_at = datetime('now')
+     SET last_send_error = ?, last_send_error_at = datetime('now'),
+         credentials_wait_identity = ?
      WHERE prospect_id = ? AND play_name = ?`,
-  ).run(input.error.slice(0, 200), input.prospectId, input.playName);
+  ).run(error, waitIdentity, input.prospectId, input.playName);
 }
 
 /**
@@ -793,7 +812,8 @@ export function clearCadenceSendError(
   input: { prospectId: number; playName: string; onlyIf?: string },
 ): void {
   db.prepare(
-    `UPDATE cadence_state SET last_send_error = NULL, last_send_error_at = NULL
+    `UPDATE cadence_state
+     SET last_send_error = NULL, last_send_error_at = NULL, credentials_wait_identity = NULL
      WHERE prospect_id = ? AND play_name = ? AND (? IS NULL OR last_send_error = ?)`,
   ).run(input.prospectId, input.playName, input.onlyIf ?? null, input.onlyIf ?? null);
 }
@@ -842,6 +862,7 @@ export function countCadencesWaitingForMailboxCredentials(
     .query(
       `SELECT
          sa.identity_id AS assigned_identity,
+         cs.credentials_wait_identity AS wait_identity,
          (
            SELECT r.sender_identity
            FROM sequence_events se
@@ -860,12 +881,17 @@ export function countCadencesWaitingForMailboxCredentials(
     )
     .all(CADENCE_MAILBOX_CREDENTIALS_MISSING) as Array<{
     assigned_identity: string | null;
+    wait_identity: string | null;
     intro_identity: string | null;
   }>;
   let count = 0;
   for (const r of rows) {
     if (r.assigned_identity) {
       if (liveFilter.missingIdentityIds.has(r.assigned_identity)) count++;
+    } else if (r.wait_identity === CADENCE_WAIT_ANY_MAILBOX) {
+      if (liveFilter.allIdentitiesMissing) count++;
+    } else if (r.wait_identity) {
+      if (liveFilter.missingIdentityIds.has(r.wait_identity)) count++;
     } else if (r.intro_identity) {
       if (liveFilter.missingIdentityIds.has(r.intro_identity)) count++;
     } else if (liveFilter.allIdentitiesMissing) {
@@ -877,14 +903,14 @@ export function countCadencesWaitingForMailboxCredentials(
 
 /**
  * Clear the missing-credentials wait state on active cadences bound to a
- * now-connected mailbox. A wait is bound the way the readers resolve it: to
- * the prospect's pinned sender, else the latest intro's sender, else to no
- * mailbox at all (every identity was missing), which any connection ends.
+ * now-connected mailbox. A wait is bound the way execution and readers resolve it:
+ * pinned sender, else the recorded hold identity (`*` = any mailbox), else the
+ * legacy latest-intro fallback or any mailbox.
  */
 export function clearMailboxCredentialsWaiting(db: Database, identityId: string): void {
   db.prepare(
     `UPDATE cadence_state
-     SET last_send_error = NULL, last_send_error_at = NULL
+     SET last_send_error = NULL, last_send_error_at = NULL, credentials_wait_identity = NULL
      WHERE status = 'active'
        AND last_send_error = ?
        AND COALESCE(
@@ -893,6 +919,10 @@ export function clearMailboxCredentialsWaiting(db: Database, identityId: string)
            JOIN sender_assignments sa ON lower(trim(p.email)) = sa.email
            WHERE p.id = cadence_state.prospect_id
          ),
+         CASE
+           WHEN credentials_wait_identity = ? THEN ?
+           ELSE credentials_wait_identity
+         END,
          (
            SELECT r.sender_identity FROM sequence_events se
            JOIN receipts r ON r.id = se.receipt_id
@@ -905,7 +935,13 @@ export function clearMailboxCredentialsWaiting(db: Database, identityId: string)
          ),
          ?
        ) = ?`,
-  ).run(CADENCE_MAILBOX_CREDENTIALS_MISSING, identityId, identityId);
+  ).run(
+    CADENCE_MAILBOX_CREDENTIALS_MISSING,
+    CADENCE_WAIT_ANY_MAILBOX,
+    identityId,
+    identityId,
+    identityId,
+  );
 }
 
 export function setCadenceStatus(
@@ -930,9 +966,11 @@ export function setCadenceStatus(
          next_step_drafted_at = CASE WHEN ? = 'active' THEN next_step_drafted_at ELSE NULL END,
          sending_started_at = CASE WHEN ? = 'active' THEN sending_started_at ELSE NULL END,
          last_send_error = CASE WHEN ? = 'active' THEN last_send_error ELSE NULL END,
-         last_send_error_at = CASE WHEN ? = 'active' THEN last_send_error_at ELSE NULL END
+         last_send_error_at = CASE WHEN ? = 'active' THEN last_send_error_at ELSE NULL END,
+         credentials_wait_identity = CASE WHEN ? = 'active' THEN credentials_wait_identity ELSE NULL END
      WHERE prospect_id = ? AND play_name = ?`,
   ).run(
+    input.status,
     input.status,
     input.status,
     input.status,
@@ -979,7 +1017,8 @@ export function stopCadence(
          SET status = 'stopped', stop_reason = ?, stop_note = ?, stopped_at = datetime('now'),
              next_due_at = NULL,
              next_step_draft_json = NULL, next_step_drafted_at = NULL,
-             sending_started_at = NULL, last_send_error = NULL, last_send_error_at = NULL
+             sending_started_at = NULL, last_send_error = NULL, last_send_error_at = NULL,
+             credentials_wait_identity = NULL
          WHERE prospect_id = ? AND play_name = ? AND status = 'active'
            AND (sending_started_at IS NULL OR ? = 1)`,
       )
@@ -1022,7 +1061,8 @@ export function expireUnsentLinkedInInvites(
             SET status = 'completed', stop_reason = 'invite_expired', stop_note = ?,
                 stopped_at = datetime('now'), next_due_at = NULL,
                 next_step_draft_json = NULL, next_step_drafted_at = NULL,
-                last_send_error = NULL, last_send_error_at = NULL
+                last_send_error = NULL, last_send_error_at = NULL,
+                credentials_wait_identity = NULL
           WHERE status = 'active' AND sending_started_at IS NULL
             AND next_due_at IS NOT NULL AND julianday(next_due_at) < julianday(?)
             AND last_send_error IS NOT ?
@@ -1508,7 +1548,8 @@ export function suppressCadencesForReply(
         `UPDATE cadence_state
        SET status = 'replied', next_due_at = NULL,
            next_step_draft_json = NULL, next_step_drafted_at = NULL,
-           last_send_error = NULL, last_send_error_at = NULL
+           last_send_error = NULL, last_send_error_at = NULL,
+           credentials_wait_identity = NULL
        WHERE prospect_id = ? AND status IN ('active','paused')`,
       ).run(prospectId);
       drafts.closeAllForProspect(prospectId, "discarded", "abandoned");
@@ -1532,7 +1573,8 @@ function markCadenceReplied(
     `UPDATE cadence_state
      SET status = 'replied', next_due_at = NULL,
          next_step_draft_json = NULL, next_step_drafted_at = NULL,
-         last_send_error = NULL, last_send_error_at = NULL
+         last_send_error = NULL, last_send_error_at = NULL,
+         credentials_wait_identity = NULL
      WHERE prospect_id = ? AND play_name = ? AND status IN ('active','paused')`,
   ).run(prospectId, playName);
   drafts.closeAllForCadence(prospectId, playName, "discarded", "abandoned");

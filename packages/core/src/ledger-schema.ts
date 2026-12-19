@@ -1453,6 +1453,13 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "sender_assignments", "first_send_holds", "INTEGER");
     },
   },
+  {
+    version: 69,
+    name: "cadence-state-credentials-wait-identity",
+    up: (db) => {
+      addColumnIfMissing(db, "cadence_state", "credentials_wait_identity", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

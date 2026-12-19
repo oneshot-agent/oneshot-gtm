@@ -7,6 +7,7 @@ import { loadConfig } from "./config.ts";
 import { parseBounce } from "./gmail.ts";
 import { resolveIdentities } from "./identities.ts";
 import { getLedger, type Ledger } from "./ledger.ts";
+import { CADENCE_WAIT_ANY_MAILBOX } from "./ledger-cadence.ts";
 import { classifyReply } from "./reply-classify.ts";
 import { parallelMap } from "./parallel.ts";
 import {
@@ -583,6 +584,7 @@ export function isCadenceWaitingForMailboxCredentials(
   row: {
     status: string;
     last_send_error?: string | null;
+    credentials_wait_identity?: string | null;
     prospect_id: number;
     play_name: string;
     prospect_email?: string | null;
@@ -598,6 +600,8 @@ export function isCadenceWaitingForMailboxCredentials(
     ? (ledger.getSenderAssignment?.(row.prospect_email) ?? null)
     : null;
   if (assigned) return snapshot.missingIds.has(assigned);
+  if (row.credentials_wait_identity === CADENCE_WAIT_ANY_MAILBOX) return snapshot.allMissing;
+  if (row.credentials_wait_identity) return snapshot.missingIds.has(row.credentials_wait_identity);
   const introSender =
     ledger.introSenderIdentityForCadence?.(row.prospect_id, row.play_name) ?? null;
   if (introSender) return snapshot.missingIds.has(introSender);

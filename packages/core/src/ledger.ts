@@ -835,7 +835,12 @@ export class Ledger {
   }
 
   /** @see ledger-cadence.ts#recordCadenceSendError */
-  recordCadenceSendError(input: { prospectId: number; playName: string; error: string }): void {
+  recordCadenceSendError(input: {
+    prospectId: number;
+    playName: string;
+    error: string;
+    waitIdentityId?: string | null;
+  }): void {
     cadRecordCadenceSendError(this.db, input);
   }
 

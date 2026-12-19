@@ -2524,10 +2524,10 @@ export async function runCadenceStepForProspect(
     ? (ledger.getSenderAssignment?.(cadence.prospect_email) ?? null)
     : null;
   const checkMissingMailboxCredentials = (
-    identityId: string | null | undefined,
+    selection: { checkId: string | null; waitIdentityId: string | null } | null,
   ): RunCadenceStepResult | null => {
-    if (step.channel !== "email" || !identityId) return null;
-    const sender = resolveIdentities(cfg).find((i) => i.id === identityId);
+    if (step.channel !== "email" || !selection?.checkId) return null;
+    const sender = resolveIdentities(cfg).find((i) => i.id === selection.checkId);
     if (!sender || !isMailboxCredentialsMissingFor(sender)) return null;
     if (!opts.dryRun) {
       const recordMissing = () => {
@@ -2535,6 +2535,7 @@ export async function runCadenceStepForProspect(
           prospectId: opts.prospectId,
           playName: opts.playName,
           error: CADENCE_MAILBOX_CREDENTIALS_MISSING,
+          waitIdentityId: selection.waitIdentityId,
         });
       };
       if (!withEmailStepClaim(opts, emailClaim, recordMissing)) {
@@ -2553,15 +2554,23 @@ export async function runCadenceStepForProspect(
   const allIdentities = resolveIdentities(cfg);
   const allEmailIdentitiesMissing =
     allIdentities.length > 0 && allIdentities.every((i) => isMailboxCredentialsMissingFor(i));
-  const selectedSenderIdForThread = (
+  const selectedSenderForThread = (
     threadIdentityId?: string | null,
     threads = stepThreadsIntoIntro,
-  ): string | null => {
-    if (assignedSenderId) return assignedSenderId;
-    if (!threadIdentityId) return allEmailIdentitiesMissing ? allIdentities[0]!.id : null;
-    if (requiresThread && threads) return threadIdentityId;
-    // Unassigned non-thread-required steps route to a healthy identity when one exists.
-    return allEmailIdentitiesMissing ? threadIdentityId : null;
+  ): { checkId: string | null; waitIdentityId: string | null } => {
+    if (assignedSenderId) return { checkId: assignedSenderId, waitIdentityId: assignedSenderId };
+    if (!threadIdentityId) {
+      return allEmailIdentitiesMissing
+        ? { checkId: allIdentities[0]!.id, waitIdentityId: null }
+        : { checkId: null, waitIdentityId: null };
+    }
+    if (requiresThread && threads) {
+      return { checkId: threadIdentityId, waitIdentityId: threadIdentityId };
+    }
+    // Unassigned non-thread-required steps can send as soon as any mailbox connects.
+    return allEmailIdentitiesMissing
+      ? { checkId: threadIdentityId, waitIdentityId: null }
+      : { checkId: null, waitIdentityId: null };
   };
   // Before offer checks or LLM drafting: wait when the sender this email will
   // actually use is missing direct credentials (including an unassigned step
@@ -2574,7 +2583,7 @@ export async function runCadenceStepForProspect(
       ? introSenderIdentityId(opts.prospectId, opts.playName)
       : null);
   const pinnedCredsWait = checkMissingMailboxCredentials(
-    selectedSenderIdForThread(preOfferThreadId, persistedThreadId ? true : stepThreadsIntoIntro),
+    selectedSenderForThread(preOfferThreadId, persistedThreadId ? true : stepThreadsIntoIntro),
   );
   if (pinnedCredsWait) return pinnedCredsWait;
   // An email touch of an offer-making play restates the sequence's offer. The
@@ -2621,7 +2630,7 @@ export async function runCadenceStepForProspect(
       ? null
       : await introThreadForStep(seq, stepEntryIndex, opts.prospectId, opts.playName);
   const introCredsWait = checkMissingMailboxCredentials(
-    selectedSenderIdForThread(intro?.identityId),
+    selectedSenderForThread(intro?.identityId),
   );
   if (introCredsWait) return introCredsWait;
   // Before the draft is paid for. A stored preview is checked again: the
@@ -2764,6 +2773,9 @@ export async function runCadenceStepForProspect(
       // the LinkedIn sweep records its outcome, and Send checks it again.
       const unconfirmed = (err as Error)?.name === "UncertainSendError";
       const missingCreds = isMailboxCredentialsMissing(err) || isCredentialsMissingDeferred(err);
+      const waitIdentityId = isCredentialsMissingDeferred(err)
+        ? ((err as { identityId?: string }).identityId ?? null)
+        : null;
       const recordError = () => {
         if (unconfirmed || missingCreds || !isSendDeferred(err))
           ledger.recordCadenceSendError({
@@ -2778,6 +2790,7 @@ export async function runCadenceStepForProspect(
                   : isThreadUnavailable(err)
                     ? NO_THREAD_NOTE
                     : ((err as Error)?.message ?? "send failed"),
+            ...(missingCreds ? { waitIdentityId } : {}),
           });
       };
       if (built.kind === "email") {
