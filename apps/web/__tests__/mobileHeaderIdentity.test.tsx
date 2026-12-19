@@ -42,6 +42,7 @@ it("links the missing credentials warning to mailbox setup in Replies", async ()
   const html = await header(null, 2);
   expect(html).toContain("mailboxes: 2");
   expect(html).toContain("credentials missing");
+  expect(textShownBelowMd(html)).toContain("credentials missing");
   expect(html).toContain('href="/inbox?connect=mailbox"');
   expect(await header(null)).not.toContain("credentials missing");
 });

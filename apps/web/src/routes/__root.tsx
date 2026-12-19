@@ -360,7 +360,7 @@ function RootLayout() {
 
           {/* One grid row: the header, and the live call bar under it when a call is on. */}
           <div className="min-w-0">
-            <header className="flex min-w-0 items-center justify-between border-b border-ink-rule bg-ink-bg/70 px-6 py-2.5 backdrop-blur-[2px]">
+            <header className="flex min-w-0 flex-wrap items-center justify-between gap-y-2 border-b border-ink-rule bg-ink-bg/70 px-6 py-2.5 backdrop-blur-[2px]">
               <button
                 type="button"
                 aria-label="Open navigation"
@@ -391,11 +391,9 @@ function RootLayout() {
                   </>
                 ) : null}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="contents items-center gap-3 sm:flex">
                 <PrivacyToggle />
-                <div className="hidden sm:block">
-                  <StatusBar missingMailboxes={navSummary.data?.missingMailboxCredentials} />
-                </div>
+                <StatusBar missingMailboxes={navSummary.data?.missingMailboxCredentials} />
               </div>
             </header>
             {/* Every call on now, on every page; it also keeps your own call moving. */}

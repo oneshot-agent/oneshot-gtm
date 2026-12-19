@@ -36,13 +36,17 @@ export function StatusBar({ missingMailboxes = 0 }: { missingMailboxes?: number 
   const delivery = pickCheck(checks, (c) => c.name === "send delivery");
 
   return (
-    <div className="flex items-center gap-1.5">
-      <WalletPill checks={checks} loading={doctor.isLoading} />
-      <HealthPill label="llm" check={llm} loading={doctor.isLoading} />
-      <HealthPill label="ledger" check={ledger} loading={doctor.isLoading} />
+    <div className="contents items-center gap-1.5 sm:flex">
+      <div className="hidden items-center gap-1.5 sm:flex">
+        <WalletPill checks={checks} loading={doctor.isLoading} />
+        <HealthPill label="llm" check={llm} loading={doctor.isLoading} />
+        <HealthPill label="ledger" check={ledger} loading={doctor.isLoading} />
+        {delivery && delivery.severity !== "ok" && <DeliveryPill check={delivery} />}
+      </div>
       {missingMailboxes > 0 && (
         <Link
           to="/inbox"
+          className="max-sm:basis-full"
           search={{ connect: "mailbox" }}
           aria-label="Connect mailboxes with missing credentials"
         >
@@ -54,7 +58,6 @@ export function StatusBar({ missingMailboxes = 0 }: { missingMailboxes?: number 
           />
         </Link>
       )}
-      {delivery && delivery.severity !== "ok" && <DeliveryPill check={delivery} />}
     </div>
   );
 }
