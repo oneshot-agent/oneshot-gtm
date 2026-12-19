@@ -386,6 +386,10 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     // identity's took seconds per sync on an 80k-message workspace.
     health.messages = store.countForIdentity(identityId);
   } catch (err) {
+    if (!identityMatches(activeAddress)) {
+      aborted = true;
+      return;
+    }
     if (isMailboxCredentialsMissing(err)) {
       health.status = "credentials_missing";
       health.error = err.message;
@@ -414,7 +418,7 @@ async function syncIdentity(identityId: string, address: string, ledger: Ledger)
     }
   } finally {
     client?.close();
-    if (!aborted) store.setState(`health:${identityId}`, health);
+    if (!aborted && identityMatches(activeAddress)) store.setState(`health:${identityId}`, health);
   }
 }
 

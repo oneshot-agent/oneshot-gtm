@@ -1035,6 +1035,72 @@ describe("mailbox sync", () => {
     }
   });
 
+  it("discards a failed credentials_missing lookup when the identity address changed while in flight", async () => {
+    const mailboxConfig = await import("../src/mailbox-config.ts");
+    const { MailboxCredentialsMissingError } = mailboxConfig;
+    const boxId = "smartlead:rebind-fail";
+    mocks.identities = [{ id: boxId, address: "old@example.com", provider: "smartlead" }];
+
+    let rejectLookup!: (err: Error) => void;
+    const pendingLookup = new Promise<Awaited<ReturnType<typeof mailboxConfig.mailboxConnection>>>(
+      (_resolve, reject) => {
+        rejectLookup = reject;
+      },
+    );
+    const connSpy = vi
+      .spyOn(mailboxConfig, "mailboxConnection")
+      .mockImplementationOnce(async () => pendingLookup);
+
+    try {
+      const inFlight = syncSmartleadMailboxes(true, [boxId]);
+      await Promise.resolve();
+      // Rebind to a new address before the old lookup rejects.
+      mocks.identities = [{ id: boxId, address: "new@example.com", provider: "smartlead" }];
+      rejectLookup(
+        new MailboxCredentialsMissingError("Direct mailbox credentials are unavailable.", {
+          imap: { host: "imap.gmail.com", port: 993, secure: true, user: "old@example.com" },
+          smtp: { host: "smtp.gmail.com", port: 465, secure: true, user: "old@example.com" },
+        }),
+      );
+      await inFlight;
+
+      expect(
+        isMailboxCredentialsMissingFor({
+          id: boxId,
+          provider: "smartlead",
+          address: "new@example.com",
+          sendVia: "smtp",
+        }),
+      ).toBe(false);
+      expect(mailboxHealth().find((h) => h.identityId === boxId)?.status).not.toBe(
+        "credentials_missing",
+      );
+    } finally {
+      connSpy.mockRestore();
+    }
+
+    // When the address is unchanged, the failure is still recorded.
+    const unchangedSpy = vi.spyOn(mailboxConfig, "mailboxConnection").mockRejectedValueOnce(
+      new MailboxCredentialsMissingError("Direct mailbox credentials are unavailable.", {
+        imap: { host: "imap.gmail.com", port: 993, secure: true, user: "new@example.com" },
+        smtp: { host: "smtp.gmail.com", port: 465, secure: true, user: "new@example.com" },
+      }),
+    );
+    try {
+      await syncSmartleadMailboxes(true, [boxId]);
+      expect(
+        isMailboxCredentialsMissingFor({
+          id: boxId,
+          provider: "smartlead",
+          address: "new@example.com",
+          sendVia: "smtp",
+        }),
+      ).toBe(true);
+    } finally {
+      unchangedSpy.mockRestore();
+    }
+  });
+
   it("clears waiting cadences (pinned and unassigned intro-threaded) as soon as credentials resolve even if IMAP sync fails", async () => {
     const { CADENCE_MAILBOX_CREDENTIALS_MISSING } = await import("@oneshot-gtm/shared-types");
     const boxId = "smartlead:recover-imap-fail@example.com";
