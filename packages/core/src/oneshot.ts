@@ -633,9 +633,11 @@ async function keyedSend(args: {
   threadKey?: string | null;
   isDefinite: (err: unknown) => boolean;
   settledStatus: "submitted" | "confirmed";
+  /** `audit` is the context the receipt records: `sentAudit` of the content sent. */
   send: (
     messageId: string | null,
     content: SendContent,
+    audit: CallContext,
   ) => Promise<SendOut & { messageId: string | null; subject?: string }>;
 }): Promise<KeyedOut> {
   // Ahead of the claim, so a send that lost its row records no attempt.
@@ -692,15 +694,21 @@ async function keyedSend(args: {
       claim.send.recipient === args.input.to.trim().toLowerCase()
         ? args.input.to
         : claim.send.recipient;
-    const out = await args.send(claim.send.messageId, {
-      to: claimedTo,
-      subject: claim.send.subject,
-      body: claim.send.body,
-      inReplyTo: claim.send.inReplyTo,
-      references: claim.send.references,
-      threadKey: claim.send.threadKey,
-      providerKeyGeneration: claim.send.providerKeyGeneration,
-    });
+    const out = await args.send(
+      claim.send.messageId,
+      {
+        to: claimedTo,
+        subject: claim.send.subject,
+        body: claim.send.body,
+        inReplyTo: claim.send.inReplyTo,
+        references: claim.send.references,
+        threadKey: claim.send.threadKey,
+        providerKeyGeneration: claim.send.providerKeyGeneration,
+      },
+      claim.send.subject === args.input.subject
+        ? args.ctx
+        : sentAudit(args.ctx, claim.send.subject),
+    );
     store.mark(args.key, args.settledStatus, {
       messageId: out.messageId,
       receiptId: out.receiptId,
@@ -738,6 +746,16 @@ async function keyedSend(args: {
   }
 }
 
+/**
+ * The audit context of the email on the row. A replay or exact resend is the
+ * stored email, so its receipt names that subject, not the caller's draft.
+ */
+function sentAudit(ctx: CallContext, subject: string): CallContext {
+  const named = ctx.decisionContext?.["subject"];
+  if (typeof named !== "string" || named === subject) return ctx;
+  return { ...ctx, decisionContext: { ...ctx.decisionContext, subject } };
+}
+
 export function recoverAcceptedEmailReceipt(key: string, to: string, ctx: CallContext): number {
   const prior = getLedger().outboundSends.get(key);
   if (!prior || !transportAccepted(prior)) throw new Error("Email acceptance not recorded");
@@ -758,7 +776,7 @@ function replayKeyedSend(
   if (receiptId == null) {
     // Sent, but the process died before the receipt: record it now, once.
     receiptId = recordCallReceipt({
-      ctx,
+      ctx: sentAudit(ctx, prior.subject),
       callType,
       signedReceipt: {
         provider: prior.transport === "smtp" ? "smartlead" : prior.transport,
@@ -848,7 +866,7 @@ async function sendEmailViaMailboxSmtp(
     thread: threadHeaders(thread),
     isDefinite: (err) => !accepted && (err instanceof MailboxSubmitError ? err.definite : true),
     settledStatus: "submitted",
-    send: async (messageId, content) => {
+    send: async (messageId, content, audit) => {
       const sent = await sendMailboxInitial({
         identityId: identity.id,
         connection,
@@ -871,7 +889,7 @@ async function sendEmailViaMailboxSmtp(
         email: { id: sent.messageId, provider_message_id: sent.messageId, status: "sent" },
       };
       const receiptId = recordCallReceipt({
-        ctx,
+        ctx: audit,
         callType: "email.send",
         signedReceipt: {
           provider: "smartlead",
@@ -993,7 +1011,7 @@ async function sendEmailViaGmail(
     threadKey: thread?.gmailThreadId ?? null,
     isDefinite: gmailFailureIsDefinite,
     settledStatus: "submitted",
-    send: async (_messageId, content) => {
+    send: async (_messageId, content, audit) => {
       // A row written before thread ids were stored takes this attempt's only
       // when its own headers show both answer the same email.
       const threadId =
@@ -1001,7 +1019,7 @@ async function sendEmailViaGmail(
         (thread?.inReplyTo === content.inReplyTo ? thread?.gmailThreadId : undefined);
       const out = await sendEmailViaGmailOnce(
         { ...input, to: content.to, subject: content.subject, body: content.body },
-        ctx,
+        audit,
         identity,
         content.inReplyTo
           ? {
@@ -1227,12 +1245,36 @@ async function dispatchViaIdentity(
   if (identity.provider === "smartlead") {
     if (identity.sendVia === "smtp")
       return sendEmailViaMailboxSmtp(input, ctx, identity, key, thread);
-    return {
-      ...(await sendEmailViaSmartlead(input, ctx, identity)),
-      subject: input.subject,
-      to: input.to,
-      resent: false,
-    };
+    if (!input.idempotencyKey || !getLedger().outboundSends.get(key)) {
+      return {
+        ...(await sendEmailViaSmartlead(input, ctx, identity)),
+        subject: input.subject,
+        to: input.to,
+        resent: false,
+      };
+    }
+    // This transport takes no key, but an attempt another transport left under
+    // the caller's still decides: replayed, refused or resent as stored, and settled.
+    return keyedSend({
+      key,
+      identity,
+      transport: "smartlead",
+      input,
+      ctx,
+      messageId: null,
+      sentEvidence: false,
+      // No Sent copy is read for it: a failure is retried, as it is without a key.
+      isDefinite: () => true,
+      settledStatus: "confirmed",
+      send: async (_messageId, content, audit) => {
+        const out = await sendEmailViaSmartlead(
+          { ...input, to: content.to, subject: content.subject, body: content.body },
+          audit,
+          identity,
+        );
+        return { ...out, messageId: out.result.request_id ?? null };
+      },
+    });
   }
   // Explicit guard: a provider this branch doesn't know must NEVER fall
   // through to the paid OneShot SDK path below.
@@ -1289,7 +1331,7 @@ async function dispatchViaIdentity(
       isDefinite: oneshotFailureIsDefinite,
       settledStatus: "confirmed",
       threadKey,
-      send: async (_messageId, content) => {
+      send: async (_messageId, content, audit) => {
         // The subject on the row decides the mode, so an exact resend goes out
         // the way the attempt it repeats did: a "Re:" subject as a reply to the
         // first email, anything else as a new email without "Re:".
@@ -1303,6 +1345,7 @@ async function dispatchViaIdentity(
         const result = await withPaymentOperation(key, () =>
           agent.email({
             ...opts,
+            ...buildAuditOpts(audit, "email.send"),
             to: content.to,
             subject,
             body: toHtmlBody(content.body),
@@ -1320,7 +1363,7 @@ async function dispatchViaIdentity(
         );
         assertEmailSent(result);
         const receiptId = recordCallReceipt({
-          ctx,
+          ctx: audit,
           callType: "email.send",
           signedReceipt: result,
           costUsd: result.cost,

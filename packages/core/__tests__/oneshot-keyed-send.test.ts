@@ -700,6 +700,150 @@ describe("sendVia provider (the default)", () => {
       else process.env["SMARTLEAD_API_KEY"] = prior;
     }
   });
+
+  describe("for a key the mailbox's SMTP claimed before the switch", () => {
+    const first = { subject: "v1", body: "one" };
+    const redraft = { subject: "v2 rewritten", body: "two" };
+    let key = "";
+    let apiKey: string | undefined;
+    const send = (text: { subject: string; body: string }) =>
+      sendEmail({ to, ...text, idempotencyKey: key, acceptedOnly: true }, ctx);
+    const posted = () =>
+      mocks.fetch.mock.calls.map(
+        (call) => JSON.parse((call[1] as { body: string }).body) as Record<string, unknown>,
+      );
+
+    beforeEach(() => {
+      apiKey = process.env["SMARTLEAD_API_KEY"];
+      process.env["SMARTLEAD_API_KEY"] = "sl-test-key";
+      key = keyFor();
+      mocks.fetch.mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ success: true, data: { message_id: "msg_1" } }), {
+            status: 200,
+          }),
+      );
+    });
+    afterEach(() => {
+      if (apiKey === undefined) delete process.env["SMARTLEAD_API_KEY"];
+      else process.env["SMARTLEAD_API_KEY"] = apiKey;
+    });
+    const switchToProvider = () => {
+      mocks.identities = [{ ...SMTP_ID, sendVia: "provider" }];
+    };
+
+    it("replays the accepted email instead of sending a second one", async () => {
+      const sent = await send(first);
+      switchToProvider();
+
+      const again = await send(redraft);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+      expect(again).toMatchObject({ resent: true, subject: "v1", receiptId: sent.receiptId });
+      expect(ledger.outboundSends.get(key)).toMatchObject({ transport: "smtp", attempts: 1 });
+    });
+
+    it("refuses an attempt the sweep gave up on: nothing sent, nothing counted as sent", async () => {
+      mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+      await expect(send(first)).rejects.toBeInstanceOf(UncertainSendError);
+      // The mailbox could not be read: terminal, and never accepted.
+      ledger.outboundSends.mark(key, "not_found", { error: "mailbox unreadable" });
+      switchToProvider();
+
+      await expect(send(redraft)).rejects.toThrow(/could not be confirmed/);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(ledger.outboundSends.get(key)).toMatchObject({ status: "not_found", attempts: 1 });
+      expect(ledger.countReceipts()).toBe(0);
+    });
+
+    it("holds an attempt whose outcome is still unknown", async () => {
+      mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+      await expect(send(first)).rejects.toBeInstanceOf(UncertainSendError);
+      switchToProvider();
+
+      await expect(send(redraft)).rejects.toBeInstanceOf(UncertainSendError);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it("resends a pending exact resend as stored, once, and settles the key", async () => {
+      mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+      await expect(send(first)).rejects.toBeInstanceOf(UncertainSendError);
+      // The sweep read Sent and found no copy: the next attempt resends the same email.
+      ledger.outboundSends.mark(key, "failed", { error: "not in Sent" });
+      switchToProvider();
+
+      const out = await send(redraft);
+      expect(out).toMatchObject({ resent: true, subject: "v1" });
+      expect(posted()).toEqual([expect.objectContaining({ to, subject: "v1" })]);
+      expect(String(posted()[0]!["body"])).toContain("one");
+      expect(ledger.outboundSends.get(key)).toMatchObject({
+        ...first,
+        status: "confirmed",
+        transport: "smartlead",
+        attempts: 2,
+        receiptId: out.receiptId,
+      });
+
+      expect(await send(redraft)).toMatchObject({ resent: true, receiptId: out.receiptId });
+      expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+const audit = (subject: string) => ({
+  playName: "test-play",
+  decisionContext: { source: "play.initial", subject },
+});
+
+describe("the receipt of an email that is not the caller's draft", () => {
+  const first = { subject: "v1", body: "one" };
+  const redraft = { subject: "v2 rewritten", body: "two" };
+  const recorded = (receiptId: number) =>
+    JSON.parse(ledger.getReceipt(receiptId)!.decision_context!) as Record<string, unknown>;
+
+  it("names the stored subject an exact resend went out under", async () => {
+    const key = keyFor();
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(
+      sendEmail({ to, ...first, idempotencyKey: key }, audit(first.subject)),
+    ).rejects.toBeInstanceOf(UncertainSendError);
+    ledger.outboundSends.mark(key, "failed", { error: "not in Sent" });
+
+    const out = await sendEmail({ to, ...redraft, idempotencyKey: key }, audit(redraft.subject));
+    expect(out).toMatchObject({ resent: true, subject: "v1" });
+    expect(JSON.parse(ledger.getReceipt(out.receiptId)!.signed_receipt!)).toMatchObject({
+      subject: "v1",
+    });
+    expect(recorded(out.receiptId)).toMatchObject({ source: "play.initial", subject: "v1" });
+  });
+
+  it("names the accepted subject on a receipt synthesized for a replay", async () => {
+    const key = keyFor();
+    // Accepted, and the process stopped before its receipt.
+    ledger.outboundSends.claim({
+      key,
+      identityId: SMTP_ID.id,
+      transport: "smtp",
+      recipient: to,
+      ...first,
+      messageId: outboundMessageId(key, SMTP_ID.address!),
+      sentEvidence: true,
+    });
+    ledger.outboundSends.mark(key, "submitted");
+
+    const out = await sendEmail({ to, ...redraft, idempotencyKey: key }, audit(redraft.subject));
+    expect(mocks.smtp.sendMail).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ resent: true, subject: "v1" });
+    expect(recorded(out.receiptId)).toMatchObject({ source: "play.initial", subject: "v1" });
+  });
+
+  it("keeps the caller's context on a first send of its own draft", async () => {
+    const out = await sendEmail(
+      { to, ...first, idempotencyKey: keyFor() },
+      audit("the caller's label"),
+    );
+    expect(recorded(out.receiptId)).toMatchObject({ subject: "the caller's label" });
+  });
 });
 
 describe("mailbox replies", () => {
