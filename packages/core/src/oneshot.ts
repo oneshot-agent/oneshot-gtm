@@ -402,6 +402,9 @@ export class UncertainSendError extends Error {
   }
 }
 
+const SEND_NEVER_CONFIRMED =
+  "an earlier attempt could not be confirmed — not sending again, and not counting it as sent";
+
 /** Why a sender can't reply in a thread: another sender, a transport without its id, or a platform that refused it. */
 export type ThreadGap = "sender-changed" | "transport" | "reply-target";
 
@@ -648,6 +651,9 @@ async function keyedSend(args: {
     threadKey: args.threadKey ?? null,
   });
   if (claim.verdict === "already_sent") {
+    // The sweep also parks a never-accepted unknown outcome as not_found to
+    // stop resends; replaying it would invent a receipt and a sent step.
+    if (!transportAccepted(claim.send)) throw new UncertainSendError(SEND_NEVER_CONFIRMED);
     return replayKeyedSend(claim.send, args.input.to, args.ctx, args.callType);
   }
   if (claim.verdict !== "send") {
@@ -1336,6 +1342,10 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
   if (input.idempotencyKey) {
     const prior = getLedger().outboundSends.settleStalePending(input.idempotencyKey);
     if (prior?.status === "unresolved") throw new UncertainSendError(LEGACY_REPLY_UNRESOLVED);
+    // Before the contact-touch claim, so a refusal records no second touch.
+    if (prior?.status === "not_found" && !transportAccepted(prior)) {
+      throw new UncertainSendError(SEND_NEVER_CONFIRMED);
+    }
     if (
       prior &&
       prior.status !== "failed" &&
@@ -1343,9 +1353,7 @@ export async function sendEmail(input: SendEmailInput, ctx: CallContext) {
     ) {
       if (!transportAccepted(prior)) {
         throw new UncertainSendError(
-          prior.status === "not_found"
-            ? "an earlier attempt could not be confirmed — not sending again, and not counting it as sent"
-            : "an earlier attempt has an unknown outcome — not sending again",
+          "an earlier attempt has an unknown outcome — not sending again",
         );
       }
       // Reconciliation records an accepted delivery; it needs no current sender or thread.
