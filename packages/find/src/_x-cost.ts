@@ -8,7 +8,7 @@
  * stops at a ceiling.
  */
 
-export type XEngineName = "twitterapiio" | "xapi";
+export type XEngineName = "twitterapiio" | "xapi" | "xdataapi";
 
 export interface XRates {
   /** Per user profile returned. */
@@ -22,10 +22,15 @@ export interface XRates {
 /**
  * twitterapi.io: $0.18/1k user profiles, $0.15/1k tweets, $0.00015 minimum.
  * X API v2: $0.010/user, $0.005/post (docs.x.com/x-api/getting-started/pricing).
+ * xdataapi.io: 1 credit per tweet, 0.5 per retweeter profile, an empty page
+ * free on a paid key; $0.125/1k credits on the smallest pack, less on larger
+ * ones. A seed profile lookup is 1 credit, so the engine counts it as a post;
+ * a quote is billed as its post (the author comes free).
  */
 export const X_RATES: Record<XEngineName, XRates> = {
   twitterapiio: { user: 0.00018, post: 0.00015, minRequest: 0.00015 },
   xapi: { user: 0.01, post: 0.005, minRequest: 0 },
+  xdataapi: { user: 0.0000625, post: 0.000125, minRequest: 0 },
 };
 
 export class SpendExceeded extends Error {}
@@ -85,6 +90,12 @@ export function estimateHarvestCost(
 ): number {
   const r = X_RATES[engine];
   const tweets = opts.seeds * opts.tweetsPerSeed;
+  if (engine === "xdataapi") {
+    // Per seed: a profile and a timeline page, both at the post rate. Per
+    // tweet: reposters at the user rate, quotes at the post rate.
+    const posts = opts.seeds * (1 + 20) + tweets * opts.perTweet;
+    return posts * r.post + tweets * opts.perTweet * r.user;
+  }
   // Per seed: a timeline page. Per tweet: reposters + quoters, both user-bearing.
   const timelinePosts = opts.seeds * 20;
   const users = tweets * opts.perTweet * 2;

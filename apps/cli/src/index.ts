@@ -401,7 +401,7 @@ config
   .action(runOrFail((state: string) => configTelemetry(state === "on" ? "on" : "off")));
 config
   .command("x-engine [engine]")
-  .description("Show or switch the x-reposters data source (xapi or twitterapiio)")
+  .description("Show or switch the x-reposters data source (xapi or xdataapi)")
   .action(runOrFail((engine?: string) => configXEngine(engine)));
 config
   .command("linkedin-session")

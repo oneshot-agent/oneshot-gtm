@@ -24,12 +24,14 @@ describe("saveSecrets", () => {
       X_ACCESS_TOKEN: "at",
       X_ACCESS_SECRET: "ats",
       TWITTERAPI_IO_KEY: "tio",
+      XDATAAPI_KEY: "xda",
     });
     saveSecrets({ OPENROUTER_API_KEY: "sk-or-later" });
     const after = readFileSync(secretsPath(), "utf8");
     expect(after).toContain("X_API_KEY=ck");
     expect(after).toContain("X_ACCESS_SECRET=ats");
     expect(after).toContain("TWITTERAPI_IO_KEY=tio");
+    expect(after).toContain("XDATAAPI_KEY=xda");
     expect(after).toContain("OPENROUTER_API_KEY=sk-or-later");
   });
 });

@@ -87,6 +87,7 @@ export async function harvestReposters(
         skipped++;
         continue;
       }
+      let phase: "retweet" | "quote" = "retweet";
       try {
         const reposters = await client.retweetedBy(t.id);
         for (const u of reposters) add(u, t, "retweet");
@@ -95,12 +96,15 @@ export async function harvestReposters(
         // skip ledger must still know this page was purchased, or the next
         // run re-buys it. The exact double-billing the ledger prevents.
         harvestedIds.push(t.id);
+        phase = "quote";
         const quoters = await client.quoteTweets(t.id);
         for (const u of quoters) add(u, t, "quote");
         tweetsScanned++;
         log(`    ${t.id}: ${reposters.length} reposters, ${quoters.length} quoters`);
       } catch (e) {
         if (isStop(e)) {
+          // Pages bought inside the call that stopped are kept.
+          if (e instanceof BudgetExhausted) for (const u of e.partial) add(u, t, phase);
           stoppedEarly = (e as Error).message;
           log(`  ${stoppedEarly}`);
           break outer;

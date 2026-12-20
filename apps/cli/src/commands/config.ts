@@ -738,22 +738,28 @@ export async function configXEngine(engineArg?: string): Promise<void> {
       note(c.dim("stored config is unparseable — treating as defaults"));
     }
   }
-  const current: XEngine = config["engine"] === "twitterapiio" ? "twitterapiio" : "xapi";
+  const current: XEngine =
+    config["engine"] === "twitterapiio"
+      ? "twitterapiio"
+      : config["engine"] === "xdataapi"
+        ? "xdataapi"
+        : "xapi";
 
   if (!engineArg) {
     note(`engine: ${c.cyan(current)} · trigger ${stored?.enabled ? "enabled" : "disabled"}`);
     note(
       `  X API (first-party):  X_API_KEY ${set("X_API_KEY")} · X_API_SECRET ${set("X_API_SECRET")} · X_ACCESS_TOKEN ${set("X_ACCESS_TOKEN")} · X_ACCESS_SECRET ${set("X_ACCESS_SECRET")}`,
     );
-    note(`  twitterapi.io:        TWITTERAPI_IO_KEY ${set("TWITTERAPI_IO_KEY")}`);
+    note(`  xdataapi.io:          XDATAAPI_KEY ${set("XDATAAPI_KEY")}`);
+    note(c.dim("  twitterapi.io:        stopped its API on 2026-12-19"));
     const ready = checkReadiness(spec, config);
     note(ready.ready ? c.green("ready") : `not ready — ${ready.reason}`);
-    note(c.dim(`switch with: oneshot-gtm config x-engine <xapi|twitterapiio>`));
+    note(c.dim(`switch with: oneshot-gtm config x-engine <xapi|xdataapi>`));
     return;
   }
 
-  if (engineArg !== "xapi" && engineArg !== "twitterapiio") {
-    throw new Error(`unknown engine '${engineArg}' — use xapi or twitterapiio`);
+  if (engineArg !== "xapi" && engineArg !== "xdataapi" && engineArg !== "twitterapiio") {
+    throw new Error(`unknown engine '${engineArg}' — use xapi or xdataapi`);
   }
   const next = engineArg as XEngine;
   if (next === current) {
@@ -1038,10 +1044,11 @@ export async function configKeys(): Promise<void> {
         message: "Update X (Twitter) keys? (x-reposters finder)",
         choices: [
           { title: "X API (first-party) — 4 OAuth1 user-context keys", value: "xapi" },
-          { title: "twitterapi.io — 1 key (~55x cheaper, third-party)", value: "twitterapiio" },
+          { title: "xdataapi.io — 1 key (third-party)", value: "xdataapi" },
+          { title: "twitterapi.io — stopped its API on 2026-12-19", value: "twitterapiio" },
           { title: "Skip", value: "skip" },
         ],
-        initial: 2,
+        initial: 3,
       },
       {
         type: (_, v) => (v["xMode"] === "xapi" ? "password" : null),
@@ -1062,6 +1069,11 @@ export async function configKeys(): Promise<void> {
         type: (_, v) => (v["xMode"] === "xapi" ? "password" : null),
         name: "xAccessSecret",
         message: "X_ACCESS_SECRET",
+      },
+      {
+        type: (_, v) => (v["xMode"] === "xdataapi" ? "password" : null),
+        name: "xDataApiKey",
+        message: "XDATAAPI_KEY (from xdataapi.io/dashboard)",
       },
       {
         type: (_, v) => (v["xMode"] === "twitterapiio" ? "password" : null),
@@ -1100,6 +1112,7 @@ export async function configKeys(): Promise<void> {
   if (answers["xApiSecret"]) updates["X_API_SECRET"] = answers["xApiSecret"] as string;
   if (answers["xAccessToken"]) updates["X_ACCESS_TOKEN"] = answers["xAccessToken"] as string;
   if (answers["xAccessSecret"]) updates["X_ACCESS_SECRET"] = answers["xAccessSecret"] as string;
+  if (answers["xDataApiKey"]) updates["XDATAAPI_KEY"] = answers["xDataApiKey"] as string;
   if (answers["twitterApiIoKey"])
     updates["TWITTERAPI_IO_KEY"] = answers["twitterApiIoKey"] as string;
   if (answers["githubToken"]) updates["GITHUB_TOKEN"] = answers["githubToken"] as string;
