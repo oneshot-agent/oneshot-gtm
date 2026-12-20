@@ -171,6 +171,7 @@ const {
   recordContactTouch,
   tryReserveDailySpend: tryReserveDailySpendMock,
 } = await import("@oneshot-gtm/core");
+const { CADENCE_SEND_UNRESOLVED } = await import("@oneshot-gtm/shared-types");
 
 beforeEach(() => {
   vi.mocked(recordContactTouch).mockClear();
@@ -572,7 +573,9 @@ describe("drainQueue per-target dispatch + persistence", () => {
       }),
       row(20),
       row(30),
+      row(40),
     ]);
+    const unconfirmedKey = outboundSendKey({ play, who: "s40@x.dev", step: 0 });
     ledgerStub.outboundSends.get.mockImplementation((lookup) =>
       lookup === key
         ? {
@@ -584,12 +587,18 @@ describe("drainQueue per-target dispatch + persistence", () => {
             receiptId: 7,
             queueId: 5,
           }
-        : { status: "not_found", submittedAt: null },
+        : lookup === unconfirmedKey
+          ? { status: "not_found", submittedAt: null }
+          : null,
     );
     capacity.mockReturnValueOnce(false).mockReturnValueOnce(true);
     credentials.mockReturnValueOnce("Missing credentials for me@example.com");
     const out = await drainQueue({ playName: play, dryRun: false });
-    expect(out).toMatchObject({ sent: 1, deferred: 2, errors: [] });
+    expect(out).toMatchObject({
+      sent: 1,
+      deferred: 2,
+      errors: [{ id: 40, message: CADENCE_SEND_UNRESOLVED }],
+    });
     expect(capacity).toHaveBeenCalledTimes(2);
     expect(tryReserveDailySpendMock).not.toHaveBeenCalled();
     expect(credentials).toHaveBeenCalledWith("s30@x.dev");

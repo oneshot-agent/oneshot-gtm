@@ -23,6 +23,7 @@ vi.mock("../src/queue-offer.ts", () => ({
 const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb, outboundSendKey } =
   await import("@oneshot-gtm/core");
 const { introThreadFor } = await import("@oneshot-gtm/plays");
+const { CADENCE_SEND_UNRESOLVED } = await import("@oneshot-gtm/shared-types");
 const { drainQueue } = await import("../src/drain.ts");
 
 const PLAY = "stack-consolidation";
@@ -549,4 +550,34 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(out.held).toBeUndefined();
     expect(getLedger().getQueueRow(id)!.status).toBe("approved");
   });
+});
+
+it("skips a first touch the sweep could not confirm: no draft, no batch pause, reported every lease", async () => {
+  const unconfirmed = approve();
+  const recipient = `sam${n}@acme.example`;
+  const next = approve();
+  const ledger = getLedger();
+  const key = outboundSendKey({ play: PLAY, who: recipient, step: 0 });
+  ledger.outboundSends.claim({
+    key,
+    recipient,
+    identityId: "smtp:a",
+    transport: "smtp",
+    subject: "Intro",
+    body: "Hello",
+    messageId: "<unconfirmed@acme.example>",
+    sentEvidence: true,
+  });
+  ledger.outboundSends.mark(key, "uncertain");
+  ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown; not resent" });
+  runMock.mockResolvedValue(drafted([], true));
+  for (let pass = 0; pass < 2; pass++) {
+    expect((await drainNextLease()).errors).toEqual([
+      { id: unconfirmed, message: CADENCE_SEND_UNRESOLVED },
+    ]);
+  }
+  expect(draftedIds()).toEqual([next]);
+  expect(ledger.getQueueRow(unconfirmed)?.status).toBe("approved");
+  expect(ledger.getQueueRow(next)?.status).toBe("sent");
+  expect(ledger.outboundSends.get(key)).toMatchObject({ status: "not_found", receiptId: null });
 });
