@@ -52,6 +52,7 @@ import {
 } from "@oneshot-gtm/plays";
 import {
   CADENCE_REVIEW_FLAG,
+  CADENCE_SEND_UNRESOLVED,
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
 } from "@oneshot-gtm/shared-types";
@@ -130,10 +131,11 @@ export interface DrainOutcome {
 export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   const ledger = getLedger();
   const limit = opts.limit ?? 50;
+  function firstTouchSend(row: QueueRow, email: string) {
+    return ledger.outboundSends.get(outboundSendKey({ play: row.play_name, who: email, step: 0 }));
+  }
   function acceptedFirstTouch(row: QueueRow, email: string) {
-    const prior = ledger.outboundSends.get(
-      outboundSendKey({ play: row.play_name, who: email, step: 0 }),
-    );
+    const prior = firstTouchSend(row, email);
     return prior && transportAccepted(prior) ? prior : null;
   }
   // Rows on a hand-sent channel (X DMs today; see channels.ts) never flip to
@@ -146,6 +148,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   // one batch starves every newer row of drafting.
   let rows: QueueRow[] = [];
   const recoveries = new Map<number, OutboundSend>();
+  const unconfirmed: number[] = [];
   let deferred = 0;
   for (;;) {
     const need = limit - rows.length;
@@ -162,6 +165,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       if (prior) {
         recoveries.set(row.id, prior);
       } else {
+        // A first touch the sweep could not confirm is never resent or counted as sent:
+        // skip it undrafted, so it costs no draft and pauses no other row.
+        if (email && firstTouchSend(row, email)?.status === "not_found") {
+          unconfirmed.push(row.id);
+          continue;
+        }
         if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
         if (batch.length === need && email && senderCredentialIssue(email)) {
           deferred++;
@@ -185,6 +194,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     return outcome;
   }
 
+  for (const id of unconfirmed) outcome.errors.push({ id, message: CADENCE_SEND_UNRESOLVED });
   if (rows.length === 0) return outcome;
 
   function senderUnavailable(email: string | null): boolean {

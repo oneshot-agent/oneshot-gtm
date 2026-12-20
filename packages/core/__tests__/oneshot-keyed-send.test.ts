@@ -689,3 +689,38 @@ describe("mailbox replies", () => {
     expect(row.messageId).toBe(await sentMessageId());
   });
 });
+
+describe("a first touch the sweep gave up on", () => {
+  it("is not replayed as sent: no receipt, no new touch, no resend", async () => {
+    const key = keyFor(0);
+    const first = { to, subject: "alpha pipeline", body: "hello", idempotencyKey: key };
+    mocks.smtp.sendMail.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(sendEmail(first, ctx)).rejects.toBeInstanceOf(UncertainSendError);
+    ledger.outboundSends.mark(key, "not_found", { error: "outcome still unknown; not resent" });
+    expect(ledger.outboundSends.get(key)?.submittedAt).toBeNull();
+    const receipts = ledger.listReceipts({ limit: 100 }).length;
+    const touches = getSharedDb().touchesFor(to);
+    for (const input of [first, { ...first, subject: "changed", body: "changed" }]) {
+      await expect(sendEmail(input, ctx)).rejects.toThrow(/could not be confirmed/);
+    }
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    expect(ledger.listReceipts({ limit: 100 })).toHaveLength(receipts);
+    expect(getSharedDb().touchesFor(to)).toEqual(touches);
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "not_found",
+      receiptId: null,
+      attempts: 1,
+    });
+  });
+
+  it("an accepted one that never showed in Sent still replays its receipt", async () => {
+    const key = keyFor(0);
+    const input = { to, subject: "alpha pipeline", body: "hello", idempotencyKey: key };
+    const out = await sendEmail(input, ctx);
+    ledger.outboundSends.mark(key, "not_found", { error: "not in Sent" });
+    expect(ledger.outboundSends.get(key)?.submittedAt).not.toBeNull();
+    const replay = await sendEmail(input, ctx);
+    expect(replay.receiptId).toBe(out.receiptId);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+  });
+});
