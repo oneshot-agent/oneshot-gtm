@@ -23,6 +23,7 @@ import {
   liveCadenceElsewhere,
   recentTouchElsewhere,
   recordContactTouch,
+  titleCompanyHold,
 } from "@oneshot-gtm/core";
 import {
   type DraftedRow,
@@ -321,7 +322,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               ? await dispatchOneTarget(opts, row)
               : await withSendFence(
                   { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                  () => dispatchOneTarget(opts, row, researchTried.has(row.id)),
+                  () => {
+                    // A title hold stops the send after its draft: no research for it either.
+                    const held = !!titleCompanyHold(JSON.parse(row.payload_json));
+                    return dispatchOneTarget(opts, row, held || researchTried.has(row.id));
+                  },
                   () => stillClaimed(row.id, claimedAt),
                 ));
         } catch (err) {

@@ -181,8 +181,11 @@ describe("drain research", () => {
 
   it("buys nothing for a row held because the title names another employer", async () => {
     const title = "Controller at Cedar Craft";
-    const row = getLedger().getQueueRow(approve({ productResearch: refused, title }))!;
-    await researchRefusedRows([row]);
+    makesOffer = true;
+    approve({ productResearch: refused, title });
+    await drain();
+    expect(ensureOfferSet).toHaveBeenCalledTimes(1);
+    expect(ensureOfferSet.mock.calls[0]![0]).not.toHaveProperty("research");
     expect(read).not.toHaveBeenCalled();
   });
 

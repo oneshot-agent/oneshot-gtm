@@ -12,6 +12,7 @@ import {
   MISSING_CREDENTIALS_PREFIX,
   type CadenceEndReason,
   type CadenceHeldElsewhere,
+  TITLE_COMPANY_FLAG,
   type CadenceStopReason,
   type CadenceView,
 } from "@oneshot-gtm/shared-types";
@@ -24,11 +25,19 @@ import { timeAgo } from "./cn.ts";
  * OneShot accepted (the LinkedIn sweep records it; Send checks it again and
  * never sends twice), "not confirmed" once those checks ran out without an
  * answer (Send never resends it). Missing credentials require reconnection,
- * not a manual retry.
+ * not a manual retry. "held": their title named another employer by the time
+ * it was sent, so it waits for a review.
  */
 export function sendErrorLabel(
   lastSendError: string,
-): "checking sent" | "outcome pending" | "not confirmed" | "send failed" | "credentials missing" {
+):
+  | "checking sent"
+  | "outcome pending"
+  | "not confirmed"
+  | "send failed"
+  | "credentials missing"
+  | "held" {
+  if (lastSendError.startsWith(`held: ${TITLE_COMPANY_FLAG}`)) return "held";
   if (lastSendError.startsWith(MISSING_CREDENTIALS_PREFIX)) return "credentials missing";
   if (lastSendError === CADENCE_SEND_UNCONFIRMED) return "checking sent";
   if (lastSendError === CADENCE_SEND_UNRESOLVED) return "not confirmed";

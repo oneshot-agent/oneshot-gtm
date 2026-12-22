@@ -307,6 +307,23 @@ describe("a pending job while their title names another employer", () => {
     expect(kinds()).toEqual([]);
   });
 
+  it("sends nothing when the job was settled after the hold let it through", async () => {
+    acceptedInvite();
+    await pendingThenHeld(sendMessage);
+    const store = ledger.linkedInPending;
+    const get = store.get.bind(store);
+    let reads = 0;
+    const spy = vi.spyOn(store, "get").mockImplementation((key) => {
+      // The sweep clears it between the hold's read (the second) and the dispatcher's.
+      if (key === MESSAGE_KEY() && ++reads === 3) store.clear(key);
+      return get(key);
+    });
+    const out = await sendMessage(caller({}));
+    spy.mockRestore();
+    expect(out).toMatchObject({ action: "skipped", note: expect.stringContaining("settled") });
+    expect(kinds()).toEqual([]);
+  });
+
   it("a connection request is polled and recorded, never sent", async () => {
     emailCadenceRunOut();
     await pendingThenHeld(sendInvite);

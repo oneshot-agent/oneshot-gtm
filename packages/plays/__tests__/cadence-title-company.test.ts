@@ -130,6 +130,8 @@ it("holds a reviewed send whose pair changed after it was confirmed", async () =
   const send = (key: string) =>
     runCadenceStepForProspect({ ...reviewed, confirmEmployer: { step: 1, key } });
   expect(await send(KEY)).toMatchObject(held("the company is Birch Mills"));
+  // The page only heard "accepted": the row says why it did not go.
+  expect(ledger.getCadence(row.prospectId, PLAY)?.last_send_error).toContain("Birch Mills");
   expect(sent).toEqual([]);
   await send("controller at cedar craft @ birch mills");
   expect(sent).toEqual([email]);

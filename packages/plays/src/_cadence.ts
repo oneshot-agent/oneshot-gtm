@@ -2695,14 +2695,18 @@ export async function runCadenceStepForProspect(
     const settled = opts.dryRun
       ? null
       : await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim, true);
-    return (
-      settled ?? {
-        action: "skipped",
-        payload: null,
-        receiptIds: [],
-        note: `held: ${refusal.error} — preview it on /cadences`,
-      }
-    );
+    if (settled) return settled;
+    const note = `held: ${refusal.error} — preview it on /cadences`;
+    // A founder's Send returns nothing to the page: the row carries the reason.
+    if (opts.persistedPayload && !opts.dryRun)
+      withEmailStepClaim(opts, emailClaim, () => {
+        ledger.recordCadenceSendError({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          error: note,
+        });
+      });
+    return { action: "skipped", payload: null, receiptIds: [], note };
   };
   // A message already with LinkedIn is polled as it was sent: no hold, no new
   // draft. Unattended, no other LinkedIn send gets this far: connection
@@ -2837,7 +2841,8 @@ export async function runCadenceStepForProspect(
 
   // The last check before a new send, a reviewed one too: research may have
   // changed their title or company since. A recorded job is only polled.
-  if (!linkedInJobRecorded(opts, nextIndex, built)) {
+  const pollOnly = !!linkedInJobRecorded(opts, nextIndex, built);
+  if (!pollOnly) {
     const heldNow = await titleHeld(built);
     if (heldNow) return heldNow;
   }
@@ -2860,6 +2865,7 @@ export async function runCadenceStepForProspect(
         stepIndex: nextIndex,
         step,
         payload: built,
+        pollOnly,
         ...(step.label !== undefined ? { label: step.label } : {}),
       });
     } catch (err) {
@@ -3740,6 +3746,8 @@ async function dispatchStepImpl(input: {
   step: SequenceStep;
   payload: StepPayload;
   label?: string | undefined;
+  /** Only check a LinkedIn job already recorded; never send, even when it is gone by now. */
+  pollOnly?: boolean;
 }): Promise<{
   receiptIds: number[];
   skipReason?: string;
@@ -3816,6 +3824,7 @@ async function dispatchStepImpl(input: {
       workspace: currentWorkspaceName(),
       continuation: { prospectId: input.prospectId, stepIndex },
       evidenceClause: input.payload.evidenceClause,
+      ...(input.pollOnly ? { resumeOnly: true } : {}),
     });
     if (!out.sent) {
       return out.guard
@@ -3875,6 +3884,8 @@ async function dispatchStepImpl(input: {
     // first: once LinkedIn delivers it, the message's own conversation shows
     // up in the synced inbox, and a reply into it would be a second message.
     const pending = ledger.linkedInPending.get(idempotencyKey);
+    if (input.pollOnly && !pending?.requestId)
+      return { receiptIds, skipReason: "the LinkedIn send was settled meanwhile; nothing sent" };
     // A send under this key that may have gone out stays with the connection
     // it went to and repeats what it sent: neither another connection nor a
     // conversation or profile found since takes it over.

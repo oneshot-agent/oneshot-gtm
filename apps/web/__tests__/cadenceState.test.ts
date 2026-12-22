@@ -99,6 +99,9 @@ describe("cadenceStateLabel", () => {
       tone: "blocked",
     });
     expect(sendErrorLabel(LINKEDIN_SEND_PENDING)).toBe("outcome pending");
+    expect(sendErrorLabel("held: title-company-conflict: the title names Cedar Craft")).toBe(
+      "held",
+    );
   });
 
   it("sending in flight", () => {
