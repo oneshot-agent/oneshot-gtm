@@ -2288,7 +2288,7 @@ export function DraftSection({
     : emailMismatch
       ? "Fix the address or the company, or send to this address anyway, before sending; regenerating will not clear this hold"
       : titleConflict
-        ? "Fix the title or the company, or confirm they work there, before sending; regenerating will not clear this hold"
+        ? "Confirm they work there, or reject the row; regenerating will not clear this hold"
         : "Review this person’s fit before sending; regenerating will not clear this hold";
   // The held line's flags and advice. The weak-offer, email-mismatch and title holds
   // say their own piece in `SendHoldNote`, so their flags are not repeated here.

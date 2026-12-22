@@ -109,7 +109,7 @@ describe("title-company-conflict send hold", () => {
     const hold = {
       code: "title-company-conflict",
       reason:
-        "Their title names Cedar Craft, but the company is Lumo. Fix the title or the company, or confirm they work at Lumo.",
+        "Their title names Cedar Craft, but the company is Lumo. Confirm they work at Lumo, or reject the row.",
       key: KEY,
     };
     expect(toView(row()).sendHold).toEqual(hold);

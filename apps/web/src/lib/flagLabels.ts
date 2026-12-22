@@ -98,7 +98,7 @@ export function flagAdvice(flag: string, opts: HeldOptions = {}): string {
   if (offer && (flag !== "weak-offer" || opts.offerHeld !== false)) return offer;
   // Where they work is the founder's to confirm, on the row or at Send.
   if (flag === TITLE_COMPANY_FLAG && (opts.review ?? "regenerate") === "regenerate")
-    return "confirm where they work, or fix the title or company";
+    return "confirm they work there, or reject the row";
   if (blockingFlags([flag]).length > 0) return "regenerate the draft";
   return opts.review === "send"
     ? "read it once more, then send anyway"

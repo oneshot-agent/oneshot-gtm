@@ -210,7 +210,7 @@ function titleConflictSendHold(payload: unknown): QueueRowView["sendHold"] {
   return conflict
     ? {
         code: TITLE_COMPANY_FLAG,
-        reason: `Their title names ${conflict.employer}, but the company is ${conflict.company}. Fix the title or the company, or confirm they work at ${conflict.company}.`,
+        reason: `Their title names ${conflict.employer}, but the company is ${conflict.company}. Confirm they work at ${conflict.company}, or reject the row.`,
         key: conflict.key,
       }
     : null;

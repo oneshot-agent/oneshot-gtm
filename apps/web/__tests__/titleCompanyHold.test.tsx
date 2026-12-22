@@ -24,6 +24,6 @@ it("tells a held follow-up what clears it, not to regenerate", () => {
   expect(heldSummary(["title-company-conflict"])).toEqual({
     kind: "review",
     text: "1 flag: their title names another employer",
-    next: "confirm where they work, or fix the title or company",
+    next: "confirm they work there, or reject the row",
   });
 });
