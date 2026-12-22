@@ -82,6 +82,30 @@ describe("ensureQueueRowOffer", () => {
     });
   });
 
+  it("reads a row the budget refused minutes ago, and stores even a failed read over it", async () => {
+    const offer = { offer: "x", steps: "a, b" };
+    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });
+    const refused = {
+      status: "unavailable",
+      sources: [],
+      researchedAt: new Date().toISOString(),
+      warning: "product research skipped: cost cap reached",
+    };
+    const failed = { ...refused, warning: "external research failed" };
+    researchQueueRowProduct.mockResolvedValue({ dossier: failed, costUsd: 0.01, cached: false });
+    await ensureQueueRowOffer(
+      {
+        ...row,
+        payload_json: JSON.stringify({ companyDomain: "alpha.example", productResearch: refused }),
+      },
+      { research: true },
+    );
+    expect(ledger.patchLiveQueuePayload).toHaveBeenCalledWith({
+      id: 7,
+      patch: { productResearch: failed },
+    });
+  });
+
   it("leaves a row alone when its offers are current", async () => {
     const offer = { offer: "x", steps: "a, b" };
     const current = { ...row, payload_json: JSON.stringify({ name: "Dana", offer }) };

@@ -51,3 +51,12 @@ describe("portableQueuePayload", () => {
     expect(portableQueuePayload({})).toEqual({});
   });
 });
+
+it("leaves behind research the source workspace's budget refused, and carries real research", () => {
+  const refused = { status: "unavailable", warning: "product research skipped: cost cap reached" };
+  expect(portableQueuePayload({ name: "Dana", productResearch: refused })).toEqual({
+    name: "Dana",
+  });
+  const real = { name: "Dana", productResearch: { status: "complete" } };
+  expect(portableQueuePayload(real)).toEqual(real);
+});

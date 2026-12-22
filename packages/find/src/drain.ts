@@ -10,6 +10,7 @@ import {
   transportAccepted,
   senderHoldOf,
   isSendDeferred,
+  logEvent,
   withSendFence,
   isLinkedInSendPending,
   tryReserveDailySpend,
@@ -58,7 +59,7 @@ import {
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
 } from "@oneshot-gtm/shared-types";
-import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
+import { researchRefusedRows, resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
 export interface DrainOpts {
   playName: string;
@@ -270,7 +271,19 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     rows = rows.filter((row) => recoveries.has(row.id) || remaining-- > 0);
   }
 
+  let researchRunning: Promise<unknown> | null = null;
+  let researchTried: ReadonlySet<number> = new Set();
   try {
+    if (!opts.dryRun) {
+      const emails = rows.filter(
+        (row) => !recoveries.has(row.id) && channelOf(row.channel) === "email",
+      );
+      const researched = await researchRefusedRows(emails);
+      researchRunning = researched.running;
+      researchTried = researched.tried;
+      const byId = new Map(researched.rows.map((row) => [row.id, row]));
+      rows = rows.map((row) => byId.get(row.id) ?? row);
+    }
     let dispatchStopped: string | null = null;
     for (const row of rows) {
       let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
@@ -330,7 +343,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               ? await dispatchOneTarget(opts, row)
               : await withSendFence(
                   { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                  () => dispatchOneTarget(opts, row),
+                  () => dispatchOneTarget(opts, row, researchTried.has(row.id)),
                   () => stillClaimed(row.id, claimedAt),
                 ));
         } catch (err) {
@@ -530,7 +543,24 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       }
     }
   } finally {
-    if (reservation?.granted) reservation.release();
+    // A read that outlived the wait may still be charged: its spend stays reserved.
+    if (reservation?.granted) {
+      const { release } = reservation;
+      if (researchRunning) {
+        researchRunning
+          .finally(() => release())
+          .catch((err: unknown) =>
+            logEvent(
+              "error.swallowed",
+              {
+                kind: "drain-reservation-release",
+                message_120: ((err as Error).message ?? "").slice(0, 120),
+              },
+              "warn",
+            ),
+          );
+      } else release();
+    }
   }
 
   if (opts.dryRun)
@@ -582,12 +612,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
  */
 const DRAIN_SEND_MARKER_MS = 15 * 60 * 1000;
 
-async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainDraft> {
+async function dispatchOneTarget(
+  opts: DrainOpts,
+  row: QueueRow,
+  noResearch = opts.dryRun,
+): Promise<DrainDraft> {
   if (channelOf(row.channel) === "linkedin") return dispatchLinkedIn(opts, row);
   // An X row outside the amplifier play gets the generic X DM. It is sent by
   // hand (Mark sent), so the drain only drafts it.
   if (channelOf(row.channel) === "x" && row.play_name !== "x-amplify-dm") {
-    const target = await resolveQueueTargetWithOffer(row);
+    const target = await resolveQueueTargetWithOffer(row, { noResearch });
     const dm = await draftXDm({
       id: row.id,
       playName: row.play_name,
@@ -609,7 +643,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  const target = await resolveQueueTargetWithOffer(row);
+  const target = await resolveQueueTargetWithOffer(row, { noResearch });
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],
@@ -778,7 +812,7 @@ export type { ProspectRecord };
  * /cadences.
  */
 async function dispatchLinkedIn(opts: DrainOpts, row: QueueRow): Promise<DrainDraft> {
-  const target = await resolveQueueTargetWithOffer(row);
+  const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
   const linkedInRow = {
     id: row.id,
     playName: row.play_name,

@@ -228,6 +228,14 @@ function externalUrls(value: unknown, out = new Set<string>()): Set<string> {
   return out;
 }
 
+const COST_CAP_WARNING = "product research skipped: cost cap reached";
+
+/** The budget refused the read before any lookup: no attempt, and still wanted. */
+export function skippedForCost(dossier: { warning?: unknown } | null | undefined): boolean {
+  const warning = dossier?.warning;
+  return typeof warning === "string" && warning.includes("cost cap reached");
+}
+
 function unavailable(
   name: string | null,
   company: string | null,
@@ -292,7 +300,7 @@ export async function researchQueueRowProduct(
   }
   if (opts.remainingUsd <= 0) {
     return {
-      dossier: unavailable(seed.name, seed.company, "product research skipped: cost cap reached"),
+      dossier: unavailable(seed.name, seed.company, COST_CAP_WARNING),
       costUsd: 0,
       cached: false,
     };
@@ -425,20 +433,28 @@ export async function researchQueueRowProduct(
 /**
  * Replace a live row's company research (pending or approved, not sending).
  * The ledger's merge patch would keep keys of the old dossier the new one
- * lacks, so it is cleared first. False when the row is no longer live.
+ * lacks, so it is cleared first. False when the row is no longer live, or
+ * its payload is not `expectPayloadJson` any more. `leaseHeldAt`: see
+ * `patchLiveQueuePayload`.
  */
 export function writeLiveQueueProductResearch(
   id: number,
   dossier: ProductResearchDossier,
+  opts: { expectPayloadJson?: string; leaseHeldAt?: string } = {},
 ): boolean {
   const ledger = getLedger();
   // Both reads and both writes hold the write lock together, so no writer in
   // this process or another lands in between: `before` → `after` is this write.
   const write = (): { written: boolean; before: string | null; after: string | null } => {
     const before = payloadOf(ledger, id);
-    if (!ledger.patchLiveQueuePayload({ id, patch: { productResearch: null } }))
+    if (!ledger.patchLiveQueuePayload({ id, patch: { productResearch: null }, ...opts }))
       return { written: false, before, after: null };
-    const written = ledger.patchLiveQueuePayload({ id, patch: { productResearch: dossier } });
+    const cleared = opts.leaseHeldAt ? payloadOf(ledger, id) : null;
+    const written = ledger.patchLiveQueuePayload({
+      id,
+      patch: { productResearch: dossier },
+      ...(cleared !== null ? { expectPayloadJson: cleared, leaseHeldAt: opts.leaseHeldAt! } : {}),
+    });
     return { written, before, after: written ? payloadOf(ledger, id) : null };
   };
   // A test double without transactions runs the steps as they are.

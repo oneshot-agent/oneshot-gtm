@@ -255,13 +255,18 @@ describe("a run over several people", () => {
     onLlmCall = () => {
       if (llmCalls === 2) caps(0);
     };
+    // An email already out is still recorded, whatever the pool has left.
+    const out = person();
+    alreadyOut("demo-no-show", out.email, 0);
     const { outcomes } = await plays.runDemoNoShow({
       dryRun: false,
-      targets: [person(), person()],
+      targets: [person(), person(), { ...out, phone: "" }],
     });
+    expect(eventsOf(out.email, "demo-no-show")).toHaveLength(1);
     expect(outcomes).toMatchObject([
       { sms: { sent: true }, receiptIds: [901], email: { sent: false, flags: heldFlag } },
       { sms: null, receiptIds: [], email: { sent: false, flags: heldFlag } },
+      { sms: null, email: { sent: true, flags: [] } },
     ]);
     expect(paid.sms).toHaveBeenCalledTimes(1);
   });
