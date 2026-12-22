@@ -94,7 +94,11 @@ describe("drain research", () => {
     makesOffer = true;
     const offered = { productResearch: refused, offer: { offer: "x", steps: "a" } };
     const row = getLedger().getQueueRow(approve(offered))!;
-    expect(await researchRefusedRows([row])).toEqual({ rows: [row], running: null });
+    expect(await researchRefusedRows([row])).toEqual({
+      rows: [row],
+      tried: new Set(),
+      running: null,
+    });
     makesOffer = false;
     getLedger().setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
     await drain();
@@ -163,12 +167,43 @@ describe("drain research", () => {
       expect(ensureOfferSet.mock.calls[0]![0]).not.toHaveProperty("research");
       // Nor does a later drain start it again.
       const row = getLedger().getQueueRow(getLedger().latestQueueId())!;
-      expect(await researchRefusedRows([row])).toEqual({ rows: [row], running: null });
+      expect(await researchRefusedRows([row])).toEqual({
+        rows: [row],
+        tried: new Set(),
+        running: null,
+      });
       expect(read).toHaveBeenCalledTimes(1);
       land({ dossier, costUsd: 0.01, cached: false });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("buys nothing for a row rejected after its batch was claimed", async () => {
+    const id = approve();
+    const row = getLedger().getQueueRow(id)!;
+    getLedger().setQueueStatus({ id, status: "rejected", decidedBy: "human" });
+    await researchRefusedRows([row]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not let the draft buy a read again whose write was refused", async () => {
+    makesOffer = true;
+    const id = approve();
+    read.mockImplementation(async () => {
+      const now = getLedger().getQueueRow(id)!;
+      getLedger().patchLiveQueuePayload({
+        id,
+        patch: { company: "Beta" },
+        expectPayloadJson: now.payload_json,
+        leaseHeldAt: now.drain_claimed_at!,
+      });
+      return { dossier, costUsd: 0.01, cached: false };
+    });
+    const [row] = getLedger().dequeueApproved({ playName: PLAY, limit: 1 });
+    const out = await researchRefusedRows([row!]);
+    expect(out).toEqual({ rows: [row], tried: new Set([id]), running: null });
+    expect(stored(id)).toMatchObject({ company: "Beta", productResearch: refused });
   });
 
   it("a lease alone never writes a leased row: the payload it read must still stand", () => {

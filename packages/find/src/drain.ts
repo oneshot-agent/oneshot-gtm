@@ -250,6 +250,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   }
 
   let researchRunning: Promise<unknown> | null = null;
+  let researchTried: ReadonlySet<number> = new Set();
   try {
     if (!opts.dryRun) {
       const emails = rows.filter(
@@ -257,6 +258,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       );
       const researched = await researchRefusedRows(emails);
       researchRunning = researched.running;
+      researchTried = researched.tried;
       const byId = new Map(researched.rows.map((row) => [row.id, row]));
       rows = rows.map((row) => byId.get(row.id) ?? row);
     }
@@ -316,7 +318,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               ? await dispatchOneTarget(opts, row)
               : await withSendFence(
                   { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                  () => dispatchOneTarget(opts, row),
+                  () => dispatchOneTarget(opts, row, researchTried.has(row.id)),
                   () => stillClaimed(row.id, claimedAt),
                 ));
         } catch (err) {
@@ -582,12 +584,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
  */
 const DRAIN_SEND_MARKER_MS = 15 * 60 * 1000;
 
-async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainDraft> {
+async function dispatchOneTarget(
+  opts: DrainOpts,
+  row: QueueRow,
+  noResearch = opts.dryRun,
+): Promise<DrainDraft> {
   if (channelOf(row.channel) === "linkedin") return dispatchLinkedIn(opts, row);
   // An X row outside the amplifier play gets the generic X DM. It is sent by
   // hand (Mark sent), so the drain only drafts it.
   if (channelOf(row.channel) === "x" && row.play_name !== "x-amplify-dm") {
-    const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
+    const target = await resolveQueueTargetWithOffer(row, { noResearch });
     const dm = await draftXDm({
       id: row.id,
       playName: row.play_name,
@@ -609,7 +615,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
+  const target = await resolveQueueTargetWithOffer(row, { noResearch });
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],

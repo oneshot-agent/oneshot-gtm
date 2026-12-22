@@ -94,7 +94,7 @@ export interface QueueRowOfferOpts {
    * stored, and the read lands on the live row when it finishes.
    */
   researchWaitMs?: number;
-  /** Buy nothing: the offer writer gets no research hook either (a dry run). */
+  /** Buy nothing: the offer writer gets no research hook either (a dry run, a read already tried). */
   noResearch?: boolean;
   /** Told what the read cost, so a finder run can count it. */
   onResearchCost?: (usd: number) => void;
@@ -258,7 +258,7 @@ function offerPayloadChange(
   };
 }
 
-/** Rows whose drain read is still running: the offer writer must not buy the same read again. */
+/** Rows whose drain read is still running, so a later drain does not start it again. */
 const readsRunning = new Set<number>();
 
 /** Longest a drain waits for its batch's company reads before drafting without them. */
@@ -268,12 +268,13 @@ export const DRAIN_RESEARCH_WAIT_MS = 60_000;
  * Company research the finder's budget refused, read for a batch about to be
  * drafted. Only a stored refusal asks for it: a finder may have research off.
  * A row with an offer is left alone: new research rewrites a reviewed offer.
- * `running` is a read that outlived the wait, for the caller to keep its spend
+ * `tried` are the rows a read was started for: their draft must not buy it
+ * again. `running` is a read that outlived the wait, for the caller to keep its spend
  * reserved until it settles. Never throws.
  */
 export async function researchRefusedRows(
   rows: readonly QueueRow[],
-): Promise<{ rows: QueueRow[]; running: Promise<unknown> | null }> {
+): Promise<{ rows: QueueRow[]; tried: Set<number>; running: Promise<unknown> | null }> {
   const wanted = rows.filter((row) => {
     const payload = parsePayload(row);
     const prior = payload?.["productResearch"] as JsonRecord | undefined;
@@ -283,15 +284,21 @@ export async function researchRefusedRows(
     if (payload["offer"] && playMakesOffer(row.play_name)) return false;
     return needsCompanyResearch(row.play_name, payload);
   });
-  if (wanted.length === 0) return { rows: [...rows], running: null };
+  const tried = new Set<number>();
+  if (wanted.length === 0) return { rows: [...rows], tried, running: null };
   const out = new Map(rows.map((row) => [row.id, row]));
   const ledger = getLedger();
   let late = false;
   const settled = parallelMap(wanted, 5, async (row) => {
     if (late) return;
+    // Rejected, edited or moved since the batch was claimed: nothing to buy for.
+    const now = ledger.getQueueRow(row.id);
+    if (now?.status !== "approved" || now.payload_json !== row.payload_json) return;
+    if (now.channel !== row.channel) return;
     readsRunning.add(row.id);
+    tried.add(row.id);
     try {
-      const lease = ledger.getQueueRow(row.id)?.drain_claimed_at;
+      const lease = now.drain_claimed_at;
       const { dossier, cached } = await researchQueueRowProduct(row, {
         remainingUsd: ROW_RESEARCH_BUDGET_USD,
       });
@@ -320,7 +327,7 @@ export async function researchRefusedRows(
   await withDeadline(settled, DRAIN_RESEARCH_WAIT_MS, "drain research").catch(() => {
     late = true;
   });
-  return { rows: rows.map((row) => out.get(row.id) ?? row), running: late ? settled : null };
+  return { rows: rows.map((row) => out.get(row.id) ?? row), tried, running: late ? settled : null };
 }
 
 /** The row as the offer writer's research hook takes it (`DeriveOfferInput.research`). */
@@ -361,9 +368,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       playName: row.play_name,
       // A set the judge passes none of reads the research first, unless
       // this pass already asked for it (a read still running is not bought twice).
-      ...(opts.research || opts.noResearch || readsRunning.has(row.id)
-        ? {}
-        : { research: offerResearchRow(row, opts) }),
+      ...(opts.research || opts.noResearch ? {} : { research: offerResearchRow(row, opts) }),
     });
     const ledger = getLedger();
     const change = offerPayloadChange(payload, set);
