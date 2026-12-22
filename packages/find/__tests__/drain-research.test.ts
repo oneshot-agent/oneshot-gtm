@@ -187,6 +187,25 @@ describe("drain research", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("skips a row whose recheck fails, and still finishes the others' reads", async () => {
+    const [bad, good] = [approve(), approve()];
+    const ledger = getLedger();
+    const rows = [ledger.getQueueRow(bad)!, ledger.getQueueRow(good)!];
+    const get = ledger.getQueueRow.bind(ledger);
+    const spy = vi.spyOn(ledger, "getQueueRow").mockImplementation((id) => {
+      if (id === bad) throw new Error("database is locked");
+      return get(id);
+    });
+    try {
+      const out = await researchRefusedRows(rows);
+      expect(out).toMatchObject({ tried: new Set([good]), running: null });
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(stored(good)).not.toMatchObject({ productResearch: refused });
+  });
+
   it("does not let the draft buy a read again whose write was refused", async () => {
     makesOffer = true;
     const id = approve();

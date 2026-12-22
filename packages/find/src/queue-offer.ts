@@ -291,13 +291,13 @@ export async function researchRefusedRows(
   let late = false;
   const settled = parallelMap(wanted, 5, async (row) => {
     if (late) return;
-    // Rejected, edited or moved since the batch was claimed: nothing to buy for.
-    const now = ledger.getQueueRow(row.id);
-    if (now?.status !== "approved" || now.payload_json !== row.payload_json) return;
-    if (now.channel !== row.channel) return;
-    readsRunning.add(row.id);
-    tried.add(row.id);
     try {
+      // Rejected, edited or moved since the batch was claimed: nothing to buy for.
+      const now = ledger.getQueueRow(row.id);
+      if (now?.status !== "approved" || now.payload_json !== row.payload_json) return;
+      if (now.channel !== row.channel) return;
+      readsRunning.add(row.id);
+      tried.add(row.id);
       const lease = now.drain_claimed_at;
       const { dossier, cached } = await researchQueueRowProduct(row, {
         remainingUsd: ROW_RESEARCH_BUDGET_USD,
