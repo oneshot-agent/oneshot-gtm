@@ -2401,6 +2401,7 @@ export async function drainQueueRoute(req: Request): Promise<Response> {
     const view: DrainResult = {
       drained: result.drained,
       deferred: result.deferred,
+      ...(result.deferredReasons ? { deferredReasons: result.deferredReasons } : {}),
       sent: result.sent,
       errors: result.errors,
       ...(result.skipped ? { skipped: result.skipped } : {}),

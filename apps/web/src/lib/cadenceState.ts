@@ -12,6 +12,7 @@ import {
   MISSING_CREDENTIALS_PREFIX,
   type CadenceEndReason,
   type CadenceHeldElsewhere,
+  type CadenceSenderHold,
   TITLE_COMPANY_FLAG,
   type CadenceStopReason,
   type CadenceView,
@@ -132,6 +133,9 @@ export function cadenceStateLabel(c: CadenceView, now: Date): CadenceState {
       } else if (c.linkedinWaitingSince) {
         // Nothing to send until the invite is accepted: never "overdue".
         parts.push("waiting for acceptance");
+      } else if (c.senderHold?.kind === "paused") {
+        // Nothing to send until the mailbox's cap is raised: never "overdue".
+        parts.push(`due ${ago(c.nextDueAt)}`);
       } else if (new Date(c.nextDueAt).getTime() <= nowMs) {
         parts.push(`overdue · due ${ago(c.nextDueAt)}`);
         tone = "spend";
@@ -146,6 +150,10 @@ export function cadenceStateLabel(c: CadenceView, now: Date): CadenceState {
       // of leaving it reading as overdue.
       if (c.heldElsewhere && new Date(c.heldElsewhere.until).getTime() > nowMs) {
         parts.push(heldLabel(c.heldElsewhere, nowMs));
+        tone = "muted";
+      }
+      if (c.senderHold) {
+        parts.push(senderHoldLabel(c.senderHold));
         tone = "muted";
       }
       // An out-of-office: the step waits until they are back.
@@ -163,6 +171,11 @@ export function cadenceStateLabel(c: CadenceView, now: Date): CadenceState {
 /** "held · emailed from sdk 1d ago · sends after Oct 12". */
 export function heldLabel(h: CadenceHeldElsewhere, nowMs: number): string {
   return `held · emailed from ${h.workspace} ${timeAgo(h.sentAt, nowMs)} · sends after ${shortDate(h.until)}`;
+}
+
+/** "held · mailbox paused", or "held · mailbox at today's cap". */
+export function senderHoldLabel(h: CadenceSenderHold): string {
+  return h.kind === "paused" ? "held · mailbox paused" : "held · mailbox at today's cap";
 }
 
 /** True while an out-of-office reply holds this cadence's next step. */

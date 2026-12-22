@@ -46,7 +46,7 @@ Email follow-ups go out as replies under the first email: same thread, subject "
 ## concierge
 
 - **When to use it:** A new signup needs guided onboarding.
-- **What it does:** Runs an automated voice call, with optional preparation and summary emails.
+- **What it does:** Runs an automated voice call, with optional preparation and summary emails. If the preparation email can't go out because its mailbox is paused or at its daily cap, the call waits with it; `--skip-prep` calls without one.
 - **What you need:** Name, email, phone and onboarding context; a call window is optional.
 - **What it produces:** Call results, email drafts and receipts for dispatched actions.
 

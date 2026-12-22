@@ -219,6 +219,7 @@ export interface SequenceEventRecord {
     | "skipped"
     /** A LinkedIn invite withdrawn after it was sent (recorded on the invite's own step, 0 or N). */
     | "withdrawn";
+  receipt_id?: number | null;
   metadata_json: string | null;
   created_at: string;
   /**

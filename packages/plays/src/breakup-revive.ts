@@ -11,6 +11,7 @@ import {
   lintEmail,
   logTargetError,
   sendDraftedEmail,
+  senderHeldFlag,
   learningBlock,
   stampLearningInput,
   voiceBlock,
@@ -156,13 +157,18 @@ export async function runBreakupRevive(
         ...(learned ? { learningKey: learned.key } : {}),
       };
     } catch (err) {
+      // Everyone here has a sender already: one paused or full mailbox holds
+      // its own people, and the rest still go.
+      const held = senderHeldFlag(err, targets.length);
       // Daily-cap deferral is not a per-target failure: abort the run so the
       // caller leaves remaining targets queued instead of stamping error drafts.
-      if (isSendDeferred(err)) throw err;
+      if (!held && isSendDeferred(err)) throw err;
       // Same for a cancellation: propagate so the run row lands 'cancelled'.
       if (isRunCancelled(err)) throw err;
-      logTargetError({ playName: PLAY_NAME, to: t.email, err });
-      const stub = errorDraft((err as Error)?.message);
+      if (!held) logTargetError({ playName: PLAY_NAME, to: t.email, err });
+      const stub = held
+        ? { subject: "", body: "", receiptIds: [], sent: false, flags: [held] }
+        : errorDraft((err as Error)?.message);
       result = {
         prospectEmail: t.email,
         prospectName: t.name,

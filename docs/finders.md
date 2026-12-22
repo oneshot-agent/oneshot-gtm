@@ -233,7 +233,7 @@ Ranking scores every title and every event role alike. If your own approvals sho
 
 `execTitle` covers founder, owner and C-level titles on `luma-events`, `repo-interest` and the local-business rows of `free-pilot`. `host` is `luma-events` only. Rows already queued keep their score until `find score-prospects --refresh`.
 
-Approved rows go out when you press **Batch send…** or run `find drain <play>`. Both respect the [daily spend ceiling](./background-monitoring.md#spend-ceiling) and mailbox caps for new sender assignments. The drain records already accepted emails even without spend headroom. It starts follow-ups only when the accepted draft, queue revision and trigger match and no other workspace has a live sequence with that person. Otherwise the sent row shows that follow-ups need review.
+Approved rows go out when you press **Batch send…** or run `find drain <play>`. Both respect the [daily spend ceiling](./background-monitoring.md#spend-ceiling) and [mailbox caps](./sending.md#the-rules). A row that has to wait stays approved, and the drain says why. The drain records already accepted emails even without spend headroom. It starts follow-ups only when the accepted draft, queue revision and trigger match and no other workspace has a live sequence with that person. Otherwise the sent row shows that follow-ups need review.
 
 ## Finder-specific keys
 

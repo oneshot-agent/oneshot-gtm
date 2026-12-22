@@ -8,6 +8,7 @@ import {
   loadConfig,
   logEvent,
   recentTouchElsewhere,
+  senderHoldChecker,
   selectedLinkedInConversationIndex,
   type CadencePlanStep,
 } from "@oneshot-gtm/core";
@@ -18,6 +19,7 @@ import {
   callStepIsNext,
   cadenceDraftIsStale,
   cadenceHold,
+  cadenceSenderHold,
   cadenceSequence,
   draftConfigKeyer,
   getPriorStepsBulk,
@@ -44,6 +46,7 @@ import type {
   CadenceHeldElsewhere,
   CadenceCounts,
   CadenceNextStepDraft,
+  CadenceSenderHold,
   CadenceEndReason,
   CadenceStatus,
   CadenceStopReason,
@@ -140,6 +143,8 @@ interface PageReads {
   mailAddressByProspect: Map<number, ReturnType<ReturnType<typeof getLedger>["getMailAddress"]>>;
   /** Memoized cross-workspace hold lookup by normalized email. */
   heldByEmail: Map<string, CadenceHeldElsewhere | null>;
+  /** The mailboxes' capacity, read once; null when it can't be. */
+  senderHoldOf: ReturnType<typeof senderHoldChecker> | null;
 }
 
 /** The day an invite sent on `sentOn` (YYYY-MM-DD) is withdrawn if not accepted. */
@@ -267,6 +272,7 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     lastSendError: row.last_send_error,
     lastSendErrorAt: row.last_send_error_at,
     heldElsewhere,
+    senderHold: senderHoldFor(row, page.senderHoldOf, mailDraft ? "direct_mail" : next?.channel),
     queuePayload: payloadByKey.get(cadenceKey(row)) ?? null,
     ...(offer ? { offer } : {}),
     ...autoFieldsOf(row),
@@ -306,6 +312,59 @@ function heldElsewhereFor(email: string | null): CadenceHeldElsewhere | null {
     sentAt: touch.sent_at,
     until: new Date(sentMs + CONTACT_TOUCH_WINDOW_MS).toISOString(),
   };
+}
+
+function safeHoldChecker(): PageReads["senderHoldOf"] {
+  try {
+    return senderHoldChecker();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The mailbox hold on a cadence's next email, read the way the runner reads
+ * it. A cap used up today matters only to a step that is due; a paused
+ * mailbox holds every one. Fails open (null): the runner still checks.
+ */
+function senderHoldFor(
+  row: CadenceRow,
+  holdOf: PageReads["senderHoldOf"],
+  channel: Parameters<typeof cadenceSenderHold>[2],
+): CadenceSenderHold | null {
+  if (!holdOf || row.status !== "active") return null;
+  try {
+    const hold = cadenceSenderHold(row, holdOf, channel ?? null);
+    if (!hold) return null;
+    const due = row.next_due_at != null && Date.parse(row.next_due_at) <= Date.now();
+    return hold.kind === "paused" || due ? { kind: hold.kind, reason: hold.reason } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The same hold for one row a Send names, whose view is not built. */
+function senderHoldForItem(
+  item: BatchItem,
+  holdOf: PageReads["senderHoldOf"],
+): CadenceSenderHold | null {
+  try {
+    const row = getLedger().getCadence(item.prospectId, item.playName);
+    if (!row || !holdOf) return null;
+    if (
+      getLedger().findDirectMail(
+        row.prospect_id,
+        row.play_name,
+        row.enrolled_at,
+        row.current_step + 1,
+      )
+    )
+      return null;
+    const hold = cadenceSenderHold(row, holdOf);
+    return hold ? { kind: hold.kind, reason: hold.reason } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Same canonical key `latestSentQueuePayloads` builds: play, then the lower-cased trimmed email. */
@@ -416,6 +475,7 @@ export function viewsForRows(rows: ReadonlyArray<CadenceRow>): CadenceView[] {
     deliveriesByProspect: new Map(),
     mailAddressByProspect: new Map(),
     heldByEmail: new Map(),
+    senderHoldOf: safeHoldChecker(),
   };
   return rows.map((r) => toView(r, page));
 }
@@ -452,12 +512,19 @@ export function listCadences(req: Request): Response {
   }
   const cadences = viewsForRows(rows);
   // A row waiting on its invite's acceptance is not overdue: nothing can be
-  // sent until the person accepts. The listed rows already know; any other
-  // (none unless a filter hid it) is looked up.
+  // sent until the person accepts. Nor is one whose mailbox is paused. The
+  // listed rows already know; any other (none unless a filter hid it) is
+  // looked up.
   const listed = new Map(cadences.map((v) => [`${v.prospectId}|${v.playName}`, v]));
+  let checker: PageReads["senderHoldOf"] | undefined;
+  const holdOf = () => (checker === undefined ? (checker = safeHoldChecker()) : checker);
   const waiting = (r: CadenceRow): boolean => {
     const view = listed.get(cadenceKey(r));
-    return view ? view.linkedinWaitingSince != null : waitingSinceFor(r, undefined) != null;
+    return view
+      ? view.linkedinWaitingSince != null || view.senderHold?.kind === "paused"
+      : waitingSinceFor(r, undefined) != null ||
+          senderHoldForItem({ prospectId: r.prospect_id, playName: r.play_name }, holdOf())
+            ?.kind === "paused";
   };
   const body: CadencesResult = { cadences, counts: tallyCounts(countRows, waiting) };
   const capacity = sendsToday();
@@ -467,13 +534,13 @@ export function listCadences(req: Request): Response {
 
 /**
  * Status breakdown for the summary tiles: `overdue` = active & past due, and
- * not waiting on an invite's acceptance. A cadence that ended because its
- * invite went unaccepted (`invite_timeout`) is counted apart from `stopped`,
- * which is the founder's stops.
+ * not waiting on an invite's acceptance or a paused mailbox. A cadence that
+ * ended because its invite went unaccepted (`invite_timeout`) is counted apart
+ * from `stopped`, which is the founder's stops.
  */
 function tallyCounts(
   rows: ReadonlyArray<CadenceRow>,
-  waitingOnAcceptance: (row: CadenceRow) => boolean = () => false,
+  cannotSend: (row: CadenceRow) => boolean = () => false,
 ): CadenceCounts {
   const now = Date.now();
   const counts: CadenceCounts = {
@@ -506,7 +573,7 @@ function tallyCounts(
         r.status === "active" &&
         r.next_due_at &&
         new Date(r.next_due_at).getTime() <= now &&
-        !waitingOnAcceptance(r)
+        !cannotSend(r)
       ) {
         counts.overdue++;
       }
@@ -772,6 +839,11 @@ export async function sendCadenceStepRoute(
         req,
       );
     }
+    // Its mailbox is paused or at today's cap: the step stays due, with its draft.
+    const senderHold = senderHoldForItem(parsed, safeHoldChecker());
+    if (senderHold) {
+      return jsonResponse({ error: senderHold.reason, deferred: true }, 429, req);
+    }
     // Written under another config than today's: the founder confirms, or
     // re-previews. A batch never sends one.
     if (!confirmStale && cadenceDraftIsStale(draft, parsed.playName)) {
@@ -907,6 +979,7 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
   const claimed: BatchItem[] = [];
   const skipped: Array<BatchItem & { reason: string }> = [];
   const keyOf = safeKeyer();
+  const holdOf = safeHoldChecker();
   for (const item of items) {
     // A call step is never sent; the founder logs it on /calls.
     if (callStepIsNext(item.prospectId, item.playName)) {
@@ -916,6 +989,12 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
     const hold = cadenceHoldFor(item);
     if (hold) {
       skipped.push({ ...item, reason: awayNote(hold) });
+      continue;
+    }
+    // Its mailbox is paused or at today's cap: due until it can send.
+    const senderHold = senderHoldForItem(item, holdOf);
+    if (senderHold) {
+      skipped.push({ ...item, reason: senderHold.reason });
       continue;
     }
     if (keyOf && staleDraftFor(item, keyOf)) {
@@ -945,7 +1024,9 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
               ? `every selected row's ${STALE_DRAFT_REASON}`
               : skipped.every((s) => s.reason === CALL_STEP_NOT_SENT)
                 ? `every selected row is a call step: ${CALL_STEP_NOT_SENT}`
-                : "every selected row is away, stale, a call or held for its title: re-preview, or send each on its own to confirm"
+                : skipped.every((s) => s.reason === skipped[0]!.reason)
+                  ? skipped[0]!.reason
+                  : "every selected row is away, stale, a call, or held by its mailbox or title: re-preview, or send each on its own to confirm"
             : "no claimable rows — all selected are already sending",
         ...(skipped.length > 0 ? { skipped } : {}),
       },

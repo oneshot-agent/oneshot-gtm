@@ -28,7 +28,11 @@ import {
   getLedger,
   hasAnySendCapacity,
   mailboxHealth,
+  pinnedSenderHold,
   senderCredentialIssue,
+  type SenderHold,
+  senderHoldChecker,
+  senderHoldOf,
   isSendDeferred,
   listBounces,
   listInbox,
@@ -1814,12 +1818,14 @@ export async function advanceCadence(
     return prior != null && transportAccepted(prior);
   };
   const heldForCapacity = noEmailCapacity ? due.filter((cad) => !canRunWithoutCapacity(cad)) : [];
+  const holdOf = heldForCapacity.length > 0 ? senderHoldChecker() : null;
   for (const cad of heldForCapacity) {
+    const hold = holdOf?.(cad.prospect_email);
     result.details.push({
       prospectEmail: cad.prospect_email,
       playName: cad.play_name,
       action: "skipped",
-      note: "deferred: daily send caps reached",
+      note: `deferred: ${hold ? hold.reason : "daily send caps reached"}`,
       receiptIds: [],
     });
   }
@@ -1905,6 +1911,47 @@ export async function advanceCadence(
   }
 
   return result;
+}
+
+/** The transport already took this step's email, or its event is recorded: what is left is recording it, which needs no sender. */
+function emailStepOnRecord(cad: {
+  prospect_id: number;
+  play_name: string;
+  current_step: number;
+}): boolean {
+  const ledger = getLedger();
+  const step = cad.current_step + 1;
+  if (ledger.hasSentSequenceEvent(cad.prospect_id, cad.play_name, step)) return true;
+  const prior = ledger.outboundSends.get(
+    outboundSendKey({ play: cad.play_name, who: `prospect:${cad.prospect_id}`, step }),
+  );
+  return prior != null && transportAccepted(prior);
+}
+
+/**
+ * Why a cadence's next email waits for its own mailbox (paused, or at today's
+ * cap), or null when it can go. The step stays due with its draft and its
+ * sender; nothing marks it failed. `holdOf` and `channel` let a page pass what
+ * it has already read.
+ */
+export function cadenceSenderHold(
+  cad: {
+    prospect_id: number;
+    play_name: string;
+    current_step: number;
+    status: string;
+    prospect_email: string | null;
+  },
+  holdOf: ReturnType<typeof senderHoldChecker> = senderHoldChecker(),
+  channel: SequenceStep["channel"] | null | undefined = nextStepInfo(
+    cad.play_name,
+    cad.current_step,
+    cad.prospect_id,
+  )?.channel,
+): SenderHold | null {
+  if (cad.status !== "active" || channel !== "email") return null;
+  const hold = holdOf(cad.prospect_email);
+  return hold && !emailStepOnRecord(cad) ? hold : null;
 }
 
 export interface RunCadenceStepOptions {
@@ -2634,7 +2681,9 @@ export async function runCadenceStepForProspect(
       cadence.prospect_email,
       seq.threadRequired ? stored?.identityId : undefined,
     );
-    if (!seq.threadRequired && (issue || opts.noEmailCapacity)) {
+    // Its own mailbox is paused or full: checked before a draft is paid for.
+    const senderHold = pinnedSenderHold(cadence.prospect_email);
+    if (!seq.threadRequired && (issue || senderHold || opts.noEmailCapacity)) {
       const reconciled = await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim);
       if (reconciled) return reconciled;
     }
@@ -2649,6 +2698,13 @@ export async function runCadenceStepForProspect(
         }),
       );
     }
+    if (senderHold)
+      return {
+        action: "skipped",
+        payload: null,
+        receiptIds: [],
+        note: `deferred: ${senderHold.reason}`,
+      };
     if (opts.noEmailCapacity)
       return {
         action: "skipped",
@@ -2888,6 +2944,15 @@ export async function runCadenceStepForProspect(
         (err as Error).message.startsWith(MISSING_CREDENTIALS_PREFIX)
       )
         return skipForCredentials((err as Error).message);
+      // Another send took the mailbox's last slot since the check above.
+      const lateHold = built.kind === "email" ? senderHoldOf(err) : null;
+      if (lateHold)
+        return {
+          action: "skipped",
+          payload: null,
+          receiptIds: [],
+          note: `deferred: ${lateHold.reason}`,
+        };
       const recordError = () => {
         if (unconfirmed || !isSendDeferred(err))
           ledger.recordCadenceSendError({

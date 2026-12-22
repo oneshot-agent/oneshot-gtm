@@ -35,6 +35,7 @@ import {
   logTargetError,
   safeEnrich,
   sendDraftedEmail,
+  senderHeldFlag,
   admissionBlock,
   socialProofBlock,
   type SendDraftedOpts,
@@ -670,6 +671,19 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           ...(prep.extra ?? ({} as X)),
         } as PlayDraft<T, X>;
       } catch (err) {
+        // One target's own mailbox is paused or full: the others still go.
+        const held = senderHeldFlag(err, opts.targets.length);
+        if (held) {
+          return {
+            target,
+            subject: "",
+            body: "",
+            receiptIds: [],
+            sent: false,
+            flags: [held],
+            ...(def.errorExtra ?? ({} as X)),
+          } as PlayDraft<T, X>;
+        }
         // Daily-cap deferral is not a per-target failure: propagate so the
         // caller (drain / SSE run) leaves remaining targets queued.
         if (isSendDeferred(err)) throw err;

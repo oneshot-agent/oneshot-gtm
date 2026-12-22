@@ -1086,6 +1086,15 @@ describe("sendLinkedInInvite", () => {
 });
 
 describe("recordKnownConnection", () => {
+  it("records nothing while the title names another employer, until it is approved", () => {
+    const record = (payload: Record<string, unknown>) =>
+      recordKnownConnection({ row: row(payload), connection, sender: acct, workspace: "alpha" });
+    const payload = { title: "Controller at Cedar Craft" };
+    expect(record(payload)).toEqual({ sent: false, flags: ["title-company-conflict"] });
+    const titleCompanyApproved = "controller at cedar craft @ acme";
+    expect(record({ ...payload, titleCompanyApproved })).toMatchObject({ sent: true });
+  });
+
   const connection = { readAt: "2026-10-20T09:00:00.000Z" };
   const acct = { accountId: "acct-1", workspace: "alpha" };
 

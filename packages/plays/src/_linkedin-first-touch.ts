@@ -864,6 +864,9 @@ export function recordKnownConnection(input: {
       guard: "invalid-profile",
     };
   }
+  // As for an invite: recording it starts the sequence written for this company.
+  if (!input.continuation && titleCompanyHold(p))
+    return { sent: false, flags: [TITLE_COMPANY_FLAG] };
   // Held like an invite, so no other workspace starts on them; freed again
   // only if LinkedIn says they are not connected (`voidKnownConnection`).
   const claimed = claimLinkedInProfile({

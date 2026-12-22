@@ -1,14 +1,25 @@
 import {
+  acceptedEmail,
   cadenceGoalId,
   getLedger,
+  isSendDeferred,
   loadConfig,
+  newSendHold,
   sendEmail,
+  senderHoldOf,
   voiceCall,
   type VoiceCallResult,
   outboundSendKey,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
-import { humanizeDraft, lintEmail, repairWritingLints, withVoiceLines } from "./_lib.ts";
+import {
+  deferredFlag,
+  humanizeDraft,
+  lintEmail,
+  repairWritingLints,
+  SENDER_HELD_FLAG,
+  withVoiceLines,
+} from "./_lib.ts";
 
 const PLAY_NAME = "concierge";
 
@@ -48,41 +59,68 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
     throw new Error("founder profile incomplete. Run: oneshot-gtm config founder");
   }
   const outcomes: ConciergeRunResult["outcomes"] = [];
+  // Set once no mailbox can send today: everyone left waits, unless their prep email is out.
+  let poolHeld: string | null = null;
 
   for (const t of opts.targets) {
     const receiptIds: number[] = [];
     const window = t.callWindow ?? "in the next 30 minutes";
 
+    // Their mailbox can't send the prep email that comes before the call: leave
+    // the whole target for a run that can do all of it. A summary comes after,
+    // so it never keeps the call from being made.
+    const prepKey = outboundSendKey({
+      play: PLAY_NAME,
+      who: t.email,
+      step: `prep:${new Date().toISOString().slice(0, 10)}`,
+    });
+    const checksHold = !opts.dryRun && !opts.skipPrepEmail;
+    const prepOut = checksHold ? acceptedEmail(prepKey) : null;
+    const hold = checksHold ? newSendHold(t.email, prepKey) : null;
+    const held = hold ? `${SENDER_HELD_FLAG}: ${hold.reason}` : prepOut ? null : poolHeld;
+    if (held) {
+      const prepEmail = { subject: "", body: "", sent: false, flags: [held] };
+      outcomes.push({ target: t, prepEmail, voice: null, summaryEmail: null, receiptIds });
+      continue;
+    }
+
     // 1. Pre-call email (optional)
     let prepEmail: ConciergeRunResult["outcomes"][number]["prepEmail"] = null;
     if (!opts.skipPrepEmail) {
-      const draft = await draftWithPrompt({
-        promptName: "concierge-prep-email",
-        maxBodyWords: 80,
-        inputBlock: [
-          `FOUNDER: ${cfg.founderName}`,
-          `PRODUCT: ${cfg.productOneLiner}`,
-          `CUSTOMER: ${t.name}`,
-          `CONTEXT: ${t.signupContext ?? "(new signup)"}`,
-          `CALL WINDOW: ${window}`,
-        ].join("\n"),
-      });
-      const flags = lintEmail(draft.subject, draft.body, 80);
+      // Already out: a retry records the text that went, and pays for no draft.
+      const draft = prepOut
+        ? { subject: prepOut.subject, body: prepOut.body }
+        : await draftWithPrompt({
+            promptName: "concierge-prep-email",
+            maxBodyWords: 80,
+            inputBlock: [
+              `FOUNDER: ${cfg.founderName}`,
+              `PRODUCT: ${cfg.productOneLiner}`,
+              `CUSTOMER: ${t.name}`,
+              `CONTEXT: ${t.signupContext ?? "(new signup)"}`,
+              `CALL WINDOW: ${window}`,
+            ].join("\n"),
+          });
+      const flags = prepOut ? [] : lintEmail(draft.subject, draft.body, 80);
       let sent = false;
       if (!opts.dryRun && flags.length === 0) {
-        const send = await sendEmail(
-          {
-            to: t.email,
-            subject: draft.subject,
-            body: draft.body,
-            idempotencyKey: outboundSendKey({
-              play: PLAY_NAME,
-              who: t.email,
-              step: `prep:${new Date().toISOString().slice(0, 10)}`,
-            }),
-          },
-          { playName: PLAY_NAME },
-        );
+        let send: Awaited<ReturnType<typeof sendEmail>>;
+        try {
+          send = await sendEmail(
+            { to: t.email, subject: draft.subject, body: draft.body, idempotencyKey: prepKey },
+            { playName: PLAY_NAME },
+          );
+        } catch (err) {
+          // Out of sends while it was drafted: they wait uncalled, and the
+          // calls already made in this run stay in its result.
+          const late = senderHoldOf(err);
+          if (!late) throw err;
+          const flag = `${SENDER_HELD_FLAG}: ${late.reason}`;
+          if (!late.identityId) poolHeld = flag;
+          prepEmail = { ...draft, sent, flags: [flag] };
+          outcomes.push({ target: t, prepEmail, voice: null, summaryEmail: null, receiptIds });
+          continue;
+        }
         receiptIds.push(send.receiptId);
         sent = true;
       }
@@ -165,21 +203,28 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
       const flags = lintEmail(draft.subject, draft.body, 100);
       let sent = false;
       if (!opts.dryRun && flags.length === 0) {
-        const send = await sendEmail(
-          {
-            to: t.email,
-            subject: draft.subject,
-            body: draft.body,
-            idempotencyKey: outboundSendKey({
-              play: PLAY_NAME,
-              who: t.email,
-              step: `summary:${new Date().toISOString().slice(0, 10)}`,
-            }),
-          },
-          { playName: PLAY_NAME },
-        );
-        receiptIds.push(send.receiptId);
-        sent = true;
+        try {
+          const send = await sendEmail(
+            {
+              to: t.email,
+              subject: draft.subject,
+              body: draft.body,
+              idempotencyKey: outboundSendKey({
+                play: PLAY_NAME,
+                who: t.email,
+                step: `summary:${new Date().toISOString().slice(0, 10)}`,
+              }),
+            },
+            { playName: PLAY_NAME },
+          );
+          receiptIds.push(send.receiptId);
+          sent = true;
+        } catch (err) {
+          // The call is made: a summary that has to wait keeps its text and
+          // the call's outcome, instead of losing both to a throw.
+          if (!isSendDeferred(err)) throw err;
+          flags.push(deferredFlag(err as Error));
+        }
       }
       summaryEmail = { ...draft, sent, flags };
     }
