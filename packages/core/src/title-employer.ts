@@ -167,12 +167,9 @@ export function titleCompanyKey(title: string, company: string): string {
 /**
  * The conflict holding a queue payload's sends: its title names another
  * employer than its company, and the founder has not approved the pair
- * (`titleCompanyApproved`). Read from the payload each time, so research that
- * corrects the title or the company clears it.
- *
- * `person` is a prospect already in a cadence: its stored title and company
- * are judged, with the payload (the row it came from) for the company's other
- * names and the approval.
+ * (`titleCompanyApproved`). `person` is a prospect already in a cadence: its
+ * stored title and company are judged, with the payload it came from for the
+ * company's other names and the approval.
  */
 export function titleCompanyHold(
   payload: unknown,
