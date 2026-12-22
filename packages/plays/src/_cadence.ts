@@ -108,6 +108,7 @@ import {
   describeTitleConflict,
   type TitleCompanyConflict,
   titleCompanyHold,
+  type LinkedInPendingSend,
 } from "@oneshot-gtm/core";
 import { classifyReplyIntent, complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { readAutoReply, stopLiveCadences } from "./_auto-reply.ts";
@@ -1981,20 +1982,20 @@ export function employerRefusal(
 }
 
 /**
- * Whether dispatching this step would only poll a LinkedIn send already
- * recorded. One with no job id is none: trying it again may send it.
+ * The LinkedIn send already recorded for this step, when dispatching it would
+ * only poll its job. One with no job id is none: trying it again may send it.
  */
 function linkedInJobRecorded(
   input: { prospectId: number; playName: string },
   stepIndex: number,
   payload: unknown,
-): boolean {
+): LinkedInPendingSend | null {
   const kind = (payload as { kind?: unknown } | null | undefined)?.kind;
-  if (kind !== "linkedin_message" && kind !== "linkedin_invite") return false;
+  if (kind !== "linkedin_message" && kind !== "linkedin_invite") return null;
   const { prospectId, playName } = input;
   const workspace = currentWorkspaceName();
   const step = effectiveSequence(playName, prospectId)?.steps[stepIndex - 1];
-  if (!step) return false;
+  if (!step) return null;
   const base =
     kind === "linkedin_message"
       ? cadenceLinkedInMessageKey(workspace, prospectId, playName, stepIndex)
@@ -2007,7 +2008,8 @@ function linkedInJobRecorded(
           },
         });
   const ledger = getLedger();
-  return !!ledger.linkedInPending.get(ledger.linkedInSendAttempts.key(base))?.requestId;
+  const pending = ledger.linkedInPending.get(ledger.linkedInSendAttempts.key(base));
+  return pending?.requestId ? pending : null;
 }
 
 /**
@@ -2702,9 +2704,20 @@ export async function runCadenceStepForProspect(
       }
     );
   };
+  // A message already with LinkedIn is polled as it was sent: no hold, no new
+  // draft. Unattended, no other LinkedIn send gets this far: connection
+  // requests wait for a review.
+  const job =
+    step.channel === "linkedin" && !opts.persistedPayload
+      ? linkedInJobRecorded(opts, nextIndex, { kind: "linkedin_message" })
+      : null;
+  const jobText = job?.detail["text"];
+  const underWay: StepPayload | null =
+    typeof jobText === "string" ? { kind: "linkedin_message", text: jobText } : null;
   if (
     !opts.persistedPayload &&
     !mailDraft &&
+    !job &&
     (step.channel === "email" || step.channel === "linkedin")
   ) {
     const held = await titleHeld();
@@ -2733,25 +2746,25 @@ export async function runCadenceStepForProspect(
   }
   const built: StepPayload | null = mailDraft
     ? { kind: "direct_mail", draftId: mailDraft.id }
-    : opts.persistedPayload
-      ? opts.persistedPayload
-      : await step
-          .builder({
-            prospect,
-            cfg,
-            metadata: {},
-            maxBodyWords: step.maxBodyWords ?? 100,
+    : (opts.persistedPayload ??
+      underWay ??
+      (await step
+        .builder({
+          prospect,
+          cfg,
+          metadata: {},
+          maxBodyWords: step.maxBodyWords ?? 100,
+          stepIndex: nextIndex,
+          ...(step.channel === "linkedin"
+            ? liveReadOf(opts.linkedIn, prospect, opts.playName)
+            : {}),
+          recentEmailBodies: ledger.recentSentEmailBodies({
+            playName: opts.playName,
             stepIndex: nextIndex,
-            ...(step.channel === "linkedin"
-              ? liveReadOf(opts.linkedIn, prospect, opts.playName)
-              : {}),
-            recentEmailBodies: ledger.recentSentEmailBodies({
-              playName: opts.playName,
-              stepIndex: nextIndex,
-            }),
-            ...(intro ? { threadedSubject: true } : {}),
-          })
-          .then((payload) => payload && withIntroThread(payload, intro));
+          }),
+          ...(intro ? { threadedSubject: true } : {}),
+        })
+        .then((payload) => payload && withIntroThread(payload, intro))));
 
   if (built?.kind === "direct_mail" && opts.directMailId !== built.draftId) {
     return {

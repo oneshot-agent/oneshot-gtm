@@ -290,6 +290,23 @@ describe("a pending job while their title names another employer", () => {
     expect(messageEvents()).toHaveLength(1);
   });
 
+  it("an unattended run polls the message too, and holds a step with none", async () => {
+    acceptedInvite();
+    await pendingThenHeld(sendMessage);
+    const run = (linkedIn: ReturnType<typeof caller>) =>
+      runCadenceStepForProspect({ prospectId, playName: LI_PLAY, dryRun: false, linkedIn });
+    await run(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
+    expect(kinds()).toEqual(["wait"]);
+    expect(messageEvents()).toHaveLength(1);
+    // The next message has no job of its own: held before anything is sent.
+    calls = [];
+    expect(await run(caller({}))).toMatchObject({
+      action: "skipped",
+      note: expect.stringContaining("title-company-conflict"),
+    });
+    expect(kinds()).toEqual([]);
+  });
+
   it("a connection request is polled and recorded, never sent", async () => {
     emailCadenceRunOut();
     await pendingThenHeld(sendInvite);
