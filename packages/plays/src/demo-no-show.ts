@@ -1,4 +1,5 @@
 import {
+  acceptedEmail,
   getLedger,
   isSendDeferred,
   loadConfig,
@@ -59,7 +60,9 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
   let poolHeld: string | null = null;
 
   for (const t of opts.targets) {
-    if (poolHeld) {
+    const key = outboundSendKey({ play: PLAY_NAME, who: t.email, step: 0 });
+    // An email already out needs no mailbox: its retry is still recorded.
+    if (poolHeld && !acceptedEmail(key)) {
       const email = { subject: "", body: "", sent: false, flags: [poolHeld] };
       outcomes.push({ target: t, sms: null, email, receiptIds: [] });
       continue;
@@ -70,7 +73,6 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
     let drafted = { subject: "", body: "" };
     try {
       // Before the text goes out: a rerun once the mailbox can send would text them twice.
-      const key = outboundSendKey({ play: PLAY_NAME, who: t.email, step: 0 });
       const hold = opts.dryRun ? null : newSendHold(t.email, key);
       if (hold) throw new SendDeferredError(hold.reason, hold);
 
