@@ -94,6 +94,8 @@ export interface QueueRowOfferOpts {
    * stored, and the read lands on the live row when it finishes.
    */
   researchWaitMs?: number;
+  /** Buy nothing: the offer writer gets no research hook either (a dry run). */
+  noResearch?: boolean;
   /** Told what the read cost, so a finder run can count it. */
   onResearchCost?: (usd: number) => void;
 }
@@ -276,6 +278,8 @@ export async function researchRefusedRows(
     const payload = parsePayload(row);
     const prior = payload?.["productResearch"] as JsonRecord | undefined;
     if (!payload || !prior || !skippedForCost(prior)) return false;
+    // Another process asking for the same read is refused by its payment hold.
+    if (readsRunning.has(row.id)) return false;
     if (payload["offer"] && playMakesOffer(row.play_name)) return false;
     return needsCompanyResearch(row.play_name, payload);
   });
@@ -357,7 +361,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       playName: row.play_name,
       // A set the judge passes none of reads the research first, unless
       // this pass already asked for it (a read still running is not bought twice).
-      ...(opts.research || readsRunning.has(row.id)
+      ...(opts.research || opts.noResearch || readsRunning.has(row.id)
         ? {}
         : { research: offerResearchRow(row, opts) }),
     });
@@ -388,8 +392,11 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
 }
 
 /** `resolveQueueTarget` for a row about to be drafted: its offer made current first. */
-export async function resolveQueueTargetWithOffer(row: QueueRow): Promise<unknown> {
-  return resolveQueueTarget(await ensureQueueRowOffer(row));
+export async function resolveQueueTargetWithOffer(
+  row: QueueRow,
+  opts: Pick<QueueRowOfferOpts, "noResearch"> = {},
+): Promise<unknown> {
+  return resolveQueueTarget(await ensureQueueRowOffer(row, opts));
 }
 
 /**

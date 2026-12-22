@@ -587,7 +587,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
   // An X row outside the amplifier play gets the generic X DM. It is sent by
   // hand (Mark sent), so the drain only drafts it.
   if (channelOf(row.channel) === "x" && row.play_name !== "x-amplify-dm") {
-    const target = await resolveQueueTargetWithOffer(row);
+    const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
     const dm = await draftXDm({
       id: row.id,
       playName: row.play_name,
@@ -609,7 +609,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  const target = await resolveQueueTargetWithOffer(row);
+  const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],
@@ -778,7 +778,7 @@ export type { ProspectRecord };
  * /cadences.
  */
 async function dispatchLinkedIn(opts: DrainOpts, row: QueueRow): Promise<DrainDraft> {
-  const target = await resolveQueueTargetWithOffer(row);
+  const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
   const linkedInRow = {
     id: row.id,
     playName: row.play_name,

@@ -140,6 +140,14 @@ describe("drain research", () => {
     }
   });
 
+  it("gives the offer writer no way to buy research in a dry run", async () => {
+    makesOffer = true;
+    approve();
+    await drain(true);
+    expect(ensureOfferSet).toHaveBeenCalledTimes(1);
+    expect(ensureOfferSet.mock.calls[0]![0]).not.toHaveProperty("research");
+  });
+
   it("does not let the offer writer buy a read that is still running", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -153,6 +161,10 @@ describe("drain research", () => {
       await done;
       expect(ensureOfferSet).toHaveBeenCalledTimes(1);
       expect(ensureOfferSet.mock.calls[0]![0]).not.toHaveProperty("research");
+      // Nor does a later drain start it again.
+      const row = getLedger().getQueueRow(getLedger().latestQueueId())!;
+      expect(await researchRefusedRows([row])).toEqual({ rows: [row], running: null });
+      expect(read).toHaveBeenCalledTimes(1);
       land({ dossier, costUsd: 0.01, cached: false });
     } finally {
       vi.useRealTimers();
@@ -169,6 +181,10 @@ describe("drain research", () => {
     expect(ledger.patchLiveQueuePayload({ id, patch, leaseHeldAt })).toBe(false);
     const expectPayloadJson = row!.payload_json;
     expect(ledger.patchLiveQueuePayload({ id, patch, expectPayloadJson, leaseHeldAt })).toBe(true);
+    // The approval the drain sends under still covers its own write.
+    const written = ledger.getQueueRow(id)!;
+    expect(written.revision).not.toBe(row!.revision);
+    expect(written).toMatchObject({ status: "approved", approved_revision: written.revision });
   });
 
   it("never overwrites a payload changed during the read", async () => {

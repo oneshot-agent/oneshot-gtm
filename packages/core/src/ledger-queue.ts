@@ -2180,6 +2180,7 @@ export class QueueStore {
     const guards = input.expect ?? [];
     const whole = input.expectPayloadJson !== undefined;
     const lease = whole ? input.leaseHeldAt : undefined;
+    // A drain adding research to its own row keeps the approval it is sending under.
     // A live drain lease holds the row: the drain sends from the payload it
     // claimed, so a patch now would store one offer while it sends another.
     const cutoff = new Date(Date.now() - DRAIN_LEASE_SECONDS * 1000).toISOString();
@@ -2188,7 +2189,7 @@ export class QueueStore {
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
