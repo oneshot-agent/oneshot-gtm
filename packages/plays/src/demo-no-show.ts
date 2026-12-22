@@ -1,8 +1,12 @@
 import {
+  acceptedEmail,
   getLedger,
   isSendDeferred,
+  liveCadenceElsewhere,
   loadConfig,
-  pinnedSenderHold,
+  newSendHold,
+  type OutboundSend,
+  outboundSendKey,
   SendDeferredError,
   senderHoldOf,
   sendSms,
@@ -17,6 +21,8 @@ import {
   sendDraftedEmail,
   senderHeldFlag,
 } from "./_lib.ts";
+import { LIVE_ELSEWHERE_FLAG } from "@oneshot-gtm/shared-types";
+import { recordAcceptedFirstTouch } from "./_email-first-touch.ts";
 import { buildFollowUpEmail, enrollInCadence, registerSequence } from "./_cadence.ts";
 
 const PLAY_NAME = "demo-no-show";
@@ -58,7 +64,9 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
   let poolHeld: string | null = null;
 
   for (const t of opts.targets) {
-    if (poolHeld) {
+    const key = outboundSendKey({ play: PLAY_NAME, who: t.email, step: 0 });
+    const accepted = opts.dryRun ? null : acceptedEmail(key);
+    if (poolHeld && !accepted) {
       const email = { subject: "", body: "", sent: false, flags: [poolHeld] };
       outcomes.push({ target: t, sms: null, email, receiptIds: [] });
       continue;
@@ -68,8 +76,12 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
     let smsResult: DemoNoShowResult["outcomes"][number]["sms"] = null;
     let drafted = { subject: "", body: "" };
     try {
+      if (accepted && !aboutAnotherDemo(t)) {
+        outcomes.push(recordAccepted(t, accepted));
+        continue;
+      }
       // Before the text goes out: a rerun once the mailbox can send would text them twice.
-      const hold = opts.dryRun ? null : pinnedSenderHold(t.email);
+      const hold = opts.dryRun ? null : newSendHold(t.email, key);
       if (hold) throw new SendDeferredError(hold.reason, hold);
 
       // SMS first (same-day)
@@ -105,15 +117,7 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
         to: t.email,
         draft,
         flags,
-        prospectMeta: {
-          name: t.name,
-          email: t.email,
-          company: t.company,
-          linkedin_url: t.linkedinUrl ?? null,
-          phone: t.phone ?? null,
-          source: "demo-no-show",
-        },
-        metadata: { missedAt: t.missedAt, rescheduleLink: t.rescheduleLink },
+        ...firstTouchFields(t),
         dryRun: opts.dryRun,
       });
       receiptIds.push(...send.receiptIds);
@@ -173,6 +177,58 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
   }
 
   return { outcomes };
+}
+
+function firstTouchFields(t: DemoNoShowTarget) {
+  return {
+    prospectMeta: {
+      name: t.name,
+      email: t.email,
+      company: t.company,
+      linkedin_url: t.linkedinUrl ?? null,
+      phone: t.phone ?? null,
+      source: PLAY_NAME,
+    },
+    metadata: { missedAt: t.missedAt, rescheduleLink: t.rescheduleLink },
+  };
+}
+
+/** The first touch on record is for a different missed demo, so this target is not a retry of it. */
+function aboutAnotherDemo(t: DemoNoShowTarget): boolean {
+  const ledger = getLedger();
+  const prospect = ledger.findProspectByEmail(t.email);
+  const event =
+    prospect &&
+    ledger
+      .listSequenceEventsForProspectPlay(prospect.id, PLAY_NAME)
+      .find((e) => e.step_index === 0);
+  if (!event) return false;
+  const metadata = JSON.parse(event.metadata_json ?? "{}") as { missedAt?: string };
+  return metadata.missedAt !== t.missedAt;
+}
+
+/**
+ * A retry of an email that already went out: record what is missing and send
+ * nothing. The text goes before the email, so the run that sent it also texted.
+ */
+function recordAccepted(
+  t: DemoNoShowTarget,
+  prior: OutboundSend,
+): DemoNoShowResult["outcomes"][number] {
+  const ledger = getLedger();
+  const { receiptId, prospectId } = recordAcceptedFirstTouch(ledger, prior, {
+    playName: PLAY_NAME,
+    to: t.email,
+    ...firstTouchFields(t),
+  });
+  const flags: string[] = [];
+  if (!ledger.getCadence(prospectId, PLAY_NAME)) {
+    if (liveCadenceElsewhere({ email: t.email, linkedinUrl: t.linkedinUrl ?? null }))
+      flags.push(LIVE_ELSEWHERE_FLAG);
+    else enrollInCadence({ prospectId, playName: PLAY_NAME });
+  }
+  const email = { subject: prior.subject, body: prior.body, sent: true, flags };
+  return { target: t, sms: null, email, receiptIds: [receiptId] };
 }
 
 async function draftSmsBody(

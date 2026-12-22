@@ -89,6 +89,7 @@ import {
 import { sendViaSmartlead, smartleadApiKey } from "./smartlead.ts";
 import { parallelMap, withDeadline } from "./parallel.ts";
 import {
+  acceptedEmail,
   hasAnySendCapacity,
   isTransientToolError,
   missingCredentialsMessage,
@@ -1219,8 +1220,7 @@ function acceptedSendOf(input: SendEmailInput): OutboundSend | null {
     const dropsThread = input.thread != null && emailThreadGap(input.thread, identity) != null;
     key = contentSendKey(identity.id, dropsThread ? newEmailFrom(input) : input);
   }
-  const prior = getLedger().outboundSends.get(key);
-  return prior && transportAccepted(prior) ? prior : null;
+  return acceptedEmail(key);
 }
 
 async function dispatchViaIdentity(

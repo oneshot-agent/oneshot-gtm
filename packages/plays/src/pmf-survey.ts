@@ -1,10 +1,11 @@
 import {
+  acceptedEmail,
   buildSite,
   cadenceGoalId,
   getLedger,
   listInbox,
   loadConfig,
-  pinnedSenderHold,
+  newSendHold,
   sendEmail,
   senderHoldOf,
   outboundSendKey,
@@ -81,7 +82,14 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
   const emailsDrafted: PmfSurveyDeployResult["emailsDrafted"] = [];
   for (const userEmail of input.cohortEmails) {
     // Their mailbox is paused or full: not drafted, and the rest still go.
-    const hold = input.dryRun ? null : pinnedSenderHold(userEmail);
+    const key = outboundSendKey({
+      play: PLAY_NAME,
+      who: userEmail,
+      // One invite per user per survey round (a fixed form link repeats).
+      step: `invite:${new Date().toISOString().slice(0, 10)}:${surveyUrl ?? "inline"}`,
+    });
+    const accepted = input.dryRun ? null : acceptedEmail(key);
+    const hold = input.dryRun ? null : newSendHold(userEmail, key);
     if (hold) {
       const flags = [`${SENDER_HELD_FLAG}: ${hold.reason}`];
       emailsDrafted.push({
@@ -94,25 +102,28 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
       });
       continue;
     }
-    const draft = await draftEmailFromPrompt({
-      promptName: "pmf-survey-email",
-      maxBodyWords: 200,
-      inputBlock: [
-        `FOUNDER: ${cfg.founderName}`,
-        `PRODUCT: ${cfg.productOneLiner}`,
-        `USER EMAIL: ${userEmail}`,
-        `SURVEY URL: ${surveyUrl ?? "(no landing page; questions will be inline below)"}`,
-      ].join("\n"),
-    });
+    // Already out: a retry records the text that went, and pays for no draft.
+    const draft = accepted
+      ? { subject: accepted.subject, body: accepted.body }
+      : await draftEmailFromPrompt({
+          promptName: "pmf-survey-email",
+          maxBodyWords: 200,
+          inputBlock: [
+            `FOUNDER: ${cfg.founderName}`,
+            `PRODUCT: ${cfg.productOneLiner}`,
+            `USER EMAIL: ${userEmail}`,
+            `SURVEY URL: ${surveyUrl ?? "(no landing page; questions will be inline below)"}`,
+          ].join("\n"),
+        });
 
     let body = draft.body;
-    if (!surveyUrl) {
+    if (!surveyUrl && !accepted) {
       body += `\n\n---\n\n${questionsFor(input.productName)
         .map((q, i) => `${i + 1}. ${q}`)
         .join("\n")}\n\nReply directly to this email.`;
     }
 
-    const flags = lintEmail(draft.subject, body, 200);
+    const flags = accepted ? [] : lintEmail(draft.subject, body, 200);
     let sent = false;
     const receiptIds: number[] = [];
 
@@ -125,12 +136,7 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
             subject: draft.subject,
             body,
             // One invite per (user, survey).
-            idempotencyKey: outboundSendKey({
-              play: PLAY_NAME,
-              who: userEmail,
-              // One invite per user per survey round (a fixed form link repeats).
-              step: `invite:${new Date().toISOString().slice(0, 10)}:${surveyUrl ?? "inline"}`,
-            }),
+            idempotencyKey: key,
           },
           {
             playName: PLAY_NAME,
@@ -163,15 +169,20 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
       totalReceiptIds.push(send.receiptId);
       const ledger = getLedger();
       const prospectId = ledger.upsertProspect({ email: userEmail, source: "pmf-survey-cohort" });
-      ledger.recordSequenceEvent({
-        prospectId,
-        playName: PLAY_NAME,
-        stepIndex: 0,
-        channel: "email",
-        status: "sent",
-        receiptId: send.receiptId,
-        metadata: { surveyUrl, builtSite, subject: draft.subject },
-      });
+      const recorded = ledger
+        .listSequenceEventsForProspectPlay(prospectId, PLAY_NAME)
+        .some((e) => e.receipt_id === send.receiptId);
+      if (!recorded)
+        ledger.recordSequenceEvent({
+          prospectId,
+          playName: PLAY_NAME,
+          stepIndex: 0,
+          channel: "email",
+          status: "sent",
+          receiptId: send.receiptId,
+          ...(accepted?.submittedAt ? { createdAt: accepted.submittedAt } : {}),
+          metadata: { surveyUrl, builtSite, subject: draft.subject },
+        });
       sent = true;
     }
 

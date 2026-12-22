@@ -211,6 +211,24 @@ describe("a run over several people", () => {
       rescheduleLink: "https://cal.example/again",
     };
   };
+  /** An email the transport took in a run that ended before recording it. */
+  const alreadyOut = (play: string, to: string, step: string | number) => {
+    const key = core.outboundSendKey({ play, who: to, step });
+    const sends = getLedger().outboundSends;
+    sends.claim({
+      key,
+      recipient: to,
+      identityId: A,
+      transport: "gmail",
+      subject: "went out",
+      body: "The text that went out.",
+      messageId: `<${n}@alpha.example>`,
+      sentEvidence: true,
+    });
+    sends.mark(key, "submitted");
+  };
+  const eventsOf = (email: string, play: string) =>
+    getLedger().listSequenceEventsForProspectPlay(getLedger().findProspectByEmail(email)!.id, play);
   const heldFlag = [expect.stringMatching(/^sender-held: /)];
 
   it("demo-no-show keeps a text that went out when the email is then held", async () => {
@@ -302,27 +320,12 @@ describe("a run over several people", () => {
   it("concierge makes the call when the prep email went out before the mailbox was paused", async () => {
     caps(0, 20);
     const target = person(A);
-    const key = core.outboundSendKey({
-      play: "concierge",
-      who: target.email,
-      step: `prep:${new Date().toISOString().slice(0, 10)}`,
-    });
-    const sends = getLedger().outboundSends;
-    sends.claim({
-      key,
-      recipient: target.email,
-      identityId: A,
-      transport: "gmail",
-      subject: "s",
-      body: "b",
-      messageId: `<${n}@alpha.example>`,
-      sentEvidence: true,
-    });
-    sends.mark(key, "submitted");
+    alreadyOut("concierge", target.email, `prep:${new Date().toISOString().slice(0, 10)}`);
     const { outcomes } = await plays.runConcierge({ dryRun: false, targets: [target] });
     expect(outcomes[0]).toMatchObject({
-      prepEmail: { sent: true },
+      prepEmail: { sent: true, subject: "went out", flags: [] },
       voice: { summary: "went well" },
+      receiptIds: [expect.any(Number), 902],
     });
     expect(sent).toEqual([]);
   });
@@ -341,5 +344,92 @@ describe("a run over several people", () => {
     const withPrep = await plays.runConcierge({ dryRun: false, targets });
     expect(withPrep.outcomes[0]).toMatchObject({ prepEmail: { flags: heldFlag }, voice: null });
     expect(paid.call).toHaveBeenCalledTimes(1);
+  });
+
+  it("demo-no-show records an email that already went out, from a paused mailbox", async () => {
+    caps(0, 20);
+    const target = person(A);
+    alreadyOut("demo-no-show", target.email, 0);
+    for (const _retry of [1, 2]) {
+      const { outcomes } = await plays.runDemoNoShow({ dryRun: false, targets: [target] });
+      expect(outcomes[0]).toMatchObject({
+        sms: null,
+        email: { sent: true, subject: "went out", flags: [] },
+        receiptIds: [expect.any(Number)],
+      });
+    }
+    const events = eventsOf(target.email, "demo-no-show");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.metadata_json).toContain("The text that went out.");
+    const prospectId = getLedger().findProspectByEmail(target.email)!.id;
+    expect(getLedger().getCadence(prospectId, "demo-no-show")).toMatchObject({ status: "active" });
+    expect([sent, llmCalls, paid.sms.mock.calls.length]).toEqual([[], 0, 0]);
+  });
+
+  it("demo-no-show still texts about another missed demo", async () => {
+    caps(5);
+    const target = person(A);
+    alreadyOut("demo-no-show", target.email, 0);
+    await plays.runDemoNoShow({ dryRun: false, targets: [target] });
+    const { outcomes } = await plays.runDemoNoShow({
+      dryRun: false,
+      targets: [{ ...target, missedAt: "2026-12-22" }],
+    });
+    expect(outcomes[0]).toMatchObject({ sms: { sent: true }, email: { sent: false } });
+    expect(sent).toEqual([]);
+  });
+
+  it("pmf-survey records an invite that already went out, once, from a paused mailbox", async () => {
+    caps(0, 20);
+    const { email } = person(A);
+    const url = "https://forms.example/pmf";
+    alreadyOut("pmf-survey", email, `invite:${new Date().toISOString().slice(0, 10)}:${url}`);
+    for (const _retry of [1, 2]) {
+      const { emailsDrafted } = await plays.deployPmfSurvey({
+        cohortEmails: [email],
+        productName: "Slotly",
+        productDescription: "a scheduling tool",
+        customSurveyUrl: url,
+        dryRun: false,
+      });
+      expect(emailsDrafted).toMatchObject([
+        { sent: true, subject: "went out", flags: [], receiptIds: [expect.any(Number)] },
+      ]);
+    }
+    expect(eventsOf(email, "pmf-survey")).toHaveLength(1);
+    expect([sent, llmCalls]).toEqual([[], 0]);
+  });
+
+  it("concierge holds a prep email whose mailbox fills up mid-draft, uncalled, and goes on", async () => {
+    caps(5, 20);
+    onLlmCall = () => caps(0, 20);
+    const targets = [person(A), person(B)];
+    const { outcomes } = await plays.runConcierge({ dryRun: false, targets });
+    expect(outcomes).toMatchObject([
+      { prepEmail: { sent: false, subject: REPLY.subject, flags: heldFlag }, voice: null },
+      { prepEmail: { sent: true }, voice: { summary: "went well" } },
+    ]);
+    expect(paid.call).toHaveBeenCalledTimes(1);
+  });
+
+  it("concierge keeps the calls made when the pool runs out, and holds the rest", async () => {
+    caps(20);
+    // Prep and summary for the first person, then the second one's prep.
+    onLlmCall = () => {
+      if (llmCalls === 3) caps(0);
+    };
+    const out = person();
+    alreadyOut("concierge", out.email, `prep:${new Date().toISOString().slice(0, 10)}`);
+    const targets = [person(), person(), person(), out];
+    const { outcomes } = await plays.runConcierge({
+      dryRun: false,
+      targets,
+    });
+    expect(outcomes).toMatchObject([
+      { voice: { summary: "went well" }, summaryEmail: { sent: true } },
+      { prepEmail: { subject: REPLY.subject, flags: heldFlag }, voice: null },
+      { prepEmail: { subject: "", flags: heldFlag }, voice: null },
+      { prepEmail: { sent: true, subject: "went out" }, voice: { summary: "went well" } },
+    ]);
   });
 });

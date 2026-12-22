@@ -3,6 +3,7 @@ import { isSettlementAmbiguous } from "./payment-holds.ts";
 import { loadConfig } from "./config.ts";
 import { logEvent } from "./events.ts";
 import { LEGACY_GMAIL_ID, LEGACY_ONESHOT_ID, resolveIdentities } from "./identities.ts";
+import { type OutboundSend, transportAccepted } from "./ledger-outbound.ts";
 import { getLedger } from "./ledger.ts";
 import { TRANSIENT_TOOL_CODES, VERDICT_CODES } from "./platform-health.ts";
 import { sqliteToIso, toSqliteUtc } from "./time.ts";
@@ -420,6 +421,21 @@ export function pinnedSenderHold(
   now = new Date(),
 ): SenderHold | null {
   return to ? senderHoldChecker(now)(to) : null;
+}
+
+/** The recorded send under an outbound key once a transport has accepted it; null otherwise. */
+export function acceptedEmail(key: string): OutboundSend | null {
+  const prior = getLedger().outboundSends.get(key);
+  return prior && transportAccepted(prior) ? prior : null;
+}
+
+/**
+ * The hold on a NEW send, for a play's check before it drafts. Null when the
+ * email under `key` already went out: a retry only records it, which a paused
+ * or full mailbox must not stop.
+ */
+export function newSendHold(to: string, key: string): SenderHold | null {
+  return acceptedEmail(key) ? null : pinnedSenderHold(to);
 }
 
 /** Per-identity capacity for display (setup / doctor / CLI): the shared domain ceiling + both the domain total and this mailbox's own sends today. */
