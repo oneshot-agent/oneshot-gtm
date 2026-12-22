@@ -302,7 +302,7 @@ export const DEMO_CALLS: readonly DemoCallPerson[] = [
       offer: "One import per worker gives Pinch a trace for every job, retries included.",
       questions: [
         "How does Pinch find out why a background job failed today?",
-        "Is tracing for the workers on your list this quarter?",
+        "Is tracing for the workers on your list for next month?",
         "Who would own setting it up?",
       ],
       objections: [

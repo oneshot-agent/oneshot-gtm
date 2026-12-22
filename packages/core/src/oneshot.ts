@@ -280,13 +280,15 @@ export async function getAgent(): Promise<OneShot> {
 }
 
 /**
- * The two read-only status routes payment reconciliation needs, outside the
- * outage breaker so they neither open nor clear it. No wallet client escapes.
+ * Read-only calls outside the outage breaker, so they neither open nor clear
+ * it: the status routes payment reconciliation needs, and the wallet balance
+ * (`finderWalletFloorReason`). No wallet client escapes.
  */
 export async function oneshotStatusReads(): Promise<{
   wallet: string;
   request(id: string): Promise<unknown>;
   recover(endpoint: string, key: string): Promise<unknown>;
+  balance(): Promise<string>;
 }> {
   await getAgent();
   const agent = unwatchedAgent!;
@@ -295,6 +297,7 @@ export async function oneshotStatusReads(): Promise<{
     request: (id) => agent.route("GET", "/v1/requests/{id}", { params: { id } }),
     recover: (endpoint, key) =>
       agent.route("GET", "/v1/submissions/recover", { query: { endpoint, key } }),
+    balance: () => agent.getBalance(),
   };
 }
 
