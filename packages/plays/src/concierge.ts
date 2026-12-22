@@ -8,6 +8,7 @@ import {
   voiceCall,
   type VoiceCallResult,
   outboundSendKey,
+  transportAccepted,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
@@ -65,7 +66,15 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
     // Their mailbox can't send the prep email that comes before the call: leave
     // the whole target for a run that can do all of it. A summary comes after,
     // so it never keeps the call from being made.
-    const hold = opts.dryRun || opts.skipPrepEmail ? null : pinnedSenderHold(t.email);
+    // Nor does a prep email already out: sending it again only records it.
+    const prepKey = outboundSendKey({
+      play: PLAY_NAME,
+      who: t.email,
+      step: `prep:${new Date().toISOString().slice(0, 10)}`,
+    });
+    const prior = getLedger().outboundSends.get(prepKey);
+    const prepOut = prior != null && transportAccepted(prior);
+    const hold = opts.dryRun || opts.skipPrepEmail || prepOut ? null : pinnedSenderHold(t.email);
     if (hold) {
       const flags = [`${SENDER_HELD_FLAG}: ${hold.reason}`];
       const prepEmail = { subject: "", body: "", sent: false, flags };
@@ -95,11 +104,7 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
             to: t.email,
             subject: draft.subject,
             body: draft.body,
-            idempotencyKey: outboundSendKey({
-              play: PLAY_NAME,
-              who: t.email,
-              step: `prep:${new Date().toISOString().slice(0, 10)}`,
-            }),
+            idempotencyKey: prepKey,
           },
           { playName: PLAY_NAME },
         );

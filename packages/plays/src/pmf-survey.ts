@@ -144,9 +144,10 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
           },
         );
       } catch (err) {
-        // Out of sends since the check above: this person waits, the rest still go.
+        // Their own mailbox filled up since the check above: this person waits,
+        // the rest still go. With the whole pool out, nobody else can.
         const late = senderHoldOf(err);
-        if (!late) throw err;
+        if (!late?.identityId) throw err;
         flags.push(`${SENDER_HELD_FLAG}: ${late.reason}`);
         emailsDrafted.push({
           to: userEmail,

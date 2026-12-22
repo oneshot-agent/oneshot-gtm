@@ -284,6 +284,49 @@ describe("a run over several people", () => {
     await expect(deploy(["gone@gamma.example"])).rejects.toThrow();
   });
 
+  it("pmf-survey stops when no mailbox at all can send", async () => {
+    caps(5, 20);
+    onLlmCall = () => caps(0, 0);
+    await expect(
+      plays.deployPmfSurvey({
+        cohortEmails: [`new${++n}@gamma.example`, `new${++n}@gamma.example`],
+        productName: "Slotly",
+        productDescription: "a scheduling tool",
+        customSurveyUrl: "https://forms.example/pmf",
+        dryRun: false,
+      }),
+    ).rejects.toMatchObject({ name: "SendDeferredError" });
+    expect(llmCalls).toBe(1);
+  });
+
+  it("concierge makes the call when the prep email went out before the mailbox was paused", async () => {
+    caps(0, 20);
+    const target = person(A);
+    const key = core.outboundSendKey({
+      play: "concierge",
+      who: target.email,
+      step: `prep:${new Date().toISOString().slice(0, 10)}`,
+    });
+    const sends = getLedger().outboundSends;
+    sends.claim({
+      key,
+      recipient: target.email,
+      identityId: A,
+      transport: "gmail",
+      subject: "s",
+      body: "b",
+      messageId: `<${n}@alpha.example>`,
+      sentEvidence: true,
+    });
+    sends.mark(key, "submitted");
+    const { outcomes } = await plays.runConcierge({ dryRun: false, targets: [target] });
+    expect(outcomes[0]).toMatchObject({
+      prepEmail: { sent: true },
+      voice: { summary: "went well" },
+    });
+    expect(sent).toEqual([]);
+  });
+
   it("concierge calls without a prep email from a paused mailbox, and holds only the summary", async () => {
     caps(0, 20);
     const targets = [person(A)];
