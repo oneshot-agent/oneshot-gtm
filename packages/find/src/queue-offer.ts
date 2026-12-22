@@ -261,13 +261,10 @@ export const DRAIN_RESEARCH_WAIT_MS = 60_000;
 
 /**
  * Company research the finder's budget refused, read for a batch about to be
- * drafted. Only a stored refusal asks for it: a row with no research may come
- * from a finder that has it switched off. A row with an offer is left alone,
- * since new research rewrites the offer that was reviewed.
- *
- * `rows` is the batch with what landed in time. `running` is set when a
- * read outlived the wait, so the caller can keep its spend reserved until it
- * settles. Never throws.
+ * drafted. Only a stored refusal asks for it: a finder may have research off.
+ * A row with an offer is left alone: new research rewrites a reviewed offer.
+ * `running` is a read that outlived the wait, for the caller to keep its spend
+ * reserved until it settles. Never throws.
  */
 export async function researchRefusedRows(
   rows: readonly QueueRow[],
