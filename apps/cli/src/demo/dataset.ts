@@ -1955,7 +1955,7 @@ function bodyFor(p: DemoPerson, step: number): string {
   return [
     `Hey ${first},`,
     "",
-    "I will stop here so I am not clogging your inbox. If background job visibility becomes a problem worth solving this quarter, reply to this and I will pick it back up.",
+    "I will stop here so I am not clogging your inbox. If background job visibility becomes a problem worth solving, reply to this and I will pick it back up.",
     "",
     "Mira",
   ].join("\n");

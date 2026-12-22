@@ -402,6 +402,35 @@ export async function configSpendCeiling(amountArg?: string): Promise<void> {
 }
 
 /**
+ * Show or set `finderWalletFloorUsd`: no finder starts while the wallet holds
+ * less. `off` clears it; anything but a positive number is refused.
+ */
+export async function configFinderWalletFloor(amountArg?: string): Promise<void> {
+  header("Finder wallet floor");
+  const cfg = loadConfig();
+  if (amountArg === undefined) {
+    note(
+      cfg.finderWalletFloorUsd == null
+        ? "off (finders run at any balance)"
+        : `finders pause under $${cfg.finderWalletFloorUsd.toFixed(2)}`,
+    );
+    note(c.dim(`set with: oneshot-gtm config finder-wallet-floor <amount|off>`));
+    return;
+  }
+  if (amountArg === "off") {
+    saveConfig({ ...cfg, finderWalletFloorUsd: null });
+    ok("finder wallet floor cleared");
+    return;
+  }
+  const amount = Number(amountArg);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error(`invalid amount '${amountArg}' — pass a positive number of USD, or 'off'`);
+  }
+  saveConfig({ ...cfg, finderWalletFloorUsd: amount });
+  ok(`finders pause under $${amount.toFixed(2)}`);
+}
+
+/**
  * Show or set `linkedin.invitesPerDay`: this workspace's share of the LinkedIn
  * account's daily invite cap. `off` clears it (only the account cap applies);
  * 0 pauses this workspace's invites. Must be a whole number; anything else is

@@ -762,6 +762,26 @@ export const THREADED_SUBJECT_FLAGS: readonly string[] = [
   "signoff-subject",
 ];
 
+/** In a quarter's last days its end is no reason to start: too little of it is left. */
+const CLOSING_PERIOD_DAYS = 14;
+const QUARTER_HOOK =
+  /\b(?:(?<!\bnot )this quarter|(?:by|before) (?:the )?(?:quarter[- ]end|end of (?:the |this )?quarter))\b/i;
+const YEAR_HOOK = /\b(?:by|before) (?:the )?(?:year[- ]end|end of (?:the |this )?year|new year)\b/i;
+
+/**
+ * True when the text leans on a quarter or year that is about to close. A
+ * sentence quoting a percentage is a statistic, not a deadline ("47% of plans
+ * are finished by year end"), and is left alone.
+ */
+export function mentionsClosingPeriod(text: string, now = new Date()): boolean {
+  const quarterEnd = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3 + 3, 1);
+  if (quarterEnd.getTime() - now.getTime() > CLOSING_PERIOD_DAYS * 86_400_000) return false;
+  const yearCloses = quarterEnd.getMonth() === 0;
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .some((s) => !/\d%/.test(s) && (QUARTER_HOOK.test(s) || (yearCloses && YEAR_HOOK.test(s))));
+}
+
 export function lintEmail(
   subject: string,
   body: string,
@@ -825,6 +845,7 @@ export function lintEmail(
   if (opts.followUp && announcesSignoff(written)) flags.push("signoff-body");
   if (opts.followUp && missingProductLine(body, opts.offer)) flags.push("no-product-line");
   if (mentionsStaleDemoDay(body, opts.demoDay ?? null)) flags.push("stale-demo-day");
+  if (mentionsClosingPeriod(written)) flags.push("closing-period");
   if (written.includes("—")) flags.push("em-dash");
   if (/[“”‘’]/.test(written)) flags.push("curly-quotes");
   if (/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(written)) flags.push("emoji");
@@ -1541,6 +1562,8 @@ const WRITING_REPAIRS: Record<string, string> = {
     'Remove every line announcing that the sequence is ending (moving on, closing the file or the loop, a last or final note, keeping their inbox clean). Open with the offer, or the specific thing for them, in their terms, and keep "not now" easy in the closing question.',
   "stale-demo-day":
     "Remove references to the passed demo day; use only facts that remain true now.",
+  "closing-period":
+    "Remove the quarter-end or year-end deadline: it is days away. Do not swap in another date; let the result carry the sentence.",
   "em-dash": "Replace em dashes with ordinary punctuation.",
   "curly-quotes": "Use straight ASCII quotes.",
   emoji: "Remove emoji.",
