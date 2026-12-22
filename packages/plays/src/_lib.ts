@@ -24,6 +24,7 @@ import {
   outboundSendKey,
   productNameOf,
 } from "@oneshot-gtm/core";
+import { TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
 import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
@@ -1823,6 +1824,7 @@ export function isRedraftProofFlag(flag: string): boolean {
     FORMER_EMPLOYER_EMAIL_FLAG,
     LIVE_ELSEWHERE_FLAG,
     EMAIL_MISMATCH_FLAG,
+    TITLE_COMPANY_FLAG,
     WEAK_OFFER_FLAG,
   ].includes(flag);
 }
@@ -1898,6 +1900,12 @@ export interface SendDraftedOpts {
    * the send with the `email-mismatch` flag, after the ICP gate.
    */
   emailMismatch?: boolean;
+  /**
+   * The person's title names another employer than the company and the founder
+   * has not approved the pair (`titleCompanyHold`). Blocks the send with the
+   * `title-company-conflict` flag, after the address.
+   */
+  titleConflict?: boolean;
   dryRun: boolean;
   /**
    * Allow a first-touch even if another play already touched the prospect.
@@ -1945,6 +1953,15 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     // As for a weak offer: a redraft cannot fix the address, so record it and
     // the drain parks the row for the founder.
     opts.flags.push(EMAIL_MISMATCH_FLAG);
+  }
+  // Nor does a redraft change where they work.
+  if (
+    !opts.dryRun &&
+    opts.titleConflict &&
+    opts.flags.length > 0 &&
+    !opts.flags.includes(TITLE_COMPANY_FLAG)
+  ) {
+    opts.flags.push(TITLE_COMPANY_FLAG);
   }
   if (!opts.dryRun && opts.flags.length === 0) {
     // Pre-send dedupe: never send step-0 twice to the same (prospect, play).
@@ -2000,6 +2017,11 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     if (opts.emailMismatch) {
       opts.flags.push(EMAIL_MISMATCH_FLAG);
       logEvent("play.skipped_email_mismatch", { play: opts.playName, to: opts.to }, "info");
+      return { receiptIds: [], sent: false };
+    }
+    if (opts.titleConflict) {
+      opts.flags.push(TITLE_COMPANY_FLAG);
+      logEvent("play.skipped_title_conflict", { play: opts.playName, to: opts.to }, "info");
       return { receiptIds: [], sent: false };
     }
     if (opts.weakOffer) {

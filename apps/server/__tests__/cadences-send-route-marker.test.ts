@@ -12,6 +12,9 @@ let held = false;
 // The stored preview's payload kind and config key (absent: written before keys).
 let preview: { kind: string; configKey?: string } = { kind: "" };
 
+/** The stored prospect, for the title check. */
+let prospect: { title: string; company: string } | null = null;
+
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
   return { ...actual, sendCadenceStep: (input: unknown) => sendMock(input) };
@@ -33,6 +36,7 @@ vi.mock("@oneshot-gtm/core", async () => {
               return_date: "2026-11-09",
             }
           : { held_until: null },
+      getProspectById: () => prospect,
       getCadenceDraft: () => ({
         subject: "s",
         body: "b",
@@ -180,5 +184,32 @@ describe("sendCadenceStepRoute and a preview written under an older setup", () =
   it("refuses a confirmStale that is not a boolean", async () => {
     const res = await send({ confirmStale: "yes" });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("sendCadenceStepRoute when their title names another employer", () => {
+  beforeEach(() => {
+    prospect = { title: "Controller at Cedar Craft", company: "Lumo" };
+  });
+  afterEach(() => {
+    prospect = null;
+  });
+
+  it("409s naming both employers unless the founder confirms", async () => {
+    const res = await sendCadenceStepRoute(withBody({}), params);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "title-company-conflict: the title names Cedar Craft, but the company is Lumo",
+    });
+    expect(claimMarkerMock).not.toHaveBeenCalled();
+    expect((await sendCadenceStepRoute(withBody({ confirmEmployer: 1 }), params)).status).toBe(400);
+  });
+
+  it("sends with confirmEmployer, and passes it on", async () => {
+    sendMock.mockResolvedValue({ action: "step-sent", payload: null, receiptIds: [1] });
+    const res = await sendCadenceStepRoute(withBody({ confirmEmployer: true }), params);
+    expect(res.status).toBe(202);
+    await settle();
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ confirmEmployer: true }));
   });
 });

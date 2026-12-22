@@ -306,10 +306,17 @@ export const api = {
       `/cadences/${id}/offer?play=${encodeURIComponent(playName)}`,
       body,
     ),
-  sendCadenceNext: (id: number, playName: string, confirmHold = false, confirmStale = false) =>
+  sendCadenceNext: (
+    id: number,
+    playName: string,
+    confirmHold = false,
+    confirmStale = false,
+    confirmEmployer = false,
+  ) =>
     postJson<{ accepted: true }>(`/cadences/${id}/send-next?play=${encodeURIComponent(playName)}`, {
       ...(confirmHold ? { confirmHold: true } : {}),
       ...(confirmStale ? { confirmStale: true } : {}),
+      ...(confirmEmployer ? { confirmEmployer: true } : {}),
     }),
   previewCadenceBatch: (items: Array<{ prospectId: number; playName: string }>) =>
     postJson<{
@@ -864,6 +871,8 @@ export const api = {
   ) => postJson<{ offer: { offer: string; steps: string } }>(`/queue/${id}/offer`, body),
   // Send to the row's address although it lands at none of the companies person
   // research says they work at now; the approval names that exact address.
+  approveTitleCompany: (id: number) =>
+    postJson<{ ok: true; approved: string }>(`/queue/${id}/title-company`, { approve: true }),
   approveEmailMismatch: (id: number) =>
     postJson<{ ok: true; approved: string }>(`/queue/${id}/email-mismatch`, { approve: true }),
   // Send the row's already-reviewed draft verbatim (no LLM re-roll). Requires

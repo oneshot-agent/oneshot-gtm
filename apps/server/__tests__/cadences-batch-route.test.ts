@@ -9,6 +9,9 @@ let heldIds = new Set<number>();
 // Email previews by prospect id, with the config key each was written under.
 let emailDrafts = new Map<number, string | undefined>();
 
+/** The stored prospect, for the title check. */
+let prospect: { title: string; company: string } | null = null;
+
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
   return {
@@ -37,6 +40,7 @@ vi.mock("@oneshot-gtm/core", async () => {
               return_date: "2026-11-09",
             }
           : { held_until: null },
+      getProspectById: () => prospect,
       getCadenceDraft: (item: { prospectId: number }) =>
         emailDrafts.has(item.prospectId)
           ? {
@@ -263,6 +267,24 @@ describe("sendCadenceBatchRoute (fire-and-forget)", () => {
         sendingStartedAt: claimMarkerMock.mock.calls[0]![0].startedAtIso,
       },
     ]);
+  });
+
+  it("skips a row whose title names another employer, and says which", async () => {
+    prospect = { title: "Controller at Cedar Craft", company: "Lumo" };
+    try {
+      const res = await sendCadenceBatchRoute(
+        jsonBody({ items: [{ prospectId: 1, playName: "show-hn" }] }),
+      );
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { skipped: unknown }).skipped).toEqual([
+        expect.objectContaining({
+          reason: "title-company-conflict: the title names Cedar Craft, but the company is Lumo",
+        }),
+      ]);
+      expect(sendBatchMock).not.toHaveBeenCalled();
+    } finally {
+      prospect = null;
+    }
   });
 
   it("skips a preview written under an older setup, or before previews had a key", async () => {

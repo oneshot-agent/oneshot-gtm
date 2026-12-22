@@ -55,6 +55,7 @@ import {
   CADENCE_SEND_UNRESOLVED,
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
+  TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
@@ -83,6 +84,7 @@ type DrainDraft = DraftedRow & {
     | typeof WEAK_OFFER_FLAG
     | typeof NO_OFFER_FLAG
     | typeof EMAIL_MISMATCH_FLAG
+    | typeof TITLE_COMPANY_FLAG
     | typeof LIVE_ELSEWHERE_FLAG
     | typeof FLAGGED_HOLD;
 };
@@ -104,7 +106,8 @@ export interface DrainOutcome {
   /**
    * Holds for the founder, by hold code (`weak-offer`: the
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
-   * offer could be written; `live-elsewhere`: another workspace's sequence
+   * offer could be written; `title-company-conflict`: their title names
+   * another employer than the company; `live-elsewhere`: another workspace's sequence
    * with them is live; `flagged`: any other send-time flag). They go back to
    * pending with their draft. `cadence-review` holds only follow-ups: the
    * intro was already sent, but its provenance is unproven or another cadence is live.
@@ -591,12 +594,19 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
   });
   const drafted = firstDraft(result.drafted);
   // The send gate held it for its offer (a weak one, or none written), its
-  // address (at none of their current companies) or another workspace's live
+  // address (at none of their current companies), their title (at another
+  // employer) or another workspace's live
   // sequence: back to pending for the founder, or every later drain would
   // redraft and hold it again.
   if (!drafted.sent) {
     const hold = (
-      [EMAIL_MISMATCH_FLAG, WEAK_OFFER_FLAG, NO_OFFER_FLAG, LIVE_ELSEWHERE_FLAG] as const
+      [
+        EMAIL_MISMATCH_FLAG,
+        TITLE_COMPANY_FLAG,
+        WEAK_OFFER_FLAG,
+        NO_OFFER_FLAG,
+        LIVE_ELSEWHERE_FLAG,
+      ] as const
     ).find((f) => drafted.flags.includes(f));
     if (hold) return { ...drafted, needsReview: true, hold };
     // Left approved, every later lease would pay for a redraft the same check stops.
@@ -860,6 +870,7 @@ async function dispatchLinkedIn(opts: DrainOpts, row: QueueRow): Promise<DrainDr
       flags: sent.flags,
       needsReview: true,
       ...(sent.guard ? { guard: sent.guard } : {}),
+      ...(sent.flags.includes(TITLE_COMPANY_FLAG) ? { hold: TITLE_COMPANY_FLAG } : {}),
     };
   }
   return { ...base, sent: true, prospectId: sent.prospectId };

@@ -1039,12 +1039,17 @@ export interface QueueRowView {
    * Why an email row may not send yet, whatever its approval: `off-icp` (the
    * saved fit assessment rejects the person), `email-mismatch` (the address
    * lands at none of the companies person research says they work at now,
-   * and the founder has not approved sending to it) or `weak-offer` (the
+   * and the founder has not approved sending to it), `title-company-conflict`
+   * (their title names another employer than the row's company, and the
+   * founder has not approved the pair; LinkedIn rows too) or `weak-offer` (the
    * active offer was rated a weak fit, and the founder has not rewritten,
    * replaced or approved it). The first that applies wins, in that order.
    * Absent in older API responses.
    */
-  sendHold?: { code: "off-icp" | "email-mismatch" | "weak-offer"; reason: string } | null;
+  sendHold?: {
+    code: "off-icp" | "email-mismatch" | "title-company-conflict" | "weak-offer";
+    reason: string;
+  } | null;
   /**
    * The row's offer is ready: the play makes no offer, or the row has a
    * usable one that does not hold the send. What the "Offer ready" filter
@@ -1520,6 +1525,12 @@ export interface LastDraft {
 export type FitReasonSource = "company-gate" | "person-gate" | "generated" | "notes";
 
 /**
+ * The draft flag, and the queue hold code, of a send held because the
+ * person's title names another employer than the company they were found at.
+ */
+export const TITLE_COMPANY_FLAG = "title-company-conflict";
+
+/**
  * Draft flags that HOLD a draft from auto-send but are deliberately overridable
  * by a founder on a manual "send this one". They mean "needs a human glance,"
  * not "broken copy." Unlike lint flags (em-dash, rule-of-three, …) or dedup
@@ -1553,6 +1564,8 @@ export type FitReasonSource = "company-gate" | "person-gate" | "generated" | "no
  * person's current companies. The hold lives on the row and is enforced at
  * send time; once the founder fixes the address or approves it, the draft
  * can go.
+ * `title-company-conflict`: likewise for a title that names another employer
+ * than the company; fixing either or approving the pair releases it.
  */
 export const SOFT_REVIEW_FLAGS: readonly string[] = [
   "stale-event",
@@ -1562,6 +1575,7 @@ export const SOFT_REVIEW_FLAGS: readonly string[] = [
   "commits-terms",
   "weak-offer",
   "email-mismatch",
+  TITLE_COMPANY_FLAG,
 ];
 
 /**
@@ -2255,7 +2269,7 @@ export interface QueueListResponse {
   hasMore?: boolean;
   /**
    * Set when `total` is a floor: a `ready` or `held` filter finishes in the
-   * server after the query (fit and email-mismatch holds), and the scan
+   * server after the query (fit, email-mismatch and title holds), and the scan
    * stopped before the last row; or ranked order filled its window, so rows
    * past it were left out. The page shows it as "N+".
    */

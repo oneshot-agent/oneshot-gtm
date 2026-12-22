@@ -1570,7 +1570,9 @@ export function QueueRow({
                   ? "held · weak offer"
                   : row.sendHold.code === "email-mismatch"
                     ? "held · email mismatch"
-                    : "held · fit review"}
+                    : row.sendHold.code === "title-company-conflict"
+                      ? "held · check employer"
+                      : "held · fit review"}
               </Badge>
             )}
             <DeliveryBadge delivery={row.delivery} />
@@ -2265,23 +2267,30 @@ export function DraftSection({
       ? "Held — another workspace emailed this person in the last 7 days. Send the reviewed draft as-is to override."
       : draft?.flags.includes("weak-offer")
         ? "Held — the offer was rated a weak fit when this draft was written. It has been rewritten, replaced or approved since; send the reviewed draft as-is."
-        : draft?.flags.includes("ungrounded")
-          ? "Held — research found nothing on this person, so the draft leans on the company name. Read it once more; send as-is if it still holds up."
-          : "Held for review (event has passed) — send the reviewed draft as-is";
+        : draft?.flags.includes("title-company-conflict")
+          ? "Held — their title named another employer when this draft was held. That has been fixed or confirmed since; send the reviewed draft as-is."
+          : draft?.flags.includes("ungrounded")
+            ? "Held — research found nothing on this person, so the draft leans on the company name. Read it once more; send as-is if it still holds up."
+            : "Held for review (event has passed) — send the reviewed draft as-is";
   const showSend = sender === "api" && status === "approved" && !(draft?.sent ?? false);
   const weakOffer = sendHold?.code === "weak-offer";
   const emailMismatch = sendHold?.code === "email-mismatch";
+  const titleConflict = sendHold?.code === "title-company-conflict";
   const holdLabel = weakOffer
     ? "Held · weak offer"
     : emailMismatch
       ? "Held · email mismatch"
-      : "Held · fit review";
+      : titleConflict
+        ? "Held · check employer"
+        : "Held · fit review";
   const holdTitle = weakOffer
     ? `${holdLabel}: ${flagAdvice("weak-offer")}; regenerating will not clear this hold`
     : emailMismatch
       ? "Fix the address or the company, or send to this address anyway, before sending; regenerating will not clear this hold"
-      : "Review this person’s fit before sending; regenerating will not clear this hold";
-  // The held line's flags and advice. The weak-offer and email-mismatch holds
+      : titleConflict
+        ? "Fix the title or the company, or confirm they work there, before sending; regenerating will not clear this hold"
+        : "Review this person’s fit before sending; regenerating will not clear this hold";
+  // The held line's flags and advice. The weak-offer, email-mismatch and title holds
   // say their own piece in `SendHoldNote`, so their flags are not repeated here.
   const holdOptions: HeldOptions = {
     offerSkipped: !masked && !!offerSkip,
@@ -2293,7 +2302,10 @@ export function DraftSection({
   const lineFlags =
     draft && !draft.sent
       ? draft.flags.filter(
-          (f) => !(weakOffer && f === "weak-offer") && !(emailMismatch && f === "email-mismatch"),
+          (f) =>
+            !(weakOffer && f === "weak-offer") &&
+            !(emailMismatch && f === "email-mismatch") &&
+            !(titleConflict && f === "title-company-conflict"),
         )
       : [];
   const draftHeld = heldSummary(lineFlags, holdOptions);

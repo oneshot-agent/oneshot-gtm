@@ -25,6 +25,10 @@ describe("blockingFlags", () => {
     expect(blockingFlags(["commits-terms", "em-dash"])).toEqual(["em-dash"]);
   });
 
+  it("treats title-company-conflict as soft: the hold lives on the row", () => {
+    expect(blockingFlags(["title-company-conflict", "em-dash"])).toEqual(["em-dash"]);
+  });
+
   it("treats email-mismatch as soft: the hold lives on the row, so an approved address can send", () => {
     expect(SOFT_REVIEW_FLAGS).toContain("email-mismatch");
     expect(blockingFlags(["email-mismatch"])).toEqual([]);

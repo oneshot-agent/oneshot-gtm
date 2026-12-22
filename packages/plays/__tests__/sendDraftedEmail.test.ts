@@ -457,3 +457,14 @@ describe("sendDraftedEmail weak-offer hold", () => {
     expect(sendEmailMock).not.toHaveBeenCalled();
   });
 });
+
+describe("sendDraftedEmail title-company-conflict hold", () => {
+  it("holds the send, and records the hold beside other flags", async () => {
+    const clean = baseOpts({ titleConflict: true });
+    expect((await sendDraftedEmail(clean)).sent).toBe(false);
+    expect(clean.flags).toEqual(["title-company-conflict"]);
+    const linted = baseOpts({ titleConflict: true, flags: ["em-dash"] });
+    await sendDraftedEmail(linted);
+    expect(linted.flags).toEqual(["em-dash", "title-company-conflict"]);
+  });
+});

@@ -1125,8 +1125,8 @@ export interface QueueOfferSkipFilter {
  * A /queue "Show" filter (`QueueShow`) for `listQueue`/`countQueue`.
  * `noOfferPlays` names the plays that make no offer (as for
  * `QueueOfferSkipFilter`): their rows count as offer ready. `ready` and
- * `held` are narrowed here and finished by the caller, which knows the fit
- * and email-mismatch holds (`queueShowIsExact`).
+ * `held` are narrowed here and finished by the caller, which knows the fit,
+ * email-mismatch and title holds (`queueShowIsExact`).
  */
 export interface QueueShowFilter {
   show: QueueShow;

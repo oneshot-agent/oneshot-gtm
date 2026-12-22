@@ -21,6 +21,7 @@ import {
   recentTouchElsewhere,
   angleBlockFromJson,
   overlayOfferAngles,
+  titleCompanyHold,
 } from "@oneshot-gtm/core";
 import {
   draftEmailFromPrompt,
@@ -582,6 +583,8 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           ...(offerHoldsSend(offer) ? { weakOffer: true } : {}),
           // An address that lands at none of their current companies.
           ...(emailMismatchHold(target) ? { emailMismatch: true } : {}),
+          // A title that names another employer than their company.
+          ...(titleCompanyHold(target) ? { titleConflict: true } : {}),
           dryRun: opts.dryRun,
         });
 

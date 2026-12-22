@@ -16,6 +16,7 @@ import {
   isFounderOrCeoTitle,
   replyIntentMeta,
   templatePlaceholders,
+  TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import {
   classifyReply,
@@ -104,6 +105,9 @@ import {
   getSharedDb,
   memberPhoneKey,
   type Ledger,
+  describeTitleConflict,
+  type TitleCompanyConflict,
+  titleCompanyHold,
 } from "@oneshot-gtm/core";
 import { classifyReplyIntent, complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { readAutoReply, stopLiveCadences } from "./_auto-reply.ts";
@@ -1921,6 +1925,41 @@ export interface RunCadenceStepOptions {
   confirmHold?: boolean;
 }
 
+const EMPLOYER_CHECKED_KINDS: ReadonlySet<StepPayload["kind"]> = new Set([
+  "email",
+  "linkedin_message",
+  "linkedin_invite",
+]);
+
+/**
+ * The conflict between a cadence prospect's stored title and company, unless
+ * the founder approved the pair on the queue row it started from
+ * (`titleCompanyHold`). The title may be stale, or they may have moved. With
+ * the step's stored `payload`, null for one that writes them nothing by email
+ * or LinkedIn (a letter, a call, a connection only recorded).
+ */
+export function cadenceTitleConflict(
+  input: { prospectId: number; playName: string },
+  payload?: unknown,
+): TitleCompanyConflict | null {
+  const kind = (payload as { kind?: unknown } | null | undefined)?.kind;
+  if (kind !== undefined && !EMPLOYER_CHECKED_KINDS.has(kind as StepPayload["kind"])) return null;
+  const prospect = loadProspect(input.prospectId);
+  if (!prospect?.title || !prospect.company) return null;
+  let row: unknown = null;
+  try {
+    row = getLedger().cadenceQueueRow(input.prospectId, input.playName)?.payload;
+  } catch {
+    // judged on what the prospect carries
+  }
+  return titleCompanyHold(row, prospect);
+}
+
+/** Why a step waits for a confirmed single send, naming both employers. */
+export function titleConflictNote(conflict: TitleCompanyConflict): string {
+  return `${TITLE_COMPANY_FLAG}: ${describeTitleConflict(conflict)}`;
+}
+
 /** An out-of-office hold still in force on a cadence. */
 export interface CadenceHold {
   until: string;
@@ -2563,6 +2602,22 @@ export async function runCadenceStepForProspect(
       };
     }
   }
+  // Their title names another employer: only a preview the founder confirmed goes out.
+  if (
+    !opts.persistedPayload &&
+    !mailDraft &&
+    (step.channel === "email" || step.channel === "linkedin")
+  ) {
+    const conflict = cadenceTitleConflict(opts);
+    if (conflict) {
+      return {
+        action: "skipped",
+        payload: null,
+        receiptIds: [],
+        note: `held: ${titleConflictNote(conflict)} — preview it on /cadences`,
+      };
+    }
+  }
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.
   const intro =
@@ -3200,6 +3255,7 @@ export async function previewCadenceStep(input: {
                 : []),
             ]
           : [];
+  if (cadenceTitleConflict(input, built)) flags.push(TITLE_COMPANY_FLAG);
   return storePreview(drafting, cfg, seq, stepEntryIndex, step, {
     subject,
     body,
@@ -3275,6 +3331,8 @@ export async function sendCadenceStep(input: {
   confirmHold?: boolean;
   /** Send a preview written under an older setup: the founder confirmed it. */
   confirmStale?: boolean;
+  /** Send although their title names another employer: the founder confirmed it. */
+  confirmEmployer?: boolean;
 }): Promise<RunCadenceStepResult> {
   const ledger = getLedger();
   const draft = ledger.getCadenceDraft(input);
@@ -3300,9 +3358,14 @@ export async function sendCadenceStep(input: {
   }
   // The UI disables Send on a flagged draft; enforce the same rule here so a
   // direct API call cannot dispatch copy the lint held back.
-  if (draft.flags.length > 0) {
-    throw new Error(`draft held by lint (${draft.flags.join(", ")}) — re-preview first`);
+  const lint = draft.flags.filter((flag) => flag !== TITLE_COMPANY_FLAG);
+  if (lint.length > 0) {
+    throw new Error(`draft held by lint (${lint.join(", ")}) — re-preview first`);
   }
+  // Read again, not off the flag: a preview from before the check carries
+  // none, and a corrected title or company has cleared it since.
+  const conflict = input.confirmEmployer ? null : cadenceTitleConflict(input, draft.payload);
+  if (conflict) throw new Error(titleConflictNote(conflict));
   // Written under another config than today's (or before drafts carried
   // one): only a confirmed single send ships it as it stands.
   if (!input.confirmStale && cadenceDraftIsStale(draft, input.playName)) {

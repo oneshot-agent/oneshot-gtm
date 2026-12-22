@@ -287,6 +287,31 @@ describe("drainQueue per-target dispatch + persistence", () => {
     });
   });
 
+  it("holds a row the send gate stopped on its title, by email or LinkedIn", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(44)]);
+    const flags = ["title-company-conflict"];
+    runStackConsolidationMock.mockResolvedValueOnce({
+      drafted: [{ subject: "hi", body: "clean body", flags, sent: false, receiptIds: [] }],
+    });
+    const held = { drained: 1, sent: 0, errors: [], held: { "title-company-conflict": 1 } };
+    const pending = expect.objectContaining({ status: "pending", decidedBy: "machine" });
+
+    expect(await drainQueue({ playName: "stack-consolidation", dryRun: false })).toMatchObject(
+      held,
+    );
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith(pending);
+
+    ledgerStub.setQueueStatus.mockClear();
+    ledgerStub.dequeueApproved.mockReturnValue([{ ...row(45), channel: "linkedin" }]);
+    draftLinkedInNoteMock.mockResolvedValueOnce({ subject: "n", body: "note", flags: [] });
+    sendLinkedInInviteMock.mockResolvedValueOnce({ sent: false, flags });
+    const linkedIn = { accountId: "a", workspace: "w", call: async () => ({}) } as never;
+    expect(
+      await drainQueue({ playName: "stack-consolidation", dryRun: false, linkedIn }),
+    ).toMatchObject(held);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith(pending);
+  });
+
   it("holds a row the send gate stopped on its address: back to pending, counted, never sent", async () => {
     ledgerStub.dequeueApproved.mockReturnValue([row(43)]);
     runStackConsolidationMock.mockResolvedValueOnce({

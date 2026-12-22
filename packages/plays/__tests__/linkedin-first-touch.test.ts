@@ -253,6 +253,17 @@ describe("sendLinkedInInvite", () => {
     expect(fixed).toMatchObject({ sent: true });
   });
 
+  it("holds an invite while the title names another employer, until it is approved", async () => {
+    const { sender: s, calls } = sender({ invitation_id: "inv-1", status: "sent" });
+    const payload = { title: "Controller at Cedar Craft" };
+    const send = (over: Record<string, unknown>) =>
+      sendLinkedInInvite({ row: row(over), note: "hi", sender: s, workspace: "alpha" });
+    expect(await send(payload)).toEqual({ sent: false, flags: ["title-company-conflict"] });
+    expect(calls).toHaveLength(0);
+    const approved = { ...payload, titleCompanyApproved: "controller at cedar craft @ acme" };
+    expect(await send(approved)).toMatchObject({ sent: true });
+  });
+
   it("invites one profile once, across workspaces sharing the shared DB", async () => {
     const { sender: s, calls } = sender({ invitation_id: "inv-1", status: "sent" });
     const first = await sendLinkedInInvite({ row: row(), note: "hi", sender: s, workspace: "one" });

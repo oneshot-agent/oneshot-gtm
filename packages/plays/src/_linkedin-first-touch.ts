@@ -30,7 +30,10 @@ import {
   type LinkedInOperation,
   sliceText,
   queuePayloadIdentity,
+  titleCompanyHold,
+  withoutTitleConflictNote,
 } from "@oneshot-gtm/core";
+import { TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
 import { loadPrompt } from "@oneshot-gtm/intel";
 import { enrollInCadence } from "./_cadence.ts";
 import {
@@ -147,8 +150,8 @@ export function signalLines(row: LinkedInFirstTouchRow): string[] {
   if (bio) lines.push(`THEIR_BIO: ${sliceText(bio, 300)}`);
   const fit = str(p, "fitReason");
   if (fit) lines.push(`WHY_THEY_FIT: ${fit}`);
-  if (row.notes && !row.notes.startsWith("auto:"))
-    lines.push(`FINDER_NOTE: ${row.notes.slice(0, 200)}`);
+  const note = withoutTitleConflictNote(row.notes ?? "");
+  if (note && !note.startsWith("auto:")) lines.push(`FINDER_NOTE: ${note.slice(0, 200)}`);
   return lines;
 }
 
@@ -544,6 +547,10 @@ export async function sendLinkedInInvite(
       flags: [`note-too-long: ${note.length}/${LINKEDIN_NOTE_HARD_LIMIT} characters`],
     };
   }
+  // A first touch waits for the founder when the title names another employer
+  // than the company, as an email does; a cadence step was held at its preview.
+  if (!input.continuation && !input.friend && titleCompanyHold(input.row.payload))
+    return { sent: false, flags: [TITLE_COMPANY_FLAG] };
   // The guard every invite passes: a personal profile, a person's name, no
   // opt-out or engagement elsewhere, a passing ICP verdict, and a profile
   // nobody has invited. A refusal is recoverable; a sent invite is not. It
