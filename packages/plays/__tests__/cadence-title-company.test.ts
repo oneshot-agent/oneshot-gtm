@@ -73,6 +73,11 @@ function enroll(title: string, approved?: string): { prospectId: number; playNam
   enrollInCadence({ prospectId, playName: PLAY, queueId });
   return { prospectId, playName: PLAY };
 }
+/** A result that sent nothing, for this reason. */
+const held = (reason: string) => ({
+  action: "skipped",
+  note: expect.stringContaining(reason),
+});
 const flagsOf = async (input: { prospectId: number; playName: string }) => {
   const preview = await previewCadenceStep(input);
   return "flags" in preview ? preview.flags : [];
@@ -114,6 +119,22 @@ it("holds an unattended step when research lands during its draft", async () => 
   });
 });
 
+it("holds a reviewed send whose pair changed after it was confirmed", async () => {
+  const row = enroll("Controller at Cedar Craft");
+  ledger.setProspectCurrentRole(row.prospectId, { company: "Birch Mills" });
+  const reviewed = {
+    ...row,
+    dryRun: false,
+    persistedPayload: { kind: "email" as const, subject: "Cohort", body: "Would they use it?" },
+  };
+  const send = (key: string) =>
+    runCadenceStepForProspect({ ...reviewed, confirmEmployer: { step: 1, key } });
+  expect(await send(KEY)).toMatchObject(held("the company is Birch Mills"));
+  expect(sent).toEqual([]);
+  await send("controller at cedar craft @ birch mills");
+  expect(sent).toEqual([email]);
+});
+
 it("carries over the approval given on the queue row", async () => {
   const row = enroll("Controller at Cedar Craft", KEY);
   expect(await flagsOf(row)).not.toContain(FLAG);
@@ -146,7 +167,7 @@ it("refuses Send until it is confirmed, whether or not the stored preview has th
     });
   const confirm = { ...row, confirmStale: true };
   store([]);
-  await expect(sendCadenceStep(confirm)).rejects.toThrow("the title names Cedar Craft");
+  expect(await sendCadenceStep(confirm)).toMatchObject(held("the title names Cedar Craft"));
   store([FLAG, "em-dash"]);
   const confirmEmployer = { step: 1, key: KEY };
   // The confirmation answers the title only, never the lint.
@@ -154,14 +175,14 @@ it("refuses Send until it is confirmed, whether or not the stored preview has th
     "draft held by lint (em-dash)",
   );
   store([FLAG]);
-  await expect(sendCadenceStep(confirm)).rejects.toThrow(FLAG);
+  expect(await sendCadenceStep(confirm)).toMatchObject(held(FLAG));
   // Nor another step, or another title or company than the one confirmed.
-  await expect(
-    sendCadenceStep({ ...confirm, confirmEmployer: { step: 2, key: KEY } }),
-  ).rejects.toThrow("moved to another step");
-  await expect(
-    sendCadenceStep({ ...confirm, confirmEmployer: { step: 1, key: "cfo @ lumo" } }),
-  ).rejects.toThrow(FLAG);
+  expect(
+    await sendCadenceStep({ ...confirm, confirmEmployer: { step: 2, key: KEY } }),
+  ).toMatchObject(held("moved to another step"));
+  expect(
+    await sendCadenceStep({ ...confirm, confirmEmployer: { step: 1, key: "cfo @ lumo" } }),
+  ).toMatchObject(held(FLAG));
   expect(sent).toEqual([]);
   const out = await sendCadenceStep({ ...confirm, confirmEmployer });
   expect(out.receiptIds).toHaveLength(1);
@@ -189,7 +210,7 @@ function attempted(status: "submitted" | "failed" | "uncertain" | "pending", now
     now,
   });
   if (status !== "pending") ledger.outboundSends.mark(key, status);
-  return row;
+  return { ...row, confirmStale: true };
 }
 const stepOf = (row: { prospectId: number; playName: string }) =>
   ledger.getCadence(row.prospectId, row.playName)?.current_step;
@@ -223,7 +244,7 @@ it("moves on a held step whose event was already recorded", async () => {
   });
   expect(cadenceStepAttempted(row)).toBe(true);
   expect(await sendCadenceStep(row)).toMatchObject({
-    note: "already sent — reconciled without re-send",
+    note: "step 1 already sent — reconciled (advanced without re-send)",
   });
   expect(stepOf(row)).toBe(1);
   expect([...sent, ...recordOnly]).toEqual([]);
@@ -242,7 +263,7 @@ it("settles a held step whose send has no known outcome, and never sends it agai
 it("still refuses a held step whose send failed: a retry is a new delivery", async () => {
   const row = attempted("failed");
   expect(cadenceStepAttempted(row)).toBe(false);
-  await expect(sendCadenceStep(row)).rejects.toThrow("the title names Cedar Craft");
+  expect(await sendCadenceStep(row)).toMatchObject(held("the title names Cedar Craft"));
   expect(stepOf(row)).toBe(0);
   expect([...sent, ...recordOnly]).toEqual([]);
 });

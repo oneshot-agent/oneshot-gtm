@@ -788,7 +788,7 @@ export async function sendCadenceStepRoute(
       { ...parsed, ...(confirmEmployer ? { confirmEmployer } : {}) },
       draft.payload,
     );
-    if (refusal && !cadenceStepAttempted(parsed)) {
+    if (refusal && !cadenceStepAttempted(parsed, draft.payload)) {
       const { error, key } = refusal;
       return jsonResponse({ error, ...(key ? { employerKey: key } : {}) }, 409, req);
     }
@@ -922,8 +922,9 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
       skipped.push({ ...item, reason: STALE_DRAFT_REASON });
       continue;
     }
-    const conflict = cadenceTitleConflict(item, ledger.getCadenceDraft(item)?.payload);
-    if (conflict && !cadenceStepAttempted(item)) {
+    const payload = ledger.getCadenceDraft(item)?.payload;
+    const conflict = cadenceTitleConflict(item, payload);
+    if (conflict && !cadenceStepAttempted(item, payload)) {
       skipped.push({ ...item, reason: titleConflictNote(conflict) });
       continue;
     }

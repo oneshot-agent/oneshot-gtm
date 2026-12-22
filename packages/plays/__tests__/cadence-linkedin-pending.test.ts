@@ -52,8 +52,12 @@ const {
   linkedInNotSubmitted,
 } = await import("@oneshot-gtm/core");
 const { LINKEDIN_SEND_PENDING } = await import("@oneshot-gtm/shared-types");
-const { enrollInCadence, runCadenceStepForProspect, sweepLinkedInInvitations } =
-  await import("../src/index.ts");
+const {
+  cadenceStepAttempted,
+  enrollInCadence,
+  runCadenceStepForProspect,
+  sweepLinkedInInvitations,
+} = await import("../src/index.ts");
 await import("../src/repo-interest.ts"); // a one-step email sequence that continues on LinkedIn
 
 const LI_PLAY = "luma-events";
@@ -250,6 +254,64 @@ describe("a LinkedIn message OneShot paces", () => {
     expect(kinds()).toEqual(["wait"]);
     expect(messageEvents()).toHaveLength(1);
     expect(ledger.linkedInPending.list()).toEqual([]);
+  });
+});
+
+describe("a pending job while their title names another employer", () => {
+  const hold = () =>
+    ledger.setProspectCurrentRole(prospectId, {
+      title: "Controller at Cedar Craft",
+      company: "Lumo",
+    });
+  const pendingThenHeld = async (send: typeof sendMessage) => {
+    _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
+    await send(
+      caller({
+        account: accountOk,
+        message: () => accepted(),
+        invite: () => accepted(),
+        wait: stillRunning,
+      }),
+    ).catch(() => {});
+    _setLinkedInJobTimingForTests({ pauseMs: 0 });
+    hold();
+    calls = [];
+  };
+
+  it("a message is polled and recorded, never sent", async () => {
+    acceptedInvite();
+    await pendingThenHeld(sendMessage);
+    const row = { prospectId, playName: LI_PLAY };
+    expect(cadenceStepAttempted(row, { kind: "linkedin_message" })).toBe(true);
+    // An invite in its place would be a new send.
+    expect(cadenceStepAttempted(row, { kind: "linkedin_invite" })).toBe(false);
+    await sendMessage(caller({ wait: () => ({ status: "sent", conversation_id: "conv-new" }) }));
+    expect(kinds()).toEqual(["wait"]);
+    expect(messageEvents()).toHaveLength(1);
+  });
+
+  it("a connection request is polled and recorded, never sent", async () => {
+    emailCadenceRunOut();
+    await pendingThenHeld(sendInvite);
+    const row = { prospectId, playName: EMAIL_PLAY };
+    expect(cadenceStepAttempted(row, { kind: "linkedin_invite" })).toBe(true);
+    await sendInvite(caller({ wait: () => ({ invitation_id: "inv-1", status: "sent" }) }));
+    expect(kinds()).toEqual(["wait"]);
+    expect(ledger.listLinkedInInviteEvents(prospectId, EMAIL_PLAY)).toHaveLength(1);
+  });
+
+  it("is held once the job failed, instead of a new message", async () => {
+    acceptedInvite();
+    await pendingThenHeld(sendMessage);
+    await sendMessage(caller({ wait: jobFailed("content_rejected") })).catch(() => {});
+    const row = { prospectId, playName: LI_PLAY };
+    expect(cadenceStepAttempted(row, { kind: "linkedin_message" })).toBe(false);
+    expect(await sendMessage(caller({}))).toMatchObject({
+      action: "skipped",
+      note: expect.stringContaining("title-company-conflict"),
+    });
+    expect(kinds()).toEqual(["wait"]);
+    expect(messageEvents()).toEqual([]);
   });
 });
 

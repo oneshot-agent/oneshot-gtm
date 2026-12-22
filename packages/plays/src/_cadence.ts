@@ -154,6 +154,7 @@ import {
 } from "./_draft-config.ts";
 import {
   draftLinkedInNote,
+  linkedInInviteKey,
   LINKEDIN_NOTE_HARD_LIMIT,
   recordKnownConnection,
   sendLinkedInInvite,
@@ -1923,6 +1924,8 @@ export interface RunCadenceStepOptions {
   linkedIn?: LinkedInCaller;
   /** The founder confirmed sending through an out-of-office hold (single send only). */
   confirmHold?: boolean;
+  /** The founder confirmed where they work (single send only). */
+  confirmEmployer?: EmployerConfirmation;
 }
 
 const EMPLOYER_CHECKED_KINDS: ReadonlySet<StepPayload["kind"]> = new Set([
@@ -1978,18 +1981,57 @@ export function employerRefusal(
 }
 
 /**
- * True when the current step has a sent event, or an outbound email that may
- * have gone out, in any state but `failed` (nothing did, so a retry is a new
- * send). A title hold lets such a step through: sending it only settles it.
+ * Whether dispatching this step would only poll a LinkedIn send already
+ * recorded. One with no job id is none: trying it again may send it.
  */
-export function cadenceStepAttempted(input: { prospectId: number; playName: string }): boolean {
+function linkedInJobRecorded(
+  input: { prospectId: number; playName: string },
+  stepIndex: number,
+  payload: unknown,
+): boolean {
+  const kind = (payload as { kind?: unknown } | null | undefined)?.kind;
+  if (kind !== "linkedin_message" && kind !== "linkedin_invite") return false;
+  const { prospectId, playName } = input;
+  const workspace = currentWorkspaceName();
+  const step = effectiveSequence(playName, prospectId)?.steps[stepIndex - 1];
+  if (!step) return false;
+  const base =
+    kind === "linkedin_message"
+      ? cadenceLinkedInMessageKey(workspace, prospectId, playName, stepIndex)
+      : linkedInInviteKey({
+          row: { id: 0, playName },
+          workspace,
+          continuation: {
+            prospectId,
+            stepIndex: cadenceInviteStepIndex(prospectId, playName, step, stepIndex),
+          },
+        });
+  const ledger = getLedger();
+  return !!ledger.linkedInPending.get(ledger.linkedInSendAttempts.key(base))?.requestId;
+}
+
+/**
+ * True when the current step has a sent event, a recorded LinkedIn job, or an
+ * outbound email that may have gone out, in any state but `failed` (nothing
+ * did, so a retry is a new send). A title hold lets such a step through:
+ * sending it only settles it.
+ */
+export function cadenceStepAttempted(
+  input: { prospectId: number; playName: string },
+  payload?: unknown,
+): boolean {
   const ledger = getLedger();
   const current = ledger.getCadence(input.prospectId, input.playName)?.current_step;
   if (current === undefined) return false;
-  const step = current + 1;
-  if (ledger.hasSentSequenceEvent(input.prospectId, input.playName, step)) return true;
+  const nextIndex = current + 1;
+  if (ledger.hasSentSequenceEvent(input.prospectId, input.playName, nextIndex)) return true;
+  if (linkedInJobRecorded(input, nextIndex, payload)) return true;
   const prior = ledger.outboundSends.get(
-    outboundSendKey({ play: input.playName, who: `prospect:${input.prospectId}`, step }),
+    outboundSendKey({
+      play: input.playName,
+      who: `prospect:${input.prospectId}`,
+      step: nextIndex,
+    }),
   );
   return !!prior && prior.status !== "failed";
 }
@@ -2099,9 +2141,8 @@ async function reconcileEmailStep(
   /** False: an attempt with no known outcome is left to the send itself. */
   settle = seq.threadRequired === true,
 ): Promise<RunCadenceStepResult | null> {
+  if (step.channel !== "email") return null;
   const ledger = getLedger();
-  const recorded = ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, stepEntryIndex + 1);
-  if (step.channel !== "email" && !recorded) return null;
   if (!withEmailStepClaim(opts, claim, () => {}))
     return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
   const nextIndex = stepEntryIndex + 1;
@@ -2110,7 +2151,7 @@ async function reconcileEmailStep(
     who: `prospect:${opts.prospectId}`,
     step: nextIndex,
   });
-  if (recorded) {
+  if (ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex)) {
     const moved = withEmailStepClaim(opts, claim, () =>
       advancePastSentStep(opts, seq, stepEntryIndex, step),
     );
@@ -2644,27 +2685,30 @@ export async function runCadenceStepForProspect(
       };
     }
   }
-  // Their title names another employer: only a preview the founder confirmed goes out.
-  const titleHeld = (payload?: StepPayload): RunCadenceStepResult | null => {
-    const conflict = opts.persistedPayload ? null : cadenceTitleConflict(opts, payload);
+  // Their title names another employer: only a preview the founder confirmed
+  // goes out. An email that may have gone out is settled, never sent again.
+  const titleHeld = async (payload?: StepPayload): Promise<RunCadenceStepResult | null> => {
+    const refusal = employerRefusal(opts, payload);
+    if (!refusal) return null;
+    const settled = opts.dryRun
+      ? null
+      : await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim, true);
     return (
-      conflict && {
+      settled ?? {
         action: "skipped",
         payload: null,
         receiptIds: [],
-        note: `held: ${titleConflictNote(conflict)} — preview it on /cadences`,
+        note: `held: ${refusal.error} — preview it on /cadences`,
       }
     );
   };
-  if (!mailDraft && (step.channel === "email" || step.channel === "linkedin")) {
-    const heldForTitle = titleHeld();
-    if (heldForTitle) {
-      // An email that may have gone out is settled, never held or redrafted.
-      const settled =
-        !opts.dryRun &&
-        (await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim, true));
-      return settled || heldForTitle;
-    }
+  if (
+    !opts.persistedPayload &&
+    !mailDraft &&
+    (step.channel === "email" || step.channel === "linkedin")
+  ) {
+    const held = await titleHeld();
+    if (held) return held;
   }
   // Before the draft is paid for. A stored preview is checked again: the
   // sender may have changed since it was written.
@@ -2778,9 +2822,12 @@ export async function runCadenceStepForProspect(
     };
   }
 
-  // Again: research may have changed their title or company during the draft.
-  const heldNow = titleHeld(built);
-  if (heldNow) return heldNow;
+  // The last check before a new send, a reviewed one too: research may have
+  // changed their title or company since. A recorded job is only polled.
+  if (!linkedInJobRecorded(opts, nextIndex, built)) {
+    const heldNow = await titleHeld(built);
+    if (heldNow) return heldNow;
+  }
 
   const receiptIds: number[] = [];
   if (!opts.dryRun) {
@@ -3400,33 +3447,21 @@ export async function sendCadenceStep(input: {
   const cadence = ledger.getCadence(input.prospectId, input.playName);
   const seq = effectiveSequence(input.playName, input.prospectId);
   const step = cadence && seq?.steps[cadence.current_step];
-  // Read again, not off the flag: a preview from before the check carries
-  // none, and a corrected title or company has cleared it since.
-  const refusal = employerRefusal(input, draft.payload);
-  // Settles a step already attempted, and can deliver nothing: a title hold
-  // stops a new email, not the record of one that may have gone out.
-  if (cadence?.status === "active" && seq && step && (seq.threadRequired || refusal)) {
-    const reconciled = await reconcileEmailStep(
-      input,
-      seq,
-      cadence.current_step,
-      step,
-      {
-        enrolledAt: cadence.enrolled_at,
-        currentStep: cadence.current_step,
-        sendingStartedAt: input.sendingStartedAt ?? cadence.sending_started_at,
-      },
-      true,
-    );
+  if (cadence?.status === "active" && seq?.threadRequired && step) {
+    const reconciled = await reconcileEmailStep(input, seq, cadence.current_step, step, {
+      enrolledAt: cadence.enrolled_at,
+      currentStep: cadence.current_step,
+      sendingStartedAt: input.sendingStartedAt ?? cadence.sending_started_at,
+    });
     if (reconciled) return reconciled;
   }
   // The UI disables Send on a flagged draft; enforce the same rule here so a
-  // direct API call cannot dispatch copy the lint held back.
+  // direct API call cannot dispatch copy the lint held back. The title hold is
+  // checked again by the runner, on the record as it is then.
   const lint = draft.flags.filter((flag) => flag !== TITLE_COMPANY_FLAG);
   if (lint.length > 0) {
     throw new Error(`draft held by lint (${lint.join(", ")}) — re-preview first`);
   }
-  if (refusal) throw new Error(refusal.error);
   // Written under another config than today's (or before drafts carried
   // one): only a confirmed single send ships it as it stands.
   if (!input.confirmStale && cadenceDraftIsStale(draft, input.playName)) {
@@ -3440,6 +3475,7 @@ export async function sendCadenceStep(input: {
     ...(input.sendingStartedAt ? { sendingStartedAt: input.sendingStartedAt } : {}),
     ...(input.linkedIn ? { linkedIn: input.linkedIn } : {}),
     ...(input.confirmHold ? { confirmHold: true } : {}),
+    ...(input.confirmEmployer ? { confirmEmployer: input.confirmEmployer } : {}),
   });
 }
 
