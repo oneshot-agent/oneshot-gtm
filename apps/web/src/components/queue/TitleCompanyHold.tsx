@@ -9,8 +9,8 @@ import { Button } from "../primitives/Button.tsx";
 
 /**
  * The row's send is held because the person's title names another employer
- * than the company. Fixing the title or the company clears it; so does
- * confirming where they work, which applies to this title at this company only.
+ * than the company. Confirming where they work clears it, for this title at
+ * this company only.
  */
 export function TitleCompanyHold({
   hold,
