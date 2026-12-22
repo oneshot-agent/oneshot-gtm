@@ -13,6 +13,7 @@ import { blockingFlags, TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
 
 const NAMED: Record<string, string> = {
   "rule-of-three": "rule of three",
+  "closing-period": "deadline days away",
   "em-dash": "em dash",
   "curly-quotes": "curly quotes",
   emoji: "emoji",

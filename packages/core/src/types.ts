@@ -783,6 +783,12 @@ export interface OneShotConfig {
    */
   dailySpendCeilingUsd: number | null;
   /**
+   * No finder starts while the wallet holds less than this many USD, so a day
+   * of searches cannot spend what sends and replies need. Null or unset means
+   * no floor. Set from `config finder-wallet-floor <amount|off>`.
+   */
+  finderWalletFloorUsd?: number | null;
+  /**
    * Prospects a human should approve per local day, the goal the daily funnel
    * (`GET /api/measure/funnel`, Measure) counts against. Positive number;
    * null or unset means no goal, and Measure shows the numbers alone.

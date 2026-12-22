@@ -232,11 +232,11 @@ describe("buildFollowUpEmail — either/or closing question", () => {
   it("redrafts once and keeps a redraft that fixes the ending", async () => {
     llmQueue.push(
       eitherOr,
-      JSON.stringify({ subject: "s", body: "Is it still on the list this quarter?" }),
+      JSON.stringify({ subject: "s", body: "Is it still on the list for next month?" }),
     );
     const out = await builder()(ctx());
     expect(llmCalls).toHaveLength(2);
-    expect(out).toMatchObject({ body: "Is it still on the list this quarter?" });
+    expect(out).toMatchObject({ body: "Is it still on the list for next month?" });
   });
 
   it("keeps the original when the redraft still offers two options", async () => {
