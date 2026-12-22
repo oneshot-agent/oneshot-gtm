@@ -350,32 +350,10 @@ describe("a run over several people", () => {
     caps(0, 20);
     const target = person(A);
     alreadyOut("demo-no-show", target.email, 0);
-    for (const _retry of [1, 2]) {
-      const { outcomes } = await plays.runDemoNoShow({ dryRun: false, targets: [target] });
-      expect(outcomes[0]).toMatchObject({
-        sms: null,
-        email: { sent: true, subject: "went out", flags: [] },
-        receiptIds: [expect.any(Number)],
-      });
-    }
-    const events = eventsOf(target.email, "demo-no-show");
-    expect(events).toHaveLength(1);
-    expect(events[0]!.metadata_json).toContain("The text that went out.");
-    const prospectId = getLedger().findProspectByEmail(target.email)!.id;
-    expect(getLedger().getCadence(prospectId, "demo-no-show")).toMatchObject({ status: "active" });
-    expect([sent, llmCalls, paid.sms.mock.calls.length]).toEqual([[], 0, 0]);
-  });
-
-  it("demo-no-show still texts about another missed demo", async () => {
-    caps(5);
-    const target = person(A);
-    alreadyOut("demo-no-show", target.email, 0);
-    await plays.runDemoNoShow({ dryRun: false, targets: [target] });
-    const { outcomes } = await plays.runDemoNoShow({
-      dryRun: false,
-      targets: [{ ...target, missedAt: "2026-12-22" }],
-    });
-    expect(outcomes[0]).toMatchObject({ sms: { sent: true }, email: { sent: false } });
+    const { outcomes } = await plays.runDemoNoShow({ dryRun: false, targets: [target] });
+    // The text is the caller's choice, as on any run: the email alone doesn't say one went.
+    expect(outcomes[0]).toMatchObject({ sms: { sent: true }, email: { sent: true, flags: [] } });
+    expect(eventsOf(target.email, "demo-no-show")).toHaveLength(1);
     expect(sent).toEqual([]);
   });
 

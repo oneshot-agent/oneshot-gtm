@@ -1,5 +1,6 @@
 import {
   acceptedEmail,
+  acceptedSendTime,
   buildSite,
   cadenceGoalId,
   getLedger,
@@ -180,7 +181,7 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
           channel: "email",
           status: "sent",
           receiptId: send.receiptId,
-          ...(accepted?.submittedAt ? { createdAt: accepted.submittedAt } : {}),
+          ...(accepted ? { createdAt: acceptedSendTime(accepted) } : {}),
           metadata: { surveyUrl, builtSite, subject: draft.subject },
         });
       sent = true;

@@ -1,12 +1,8 @@
 import {
-  acceptedSendTime,
   cadenceGoalId,
   extractBusinessAddress,
   type Ledger,
-  type OutboundSend,
   type QueueRow,
-  recordContactTouch,
-  recoverAcceptedEmailReceipt,
 } from "@oneshot-gtm/core";
 import type { SendDraftedOpts } from "./_lib.ts";
 import { playProspectFields, reviewedIntroMetadata } from "./_metadata.ts";
@@ -93,22 +89,4 @@ export function recordEmailFirstTouch(
     metadata: { subject: opts.draft.subject, body: opts.draft.body, ...opts.metadata },
   });
   return prospectId;
-}
-
-/**
- * Record a first touch the transport took but an earlier run did not finish
- * recording: its receipt, event and contact touch, with the text that went
- * out. Sends nothing, and repeats nothing already on record.
- */
-export function recordAcceptedFirstTouch(
-  ledger: Ledger,
-  prior: OutboundSend,
-  opts: Pick<SendDraftedOpts, "playName" | "to" | "prospectMeta" | "metadata">,
-): { receiptId: number; prospectId: number } {
-  const intro = { ...opts, draft: { subject: prior.subject, body: prior.body } };
-  const receiptId =
-    prior.receiptId ?? recoverAcceptedEmailReceipt(prior.key, opts.to, firstTouchContext(intro));
-  const prospectId = recordEmailFirstTouch(ledger, intro, receiptId, prior.submittedAt);
-  recordContactTouch(prior.recipient, opts.playName, acceptedSendTime(prior));
-  return { receiptId, prospectId };
 }
