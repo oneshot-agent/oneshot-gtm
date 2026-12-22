@@ -510,31 +510,42 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
  * `reservationId` is null when nothing was reserved (uncapped group).
  * The caller consumes it by passing it to the receipt write and frees
  * it with `releaseSendReservation` on a failed or deferred send.
+ * The caps are read under the lock too: a pause saved while this waited for
+ * another send's slot is seen before the slot is given.
  */
 export function resolveSenderSlot(
   to: string,
   now = new Date(),
   resolvedSmtp?: ReadonlySet<string>,
 ): { identity: EmailIdentity; reservationId: number | null } {
+  const slot = getLedger().withSendCapacityLock(() => takeSenderSlot(to, now, resolvedSmtp));
+  // Thrown once the lock has committed: a throw inside it would undo a new pin.
+  if (slot instanceof SendDeferredError) throw slot;
+  return slot;
+}
+
+function takeSenderSlot(
+  to: string,
+  now: Date,
+  resolvedSmtp?: ReadonlySet<string>,
+): { identity: EmailIdentity; reservationId: number | null } | SendDeferredError {
   const cfg = loadConfig();
   const identities = resolveIdentities(cfg);
   const ledger = getLedger();
   const byId = new Map(identities.map((i) => [i.id, i]));
   const pinned = (identity: EmailIdentity) => {
     const issue = credentialIssue(identity);
-    if (issue) throw new SendDeferredError(issue);
-    return ledger.withSendCapacityLock(() => {
-      const pool = computeCapacities(identities, now);
-      const hold = holdFor(identity, pool);
-      if (hold) throw new SendDeferredError(hold.reason, hold);
-      const capped = capacityFor(pool, identity).remaining !== Infinity;
-      return {
-        identity,
-        reservationId: capped
-          ? ledger.reserveSendSlot(capGroupKey(identity), identity.id, now)
-          : null,
-      };
-    });
+    if (issue) return new SendDeferredError(issue);
+    const pool = computeCapacities(identities, now);
+    const hold = holdFor(identity, pool);
+    if (hold) return new SendDeferredError(hold.reason, hold);
+    const capped = capacityFor(pool, identity).remaining !== Infinity;
+    return {
+      identity,
+      reservationId: capped
+        ? ledger.reserveSendSlot(capGroupKey(identity), identity.id, now)
+        : null,
+    };
   };
 
   // Pinned senders (sender_assignments: the follow-up / same-thread path)
@@ -565,44 +576,38 @@ export function resolveSenderSlot(
     logEvent("send.legacy_identity_missing", { email_domain: to.split("@")[1] ?? "" }, "warn");
   }
 
-  return ledger.withSendCapacityLock(() => {
-    const pool = computeCapacities(identities, now);
-    let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
-    let overflow: EmailIdentity | null = null;
-    for (const identity of identities) {
-      if (
-        identity.provider === "smartlead" &&
-        identity.sendVia === "smtp" &&
-        !resolvedSmtp?.has(identity.id) &&
-        ledger.mailboxes.health(identity)?.status === "syncing"
-      )
-        continue;
-      if (isSenderPaused(identity)) continue;
-      const { remaining, sent } = capacityFor(pool, identity);
-      if (remaining <= 0) continue;
-      if (remaining === Infinity) {
-        overflow ??= identity;
-        continue;
-      }
-      if (
-        !best ||
-        remaining > best.remaining ||
-        (remaining === best.remaining && sent < best.sent)
-      ) {
-        best = { identity, remaining, sent };
-      }
+  const pool = computeCapacities(identities, now);
+  let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
+  let overflow: EmailIdentity | null = null;
+  for (const identity of identities) {
+    if (
+      identity.provider === "smartlead" &&
+      identity.sendVia === "smtp" &&
+      !resolvedSmtp?.has(identity.id) &&
+      ledger.mailboxes.health(identity)?.status === "syncing"
+    )
+      continue;
+    if (isSenderPaused(identity)) continue;
+    const { remaining, sent } = capacityFor(pool, identity);
+    if (remaining <= 0) continue;
+    if (remaining === Infinity) {
+      overflow ??= identity;
+      continue;
     }
-    const picked = best?.identity ?? overflow;
-    if (!picked) {
-      const reason = "no sender has capacity — check daily caps and mailbox credentials";
-      throw new SendDeferredError(reason, { kind: "cap", identityId: null, reason });
+    if (!best || remaining > best.remaining || (remaining === best.remaining && sent < best.sent)) {
+      best = { identity, remaining, sent };
     }
-    const winner = ledger.assignSender(to, picked.id);
-    if (winner !== picked.id) return pinned(byId.get(winner) ?? picked);
-    // Uncapped groups have no budget to hold.
-    const reservationId = best ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now) : null;
-    return { identity: picked, reservationId };
-  });
+  }
+  const picked = best?.identity ?? overflow;
+  if (!picked) {
+    const reason = "no sender has capacity — check daily caps and mailbox credentials";
+    throw new SendDeferredError(reason, { kind: "cap", identityId: null, reason });
+  }
+  const winner = ledger.assignSender(to, picked.id);
+  if (winner !== picked.id) return pinned(byId.get(winner) ?? picked);
+  // Uncapped groups have no budget to hold.
+  const reservationId = best ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now) : null;
+  return { identity: picked, reservationId };
 }
 
 /** Free a send reservation (no-op for null / already consumed). */

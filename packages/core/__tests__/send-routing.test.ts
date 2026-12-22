@@ -390,4 +390,15 @@ describe("isTransientToolError", () => {
     expect(isTransientToolError(null)).toBe(false);
     expect(isTransientToolError("")).toBe(false);
   });
+
+  it("sees a pause saved while the send waited for the capacity lock", () => {
+    mockCfg = { emailIdentities: [gmailA] };
+    ledger.assignSender("pinned@y.com", gmailA.id);
+    const lock = ledger.withSendCapacityLock.bind(ledger);
+    vi.spyOn(ledger, "withSendCapacityLock").mockImplementation((fn) => {
+      mockCfg = { emailIdentities: [{ ...gmailA, maxPerDay: 0 }] };
+      return lock(fn);
+    });
+    expect(() => resolveSenderIdentity("pinned@y.com")).toThrow("is paused");
+  });
 });
