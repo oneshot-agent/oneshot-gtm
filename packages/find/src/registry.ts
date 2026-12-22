@@ -4,7 +4,7 @@ import {
   type AudienceInfluencersOpts,
 } from "./audience-influencers.ts";
 import { runCommunityBuyerThreadsFinder } from "./community-buyer-threads.ts";
-import { isCommunityPlatform } from "@oneshot-gtm/core";
+import { finderWalletFloorReason, isCommunityPlatform } from "@oneshot-gtm/core";
 import {
   DEFAULT_SPEND_RESERVATION_USD,
   dailySpendStatus,
@@ -1906,7 +1906,11 @@ export async function runTriggerNow(
   // refusal here still clears the claim taken above (updateTriggerLastPoll
   // resets running_started_at), so a later run-now click isn't stuck behind
   // a phantom in-flight marker.
-  const reservation = reserveTriggerSpend(spec, config, claimNowIso);
+  // A wallet under `finderWalletFloorUsd` refuses the same way.
+  const underFloor = await finderWalletFloorReason();
+  const reservation = underFloor
+    ? { granted: false as const, reason: underFloor }
+    : reserveTriggerSpend(spec, config, claimNowIso);
   if (!reservation.granted) {
     // clearTriggerClaim, not updateTriggerLastPoll: the finder never ran, so
     // stamping last_polled_at would push this trigger's next-due a full
@@ -2069,7 +2073,10 @@ export async function runDueTriggers(
     // worst-case cost before firing. Refused calls clear the claim taken
     // above (via updateTriggerLastPoll) so the trigger isn't stuck
     // "running" for the rest of the day.
-    const reservation = reserveTriggerSpend(spec, config, claimNowIso);
+    const underFloor = await finderWalletFloorReason();
+    const reservation = underFloor
+      ? { granted: false as const, reason: underFloor }
+      : reserveTriggerSpend(spec, config, claimNowIso);
     if (!reservation.granted) {
       // clearTriggerClaim, not updateTriggerLastPoll (issue #481 review
       // finding): see fireTriggerNow's matching comment: stamping

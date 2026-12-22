@@ -40,6 +40,7 @@ import {
   configLlm,
   type ConfigLlmOptions,
   configSlackWebhook,
+  configFinderWalletFloor,
   configSpendCeiling,
   configLinkedInInvites,
   configLinkedInInviteTimeout,
@@ -446,6 +447,12 @@ config
     "Show or set the install-wide daily USD spend ceiling (halts automated finder/drain runs once reached; 'off' clears it)",
   )
   .action(runOrFail((amount?: string) => configSpendCeiling(amount)));
+config
+  .command("finder-wallet-floor [amount]")
+  .description(
+    "Show or set the wallet balance under which no finder starts, keeping the rest for sends and replies ('off' clears it)",
+  )
+  .action(runOrFail((amount?: string) => configFinderWalletFloor(amount)));
 config
   .command("linkedin-invites [count]")
   .description(

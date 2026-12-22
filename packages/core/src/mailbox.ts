@@ -535,6 +535,20 @@ export function mailboxReplyMessage(
 }
 
 /**
+ * The server's reply and enhanced status codes (" (550 5.4.5)"), or "". Only
+ * the digits: the reply's text can quote addresses and sign-in details.
+ */
+function smtpCodes(err: unknown): string {
+  const { responseCode, response } = err as { responseCode?: unknown; response?: unknown };
+  if (typeof responseCode !== "number") return "";
+  const enhanced =
+    typeof response === "string"
+      ? /^\d{3}[ -]([245]\.\d{1,3}\.\d{1,3})\b/.exec(response)?.[1]
+      : null;
+  return ` (${responseCode}${enhanced ? ` ${enhanced}` : ""})`;
+}
+
+/**
  * An SMTP submission that did not complete. `definite` = the server never
  * received the message (connect/auth failure, or an explicit 4xx/5xx), so a
  * retry is safe. Otherwise the outcome is unknown: the connection dropped
@@ -611,7 +625,7 @@ async function submitMailboxMail(
     const definite = !submitted || (code != null && code >= 400 && code < 600);
     // Transport exceptions can contain authentication details; do not attach them as causes.
     throw new MailboxSubmitError(
-      definite ? "SMTP rejected the message." : "SMTP outcome unknown.",
+      definite ? `SMTP rejected the message${smtpCodes(err)}.` : "SMTP outcome unknown.",
       definite,
     );
   } finally {
