@@ -44,7 +44,10 @@ const dossier = { status: "complete", summary: "Alpha sells pumps", sources: [] 
 let makesOffer = false;
 let n = 0;
 
-function approve(extra: Record<string, unknown> = { productResearch: refused }): number {
+function approve(
+  extra: Record<string, unknown> = { productResearch: refused },
+  channel: "email" | "linkedin" = "email",
+): number {
   const ledger = getLedger();
   n++;
   const id = ledger.enqueueTarget({
@@ -52,6 +55,7 @@ function approve(extra: Record<string, unknown> = { productResearch: refused }):
     payload: { name: `Sam ${n}`, email: `sam${n}@alpha.example`, company: "Alpha", ...extra },
     dedupeKey: `research-${n}`,
     source: "test",
+    channel,
   })!;
   ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
   return id;
@@ -179,10 +183,11 @@ describe("drain research", () => {
     }
   });
 
-  it("buys nothing for a row held because the title names another employer", async () => {
+  it.each(["email", "linkedin"] as const)("buys nothing for a held %s row", async (channel) => {
+    // Its title names another employer than its company.
     const title = "Controller at Cedar Craft";
     makesOffer = true;
-    approve({ productResearch: refused, title });
+    approve({ productResearch: refused, title }, channel);
     await drain();
     expect(ensureOfferSet).toHaveBeenCalledTimes(1);
     expect(ensureOfferSet.mock.calls[0]![0]).not.toHaveProperty("research");

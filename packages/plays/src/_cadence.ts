@@ -2175,12 +2175,19 @@ async function reconcileEmailStep(
         prior.status === "not_found" || prior.status === "unresolved"
           ? CADENCE_SEND_UNRESOLVED
           : CADENCE_SEND_UNCONFIRMED;
-      ledger.recordCadenceSendError({
-        prospectId: opts.prospectId,
-        playName: opts.playName,
-        error: note,
+      const recorded = withEmailStepClaim(opts, claim, () => {
+        ledger.recordCadenceSendError({
+          prospectId: opts.prospectId,
+          playName: opts.playName,
+          error: note,
+        });
       });
-      return { action: "skipped", payload: null, receiptIds: [], note };
+      return {
+        action: "skipped",
+        payload: null,
+        receiptIds: [],
+        note: recorded ? note : CLAIM_MOVED,
+      };
     }
     // Omitting the thread makes this replay incapable of authorizing a new delivery.
     const sent = await sendEmail(

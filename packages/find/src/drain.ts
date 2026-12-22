@@ -597,7 +597,7 @@ async function dispatchOneTarget(
   row: QueueRow,
   noResearch = opts.dryRun,
 ): Promise<DrainDraft> {
-  if (channelOf(row.channel) === "linkedin") return dispatchLinkedIn(opts, row);
+  if (channelOf(row.channel) === "linkedin") return dispatchLinkedIn(opts, row, noResearch);
   // An X row outside the amplifier play gets the generic X DM. It is sent by
   // hand (Mark sent), so the drain only drafts it.
   if (channelOf(row.channel) === "x" && row.play_name !== "x-amplify-dm") {
@@ -798,8 +798,12 @@ export type { ProspectRecord };
  * the row is recorded as a known connection and the first message comes up on
  * /cadences.
  */
-async function dispatchLinkedIn(opts: DrainOpts, row: QueueRow): Promise<DrainDraft> {
-  const target = await resolveQueueTargetWithOffer(row, { noResearch: opts.dryRun });
+async function dispatchLinkedIn(
+  opts: DrainOpts,
+  row: QueueRow,
+  noResearch: boolean,
+): Promise<DrainDraft> {
+  const target = await resolveQueueTargetWithOffer(row, { noResearch });
   const linkedInRow = {
     id: row.id,
     playName: row.play_name,
