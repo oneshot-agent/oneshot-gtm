@@ -9,6 +9,7 @@ import {
   llmApiKey,
   loadConfig,
   saveConfig,
+  withConfigLock,
   saveSecrets,
   secretsPath,
   isSlackWebhookUrl,
@@ -384,7 +385,7 @@ export async function configSpendCeiling(amountArg?: string): Promise<void> {
   }
 
   if (amountArg === "off") {
-    saveConfig({ ...cfg, dailySpendCeilingUsd: null });
+    withConfigLock(() => saveConfig({ ...loadConfig(), dailySpendCeilingUsd: null }));
     ok("daily spend ceiling cleared — unlimited");
     return;
   }
@@ -397,8 +398,37 @@ export async function configSpendCeiling(amountArg?: string): Promise<void> {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error(`invalid amount '${amountArg}' — pass a positive number of USD, or 'off'`);
   }
-  saveConfig({ ...cfg, dailySpendCeilingUsd: amount });
+  withConfigLock(() => saveConfig({ ...loadConfig(), dailySpendCeilingUsd: amount }));
   ok(`daily spend ceiling set to $${amount.toFixed(2)}`);
+}
+
+/**
+ * Show or set `finderWalletFloorUsd`: no finder starts while the wallet holds
+ * less. `off` clears it; anything but a positive number is refused.
+ */
+export async function configFinderWalletFloor(amountArg?: string): Promise<void> {
+  header("Finder wallet floor");
+  const cfg = loadConfig();
+  if (amountArg === undefined) {
+    note(
+      cfg.finderWalletFloorUsd == null
+        ? "off (finders run at any balance)"
+        : `finders pause under $${cfg.finderWalletFloorUsd.toFixed(2)}`,
+    );
+    note(c.dim(`set with: oneshot-gtm config finder-wallet-floor <amount|off>`));
+    return;
+  }
+  if (amountArg === "off") {
+    withConfigLock(() => saveConfig({ ...loadConfig(), finderWalletFloorUsd: null }));
+    ok("finder wallet floor cleared");
+    return;
+  }
+  const amount = Number(amountArg);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error(`invalid amount '${amountArg}' — pass a positive number of USD, or 'off'`);
+  }
+  withConfigLock(() => saveConfig({ ...loadConfig(), finderWalletFloorUsd: amount }));
+  ok(`finders pause under $${amount.toFixed(2)}`);
 }
 
 /**

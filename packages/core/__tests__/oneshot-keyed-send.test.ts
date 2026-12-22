@@ -200,11 +200,15 @@ describe("sendVia smtp", () => {
   it("releases the touch on a definite rejection and retries under the same Message-ID", async () => {
     const key = keyFor();
     mocks.smtp.sendMail.mockRejectedValueOnce(
-      Object.assign(new Error("550 mailbox unavailable"), { responseCode: 550 }),
+      Object.assign(new Error("550 mailbox unavailable"), {
+        responseCode: 550,
+        response: "550-5.4.5 Daily limit exceeded for jane@example.com",
+      }),
     );
+    // The codes only: the reply's text can name an account.
     await expect(
       sendEmail({ to, subject: "s", body: "b", idempotencyKey: key }, ctx),
-    ).rejects.toThrow(/rejected/);
+    ).rejects.toThrow(/^SMTP rejected the message \(550 5\.4\.5\)\.$/);
     expect(ledger.outboundSends.get(key)?.status).toBe("failed");
     expect(
       getSharedDb()

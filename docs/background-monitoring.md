@@ -134,6 +134,7 @@ Per-run caps bound one run. They do not stop several finders from overspending a
 - Once reached, finders and paid batch work stop with a named reason, `daily spend ceiling reached`, shown on the trigger cards and in `doctor`. Rows needing paid work stay approved. A drain still records emails the transport already accepted, without sending again or reserving spend.
 - A single send you make by hand is never blocked. That is a decision, and the ceiling is for what runs without one.
 - Posted spend resets at local midnight. Unsettled following-list and post-read payments, plus other attributed audience-finder purchases, stay counted in the buying workspace until a matching receipt posts or the payment hold is reconciled and released with `payments resolve`. Ending a run does not release those amounts. Unset means no limit.
+- `config finder-wallet-floor <amount|off>` adds a second limit, on what is left rather than what was spent: no finder starts while the wallet holds less, so searches cannot use up what sends and replies need. Sends are never blocked by it. The balance is read at most every five minutes, a run already going is not stopped, and a balance that cannot be read does not block. Unset means no floor.
 - If the unresolved holds cannot be read, the ceiling reads as reached and automated work is refused with `daily spend ceiling reached (unresolved payments could not be read)`.
 
 The [learning jobs](./learning.md) reserve against the same ceiling.
