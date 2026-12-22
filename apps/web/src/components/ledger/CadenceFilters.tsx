@@ -29,8 +29,9 @@ const DUE_LABELS: Record<CadenceDueFilter, string> = {
 };
 
 const DUE_TITLES: Partial<Record<CadenceDueFilter, string>> = {
-  overdue: "Past due and ready to send; a row waiting for acceptance is never overdue",
-  later: "Due after the next 24 hours, or waiting for acceptance",
+  overdue:
+    "Past due and ready to send; a row waiting for acceptance or on a paused mailbox is never overdue",
+  later: "Due after the next 24 hours, waiting for acceptance, or on a paused mailbox",
   "invite-expiring": `Invites withdrawn within ${INVITE_EXPIRING_DAYS} days if not accepted`,
 };
 

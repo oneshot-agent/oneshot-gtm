@@ -41,6 +41,7 @@ import {
   heldLabel,
   isAway,
   isHeldElsewhere,
+  senderHoldLabel,
   mailWaitingRows,
   sendErrorLabel,
 } from "../lib/cadenceState.ts";
@@ -441,11 +442,14 @@ function CadencesPage() {
       setBulkSendConfirmOpen(false);
       const skipped = data.skipped ?? [];
       const stale = skipped.filter((s) => s.reason.includes("older setup")).length;
-      const away = skipped.length - stale;
+      const mailbox = skipped.filter((s) => /daily cap/.test(s.reason)).length;
+      const away = skipped.length - stale - mailbox;
       toast.success(
         `started send of ${data.accepted} — drafts will clear as each completes${
           away > 0 ? ` · ${away} away, skipped` : ""
-        }${stale > 0 ? ` · ${stale} stale, re-preview` : ""}`,
+        }${mailbox > 0 ? ` · ${mailbox} waiting on their mailbox` : ""}${
+          stale > 0 ? ` · ${stale} stale, re-preview` : ""
+        }`,
       );
     },
     onError: (err) => toast.error(`bulk send failed: ${err.message}`),
@@ -548,6 +552,7 @@ function CadencesPage() {
     sendable: sendableRows,
     away: awayRows,
     stale: staleRows,
+    mailboxHeld: mailboxHeldRows,
   } = useMemo(() => cadenceSelection(visible, selected), [visible, selected]);
   // Like the selection, the letter batch skips only the rows the chips show.
   const mailWaiting = useMemo(() => mailWaitingRows(visible), [visible]);
@@ -793,6 +798,14 @@ function CadencesPage() {
                 · {awayRows.length} away, skipped
               </span>
             )}
+            {mailboxHeldRows.length > 0 && (
+              <span
+                className="ml-2 text-ink-muted"
+                title="Their mailbox is paused or at today's cap; they stay due and keep their drafts"
+              >
+                · {mailboxHeldRows.length} waiting on their mailbox
+              </span>
+            )}
             {staleRows.length > 0 && (
               <span
                 className="ml-2 text-ink-muted"
@@ -955,16 +968,18 @@ function CadencesPage() {
                       ? { text: heldLabel(c.heldElsewhere, now.getTime()), cls: "text-ink-muted" }
                       : c.status === "active" && isAway(c, now.getTime())
                         ? { text: awayLabel(c), cls: "text-ink-muted" }
-                        : c.status === "active" && c.lastSendError
-                          ? { text: sendErrorLabel(c.lastSendError), cls: "text-ink-blocked-2" }
-                          : isOverdue && c.nextDueAt
-                            ? {
-                                text: `${timeAgo(c.nextDueAt).replace(/ ago$/, "")} overdue`,
-                                cls: "text-ink-spend-2",
-                              }
-                            : c.status === "active" && c.nextDueAt
-                              ? { text: `Due ${timeAgo(c.nextDueAt)}`, cls: "text-ink-muted" }
-                              : null;
+                        : c.senderHold
+                          ? { text: senderHoldLabel(c.senderHold), cls: "text-ink-muted" }
+                          : c.status === "active" && c.lastSendError
+                            ? { text: sendErrorLabel(c.lastSendError), cls: "text-ink-blocked-2" }
+                            : isOverdue && c.nextDueAt
+                              ? {
+                                  text: `${timeAgo(c.nextDueAt).replace(/ ago$/, "")} overdue`,
+                                  cls: "text-ink-spend-2",
+                                }
+                              : c.status === "active" && c.nextDueAt
+                                ? { text: `Due ${timeAgo(c.nextDueAt)}`, cls: "text-ink-muted" }
+                                : null;
                 const open = expandedKeys.has(key);
                 const draft = c.nextStepDraft;
                 const previewPending = pendingPreviewKey === key;
@@ -976,6 +991,7 @@ function CadencesPage() {
                   !draft ||
                   offerWork != null ||
                   held ||
+                  c.senderHold != null ||
                   draft.flags.length > 0 ||
                   pendingSendKey != null ||
                   pendingPreviewKey != null ||
@@ -1002,17 +1018,19 @@ function CadencesPage() {
                 const draftHeld = draft ? heldSummary(draft.flags, holdOptions) : null;
                 const sendTitle = heldTitle
                   ? heldTitle
-                  : draft && !draftHeld && isAway(c, now.getTime())
-                    ? `${awayLabel(c)} — their out-of-office holds this step; Send asks to confirm`
-                    : draft && !draftHeld && draft.stale === true
-                      ? "stale — drafted under an older setup; regenerate it, or Send asks to confirm"
-                      : !draft
-                        ? "generate a draft first"
-                        : draftHeld
-                          ? `held · ${draftHeld.next}`
-                          : c.nextStepIsBreakup
-                            ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
-                            : `send next step — sends now${earlyNote}`;
+                  : c.senderHold
+                    ? c.senderHold.reason
+                    : draft && !draftHeld && isAway(c, now.getTime())
+                      ? `${awayLabel(c)} — their out-of-office holds this step; Send asks to confirm`
+                      : draft && !draftHeld && draft.stale === true
+                        ? "stale — drafted under an older setup; regenerate it, or Send asks to confirm"
+                        : !draft
+                          ? "generate a draft first"
+                          : draftHeld
+                            ? `held · ${draftHeld.next}`
+                            : c.nextStepIsBreakup
+                              ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
+                              : `send next step — sends now${earlyNote}`;
                 const skipMailButton =
                   c.status === "active" && c.nextStepChannel === "direct_mail" ? (
                     <Button
@@ -1544,17 +1562,7 @@ function CadencesPage() {
                                       <Button
                                         variant={!sendDisabled ? "primary" : "ghost"}
                                         size="sm"
-                                        title={
-                                          heldTitle
-                                            ? heldTitle
-                                            : !draft
-                                              ? "click Preview first"
-                                              : draftHeld
-                                                ? `held · ${draftHeld.next}`
-                                                : c.nextStepIsBreakup
-                                                  ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
-                                                  : `send next step — sends now${earlyNote}`
-                                        }
+                                        title={sendTitle}
                                         disabled={sendDisabled}
                                         onClick={() => {
                                           if (!draft) return;

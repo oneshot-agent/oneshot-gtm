@@ -16,6 +16,7 @@ import {
   messageOpeningOf,
   receiptUrlForId,
   sendEmail,
+  senderHoldOf,
   subjectCaseOf,
   throwIfCancelled,
   trackSend,
@@ -1936,6 +1937,30 @@ export interface SendDraftedOpts {
   allowRecontact?: boolean;
   /** Manual override of the cross-workspace `contacted-elsewhere` hold (queue send-draft only). */
   allowContactedElsewhere?: boolean;
+}
+
+/** Flag on a target of a multi-target run whose own mailbox is paused or full: nothing was sent or stored for it. */
+export const SENDER_HELD_FLAG = "sender-held";
+
+export function isSenderHeldFlag(flag: string): boolean {
+  return flag.startsWith(`${SENDER_HELD_FLAG}: `);
+}
+
+/**
+ * The flag for a target only its own (pinned) mailbox holds back, when a run
+ * has others that can still go out from theirs. Null for anything else: the
+ * whole pool is out of capacity, or a single target, whose caller keeps the
+ * row queued on the deferral itself.
+ */
+export function senderHeldFlag(err: unknown, targetCount: number): string | null {
+  const hold = senderHoldOf(err);
+  return hold?.identityId && targetCount > 1 ? `${SENDER_HELD_FLAG}: ${hold.reason}` : null;
+}
+
+/** The flag for an email deferred after its target's text or call went out, where a throw would lose that record. */
+export function deferredFlag(err: Error): string {
+  const hold = senderHoldOf(err);
+  return hold ? `${SENDER_HELD_FLAG}: ${hold.reason}` : `deferred: ${err.message}`;
 }
 
 export interface SendDraftedResult {

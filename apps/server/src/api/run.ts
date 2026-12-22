@@ -9,6 +9,7 @@ import {
   type TelemetryOutcome,
 } from "@oneshot-gtm/core";
 import {
+  isSenderHeldFlag,
   MANUAL_PLAYS,
   PLAYS,
   queueDraftConfigKeys,
@@ -793,6 +794,8 @@ export function persistDraftsToQueue(input: {
   for (let i = 0; i < input.drafted.length; i++) {
     const draft = input.drafted[i];
     if (!draft) continue;
+    // Held by its mailbox: the row keeps the draft it had and stays approved.
+    if (draft.flags.some(isSenderHeldFlag)) continue;
     // The target index is now stored in originalTargetIndex to map back safely
     const dedupeKey = input.indexToDedupeKey.get(draft.originalTargetIndex ?? i);
     if (!dedupeKey) continue;

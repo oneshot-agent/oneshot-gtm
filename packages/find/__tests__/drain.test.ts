@@ -65,6 +65,7 @@ const knownConnectionMock = vi.fn<(url: string | null) => { readAt: string } | n
 const recordKnownConnectionMock = vi.fn();
 const capacity = vi.fn(() => true);
 const credentials = vi.fn<(to: string | null) => string | null>(() => null);
+const pinnedHold = vi.fn<(to: string) => { reason: string } | null>(() => null);
 
 vi.mock("@oneshot-gtm/core", async () => ({
   // Everything not faked below is the real thing, so a new import needs no edit here.
@@ -75,6 +76,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
   recordContactTouch: vi.fn(),
   hasAnySendCapacity: capacity,
   senderCredentialIssue: credentials,
+  pinnedSenderHold: pinnedHold,
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: vi.fn(() => null),
@@ -737,6 +739,47 @@ describe("drainQueue per-target dispatch + persistence", () => {
     ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
     const deferred = new Error("Missing credentials for me@example.com");
     deferred.name = "SendDeferredError";
+    runStackConsolidationMock.mockRejectedValueOnce(deferred).mockResolvedValueOnce({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out).toMatchObject({ sent: 1, deferred: 1, errors: [] });
+    expect(ledgerStub.setQueueDraft).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 20 }),
+    );
+  });
+
+  it("a row pinned to a paused mailbox waits undrafted, with the reason, and the rest go", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+    ledgerStub.getSenderAssignment.mockImplementation((email) =>
+      email === "s10@x.dev" ? "paused" : null,
+    );
+    pinnedHold.mockImplementation((to) =>
+      to === "s10@x.dev" ? { reason: "a@x.com is paused" } : null,
+    );
+    runStackConsolidationMock.mockResolvedValue({
+      drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
+    });
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    pinnedHold.mockReset().mockReturnValue(null);
+    expect(out).toMatchObject({
+      sent: 1,
+      deferred: 1,
+      deferredReasons: { "a@x.com is paused": 1 },
+      errors: [],
+    });
+    expect(runStackConsolidationMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ queueId: 20 }),
+    );
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledExactlyOnceWith({ id: 20, status: "sent" });
+  });
+
+  it("a late hold on one row's own mailbox does not stop the batch", async () => {
+    ledgerStub.dequeueApproved.mockReturnValue([row(10), row(20)]);
+    const deferred = Object.assign(new Error("a@x.com has reached its daily cap"), {
+      name: "SendDeferredError",
+      senderHold: { kind: "cap", identityId: "a", reason: "a@x.com has reached its daily cap" },
+    });
     runStackConsolidationMock.mockRejectedValueOnce(deferred).mockResolvedValueOnce({
       drafted: [{ subject: "ok", body: "body", flags: [], sent: true, receiptIds: [1] }],
     });

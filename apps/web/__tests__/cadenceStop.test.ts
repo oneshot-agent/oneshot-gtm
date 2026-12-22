@@ -39,6 +39,17 @@ describe("cadenceSelection", () => {
     expect(result.previewable.map((c) => c.prospectId)).toEqual([1, 3]);
     expect(result.sendable.map((c) => c.prospectId)).toEqual([1]);
   });
+  it("keeps rows waiting on a paused or full mailbox out of a send, and counts them", () => {
+    const rows = [
+      row(1),
+      row(2, { senderHold: { kind: "paused", reason: "r" } }),
+      row(3, { senderHold: { kind: "cap", reason: "r" } }),
+    ];
+    const result = cadenceSelection(rows, new Set(rows.map(cadenceKey)));
+    expect(result.sendable.map((c) => c.prospectId)).toEqual([1]);
+    expect(result.mailboxHeld.map((c) => c.prospectId)).toEqual([2, 3]);
+    expect(result.stoppable.map((c) => c.prospectId)).toEqual([1, 2, 3]);
+  });
   it("previews a call step's brief but never counts it in a batch send", () => {
     const rows = [row(1), row(2, { nextStepChannel: "call", nextStepLabel: "Call" })];
     const result = cadenceSelection(rows, new Set(rows.map(cadenceKey)));

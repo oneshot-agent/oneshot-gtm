@@ -145,3 +145,17 @@ describe("parseCadenceFilterSearch", () => {
     expect(parseCadenceFilterSearch({ due: "any" })).toEqual({});
   });
 });
+
+describe("a paused mailbox", () => {
+  it("is never overdue or due soon, while a mailbox at its cap still is", () => {
+    const due = { nextDueAt: "2026-11-12T11:00:00.000Z" };
+    const paused = row({ ...due, senderHold: { kind: "paused", reason: "r" } });
+    expect(isOverdueCadence(paused, NOW)).toBe(false);
+    expect(matchesCadenceDue(paused, "later", NOW)).toBe(true);
+    const soon = { ...paused, nextDueAt: "2026-11-12T13:00:00.000Z" };
+    expect(matchesCadenceDue(soon, "soon", NOW)).toBe(false);
+    expect(isOverdueCadence(row({ ...due, senderHold: { kind: "cap", reason: "r" } }), NOW)).toBe(
+      true,
+    );
+  });
+});

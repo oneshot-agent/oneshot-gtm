@@ -133,8 +133,9 @@ describe("resolveSenderIdentity", () => {
     for (let i = 0; i < 3; i++) recordSend(gmailA.id);
     const first = resolveSenderIdentity("new@acme.com");
     expect(first.id).toBe(gmailB.id);
-    // Sticky even after B's capacity drops below A's.
-    for (let i = 0; i < 9; i++) recordSend(gmailB.id);
+    // Sticky even after B's capacity drops below A's. The first pick holds a
+    // slot, so 8 sends leave B exactly the one this send takes.
+    for (let i = 0; i < 8; i++) recordSend(gmailB.id);
     expect(resolveSenderIdentity("new@acme.com").id).toBe(gmailB.id);
   });
 
@@ -388,5 +389,16 @@ describe("isTransientToolError", () => {
     }
     expect(isTransientToolError(null)).toBe(false);
     expect(isTransientToolError("")).toBe(false);
+  });
+
+  it("sees a pause saved while the send waited for the capacity lock", () => {
+    mockCfg = { emailIdentities: [gmailA] };
+    ledger.assignSender("pinned@y.com", gmailA.id);
+    const lock = ledger.withSendCapacityLock.bind(ledger);
+    vi.spyOn(ledger, "withSendCapacityLock").mockImplementation((fn) => {
+      mockCfg = { emailIdentities: [{ ...gmailA, maxPerDay: 0 }] };
+      return lock(fn);
+    });
+    expect(() => resolveSenderIdentity("pinned@y.com")).toThrow("is paused");
   });
 });

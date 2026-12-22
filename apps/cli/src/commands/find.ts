@@ -134,12 +134,16 @@ export async function commandFindDrain(opts: {
       drained: result.drained,
       sent: result.sent,
       deferred: result.deferred,
+      ...(result.deferredReasons ? { deferredReasons: result.deferredReasons } : {}),
       errors: result.errors.map((e) => ({ id: e.id, message: e.message })),
       ...(result.skipped ? { skipped: result.skipped } : {}),
       ...(result.held ? { held: result.held } : {}),
       ...(result.haltedReason ? { haltedReason: result.haltedReason } : {}),
     });
   }
+
+  if (result.deferred) note(`${result.deferred} row(s) deferred; still approved.`);
+  for (const [reason, n] of Object.entries(result.deferredReasons ?? {})) note(`  ${n}: ${reason}`);
 
   // The daily ceiling blocks batch sends until local midnight or a higher limit.
   // Paid work remains queued, but recovery may have settled accepted sends.
@@ -158,7 +162,6 @@ export async function commandFindDrain(opts: {
     // Errors exit 0 unless --fail-on-empty is set.
   }
 
-  if (result.deferred) note(`${result.deferred} row(s) deferred; still approved.`);
   if (result.drained === 0) {
     if (!result.deferred)
       note(`No approved rows for ${c.cyan(opts.play)}. Approve some in the dashboard at /queue.`);
