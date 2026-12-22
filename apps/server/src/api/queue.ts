@@ -48,6 +48,7 @@ import {
   type QueueStatus,
   type SequenceEventRecord,
   type TelemetryOutcome,
+  titleCompanyHold,
 } from "@oneshot-gtm/core";
 import {
   drainQueue,
@@ -138,6 +139,7 @@ import {
   isSizeBucket,
   payloadMatchesMetrics,
   type ProspectMetricFilter,
+  TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { jsonResponse } from "../server.ts";
 import { callLinkedIn } from "../linkedin-client.ts";
@@ -200,6 +202,18 @@ function emailMismatchSendHold(payload: unknown): QueueRowView["sendHold"] {
     code: "email-mismatch",
     reason: `The address is at ${m.emailDomain}, but person research says they work at ${where} now. Fix the address or the company, or send to this address anyway.`,
   };
+}
+
+/** The hold a title that names another employer puts on the row's send (`titleCompanyHold`). */
+function titleConflictSendHold(payload: unknown): QueueRowView["sendHold"] {
+  const conflict = titleCompanyHold(payload);
+  return conflict
+    ? {
+        code: TITLE_COMPANY_FLAG,
+        reason: `Their title names ${conflict.employer}, but the company is ${conflict.company}. Confirm they work at ${conflict.company}, or reject the row.`,
+        key: conflict.key,
+      }
+    : null;
 }
 
 /** The hold a weak-fit offer puts on the row's send (`weakOfferHold`), when it applies. */
@@ -388,12 +402,18 @@ export function toView(
     sender: firstTouchSender(channelOf(row.channel)),
     payload,
     // A fit hold wins over an offer hold: the person comes before the offer.
+    // The invite guard makes the other checks on a LinkedIn row.
     sendHold:
-      channelOf(row.channel) === "email" && row.status !== "sent" && !lastDraft?.sent
-        ? (emailFitHold(payload) ??
-          emailMismatchSendHold(payload) ??
-          weakOfferSendHold(row.play_name, payload))
-        : null,
+      row.status === "sent" || lastDraft?.sent
+        ? null
+        : channelOf(row.channel) === "email"
+          ? (emailFitHold(payload) ??
+            emailMismatchSendHold(payload) ??
+            titleConflictSendHold(payload) ??
+            weakOfferSendHold(row.play_name, payload))
+          : channelOf(row.channel) === "linkedin"
+            ? titleConflictSendHold(payload)
+            : null,
     offerReady: offerReady(row.play_name, payload),
     dedupeKey: row.dedupe_key,
     source: row.source,
@@ -2968,8 +2988,15 @@ export async function sendDraftRoute(
   }
   // The claim itself requires status='approved'. Re-read so an expiry that
   // raced immediately after the claim is observed before provider dispatch.
+  // Everything below judges and sends the row as read before the claim, so
+  // that must still be the row; nothing patches it while the claim holds.
   const claimedRow = ledger.getQueueRow(id);
-  if (claimedRow?.status !== "approved") {
+  if (
+    claimedRow?.status !== "approved" ||
+    claimedRow.payload_json !== row.payload_json ||
+    claimedRow.last_draft_json !== row.last_draft_json ||
+    claimedRow.channel !== row.channel
+  ) {
     ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: "row changed while sending; refresh and retry" }, 409, req);
   }
@@ -3099,6 +3126,7 @@ export async function sendDraftRoute(
           ...(weakOfferHold(row.play_name, payload) ? { weakOffer: true } : {}),
           // Nor for an address at none of their companies: released on the row.
           ...(emailMismatchHold(payload) ? { emailMismatch: true } : {}),
+          ...(titleCompanyHold(payload) ? { titleConflict: true } : {}),
         }),
       ownsSend,
     );
@@ -3207,6 +3235,21 @@ export async function sendDraftRoute(
             error: `Send held: ${emailMismatchSendHold(payload)?.reason ?? "the address matches none of their current companies."} Regenerating the draft will not clear this hold.`,
             held: true,
             reason: EMAIL_MISMATCH_FLAG,
+          },
+          409,
+          req,
+        ),
+      );
+    }
+    if (sendFlags.includes(TITLE_COMPANY_FLAG)) {
+      release();
+      return done(
+        "ok",
+        jsonResponse(
+          {
+            error: `Send held: ${titleConflictSendHold(payload)?.reason ?? "their title names another employer."} Regenerating the draft will not clear this hold.`,
+            held: true,
+            reason: TITLE_COMPANY_FLAG,
           },
           409,
           req,

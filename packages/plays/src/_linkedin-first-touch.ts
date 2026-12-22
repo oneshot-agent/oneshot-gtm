@@ -30,7 +30,10 @@ import {
   type LinkedInOperation,
   sliceText,
   queuePayloadIdentity,
+  titleCompanyHold,
+  withoutTitleConflictNote,
 } from "@oneshot-gtm/core";
+import { TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
 import { loadPrompt } from "@oneshot-gtm/intel";
 import { enrollInCadence } from "./_cadence.ts";
 import {
@@ -147,8 +150,8 @@ export function signalLines(row: LinkedInFirstTouchRow): string[] {
   if (bio) lines.push(`THEIR_BIO: ${sliceText(bio, 300)}`);
   const fit = str(p, "fitReason");
   if (fit) lines.push(`WHY_THEY_FIT: ${fit}`);
-  if (row.notes && !row.notes.startsWith("auto:"))
-    lines.push(`FINDER_NOTE: ${row.notes.slice(0, 200)}`);
+  const note = withoutTitleConflictNote(row.notes ?? "");
+  if (note && !note.startsWith("auto:")) lines.push(`FINDER_NOTE: ${note.slice(0, 200)}`);
   return lines;
 }
 
@@ -469,6 +472,9 @@ export async function sendLinkedInInvite(
   // (the claim is ours), and a second invite call must never be made. What is
   // recorded is the note LinkedIn received, whatever the draft says now.
   const pending = getLedger().linkedInPending.get(idempotencyKey);
+  // A first touch waits for the founder when the title names another employer
+  // than the company, as an email does; a cadence step was held at its preview.
+  const held = !input.continuation && !input.friend && !!titleCompanyHold(input.row.payload);
   if (pending && target && profile) {
     const byKey = (outcome: "confirm" | "release") => () => {
       settleLinkedInInviteClaim({ profile: target, workspace: input.workspace, outcome });
@@ -482,6 +488,8 @@ export async function sendLinkedInInvite(
     const unconfirmed = !pending.requestId;
     if (unconfirmed) {
       if (input.resumeOnly) return { sent: false, flags: [NOT_PENDING_FLAG] };
+      // This call may make the invite. The pending key stays for the approval.
+      if (held) return { sent: false, flags: [TITLE_COMPANY_FLAG] };
       // Everything may have changed since the 429 (an opt-out, a reply, a
       // conversation): the guard runs again, passing over only this invite's
       // own claim. A refusal sends nothing. The claim stays either way, since
@@ -544,6 +552,7 @@ export async function sendLinkedInInvite(
       flags: [`note-too-long: ${note.length}/${LINKEDIN_NOTE_HARD_LIMIT} characters`],
     };
   }
+  if (held) return { sent: false, flags: [TITLE_COMPANY_FLAG] };
   // The guard every invite passes: a personal profile, a person's name, no
   // opt-out or engagement elsewhere, a passing ICP verdict, and a profile
   // nobody has invited. A refusal is recoverable; a sent invite is not. It
@@ -855,6 +864,9 @@ export function recordKnownConnection(input: {
       guard: "invalid-profile",
     };
   }
+  // As for an invite: recording it starts the sequence written for this company.
+  if (!input.continuation && titleCompanyHold(p))
+    return { sent: false, flags: [TITLE_COMPANY_FLAG] };
   // Held like an invite, so no other workspace starts on them; freed again
   // only if LinkedIn says they are not connected (`voidKnownConnection`).
   const claimed = claimLinkedInProfile({

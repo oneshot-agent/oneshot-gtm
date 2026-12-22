@@ -2,6 +2,7 @@ import type { QueueRowView } from "@oneshot-gtm/shared-types";
 import { flagAdvice } from "../../lib/flagLabels.ts";
 import { EmailMismatchHold } from "./EmailMismatchHold.tsx";
 import { FitHold } from "./FitHold.tsx";
+import { TitleCompanyHold } from "./TitleCompanyHold.tsx";
 
 type SendHold = NonNullable<QueueRowView["sendHold"]>;
 
@@ -27,5 +28,6 @@ export function WeakOfferHold() {
 export function SendHoldNote({ hold, rowId }: { hold: SendHold; rowId?: number }) {
   if (hold.code === "weak-offer") return <WeakOfferHold />;
   if (hold.code === "email-mismatch") return <EmailMismatchHold hold={hold} rowId={rowId} />;
+  if (hold.code === "title-company-conflict") return <TitleCompanyHold hold={hold} rowId={rowId} />;
   return <FitHold hold={hold} />;
 }

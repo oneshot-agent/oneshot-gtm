@@ -19,8 +19,13 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { CadenceCounts, CadenceStopReason, OutcomeRequest } from "@oneshot-gtm/shared-types";
-import { api } from "../api/client.ts";
+import {
+  type CadenceCounts,
+  type CadenceStopReason,
+  type OutcomeRequest,
+  TITLE_COMPANY_FLAG,
+} from "@oneshot-gtm/shared-types";
+import { api, ApiError, type EmployerConfirmation } from "../api/client.ts";
 import { prefetchCadencesRoute } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
@@ -333,12 +338,16 @@ function CadencesPage() {
       playName: string;
       confirmHold?: boolean;
       confirmStale?: boolean;
+      confirmEmployer?: EmployerConfirmation;
+      /** The step on the page when Send was clicked: what a confirmation is for. */
+      step: number;
     }) =>
       api.sendCadenceNext(
         vars.prospectId,
         vars.playName,
         vars.confirmHold === true,
         vars.confirmStale === true,
+        vars.confirmEmployer,
       ),
     onSuccess: (_data, vars) => {
       // Server returned 202: actual SDK email send is fire-and-forget in the
@@ -361,7 +370,12 @@ function CadencesPage() {
       if (/^away\b/.test(err.message) && !vars.confirmHold) {
         void qc.invalidateQueries({ queryKey: ["cadences"] });
         void qc.invalidateQueries({ queryKey: ["person"] });
-        setAwayConfirm({ prospectId: vars.prospectId, playName: vars.playName, note: err.message });
+        setAwayConfirm({
+          prospectId: vars.prospectId,
+          playName: vars.playName,
+          note: err.message,
+          step: vars.step,
+        });
         return;
       }
       // Written under an older setup: ask, as the button would have.
@@ -372,6 +386,24 @@ function CadencesPage() {
           prospectId: vars.prospectId,
           playName: vars.playName,
           confirmHold: vars.confirmHold === true,
+          confirmEmployer: vars.confirmEmployer,
+          step: vars.step,
+        });
+        return;
+      }
+      // Their title names another employer, or another than the one just
+      // confirmed: ask where they work.
+      const employerKey = err instanceof ApiError ? err.body["employerKey"] : undefined;
+      if (typeof employerKey === "string") {
+        void qc.invalidateQueries({ queryKey: ["cadences"] });
+        void qc.invalidateQueries({ queryKey: ["person"] });
+        setEmployerConfirm({
+          prospectId: vars.prospectId,
+          playName: vars.playName,
+          confirmHold: vars.confirmHold === true,
+          confirmStale: vars.confirmStale === true,
+          employer: { step: vars.step, key: employerKey },
+          note: err.message.replace(/^[a-z-]+: /, ""),
         });
         return;
       }
@@ -383,29 +415,48 @@ function CadencesPage() {
     prospectId: number;
     playName: string;
     note: string;
+    step: number;
   } | null>(null);
   // Send next on a draft written under an older setup asks first, too.
   const [staleConfirm, setStaleConfirm] = useState<{
     prospectId: number;
     playName: string;
     confirmHold: boolean;
+    confirmEmployer?: EmployerConfirmation;
+    step: number;
+  } | null>(null);
+  // So does one to someone whose title names another employer.
+  const [employerConfirm, setEmployerConfirm] = useState<{
+    prospectId: number;
+    playName: string;
+    confirmHold: boolean;
+    confirmStale: boolean;
+    employer: EmployerConfirmation;
+    note: string;
   } | null>(null);
   const sendOrConfirm = (c: {
     prospectId: number;
     playName: string;
+    currentStep: number;
     heldUntil?: string | null;
     returnDate?: string | null;
     nextStepDraft?: { stale?: boolean } | null;
   }): void => {
+    const step = c.currentStep + 1;
     if (isAway(c)) {
-      setAwayConfirm({ prospectId: c.prospectId, playName: c.playName, note: awayLabel(c) });
+      setAwayConfirm({ prospectId: c.prospectId, playName: c.playName, note: awayLabel(c), step });
       return;
     }
     if (c.nextStepDraft?.stale === true) {
-      setStaleConfirm({ prospectId: c.prospectId, playName: c.playName, confirmHold: false });
+      setStaleConfirm({
+        prospectId: c.prospectId,
+        playName: c.playName,
+        confirmHold: false,
+        step,
+      });
       return;
     }
-    sendNext.mutate({ prospectId: c.prospectId, playName: c.playName });
+    sendNext.mutate({ prospectId: c.prospectId, playName: c.playName, step });
   };
 
   const previewBatch = useMutation({
@@ -442,14 +493,15 @@ function CadencesPage() {
       setBulkSendConfirmOpen(false);
       const skipped = data.skipped ?? [];
       const stale = skipped.filter((s) => s.reason.includes("older setup")).length;
+      const employer = skipped.filter((s) => s.reason.startsWith(TITLE_COMPANY_FLAG)).length;
       const mailbox = skipped.filter((s) => /daily cap/.test(s.reason)).length;
-      const away = skipped.length - stale - mailbox;
+      const away = skipped.length - stale - employer - mailbox;
       toast.success(
         `started send of ${data.accepted} — drafts will clear as each completes${
           away > 0 ? ` · ${away} away, skipped` : ""
         }${mailbox > 0 ? ` · ${mailbox} waiting on their mailbox` : ""}${
           stale > 0 ? ` · ${stale} stale, re-preview` : ""
-        }`,
+        }${employer > 0 ? ` · ${employer} held, title names another employer` : ""}`,
       );
     },
     onError: (err) => toast.error(`bulk send failed: ${err.message}`),
@@ -987,12 +1039,17 @@ function CadencesPage() {
                 const sendPending = c.isSending || pendingSendKey === key;
                 // Changing the sequence's offer drops and redrafts the preview.
                 const offerWork = c.offer ? rowActivityOf(sequenceOfferActivityId(c)) : null;
+                // The one flag Send can answer: it asks where they work first.
+                const employerHeld =
+                  draft != null &&
+                  draft.flags.length > 0 &&
+                  draft.flags.every((f) => f === TITLE_COMPANY_FLAG);
                 const sendDisabled =
                   !draft ||
                   offerWork != null ||
                   held ||
                   c.senderHold != null ||
-                  draft.flags.length > 0 ||
+                  (draft.flags.length > 0 && !employerHeld) ||
                   pendingSendKey != null ||
                   pendingPreviewKey != null ||
                   c.isSending;
@@ -1007,7 +1064,8 @@ function CadencesPage() {
                   held && c.heldElsewhere
                     ? `held — ${c.heldElsewhere.workspace} emailed this person ${timeAgo(c.heldElsewhere.sentAt)}; the shared 7-day contact window ends ${new Date(c.heldElsewhere.until).toLocaleString()}`
                     : null;
-                // A flagged step never sends here (the server refuses it too),
+                // A flagged step never sends here (the server refuses it too,
+                // except one whose only flag is their title, which Send asks about),
                 // so every fix names a button: the offer block's for an offer
                 // flag, Regenerate draft for the rest.
                 const holdOptions: HeldOptions = {
@@ -1026,11 +1084,13 @@ function CadencesPage() {
                         ? "stale — drafted under an older setup; regenerate it, or Send asks to confirm"
                         : !draft
                           ? "generate a draft first"
-                          : draftHeld
-                            ? `held · ${draftHeld.next}`
-                            : c.nextStepIsBreakup
-                              ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
-                              : `send next step — sends now${earlyNote}`;
+                          : employerHeld
+                            ? "held · their title names another employer; Send asks to confirm"
+                            : draftHeld
+                              ? `held · ${draftHeld.next}`
+                              : c.nextStepIsBreakup
+                                ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
+                                : `send next step — sends now${earlyNote}`;
                 const skipMailButton =
                   c.status === "active" && c.nextStepChannel === "direct_mail" ? (
                     <Button
@@ -1718,6 +1778,7 @@ function CadencesPage() {
                 sendNext.mutate({
                   prospectId: awayConfirm.prospectId,
                   playName: awayConfirm.playName,
+                  step: awayConfirm.step,
                   confirmHold: true,
                 });
                 setAwayConfirm(null);
@@ -1765,6 +1826,10 @@ function CadencesPage() {
                   prospectId: staleConfirm.prospectId,
                   playName: staleConfirm.playName,
                   ...(staleConfirm.confirmHold ? { confirmHold: true } : {}),
+                  ...(staleConfirm.confirmEmployer
+                    ? { confirmEmployer: staleConfirm.confirmEmployer }
+                    : {}),
+                  step: staleConfirm.step,
                   confirmStale: true,
                 });
                 setStaleConfirm(null);
@@ -1781,6 +1846,43 @@ function CadencesPage() {
           This step was drafted before the setup last changed (voice, offer settings, product brief,
           exclusions or learned preferences), so it may not follow them. Re-preview to draft it
           again under the current setup; a batch send skips it until then.
+        </div>
+      </Modal>
+
+      <Modal
+        open={employerConfirm != null}
+        onClose={() => setEmployerConfirm(null)}
+        title="Check where they work"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setEmployerConfirm(null)}>
+              Hold
+            </Button>
+            <Button
+              onClick={() => {
+                if (!employerConfirm) return;
+                sendNext.mutate({
+                  prospectId: employerConfirm.prospectId,
+                  playName: employerConfirm.playName,
+                  ...(employerConfirm.confirmHold ? { confirmHold: true } : {}),
+                  ...(employerConfirm.confirmStale ? { confirmStale: true } : {}),
+                  confirmEmployer: employerConfirm.employer,
+                  step: employerConfirm.employer.step,
+                });
+                setEmployerConfirm(null);
+              }}
+              disabled={sendNext.isPending}
+              {...readOnly}
+            >
+              Send anyway
+            </Button>
+          </>
+        }
+      >
+        <div className="text-[12px] text-ink-muted">
+          {masked ? "Their title names another employer than their company" : employerConfirm?.note}
+          . The title may be old, or they may have moved. Send anyway covers this step only; the
+          runner and a batch send skip them. If they have left, stop the sequence.
         </div>
       </Modal>
 

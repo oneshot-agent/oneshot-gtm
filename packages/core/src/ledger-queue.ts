@@ -15,6 +15,7 @@ import { toSqliteUtc } from "./time.ts";
 import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
+import { titleCompanyHold, withTitleConflictNote } from "./title-employer.ts";
 import type {
   IcpDecisionExample,
   ProspectPriority,
@@ -237,15 +238,25 @@ const DRAFT_UNSENT_SQL = `NOT (CASE WHEN json_valid(last_draft_json) THEN
     ELSE 0 END)`;
 
 /**
+ * The payload's title may name an employer: a superset of `titleCompanyHold`,
+ * whose "at" may be followed by any whitespace (`_`). Never NULL.
+ */
+const TITLE_NAMES_EMPLOYER_SQL = `(CASE WHEN json_valid(payload_json) THEN
+      COALESCE(json_extract(payload_json, '$.title') LIKE '%at_%'
+        OR json_extract(payload_json, '$.title') LIKE '%@%', 0)
+    ELSE 0 END)`;
+
+/**
  * An email row's payload that may hold its send (`toView`'s `sendHold`): a
  * fit verdict other than `pass` or `unclear` (`reject`, or none on the
- * payload: the prospect may carry one), an email mismatch, or a weak offer.
- * A superset: the caller decides.
+ * payload: the prospect may carry one), an email mismatch, a title that
+ * names an employer, or a weak offer. A superset: the caller decides.
  */
 const MAY_HOLD_SEND_SQL = `(CASE WHEN json_valid(payload_json) THEN
       (NOT (json_type(payload_json, '$.icpVerdict') IS 'text'
           AND json_extract(payload_json, '$.icpVerdict') IN ('pass', 'unclear'))
         OR json_type(payload_json, '$.emailMismatch.emailDomain') IS 'text'
+        OR ${TITLE_NAMES_EMPLOYER_SQL}
         OR (${HAS_OFFER_SQL} AND ${OFFER_HOLDS_SQL}))
     ELSE 0 END)`;
 
@@ -268,12 +279,12 @@ function offerReadyWhere(noOfferPlays: readonly string[]): { sql: string; args: 
  *
  * - `offer-ready`, `has-draft` and `no-draft` are exact.
  * - `ready` keeps the clean drafts (no flags) whose offer is ready. The send
- *   hold a fit verdict or an email mismatch puts on an email row is computed
+ *   hold a fit verdict, an email mismatch or a title puts on a row is computed
  *   in JS (the fit verdict can live on the prospect, or in the shared people
  *   database), so the caller drops those rows after the read.
  * - `held` keeps every row that may be held: a flagged draft, or an unsent
- *   email row whose payload may hold its send (`MAY_HOLD_SEND_SQL`); the
- *   caller checks each.
+ *   email row whose payload may hold its send (`MAY_HOLD_SEND_SQL`), or an
+ *   unsent LinkedIn row whose title may; the caller checks each.
  */
 function showWhere(filter: QueueShowFilter): { sql: string; args: string[] } {
   switch (filter.show) {
@@ -292,10 +303,12 @@ function showWhere(filter: QueueShowFilter): { sql: string; args: string[] } {
     }
     case "held": {
       const email = channelWhere("email");
+      const linkedin = channelWhere("linkedin");
       return {
         sql: `((${HAS_DRAFT_SQL} AND ${DRAFT_FLAGGED_SQL})
-          OR (status <> 'sent' AND ${DRAFT_UNSENT_SQL} AND ${email.sql} AND ${MAY_HOLD_SEND_SQL}))`,
-        args: email.args,
+          OR (status <> 'sent' AND ${DRAFT_UNSENT_SQL} AND ((${email.sql} AND ${MAY_HOLD_SEND_SQL})
+            OR (${linkedin.sql} AND ${TITLE_NAMES_EMPLOYER_SQL}))))`,
+        args: [...email.args, ...linkedin.args],
       };
     }
   }
@@ -591,7 +604,10 @@ export class QueueStore {
         ? [`auto: do-not-contact — ${describeDoNotContact(blocked)}`, input.notes]
             .filter(Boolean)
             .join("\n")
-        : (input.notes ?? null);
+        : status === "rejected"
+          ? (input.notes ?? null)
+          : // Queued all the same: the hold itself is read from the payload at every send.
+            withTitleConflictNote(input.notes, titleCompanyHold(input.payload));
       const reviewedAt = status === "pending" ? null : new Date().toISOString();
       const insert = this.db.prepare(
         `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel, revision)

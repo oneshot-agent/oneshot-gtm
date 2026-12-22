@@ -181,6 +181,11 @@ export async function commandFindDrain(opts: {
     note(
       `held for an email that matches none of their current companies: ${mismatch} row(s) back to pending. Fix the address or company, or send anyway, on /queue.`,
     );
+  const title = result.held?.["title-company-conflict"] ?? 0;
+  if (title > 0)
+    note(
+      `held for a title that names another employer: ${title} row(s) back to pending. Confirm they work there, or reject the row, on /queue.`,
+    );
   const weak = result.held?.["weak-offer"] ?? 0;
   if (weak > 0)
     note(

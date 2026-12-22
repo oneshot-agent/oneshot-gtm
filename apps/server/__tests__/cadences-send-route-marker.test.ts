@@ -12,6 +12,11 @@ let held = false;
 // The stored preview's payload kind and config key (absent: written before keys).
 let preview: { kind: string; configKey?: string } = { kind: "" };
 
+/** The stored prospect, for the title check. */
+let prospect: { title: string; company: string } | null = null;
+/** The state of the current step's outbound email, if it has one. */
+let attempt: string | null = null;
+
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
   return { ...actual, sendCadenceStep: (input: unknown) => sendMock(input) };
@@ -32,7 +37,10 @@ vi.mock("@oneshot-gtm/core", async () => {
               hold_reason: "out-of-office",
               return_date: "2026-11-09",
             }
-          : { held_until: null },
+          : { held_until: null, current_step: 1 },
+      getProspectById: () => prospect,
+      hasSentSequenceEvent: () => false,
+      outboundSends: { get: () => attempt && { status: attempt } },
       getCadenceDraft: () => ({
         subject: "s",
         body: "b",
@@ -180,5 +188,62 @@ describe("sendCadenceStepRoute and a preview written under an older setup", () =
   it("refuses a confirmStale that is not a boolean", async () => {
     const res = await send({ confirmStale: "yes" });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("sendCadenceStepRoute when their title names another employer", () => {
+  const KEY = "controller at cedar craft @ lumo";
+  const send = (confirmEmployer: unknown) =>
+    sendCadenceStepRoute(withBody({ confirmEmployer }), params);
+  beforeEach(() => {
+    prospect = { title: "Controller at Cedar Craft", company: "Lumo" };
+  });
+  afterEach(() => {
+    prospect = attempt = null;
+  });
+
+  it("409s naming both employers unless the founder confirms", async () => {
+    const res = await sendCadenceStepRoute(withBody({}), params);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "title-company-conflict: the title names Cedar Craft, but the company is Lumo",
+      employerKey: KEY,
+    });
+    expect(claimMarkerMock).not.toHaveBeenCalled();
+    expect((await sendCadenceStepRoute(withBody({ confirmEmployer: true }), params)).status).toBe(
+      400,
+    );
+  });
+
+  it("hands a step already attempted to the worker, unconfirmed, but not a failed one", async () => {
+    attempt = "failed";
+    expect((await sendCadenceStepRoute(withBody({}), params)).status).toBe(409);
+    attempt = "pending";
+    sendMock.mockResolvedValue({ action: "step-sent", payload: null, receiptIds: [1] });
+    expect((await sendCadenceStepRoute(withBody({}), params)).status).toBe(202);
+    await settle();
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock.mock.calls[0]![0]).not.toHaveProperty("confirmEmployer");
+  });
+
+  it("refuses a confirmation of another step or another pair", async () => {
+    const step = await send({ step: 1, key: KEY });
+    expect(step.status).toBe(409);
+    expect(await step.json()).toEqual({
+      error: "the sequence moved to another step; review its draft and send again",
+    });
+    const pair = await send({ step: 2, key: "cfo at birch mills @ lumo" });
+    expect(pair.status).toBe(409);
+    expect(await pair.json()).toMatchObject({ employerKey: KEY });
+    expect(claimMarkerMock).not.toHaveBeenCalled();
+  });
+
+  it("sends with confirmEmployer, and passes it on", async () => {
+    sendMock.mockResolvedValue({ action: "step-sent", payload: null, receiptIds: [1] });
+    const confirmEmployer = { step: 2, key: KEY };
+    const res = await send(confirmEmployer);
+    expect(res.status).toBe(202);
+    await settle();
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ confirmEmployer }));
   });
 });

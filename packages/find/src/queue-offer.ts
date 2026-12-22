@@ -25,6 +25,7 @@ import {
   parallelMap,
   resolveTriggerOverlay,
   type QueueRow,
+  titleCompanyHold,
   withDeadline,
 } from "@oneshot-gtm/core";
 import {
@@ -282,6 +283,8 @@ export async function researchRefusedRows(
     // Another process asking for the same read is refused by its payment hold.
     if (readsRunning.has(row.id)) return false;
     if (payload["offer"] && playMakesOffer(row.play_name)) return false;
+    // Held for the founder before it is sent, and the company may be the wrong one.
+    if (titleCompanyHold(payload)) return false;
     return needsCompanyResearch(row.play_name, payload);
   });
   const tried = new Set<number>();

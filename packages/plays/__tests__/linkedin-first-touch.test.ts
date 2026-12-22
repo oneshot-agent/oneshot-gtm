@@ -253,6 +253,17 @@ describe("sendLinkedInInvite", () => {
     expect(fixed).toMatchObject({ sent: true });
   });
 
+  it("holds an invite while the title names another employer, until it is approved", async () => {
+    const { sender: s, calls } = sender({ invitation_id: "inv-1", status: "sent" });
+    const payload = { title: "Controller at Cedar Craft" };
+    const send = (over: Record<string, unknown>) =>
+      sendLinkedInInvite({ row: row(over), note: "hi", sender: s, workspace: "alpha" });
+    expect(await send(payload)).toEqual({ sent: false, flags: ["title-company-conflict"] });
+    expect(calls).toHaveLength(0);
+    const approved = { ...payload, titleCompanyApproved: "controller at cedar craft @ acme" };
+    expect(await send(approved)).toMatchObject({ sent: true });
+  });
+
   it("invites one profile once, across workspaces sharing the shared DB", async () => {
     const { sender: s, calls } = sender({ invitation_id: "inv-1", status: "sent" });
     const first = await sendLinkedInInvite({ row: row(), note: "hi", sender: s, workspace: "one" });
@@ -733,6 +744,27 @@ describe("sendLinkedInInvite", () => {
       expect(inviteKeys(next.calls)).toEqual(["gtm:alpha:queue:7:invite"]);
     });
 
+    it("the resend waits while the title names another employer; polling a known job does not", async () => {
+      const held = { title: "Controller at Cedar Craft" };
+      const approved = { ...held, titleCompanyApproved: "controller at cedar craft @ acme" };
+      const send = (payload: Record<string, unknown>, s: ReturnType<typeof sender>["sender"]) =>
+        sendLinkedInInvite({ row: row(payload), note: "hi", sender: s, workspace: "alpha" });
+      await send(approved, tooMany().sender).catch(() => {});
+      _resetInviteLimitsCacheForTests();
+      const next = sender({ invitation_id: "inv-1", status: "sent" });
+      expect(await send(held, next.sender)).toEqual({
+        sent: false,
+        flags: ["title-company-conflict"],
+      });
+      expect(next.calls).toEqual([]);
+      // Still pending under its key, so the approval picks it up.
+      const key = "gtm:alpha:queue:7:invite";
+      expect(pendingSends.has(key)).toBe(true);
+      pendingSends.set(key, { ...pendingSends.get(key), requestId: "job-1" });
+      expect(await send(held, next.sender)).toMatchObject({ sent: true });
+      expect(inviteKeys(next.calls)).toEqual([]);
+    });
+
     it("a 429 resend refused before submission keeps the claim, the slot and the pending key: the first may have gone out", async () => {
       await sendLinkedInInvite({
         row: row(),
@@ -1054,6 +1086,15 @@ describe("sendLinkedInInvite", () => {
 });
 
 describe("recordKnownConnection", () => {
+  it("records nothing while the title names another employer, until it is approved", () => {
+    const record = (payload: Record<string, unknown>) =>
+      recordKnownConnection({ row: row(payload), connection, sender: acct, workspace: "alpha" });
+    const payload = { title: "Controller at Cedar Craft" };
+    expect(record(payload)).toEqual({ sent: false, flags: ["title-company-conflict"] });
+    const titleCompanyApproved = "controller at cedar craft @ acme";
+    expect(record({ ...payload, titleCompanyApproved })).toMatchObject({ sent: true });
+  });
+
   const connection = { readAt: "2026-10-20T09:00:00.000Z" };
   const acct = { accountId: "acct-1", workspace: "alpha" };
 

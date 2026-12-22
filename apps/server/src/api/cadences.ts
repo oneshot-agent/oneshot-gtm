@@ -36,6 +36,11 @@ import {
   type BatchItem,
   type LoadedCadence,
   type PriorStepRow,
+  cadenceStepAttempted,
+  cadenceTitleConflict,
+  type EmployerConfirmation,
+  employerRefusal,
+  titleConflictNote,
 } from "@oneshot-gtm/plays";
 import type {
   CadenceHeldElsewhere,
@@ -773,10 +778,12 @@ export async function sendCadenceStepRoute(
   }
   const parsed = parseProspectAndPlay(req, params);
   if (parsed instanceof Response) return parsed;
-  // Optional body { confirmHold?: boolean, confirmStale?: boolean }: send
-  // through an out-of-office hold, or a preview written under an older setup.
+  // Optional body: `confirmHold` and `confirmStale` (booleans) send through an
+  // out-of-office hold or a preview written under an older setup, and
+  // `confirmEmployer` ({ step, key }) a title that names another employer.
   let confirmHold = false;
   let confirmStale = false;
+  let confirmEmployer: EmployerConfirmation | undefined;
   const text = await req.text();
   if (text.trim()) {
     let body: unknown;
@@ -795,6 +802,14 @@ export async function sendCadenceStepRoute(
       return jsonResponse({ error: "confirmStale must be a boolean" }, 400, req);
     }
     confirmStale = stale === true;
+    const employer = (body as { confirmEmployer?: unknown } | null)?.confirmEmployer;
+    if (employer !== undefined) {
+      const { step, key } = (employer ?? {}) as { step?: unknown; key?: unknown };
+      if (typeof step !== "number" || typeof key !== "string") {
+        return jsonResponse({ error: "confirmEmployer must be { step, key }" }, 400, req);
+      }
+      confirmEmployer = { step, key };
+    }
   }
   // 409 synchronously when no persisted draft exists, but the actual send is
   // fire-and-forget. An SDK send takes ~2 min and must not block the modal.
@@ -838,6 +853,17 @@ export async function sendCadenceStepRoute(
         req,
       );
     }
+    // Their title names another employer: the founder confirms where they
+    // work. A batch never sends one. A step already attempted goes on, only to
+    // be settled.
+    const refusal = employerRefusal(
+      { ...parsed, ...(confirmEmployer ? { confirmEmployer } : {}) },
+      draft.payload,
+    );
+    if (refusal && !cadenceStepAttempted(parsed, draft.payload)) {
+      const { error, key } = refusal;
+      return jsonResponse({ error, ...(key ? { employerKey: key } : {}) }, 409, req);
+    }
   } catch (err) {
     return jsonResponse({ error: (err as Error).message ?? "send failed" }, 500, req);
   }
@@ -867,6 +893,7 @@ export async function sendCadenceStepRoute(
         linkedIn: callLinkedIn,
         ...(confirmHold ? { confirmHold: true } : {}),
         ...(confirmStale ? { confirmStale: true } : {}),
+        ...(confirmEmployer ? { confirmEmployer } : {}),
       });
       void reportServerExecution("server.cadence.send", {
         outcome: "ok",
@@ -944,7 +971,8 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
   // Claim each row's marker atomically; unclaimable rows (already sending)
   // are dropped, so `accepted` reflects the actual attempt count. A row an
   // out-of-office holds is skipped and reported, and so is a preview written
-  // under an older setup: only a single, confirmed Send goes through either.
+  // under an older setup or a title that names another employer: only a
+  // single, confirmed Send goes through any of them.
   const ledger = getLedger();
   const nowIso = new Date().toISOString();
   const staleCutoffIso = new Date(Date.now() - MAX_SEND_AGE_MS).toISOString();
@@ -973,6 +1001,12 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
       skipped.push({ ...item, reason: STALE_DRAFT_REASON });
       continue;
     }
+    const payload = ledger.getCadenceDraft(item)?.payload;
+    const conflict = cadenceTitleConflict(item, payload);
+    if (conflict && !cadenceStepAttempted(item, payload)) {
+      skipped.push({ ...item, reason: titleConflictNote(conflict) });
+      continue;
+    }
     const ok = ledger.claimCadenceSendingMarker({
       prospectId: item.prospectId,
       playName: item.playName,
@@ -992,7 +1026,7 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
                 ? `every selected row is a call step: ${CALL_STEP_NOT_SENT}`
                 : skipped.every((s) => s.reason === skipped[0]!.reason)
                   ? skipped[0]!.reason
-                  : "every selected row is held by its mailbox, away, stale or a call: re-preview, or send each on its own to confirm"
+                  : "every selected row is away, stale, a call, or held by its mailbox or title: re-preview, or send each on its own to confirm"
             : "no claimable rows — all selected are already sending",
         ...(skipped.length > 0 ? { skipped } : {}),
       },

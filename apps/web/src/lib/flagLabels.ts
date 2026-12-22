@@ -9,7 +9,7 @@
  * Pure. An unknown label degrades to its words rather than disappearing, so a
  * new linter rule is never hidden by an out-of-date table here.
  */
-import { blockingFlags } from "@oneshot-gtm/shared-types";
+import { blockingFlags, TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
 
 const NAMED: Record<string, string> = {
   "rule-of-three": "rule of three",
@@ -36,6 +36,7 @@ const NAMED: Record<string, string> = {
   ungrounded: "research found nothing on them; the draft leans on the company name",
   "email-at-former-employer": "their address is at a company they have left",
   "email-mismatch": "the address matches none of their current companies",
+  "title-company-conflict": "their title names another employer",
   "already-enrolled": "already in a cadence",
   "already-contacted": "already contacted",
   "off-icp": "off ICP",
@@ -96,6 +97,9 @@ export function flagAdvice(flag: string, opts: HeldOptions = {}): string {
   }
   const offer = Object.hasOwn(OFFER_ADVICE, flag) ? OFFER_ADVICE[flag] : undefined;
   if (offer && (flag !== "weak-offer" || opts.offerHeld !== false)) return offer;
+  // Where they work is the founder's to confirm, on the row or at Send.
+  if (flag === TITLE_COMPANY_FLAG && (opts.review ?? "regenerate") === "regenerate")
+    return "confirm they work there before sending";
   if (blockingFlags([flag]).length > 0) return "regenerate the draft";
   return opts.review === "send"
     ? "read it once more, then send anyway"

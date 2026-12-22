@@ -17,7 +17,8 @@ export interface ContactIdentity {
   website?: Field;
 }
 
-function values(field: Field): string[] {
+/** A field's non-empty values, as a list. */
+export function identityValues(field: Field): string[] {
   const list = Array.isArray(field) ? field : [field];
   return list.filter((value): value is string => typeof value === "string" && !!value.trim());
 }
@@ -60,7 +61,8 @@ function words(name: string): string[] {
     .filter(Boolean);
 }
 
-function companyTokens(name: string): string[] {
+/** A name's lowercase words, legal and professional forms dropped. */
+export function companyTokens(name: string): string[] {
   return words(name).filter((token) => !FORM_WORDS.has(token));
 }
 
@@ -90,7 +92,7 @@ export function doNotContactMatch(
 ): DoNotContactMatch | null {
   if (list.domains.length > 0) {
     const hosts = [identity.email, identity.domain, identity.website]
-      .flatMap(values)
+      .flatMap(identityValues)
       .map(bareDomain)
       .filter((host): host is string => !!host);
     for (const blocked of list.domains) {
@@ -100,7 +102,7 @@ export function doNotContactMatch(
     }
   }
   if (list.companies.length > 0) {
-    const names = values(identity.company);
+    const names = identityValues(identity.company);
     for (const entry of list.companies) {
       // An entry made only of form words ("The Limited") keeps them, and is
       // then matched against names that keep theirs.
@@ -134,7 +136,7 @@ export function queuePayloadIdentity(payload: unknown): ContactIdentity {
 
 /** Every value of several identities, field by field, as one. */
 export function mergeContactIdentities(...identities: ContactIdentity[]): ContactIdentity {
-  const field = (key: keyof ContactIdentity) => identities.flatMap((id) => values(id[key]));
+  const field = (key: keyof ContactIdentity) => identities.flatMap((id) => identityValues(id[key]));
   return {
     email: field("email"),
     company: field("company"),
