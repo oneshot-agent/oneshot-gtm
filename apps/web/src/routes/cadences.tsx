@@ -25,7 +25,7 @@ import {
   type OutcomeRequest,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
-import { api } from "../api/client.ts";
+import { api, ApiError, type EmployerConfirmation } from "../api/client.ts";
 import { prefetchCadencesRoute } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
@@ -337,14 +337,16 @@ function CadencesPage() {
       playName: string;
       confirmHold?: boolean;
       confirmStale?: boolean;
-      confirmEmployer?: boolean;
+      confirmEmployer?: EmployerConfirmation;
+      /** The step on the page when Send was clicked: what a confirmation is for. */
+      step: number;
     }) =>
       api.sendCadenceNext(
         vars.prospectId,
         vars.playName,
         vars.confirmHold === true,
         vars.confirmStale === true,
-        vars.confirmEmployer === true,
+        vars.confirmEmployer,
       ),
     onSuccess: (_data, vars) => {
       // Server returned 202: actual SDK email send is fire-and-forget in the
@@ -367,7 +369,12 @@ function CadencesPage() {
       if (/^away\b/.test(err.message) && !vars.confirmHold) {
         void qc.invalidateQueries({ queryKey: ["cadences"] });
         void qc.invalidateQueries({ queryKey: ["person"] });
-        setAwayConfirm({ prospectId: vars.prospectId, playName: vars.playName, note: err.message });
+        setAwayConfirm({
+          prospectId: vars.prospectId,
+          playName: vars.playName,
+          note: err.message,
+          step: vars.step,
+        });
         return;
       }
       // Written under an older setup: ask, as the button would have.
@@ -378,12 +385,15 @@ function CadencesPage() {
           prospectId: vars.prospectId,
           playName: vars.playName,
           confirmHold: vars.confirmHold === true,
-          confirmEmployer: vars.confirmEmployer === true,
+          confirmEmployer: vars.confirmEmployer,
+          step: vars.step,
         });
         return;
       }
-      // Their title names another employer: ask where they work.
-      if (/^title-company-conflict\b/.test(err.message) && !vars.confirmEmployer) {
+      // Their title names another employer, or another than the one just
+      // confirmed: ask where they work.
+      const employerKey = err instanceof ApiError ? err.body["employerKey"] : undefined;
+      if (typeof employerKey === "string") {
         void qc.invalidateQueries({ queryKey: ["cadences"] });
         void qc.invalidateQueries({ queryKey: ["person"] });
         setEmployerConfirm({
@@ -391,6 +401,8 @@ function CadencesPage() {
           playName: vars.playName,
           confirmHold: vars.confirmHold === true,
           confirmStale: vars.confirmStale === true,
+          employer: { step: vars.step, key: employerKey },
+          note: err.message.replace(/^[a-z-]+: /, ""),
         });
         return;
       }
@@ -402,13 +414,15 @@ function CadencesPage() {
     prospectId: number;
     playName: string;
     note: string;
+    step: number;
   } | null>(null);
   // Send next on a draft written under an older setup asks first, too.
   const [staleConfirm, setStaleConfirm] = useState<{
     prospectId: number;
     playName: string;
     confirmHold: boolean;
-    confirmEmployer?: boolean;
+    confirmEmployer?: EmployerConfirmation;
+    step: number;
   } | null>(null);
   // So does one to someone whose title names another employer.
   const [employerConfirm, setEmployerConfirm] = useState<{
@@ -416,23 +430,32 @@ function CadencesPage() {
     playName: string;
     confirmHold: boolean;
     confirmStale: boolean;
+    employer: EmployerConfirmation;
+    note: string;
   } | null>(null);
   const sendOrConfirm = (c: {
     prospectId: number;
     playName: string;
+    currentStep: number;
     heldUntil?: string | null;
     returnDate?: string | null;
     nextStepDraft?: { stale?: boolean } | null;
   }): void => {
+    const step = c.currentStep + 1;
     if (isAway(c)) {
-      setAwayConfirm({ prospectId: c.prospectId, playName: c.playName, note: awayLabel(c) });
+      setAwayConfirm({ prospectId: c.prospectId, playName: c.playName, note: awayLabel(c), step });
       return;
     }
     if (c.nextStepDraft?.stale === true) {
-      setStaleConfirm({ prospectId: c.prospectId, playName: c.playName, confirmHold: false });
+      setStaleConfirm({
+        prospectId: c.prospectId,
+        playName: c.playName,
+        confirmHold: false,
+        step,
+      });
       return;
     }
-    sendNext.mutate({ prospectId: c.prospectId, playName: c.playName });
+    sendNext.mutate({ prospectId: c.prospectId, playName: c.playName, step });
   };
 
   const previewBatch = useMutation({
@@ -1749,6 +1772,7 @@ function CadencesPage() {
                 sendNext.mutate({
                   prospectId: awayConfirm.prospectId,
                   playName: awayConfirm.playName,
+                  step: awayConfirm.step,
                   confirmHold: true,
                 });
                 setAwayConfirm(null);
@@ -1796,7 +1820,10 @@ function CadencesPage() {
                   prospectId: staleConfirm.prospectId,
                   playName: staleConfirm.playName,
                   ...(staleConfirm.confirmHold ? { confirmHold: true } : {}),
-                  ...(staleConfirm.confirmEmployer ? { confirmEmployer: true } : {}),
+                  ...(staleConfirm.confirmEmployer
+                    ? { confirmEmployer: staleConfirm.confirmEmployer }
+                    : {}),
+                  step: staleConfirm.step,
                   confirmStale: true,
                 });
                 setStaleConfirm(null);
@@ -1833,7 +1860,8 @@ function CadencesPage() {
                   playName: employerConfirm.playName,
                   ...(employerConfirm.confirmHold ? { confirmHold: true } : {}),
                   ...(employerConfirm.confirmStale ? { confirmStale: true } : {}),
-                  confirmEmployer: true,
+                  confirmEmployer: employerConfirm.employer,
+                  step: employerConfirm.employer.step,
                 });
                 setEmployerConfirm(null);
               }}
@@ -1846,9 +1874,9 @@ function CadencesPage() {
         }
       >
         <div className="text-[12px] text-ink-muted">
-          Their title names another employer than the company this sequence writes to them at. The
-          title may be old, or they may have moved. Send anyway covers this step only; the runner
-          and a batch send skip them. If they have left, stop the sequence.
+          {masked ? "Their title names another employer than their company" : employerConfirm?.note}
+          . The title may be old, or they may have moved. Send anyway covers this step only; the
+          runner and a batch send skip them. If they have left, stop the sequence.
         </div>
       </Modal>
 

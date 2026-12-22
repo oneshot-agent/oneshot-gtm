@@ -49,6 +49,7 @@ await import("../src/multiplier.ts"); // registers the sequence
 const PLAY = "multiplier";
 const FLAG = "title-company-conflict";
 const email = "jo@lumo.example";
+const KEY = "controller at cedar craft @ lumo";
 
 function enroll(title: string, approved?: string): { prospectId: number; playName: string } {
   const prospectId = ledger.upsertProspect({ name: "Jo Park", email, company: "Lumo", title });
@@ -81,8 +82,25 @@ it("flags the preview, and only for a conflicting title", async () => {
   expect(await flagsOf(enroll("Controller at Lumo"))).not.toContain(FLAG);
 });
 
+it("clears for a title corrected on the row, though the prospect was stored with the old one", async () => {
+  ledger.upsertProspect({ email, company: "Lumo", title: "Controller at Cedar Craft" });
+  const row = enroll("Controller");
+  expect(ledger.getProspectById(row.prospectId)?.title).toBe("Controller at Cedar Craft");
+  expect(await flagsOf(row)).not.toContain(FLAG);
+});
+
+it("holds again when later research moves the prospect to another company", async () => {
+  const row = enroll("Controller at Lumo");
+  ledger.setProspectCurrentRole(row.prospectId, { company: "Birch Mills" });
+  ledger.setProspectDossier(
+    row.prospectId,
+    JSON.stringify({ person: { researchedAt: "2026-11-02T00:00:00Z" }, product: null }),
+  );
+  expect(await flagsOf(row)).toContain(FLAG);
+});
+
 it("carries over the approval given on the queue row", async () => {
-  const row = enroll("Controller at Cedar Craft", "controller at cedar craft @ lumo");
+  const row = enroll("Controller at Cedar Craft", KEY);
   expect(await flagsOf(row)).not.toContain(FLAG);
 });
 
@@ -115,14 +133,22 @@ it("refuses Send until it is confirmed, whether or not the stored preview has th
   store([]);
   await expect(sendCadenceStep(confirm)).rejects.toThrow("the title names Cedar Craft");
   store([FLAG, "em-dash"]);
+  const confirmEmployer = { step: 1, key: KEY };
   // The confirmation answers the title only, never the lint.
-  await expect(sendCadenceStep({ ...confirm, confirmEmployer: true })).rejects.toThrow(
+  await expect(sendCadenceStep({ ...confirm, confirmEmployer })).rejects.toThrow(
     "draft held by lint (em-dash)",
   );
   store([FLAG]);
   await expect(sendCadenceStep(confirm)).rejects.toThrow(FLAG);
+  // Nor another step, or another title or company than the one confirmed.
+  await expect(
+    sendCadenceStep({ ...confirm, confirmEmployer: { step: 2, key: KEY } }),
+  ).rejects.toThrow("moved to another step");
+  await expect(
+    sendCadenceStep({ ...confirm, confirmEmployer: { step: 1, key: "cfo @ lumo" } }),
+  ).rejects.toThrow(FLAG);
   expect(sent).toEqual([]);
-  const out = await sendCadenceStep({ ...confirm, confirmEmployer: true });
+  const out = await sendCadenceStep({ ...confirm, confirmEmployer });
   expect(out.receiptIds).toHaveLength(1);
   expect(sent).toEqual([email]);
 });

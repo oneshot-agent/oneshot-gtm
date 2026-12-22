@@ -169,6 +169,21 @@ export async function getJson<T>(path: string, init?: { signal?: AbortSignal }):
   return (await res.json()) as T;
 }
 
+/** A refused request, with the fields the server sent beside its `error`. */
+export class ApiError extends Error {
+  readonly body: Record<string, unknown>;
+  constructor(message: string, body: Record<string, unknown>) {
+    super(message);
+    this.body = body;
+  }
+}
+
+/** The step and the title-at-company pair confirmed for one send. */
+export interface EmployerConfirmation {
+  step: number;
+  key: string;
+}
+
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
   if (IS_DEMO) demoWrite(path);
   const res = await fetch(BASE + path, {
@@ -176,7 +191,13 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(await errorMessage(res, path));
+  if (!res.ok) {
+    const fields = (await res
+      .clone()
+      .json()
+      .catch(() => null)) as Record<string, unknown> | null;
+    throw new ApiError(await errorMessage(res, path), fields ?? {});
+  }
   return (await res.json()) as T;
 }
 
@@ -311,12 +332,12 @@ export const api = {
     playName: string,
     confirmHold = false,
     confirmStale = false,
-    confirmEmployer = false,
+    confirmEmployer?: EmployerConfirmation,
   ) =>
     postJson<{ accepted: true }>(`/cadences/${id}/send-next?play=${encodeURIComponent(playName)}`, {
       ...(confirmHold ? { confirmHold: true } : {}),
       ...(confirmStale ? { confirmStale: true } : {}),
-      ...(confirmEmployer ? { confirmEmployer: true } : {}),
+      ...(confirmEmployer ? { confirmEmployer } : {}),
     }),
   previewCadenceBatch: (items: Array<{ prospectId: number; playName: string }>) =>
     postJson<{
@@ -871,8 +892,9 @@ export const api = {
   ) => postJson<{ offer: { offer: string; steps: string } }>(`/queue/${id}/offer`, body),
   // Send to the row's address although it lands at none of the companies person
   // research says they work at now; the approval names that exact address.
-  approveTitleCompany: (id: number) =>
-    postJson<{ ok: true; approved: string }>(`/queue/${id}/title-company`, { approve: true }),
+  // `key` is the title and company shown (`sendHold.key`); 409 when the row's differ by now.
+  approveTitleCompany: (id: number, key: string) =>
+    postJson<{ ok: true; approved: string }>(`/queue/${id}/title-company`, { approve: true, key }),
   approveEmailMismatch: (id: number) =>
     postJson<{ ok: true; approved: string }>(`/queue/${id}/email-mismatch`, { approve: true }),
   // Send the row's already-reviewed draft verbatim (no LLM re-roll). Requires

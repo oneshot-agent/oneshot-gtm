@@ -31,10 +31,24 @@ describe("titleEmployers", () => {
     "Board member at Cedar Craft",
     "Advisor at Cedar Craft",
     "Formerly CFO at Cedar Craft",
+    "CFO at Cedar Craft (former)",
+    "CFO at Cedar Craft [retired]",
+    "CFO at Cedar Craft (part-time) (until 2024)",
     "Reach me at jo@cedar.example",
   ])("finds no employer in %s", (title) => {
     expect(titleEmployers(title)).toEqual([]);
   });
+});
+
+it("reads a long hostile title in linear time", () => {
+  const fill = 200_000;
+  for (const title of [" ", ",", " .", " at", "@ ", "("].map((s) => s.repeat(fill)))
+    for (const hostile of [`CFO at Cedar${title}x`, `CFO${title}at Cedar`]) {
+      const start = performance.now();
+      titleEmployers(hostile);
+      titleCompanyKey(hostile, "Lumo");
+      expect(performance.now() - start).toBeLessThan(1500);
+    }
 });
 
 describe("titleCompanyConflict", () => {
@@ -44,6 +58,9 @@ describe("titleCompanyConflict", () => {
     // Only generic words shared.
     ["VP of Finance at Granite Credit Union", "Meadow Financial Credit Union"],
     ["Controller at Halvor Heating, Cooling & Plumbing", "Crate Machinery Group"],
+    // One script, another name.
+    ["CFO at Берёза", "Кедр"],
+    ["CFO at Cedar Craft (part-time)", "Lumo"],
     ["VP of Finance at QRS", "National Survey Services"],
   ])("%s conflicts with %s", (title, company) => {
     expect(titleCompanyConflict(title, company)?.company).toBe(company);
@@ -69,6 +86,8 @@ describe("titleCompanyConflict", () => {
     ["CFO at Cedar Craft (a Lumo company)", "Lumo"],
     // Another script, or no company to compare.
     ["CFO at Cedar Craft", "株式会社ルモ"],
+    ["CFO at Кедр", "株式会社ルモ"],
+    ["CFO at Кедр", "Lumo"],
     ["CFO at Cedar Craft", "Self-employed"],
     ["CFO at Cedar Craft", ""],
     ["CFO at Cedar Craft", null],
@@ -100,12 +119,52 @@ describe("titleCompanyHold", () => {
     expect(titleCompanyHold(null)).toBeNull();
   });
 
+  const person = (over: object, researched?: string) => ({
+    title: payload.title,
+    company: "Lumo",
+    email: payload.email,
+    dossier_json: researched
+      ? JSON.stringify({ person: { researchedAt: researched }, product: null })
+      : null,
+    ...over,
+  });
+
+  it("follows a row corrected before it was sent, over a prospect stored earlier", () => {
+    expect(titleCompanyHold({ ...payload, title: "Controller" }, person({}))).toBeNull();
+    const moved = { ...payload, company: "Cedar Craft", email: "jo@cedar.example" };
+    expect(titleCompanyHold(moved, person({}))).toBeNull();
+    // Research on the row beats an older read of the prospect.
+    const row = {
+      ...payload,
+      title: "Controller",
+      personResearch: { researchedAt: "2026-11-02T00:00:00Z" },
+    };
+    expect(titleCompanyHold(row, person({}, "2026-10-01T00:00:00Z"))).toBeNull();
+  });
+
+  it("follows later research on the prospect, and drops the former company's names", () => {
+    const row = {
+      ...payload,
+      company: "Cedar Craft",
+      companyDomain: "cedarcraft.example",
+      email: "jo@cedarcraft.example",
+      personResearch: { researchedAt: "2026-10-01T00:00:00Z" },
+    };
+    const moved = person({ email: row.email }, "2026-11-02T00:00:00Z");
+    expect(titleCompanyHold(row, moved)).toMatchObject({
+      employer: "Cedar Craft",
+      company: "Lumo",
+    });
+    // Still at the row's company, whose domain names the title's employer.
+    const same = { ...row, company: "Lumo, Inc." };
+    expect(titleCompanyHold(same, moved)).toBeNull();
+    expect(titleCompanyHold(payload, person({ title: "CFO" }, "2026-11-02T00:00:00Z"))).toBeNull();
+  });
+
   it("judges a cadence's prospect with the approval its row carries", () => {
-    const person = { title: payload.title, company: "Lumo", email: payload.email };
-    expect(titleCompanyHold(null, person)).not.toBeNull();
+    expect(titleCompanyHold(null, person({}))).not.toBeNull();
     const key = titleCompanyKey(payload.title, "Lumo");
-    expect(titleCompanyHold({ titleCompanyApproved: key }, person)).toBeNull();
-    expect(titleCompanyHold(payload, { ...person, title: "Controller" })).toBeNull();
+    expect(titleCompanyHold({ titleCompanyApproved: key }, person({}))).toBeNull();
   });
 });
 
@@ -144,7 +203,11 @@ describe("enqueueTarget", () => {
     const email = add("Controller at Cedar Craft", "a").id;
     const linkedin = add("Controller at Cedar Craft", "b", { channel: "linkedin" }).id;
     add("Controller", "c");
+    // Whatever whitespace the parser takes, the filter takes.
+    const tab = add("Controller\tat\tCedar Craft", "d").id;
+    const nbsp = add("Controller at\u00a0Cedar Craft", "e").id;
+    expect(titleCompanyHold({ title: "CFO\tat\tCedar Craft", company: "Lumo" })).not.toBeNull();
     const held = ledger.listQueue({ show: { show: "held", noOfferPlays: [] } }).map((r) => r.id);
-    expect(held.toSorted((a, b) => a - b)).toEqual([email, linkedin]);
+    expect(held.toSorted((a, b) => a - b)).toEqual([email, linkedin, tab, nbsp]);
   });
 });

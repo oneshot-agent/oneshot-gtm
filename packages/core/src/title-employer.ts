@@ -13,6 +13,7 @@ import {
   queuePayloadIdentity,
 } from "./do-not-contact.ts";
 import { isFreemailDomain } from "./freemail.ts";
+import { safeParseJsonRecord } from "./json.ts";
 
 /** Words many unrelated companies share: they neither prove nor rule out a match. */
 const GENERIC_WORDS = new Set(
@@ -37,6 +38,24 @@ const NOT_AN_EMPLOYER =
 /** A role held beside a job, or one that ended: its company says nothing about where they work now. */
 const NOT_THE_JOB =
   /\b(?:ex|former|formerly|previously|past|retired|advis[eo]r|board|trustee|mentor|volunteer|investor|angel|fellow|speaker|adjunct|lecturer|student|alum(?:ni|na|nus)?)\b/i;
+
+/** "(former)" after a name: the job there has ended. */
+const ENDED = /[([]\s?(?:ex|former|formerly|previous|previously|past|retired|until)\b/i;
+
+const SCRIPTS = ["Latin", "Cyrillic", "Greek", "Han", "Hiragana", "Katakana", "Hangul"]
+  .concat("Arabic", "Hebrew", "Devanagari", "Bengali", "Thai", "Armenian", "Georgian")
+  .map((script) => new RegExp(`\\p{Script=${script}}`, "u"));
+
+/** The names are written in no common script (one this list lacks counts as none). */
+const noSharedScript = (a: string, b: string): boolean =>
+  !SCRIPTS.some((script) => script.test(a) && script.test(b));
+
+/** `text` without the punctuation it ends on. */
+function trimPunctuation(text: string): string {
+  let end = text.length;
+  while (end > 0 && " ,.:".includes(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
 
 const fold = (value: string): string =>
   value
@@ -81,11 +100,11 @@ function maySameCompany(a: string, b: string): boolean {
   const tb = tokensOf(b);
   if (ta.length === 0 || tb.length === 0) return true;
   // Another script is a translation or a transliteration as often as another firm.
-  if (/[a-z]/.test(ta.join("")) !== /[a-z]/.test(tb.join(""))) return true;
-  const oa = distinctive(ta);
-  const ob = distinctive(tb);
   const ca = ta.join("");
   const cb = tb.join("");
+  if (noSharedScript(ca, cb)) return true;
+  const oa = distinctive(ta);
+  const ob = distinctive(tb);
   return (
     ca === cb ||
     oa.some((t) => tb.includes(t) || partOf(t, cb)) ||
@@ -105,15 +124,17 @@ function maySameCompany(a: string, b: string): boolean {
 export function titleEmployers(title: string | null | undefined): string[] {
   const out: string[] = [];
   for (const segment of (title ?? "").split(/[|·•;\n]|\s[-–—/]\s/)) {
-    const [role = "", ...rest] = segment.split(/\sat\s|(?:^|\s)@\s?/i);
+    const [role = "", ...rest] = segment.replace(/\s+/g, " ").split(/\sat\s|(?:^|\s)@\s?/i);
     // "CFO, Advisor at X": the last role is the one held there.
     if (NOT_THE_JOB.test(role.slice(role.lastIndexOf(",") + 1))) continue;
     for (const part of rest) {
-      const name = part
-        .split("(")[0]!
-        .trim()
-        .replace(/^the\s/i, "")
-        .replace(/[\s,.:]+$/, "");
+      if (ENDED.test(part)) continue;
+      const name = trimPunctuation(
+        part
+          .split(/[([]/)[0]!
+          .trim()
+          .replace(/^the\s/i, ""),
+      );
       if (/^[\p{Lu}\p{Lo}\p{N}]/u.test(name) && !NOT_AN_EMPLOYER.test(name)) out.push(name);
     }
   }
@@ -164,25 +185,51 @@ export function titleCompanyKey(title: string, company: string): string {
   return `${title} @ ${company}`.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+/** A prospect in a cadence, as `titleCompanyHold` judges them. */
+export interface TitleHoldPerson {
+  title?: string | null;
+  company?: string | null;
+  email?: string | null;
+  dossier_json?: string | null;
+}
+
+const recordOf = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/** When a person-research record was made, in ms; 0 when there is none. */
+const researchedAt = (research: unknown): number =>
+  Date.parse(String(recordOf(research)["researchedAt"])) || 0;
+
+const sameName = (a: string, b: string): boolean => tokensOf(a).join("") === tokensOf(b).join("");
+
 /**
- * The conflict holding a queue payload's sends: its title names another
- * employer than its company, and the founder has not approved the pair
- * (`titleCompanyApproved`). `person` is a prospect already in a cadence: its
- * stored title and company are judged, with the payload it came from for the
- * company's other names and the approval.
+ * The conflict holding a payload's sends, unless `titleCompanyApproved`.
+ * With `person` (a prospect in a cadence) the later source is judged: the
+ * prospect when its research is newer than the row's, else the row, since a
+ * first touch never overwrites a prospect stored before it. The row's names,
+ * domains and the address count for the company only while it is the row's.
  */
 export function titleCompanyHold(
   payload: unknown,
-  person?: { title?: string | null; company?: string | null; email?: string | null },
+  person?: TitleHoldPerson,
 ): (TitleCompanyConflict & { key: string }) | null {
-  const p =
-    payload && typeof payload === "object" && !Array.isArray(payload)
-      ? (payload as Record<string, unknown>)
-      : {};
-  const title = person ? person.title : p["title"];
-  if (typeof title !== "string") return null;
-  const stored: ContactIdentity = person ? { email: person.email, company: person.company } : {};
-  const known = mergeContactIdentities(stored, queuePayloadIdentity(p));
+  const p = recordOf(payload);
+  const row = queuePayloadIdentity(p);
+  const [rowCompany] = identityValues(row.company);
+  const prospectIsNewer =
+    researchedAt(safeParseJsonRecord(person?.dossier_json ?? "")?.["person"]) >
+    researchedAt(p["personResearch"]);
+  const pick = (stored: unknown, sent: unknown): unknown =>
+    prospectIsNewer ? stored || sent : sent || stored;
+  const title = pick(person?.title, p["title"]);
+  const company = pick(person?.company, rowCompany);
+  if (typeof title !== "string" || typeof company !== "string") return null;
+  const known: ContactIdentity =
+    !rowCompany || sameName(company, rowCompany)
+      ? mergeContactIdentities({ company, email: person?.email }, row)
+      : { company };
   const conflict = titleCompanyConflict(title, identityValues(known.company), [
     ...identityValues(known.email),
     ...identityValues(known.domain),

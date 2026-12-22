@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   payload: {} as Record<string, unknown>,
   cleared: 0,
+  /** What another writer does right after the route first reads the row. */
+  afterRead: null as (() => void) | null,
   titleConflict: [] as Array<boolean | undefined>,
   patches: [] as Array<{ id: number; patch: Record<string, unknown>; expectPayloadJson?: string }>,
   patchOk: true,
@@ -22,7 +24,12 @@ vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   isDraining: () => false,
   getLedger: () => ({
-    getQueueRow: () => row(),
+    getQueueRow: () => {
+      const read = row();
+      state.afterRead?.();
+      state.afterRead = null;
+      return read;
+    },
     findProspectByEmail: () => null,
     getProspectById: () => null,
     claimQueueSendingMarker: () => true,
@@ -79,7 +86,7 @@ const send = () =>
   sendDraftRoute(new Request("http://localhost/api/queue/1/send-draft", { method: "POST" }), {
     id: "1",
   });
-const approve = (body: unknown = { approve: true }) =>
+const approve = (body: unknown = { approve: true, key: KEY }) =>
   approveTitleCompanyRoute(
     new Request("http://localhost/api/queue/1/title-company", {
       method: "POST",
@@ -103,6 +110,7 @@ describe("title-company-conflict send hold", () => {
       code: "title-company-conflict",
       reason:
         "Their title names Cedar Craft, but the company is Lumo. Fix the title or the company, or confirm they work at Lumo.",
+      key: KEY,
     };
     expect(toView(row()).sendHold).toEqual(hold);
     expect(toView(row({ channel: "linkedin" })).sendHold).toEqual(hold);
@@ -146,10 +154,28 @@ describe("title-company-conflict send hold", () => {
     expect((await approve()).status).toBe(409);
   });
 
+  it("refuses an approval of another pair than the row's", async () => {
+    state.payload = { ...state.payload, title: "Controller at Birch Mills" };
+    expect((await approve()).status).toBe(409);
+    expect(state.patches).toEqual([]);
+  });
+
+  it("refuses to send a row that changed between the read and the claim", async () => {
+    state.payload = { ...state.payload, title: "Controller" };
+    state.afterRead = () => {
+      state.payload = { ...state.payload, title: "Controller at Cedar Craft" };
+    };
+    const res = await send();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "row changed while sending; refresh and retry" });
+    expect(state.titleConflict).toEqual([]);
+    expect(state.cleared).toBe(1);
+  });
+
   it("refuses a malformed body or a row that is not held", async () => {
-    expect((await approve({})).status).toBe(400);
+    expect((await approve({ approve: true })).status).toBe(400);
     state.payload = { email: "jo@lumo.example", title: "Controller", company: "Lumo" };
-    expect((await approve()).status).toBe(400);
+    expect((await approve()).status).toBe(409);
     expect(state.patches).toEqual([]);
   });
 });

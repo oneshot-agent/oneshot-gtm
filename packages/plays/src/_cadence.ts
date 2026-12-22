@@ -1932,20 +1932,19 @@ const EMPLOYER_CHECKED_KINDS: ReadonlySet<StepPayload["kind"]> = new Set([
 ]);
 
 /**
- * The conflict between a cadence prospect's stored title and company, unless
- * the founder approved the pair on the queue row it started from
- * (`titleCompanyHold`). The title may be stale, or they may have moved. With
- * the step's stored `payload`, null for one that writes them nothing by email
+ * The conflict between a cadence prospect's title and company, unless the
+ * founder approved the pair on the queue row it started from
+ * (`titleCompanyHold`). With the step's stored `payload`, null for one that writes them nothing by email
  * or LinkedIn (a letter, a call, a connection only recorded).
  */
 export function cadenceTitleConflict(
   input: { prospectId: number; playName: string },
   payload?: unknown,
-): TitleCompanyConflict | null {
+): (TitleCompanyConflict & { key: string }) | null {
   const kind = (payload as { kind?: unknown } | null | undefined)?.kind;
   if (kind !== undefined && !EMPLOYER_CHECKED_KINDS.has(kind as StepPayload["kind"])) return null;
   const prospect = loadProspect(input.prospectId);
-  if (!prospect?.title || !prospect.company) return null;
+  if (!prospect) return null;
   let row: unknown = null;
   try {
     row = getLedger().cadenceQueueRow(input.prospectId, input.playName)?.payload;
@@ -1953,6 +1952,29 @@ export function cadenceTitleConflict(
     // judged on what the prospect carries
   }
   return titleCompanyHold(row, prospect);
+}
+
+/** The step and the title-at-company pair (`titleCompanyKey`) the founder confirmed for one send. */
+export interface EmployerConfirmation {
+  step: number;
+  key: string;
+}
+
+/**
+ * Why a stored step may not go out for its prospect's title, or null. A
+ * confirmation covers only the step and the pair it was given for.
+ */
+export function employerRefusal(
+  input: { prospectId: number; playName: string; confirmEmployer?: EmployerConfirmation },
+  payload: unknown,
+): { error: string; key?: string } | null {
+  const confirmed = input.confirmEmployer;
+  const current = getLedger().getCadence(input.prospectId, input.playName)?.current_step;
+  if (confirmed && current !== undefined && confirmed.step !== current + 1)
+    return { error: "the sequence moved to another step; review its draft and send again" };
+  const conflict = cadenceTitleConflict(input, payload);
+  if (!conflict || conflict.key === confirmed?.key) return null;
+  return { error: titleConflictNote(conflict), key: conflict.key };
 }
 
 /** Why a step waits for a confirmed single send, naming both employers. */
@@ -3332,7 +3354,7 @@ export async function sendCadenceStep(input: {
   /** Send a preview written under an older setup: the founder confirmed it. */
   confirmStale?: boolean;
   /** Send although their title names another employer: the founder confirmed it. */
-  confirmEmployer?: boolean;
+  confirmEmployer?: EmployerConfirmation;
 }): Promise<RunCadenceStepResult> {
   const ledger = getLedger();
   const draft = ledger.getCadenceDraft(input);
@@ -3364,8 +3386,8 @@ export async function sendCadenceStep(input: {
   }
   // Read again, not off the flag: a preview from before the check carries
   // none, and a corrected title or company has cleared it since.
-  const conflict = input.confirmEmployer ? null : cadenceTitleConflict(input, draft.payload);
-  if (conflict) throw new Error(titleConflictNote(conflict));
+  const refusal = employerRefusal(input, draft.payload);
+  if (refusal) throw new Error(refusal.error);
   // Written under another config than today's (or before drafts carried
   // one): only a confirmed single send ships it as it stands.
   if (!input.confirmStale && cadenceDraftIsStale(draft, input.playName)) {

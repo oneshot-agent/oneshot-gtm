@@ -35,7 +35,7 @@ vi.mock("@oneshot-gtm/core", async () => {
               hold_reason: "out-of-office",
               return_date: "2026-11-09",
             }
-          : { held_until: null },
+          : { held_until: null, current_step: 1 },
       getProspectById: () => prospect,
       getCadenceDraft: () => ({
         subject: "s",
@@ -188,6 +188,9 @@ describe("sendCadenceStepRoute and a preview written under an older setup", () =
 });
 
 describe("sendCadenceStepRoute when their title names another employer", () => {
+  const KEY = "controller at cedar craft @ lumo";
+  const send = (confirmEmployer: unknown) =>
+    sendCadenceStepRoute(withBody({ confirmEmployer }), params);
   beforeEach(() => {
     prospect = { title: "Controller at Cedar Craft", company: "Lumo" };
   });
@@ -200,16 +203,32 @@ describe("sendCadenceStepRoute when their title names another employer", () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
       error: "title-company-conflict: the title names Cedar Craft, but the company is Lumo",
+      employerKey: KEY,
     });
     expect(claimMarkerMock).not.toHaveBeenCalled();
-    expect((await sendCadenceStepRoute(withBody({ confirmEmployer: 1 }), params)).status).toBe(400);
+    expect((await sendCadenceStepRoute(withBody({ confirmEmployer: true }), params)).status).toBe(
+      400,
+    );
+  });
+
+  it("refuses a confirmation of another step or another pair", async () => {
+    const step = await send({ step: 1, key: KEY });
+    expect(step.status).toBe(409);
+    expect(await step.json()).toEqual({
+      error: "the sequence moved to another step; review its draft and send again",
+    });
+    const pair = await send({ step: 2, key: "cfo at birch mills @ lumo" });
+    expect(pair.status).toBe(409);
+    expect(await pair.json()).toMatchObject({ employerKey: KEY });
+    expect(claimMarkerMock).not.toHaveBeenCalled();
   });
 
   it("sends with confirmEmployer, and passes it on", async () => {
     sendMock.mockResolvedValue({ action: "step-sent", payload: null, receiptIds: [1] });
-    const res = await sendCadenceStepRoute(withBody({ confirmEmployer: true }), params);
+    const confirmEmployer = { step: 2, key: KEY };
+    const res = await send(confirmEmployer);
     expect(res.status).toBe(202);
     await settle();
-    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ confirmEmployer: true }));
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ confirmEmployer }));
   });
 });

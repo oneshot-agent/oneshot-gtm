@@ -35,6 +35,8 @@ import {
   type LoadedCadence,
   type PriorStepRow,
   cadenceTitleConflict,
+  type EmployerConfirmation,
+  employerRefusal,
   titleConflictNote,
 } from "@oneshot-gtm/plays";
 import type {
@@ -708,12 +710,12 @@ export async function sendCadenceStepRoute(
   }
   const parsed = parseProspectAndPlay(req, params);
   if (parsed instanceof Response) return parsed;
-  // Optional body { confirmHold?, confirmStale?, confirmEmployer? }, booleans:
-  // send through an out-of-office hold, a preview written under an older
-  // setup, or a title that names another employer.
+  // Optional body: `confirmHold` and `confirmStale` (booleans) send through an
+  // out-of-office hold or a preview written under an older setup, and
+  // `confirmEmployer` ({ step, key }) a title that names another employer.
   let confirmHold = false;
   let confirmStale = false;
-  let confirmEmployer = false;
+  let confirmEmployer: EmployerConfirmation | undefined;
   const text = await req.text();
   if (text.trim()) {
     let body: unknown;
@@ -733,10 +735,13 @@ export async function sendCadenceStepRoute(
     }
     confirmStale = stale === true;
     const employer = (body as { confirmEmployer?: unknown } | null)?.confirmEmployer;
-    if (employer !== undefined && typeof employer !== "boolean") {
-      return jsonResponse({ error: "confirmEmployer must be a boolean" }, 400, req);
+    if (employer !== undefined) {
+      const { step, key } = (employer ?? {}) as { step?: unknown; key?: unknown };
+      if (typeof step !== "number" || typeof key !== "string") {
+        return jsonResponse({ error: "confirmEmployer must be { step, key }" }, 400, req);
+      }
+      confirmEmployer = { step, key };
     }
-    confirmEmployer = employer === true;
   }
   // 409 synchronously when no persisted draft exists, but the actual send is
   // fire-and-forget. An SDK send takes ~2 min and must not block the modal.
@@ -777,8 +782,14 @@ export async function sendCadenceStepRoute(
     }
     // Their title names another employer: the founder confirms where they
     // work. A batch never sends one.
-    const conflict = confirmEmployer ? null : cadenceTitleConflict(parsed, draft.payload);
-    if (conflict) return jsonResponse({ error: titleConflictNote(conflict) }, 409, req);
+    const refusal = employerRefusal(
+      { ...parsed, ...(confirmEmployer ? { confirmEmployer } : {}) },
+      draft.payload,
+    );
+    if (refusal) {
+      const { error, key } = refusal;
+      return jsonResponse({ error, ...(key ? { employerKey: key } : {}) }, 409, req);
+    }
   } catch (err) {
     return jsonResponse({ error: (err as Error).message ?? "send failed" }, 500, req);
   }
@@ -808,7 +819,7 @@ export async function sendCadenceStepRoute(
         linkedIn: callLinkedIn,
         ...(confirmHold ? { confirmHold: true } : {}),
         ...(confirmStale ? { confirmStale: true } : {}),
-        ...(confirmEmployer ? { confirmEmployer: true } : {}),
+        ...(confirmEmployer ? { confirmEmployer } : {}),
       });
       void reportServerExecution("server.cadence.send", {
         outcome: "ok",

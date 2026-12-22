@@ -22,7 +22,7 @@ export function TitleCompanyHold({
   const { masked } = usePrivacy();
   const qc = useQueryClient();
   const approve = useMutation({
-    mutationFn: () => api.approveTitleCompany(rowId!),
+    mutationFn: () => api.approveTitleCompany(rowId!, hold.key ?? ""),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["queue"] });
       toast.success("employer confirmed · the draft can be sent");

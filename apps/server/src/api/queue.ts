@@ -211,6 +211,7 @@ function titleConflictSendHold(payload: unknown): QueueRowView["sendHold"] {
     ? {
         code: TITLE_COMPANY_FLAG,
         reason: `Their title names ${conflict.employer}, but the company is ${conflict.company}. Fix the title or the company, or confirm they work at ${conflict.company}.`,
+        key: conflict.key,
       }
     : null;
 }
@@ -2986,8 +2987,15 @@ export async function sendDraftRoute(
   }
   // The claim itself requires status='approved'. Re-read so an expiry that
   // raced immediately after the claim is observed before provider dispatch.
+  // Everything below judges and sends the row as read before the claim, so
+  // that must still be the row; nothing patches it while the claim holds.
   const claimedRow = ledger.getQueueRow(id);
-  if (claimedRow?.status !== "approved") {
+  if (
+    claimedRow?.status !== "approved" ||
+    claimedRow.payload_json !== row.payload_json ||
+    claimedRow.last_draft_json !== row.last_draft_json ||
+    claimedRow.channel !== row.channel
+  ) {
     ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: "row changed while sending; refresh and retry" }, 409, req);
   }

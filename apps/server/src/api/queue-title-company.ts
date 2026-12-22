@@ -2,11 +2,11 @@ import { getLedger, safeParseJsonRecord, titleCompanyHold } from "@oneshot-gtm/c
 import { jsonResponse } from "../server.ts";
 
 /**
- * POST /api/queue/:id/title-company `{ approve: true }`: the founder confirms
+ * POST /api/queue/:id/title-company `{ approve: true, key }`: the founder confirms
  * the person works at the row's company although their title names another
- * employer. The approval covers this title at this company, and the sequence
- * the row starts, so a changed title or company is checked again. 409 when
- * the row is no longer pending or approved, or changed underneath the request.
+ * employer. `key` is the pair they were shown (`sendHold.key`), and all the
+ * approval covers. 409 when the row's pair is another one by now, or the row
+ * is no longer pending or approved.
  */
 export async function approveTitleCompanyRoute(
   req: Request,
@@ -20,19 +20,25 @@ export async function approveTitleCompanyRoute(
   } catch {
     body = null;
   }
-  if (!body || typeof body !== "object" || (body as { approve?: unknown }).approve !== true) {
-    return jsonResponse({ error: "body must be { approve: true }" }, 400, req);
+  const { approve, key } = (body ?? {}) as { approve?: unknown; key?: unknown };
+  if (approve !== true || typeof key !== "string") {
+    return jsonResponse({ error: "body must be { approve: true, key }" }, 400, req);
   }
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
   const payload = safeParseJsonRecord(row.payload_json);
   if (!payload) return jsonResponse({ error: "row payload is not valid JSON" }, 400, req);
-  const hold = titleCompanyHold(payload);
-  if (!hold) return jsonResponse({ error: "the row's send is not held for its title" }, 400, req);
+  if (titleCompanyHold(payload)?.key !== key) {
+    return jsonResponse(
+      { error: "the row's title or company changed; refresh and review it again" },
+      409,
+      req,
+    );
+  }
   const ok = ledger.patchLiveQueuePayload({
     id,
-    patch: { titleCompanyApproved: hold.key },
+    patch: { titleCompanyApproved: key },
     expectPayloadJson: row.payload_json,
   });
   if (!ok) {
@@ -42,5 +48,5 @@ export async function approveTitleCompanyRoute(
       req,
     );
   }
-  return jsonResponse({ ok: true, approved: hold.key }, 200, req);
+  return jsonResponse({ ok: true, approved: key }, 200, req);
 }

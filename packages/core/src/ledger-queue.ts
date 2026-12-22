@@ -237,9 +237,12 @@ const DRAFT_UNSENT_SQL = `NOT (CASE WHEN json_valid(last_draft_json) THEN
         AND json_type(last_draft_json, '$.sent') IS 'true')
     ELSE 0 END)`;
 
-/** The payload's title may name an employer (`titleEmployers`): a superset of `titleCompanyHold`. Never NULL. */
+/**
+ * The payload's title may name an employer: a superset of `titleCompanyHold`,
+ * whose "at" may be followed by any whitespace (`_`). Never NULL.
+ */
 const TITLE_NAMES_EMPLOYER_SQL = `(CASE WHEN json_valid(payload_json) THEN
-      COALESCE(json_extract(payload_json, '$.title') LIKE '%at %'
+      COALESCE(json_extract(payload_json, '$.title') LIKE '%at_%'
         OR json_extract(payload_json, '$.title') LIKE '%@%', 0)
     ELSE 0 END)`;
 

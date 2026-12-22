@@ -1049,6 +1049,8 @@ export interface QueueRowView {
   sendHold?: {
     code: "off-icp" | "email-mismatch" | "title-company-conflict" | "weak-offer";
     reason: string;
+    /** For `title-company-conflict`: the title and company shown, which an approval sends back. */
+    key?: string;
   } | null;
   /**
    * The row's offer is ready: the play makes no offer, or the row has a
