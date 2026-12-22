@@ -1,0 +1,145 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { QueueRow } from "@oneshot-gtm/core";
+
+// The company read a finder's budget refused, bought by the drain before it
+// drafts. Real ledger and leases; only the play and the paid read are fakes.
+
+const run = vi.fn();
+const read = vi.fn();
+const release = vi.fn();
+
+vi.mock("@oneshot-gtm/core", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
+  tryReserveDailySpend: () => ({ granted: true, status: {}, release }),
+}));
+vi.mock("@oneshot-gtm/plays", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
+  return {
+    ...actual,
+    PLAYS: { ...actual.PLAYS, "stack-consolidation": { run: (o: unknown) => run(o) } },
+    playMakesOffer: () => makesOffer,
+  };
+});
+vi.mock("../src/_product-research.ts", async () => ({
+  ...(await vi.importActual<typeof import("../src/_product-research.ts")>(
+    "../src/_product-research.ts",
+  )),
+  researchQueueRowProduct: (row: QueueRow) => read(row),
+}));
+
+const { getLedger } = await import("@oneshot-gtm/core");
+const { drainQueue } = await import("../src/drain.ts");
+const { DRAIN_RESEARCH_WAIT_MS, researchRefusedRows } = await import("../src/queue-offer.ts");
+
+const PLAY = "stack-consolidation";
+const refused = {
+  status: "unavailable",
+  sources: [],
+  researchedAt: new Date().toISOString(),
+  warning: "product research skipped: cost cap reached",
+};
+const dossier = { status: "complete", summary: "Alpha sells pumps", sources: [] };
+let makesOffer = false;
+let n = 0;
+
+function approve(extra: Record<string, unknown> = { productResearch: refused }): number {
+  const ledger = getLedger();
+  n++;
+  const id = ledger.enqueueTarget({
+    playName: PLAY,
+    payload: { name: `Sam ${n}`, email: `sam${n}@alpha.example`, company: "Alpha", ...extra },
+    dedupeKey: `research-${n}`,
+    source: "test",
+  })!;
+  ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
+  return id;
+}
+const stored = (id: number) => JSON.parse(getLedger().getQueueRow(id)!.payload_json);
+const drain = (dryRun = false) => drainQueue({ playName: PLAY, dryRun, limit: 10 });
+
+beforeEach(() => {
+  makesOffer = false;
+  for (const mock of [run, read, release]) mock.mockReset();
+  read.mockResolvedValue({ dossier, costUsd: 0.01, cached: false });
+  run.mockResolvedValue({
+    drafted: [{ subject: "hi", body: "body", flags: [], sent: false, receiptIds: [] }],
+  });
+  const ledger = getLedger();
+  for (const row of ledger.listQueue({ status: "approved", limit: 10_000 }))
+    ledger.setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
+});
+
+describe("drain research", () => {
+  it("reads a refused row, drafts from the read and keeps it on the row", async () => {
+    const id = approve();
+    await drain();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0].targets[0].productResearch).toEqual(dossier);
+    expect(stored(id).productResearch).toEqual(dossier);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("buys nothing for a dry run, a row never researched, or one with an offer", async () => {
+    approve();
+    await drain(true);
+    getLedger().setQueueStatus({
+      id: getLedger().latestQueueId(),
+      status: "rejected",
+      decidedBy: "human",
+    });
+    // Its finder may have research switched off.
+    approve({});
+    makesOffer = true;
+    const offered = { productResearch: refused, offer: { offer: "x", steps: "a" } };
+    const row = getLedger().getQueueRow(approve(offered))!;
+    expect(await researchRefusedRows([row])).toEqual({ rows: [row], running: null });
+    makesOffer = false;
+    getLedger().setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
+    await drain();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("stores a failed read, so the next drain does not buy it again at once", async () => {
+    const failed = { ...refused, warning: "external research failed" };
+    read.mockResolvedValue({ dossier: failed, costUsd: 0.01, cached: false });
+    const id = approve();
+    await drain();
+    expect(stored(id).productResearch.warning).toBe("external research failed");
+    const again = await researchRefusedRows([getLedger().getQueueRow(id)!]);
+    expect(again.running).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits once for the batch, drafts without a slow read, and keeps its spend reserved", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let land!: (value: unknown) => void;
+      read.mockReturnValue(new Promise((resolve) => (land = resolve)));
+      const ids = [approve(), approve()];
+      const done = drain();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      await vi.advanceTimersByTimeAsync(DRAIN_RESEARCH_WAIT_MS);
+      await done;
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(release).not.toHaveBeenCalled();
+      land({ dossier, costUsd: 0.01, cached: false });
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      // The drain's lease no longer covers a late write.
+      expect(stored(ids[0]!).productResearch).toEqual(refused);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never overwrites a payload changed during the read", async () => {
+    const id = approve();
+    const before = getLedger().getQueueRow(id)!;
+    read.mockImplementation(async () => {
+      getLedger().patchLiveQueuePayload({ id, patch: { company: "Beta" } });
+      return { dossier, costUsd: 0.01, cached: false };
+    });
+    const out = await researchRefusedRows([before]);
+    expect(out.rows).toEqual([before]);
+    expect(stored(id)).toMatchObject({ company: "Beta", productResearch: refused });
+  });
+});

@@ -36,7 +36,8 @@ function productAlreadyPresent(value: string | null | undefined): boolean {
 export function hasProductResearch(payloadJson: string): boolean {
   try {
     const payload = recordPayload(JSON.parse(payloadJson) as unknown);
-    return Boolean(payload?.["productResearch"]);
+    const research = payload?.["productResearch"];
+    return Boolean(research) && !skippedForCost(research as { warning?: unknown });
   } catch {
     return false;
   }

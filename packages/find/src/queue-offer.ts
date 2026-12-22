@@ -25,6 +25,7 @@ import {
   parallelMap,
   resolveTriggerOverlay,
   type QueueRow,
+  withDeadline,
 } from "@oneshot-gtm/core";
 import {
   activeOfferPatch,
@@ -37,8 +38,8 @@ import {
   productResearchSkipsPlay,
   queueRowCompanyDomain,
   researchQueueRowProduct,
-  writeLiveQueueProductResearch,
   skippedForCost,
+  writeLiveQueueProductResearch,
 } from "./_product-research.ts";
 import type { FinderResult } from "./_types.ts";
 import { resolveQueueTarget } from "./queue-target.ts";
@@ -86,11 +87,6 @@ export interface QueueRowOfferOpts {
    * `researchWaitMs`.
    */
   research?: boolean;
-  /**
-   * With `research`: skip the read when the row's play makes offers and one is
-   * stored. New research rewrites an offer, and a send must carry the reviewed one.
-   */
-  keepStoredOffer?: boolean;
   /** Spend cap for that read. Default ROW_RESEARCH_BUDGET_USD. */
   researchBudgetUsd?: number;
   /**
@@ -194,7 +190,8 @@ async function readCompany(
       return { ...unchanged, costUsd: out.costUsd };
     }
     // Never replace research the row has with a read that found nothing.
-    if (dossier.status === "unavailable" && payload["productResearch"]) {
+    const prior = payload["productResearch"] as JsonRecord | undefined;
+    if (dossier.status === "unavailable" && prior && !skippedForCost(prior)) {
       return { ...unchanged, costUsd: out.costUsd };
     }
     const written = writeLiveQueueProductResearch(row.id, dossier);
@@ -259,6 +256,66 @@ function offerPayloadChange(
   };
 }
 
+/** Longest a drain waits for its batch's company reads before drafting without them. */
+export const DRAIN_RESEARCH_WAIT_MS = 60_000;
+
+/**
+ * Company research the finder's budget refused, read for a batch about to be
+ * drafted. Only a stored refusal asks for it: a row with no research may come
+ * from a finder that has it switched off. A row with an offer is left alone,
+ * since new research rewrites the offer that was reviewed.
+ *
+ * `rows` is the batch with what landed in time. `running` is set when a
+ * read outlived the wait, so the caller can keep its spend reserved until it
+ * settles. Never throws.
+ */
+export async function researchRefusedRows(
+  rows: readonly QueueRow[],
+): Promise<{ rows: QueueRow[]; running: Promise<unknown> | null }> {
+  const wanted = rows.filter((row) => {
+    const payload = parsePayload(row);
+    const prior = payload?.["productResearch"] as JsonRecord | undefined;
+    if (!payload || !prior || !skippedForCost(prior)) return false;
+    if (payload["offer"] && playMakesOffer(row.play_name)) return false;
+    return needsCompanyResearch(row.play_name, payload);
+  });
+  if (wanted.length === 0) return { rows: [...rows], running: null };
+  const out = new Map(rows.map((row) => [row.id, row]));
+  const ledger = getLedger();
+  let late = false;
+  const settled = parallelMap(wanted, 5, async (row) => {
+    if (late) return;
+    try {
+      const lease = ledger.getQueueRow(row.id)?.drain_claimed_at;
+      const { dossier, cached } = await researchQueueRowProduct(row, {
+        remainingUsd: ROW_RESEARCH_BUDGET_USD,
+      });
+      if (!cached && skippedForCost(dossier)) return;
+      // Past the wait the batch is being sent from what it holds: no lease then.
+      const written = writeLiveQueueProductResearch(row.id, dossier, {
+        expectPayloadJson: row.payload_json,
+        ...(lease && !late ? { leaseHeldAt: lease } : {}),
+      });
+      const fresh = written && !late ? ledger.getQueueRow(row.id) : null;
+      if (fresh) out.set(row.id, fresh);
+    } catch (err) {
+      logEvent(
+        "error.swallowed",
+        {
+          kind: "drain-research",
+          queue_id: row.id,
+          message_120: ((err as Error).message ?? "").slice(0, 120),
+        },
+        "warn",
+      );
+    }
+  });
+  await withDeadline(settled, DRAIN_RESEARCH_WAIT_MS, "drain research").catch(() => {
+    late = true;
+  });
+  return { rows: rows.map((row) => out.get(row.id) ?? row), running: late ? settled : null };
+}
+
 /** The row as the offer writer's research hook takes it (`DeriveOfferInput.research`). */
 export function offerResearchRow(
   row: Pick<OfferableRow, "id" | "source">,
@@ -284,19 +341,11 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   const stored = parsePayload(row);
   if (!stored) return row;
   try {
-    // Before the offer check: a play that makes no offer still drafts from the research.
-    const makesOffer = playMakesOffer(row.play_name);
-    const research =
-      opts.research === true && !(opts.keepStoredOffer && makesOffer && stored["offer"]);
-    const researched = research
+    if (!playMakesOffer(row.play_name)) return row;
+    const researched = opts.research
       ? await researchQueueRowCompany(row, stored, opts)
-      : { payload: stored, researched: false, written: false };
+      : { payload: stored, written: false };
     const payload = researched.payload;
-    if (!makesOffer) {
-      if (!researched.researched) return row;
-      const fresh = researched.written ? getLedger().getQueueRow(row.id) : null;
-      return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(payload) };
-    }
     // The trigger's current edge, not the offer's own angles: the angle
     // writer takes the founder's angles as material.
     const target = edgeTarget(payload, row);
@@ -305,7 +354,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       playName: row.play_name,
       // A set the judge passes none of reads the research first, unless
       // this pass already asked for it (a read still running is not bought twice).
-      ...(research ? {} : { research: offerResearchRow(row, opts) }),
+      ...(opts.research ? {} : { research: offerResearchRow(row, opts) }),
     });
     const ledger = getLedger();
     const change = offerPayloadChange(payload, set);
@@ -333,12 +382,9 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   }
 }
 
-/** `resolveQueueTarget` for a row about to be drafted: its research (when asked) and offer made current first. */
-export async function resolveQueueTargetWithOffer(
-  row: QueueRow,
-  opts: QueueRowOfferOpts = {},
-): Promise<unknown> {
-  return resolveQueueTarget(await ensureQueueRowOffer(row, opts));
+/** `resolveQueueTarget` for a row about to be drafted: its offer made current first. */
+export async function resolveQueueTargetWithOffer(row: QueueRow): Promise<unknown> {
+  return resolveQueueTarget(await ensureQueueRowOffer(row));
 }
 
 /**

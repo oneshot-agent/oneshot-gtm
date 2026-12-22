@@ -82,6 +82,30 @@ describe("ensureQueueRowOffer", () => {
     });
   });
 
+  it("reads a row the budget refused minutes ago, and stores even a failed read over it", async () => {
+    const offer = { offer: "x", steps: "a, b" };
+    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });
+    const refused = {
+      status: "unavailable",
+      sources: [],
+      researchedAt: new Date().toISOString(),
+      warning: "product research skipped: cost cap reached",
+    };
+    const failed = { ...refused, warning: "external research failed" };
+    researchQueueRowProduct.mockResolvedValue({ dossier: failed, costUsd: 0.01, cached: false });
+    await ensureQueueRowOffer(
+      {
+        ...row,
+        payload_json: JSON.stringify({ companyDomain: "alpha.example", productResearch: refused }),
+      },
+      { research: true },
+    );
+    expect(ledger.patchLiveQueuePayload).toHaveBeenCalledWith({
+      id: 7,
+      patch: { productResearch: failed },
+    });
+  });
+
   it("leaves a row alone when its offers are current", async () => {
     const offer = { offer: "x", steps: "a, b" };
     const current = { ...row, payload_json: JSON.stringify({ name: "Dana", offer }) };
@@ -254,55 +278,6 @@ describe("company research before offers", () => {
     };
     for (const r of [complete, personal, fresh]) await ensureQueueRowOffer(r, { research: true });
     expect(researchQueueRowProduct).not.toHaveBeenCalled();
-  });
-
-  it("reads a row the run's budget refused minutes ago: that was no attempt", async () => {
-    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });
-    researchQueueRowProduct.mockResolvedValue({ dossier: pages, costUsd: 0.01, cached: false });
-    const refused = {
-      ...pages,
-      status: "unavailable",
-      sources: [],
-      researchedAt: new Date().toISOString(),
-      warning: "product research skipped: cost cap reached",
-    };
-    await ensureQueueRowOffer(
-      {
-        ...firm,
-        payload_json: JSON.stringify({ companyDomain: "alpha.example", productResearch: refused }),
-      },
-      { research: true },
-    );
-    expect(researchQueueRowProduct).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads for a play that makes no offer, and hands the draft research the row refused", async () => {
-    researchQueueRowProduct.mockResolvedValue({ dossier: pages, costUsd: 0.01, cached: false });
-    // A drain's sending marker refuses the write.
-    ledger.patchLiveQueuePayload.mockReturnValueOnce(false);
-    const survey = { ...firm, play_name: "pmf-survey" };
-    const out = await ensureQueueRowOffer(survey, { research: true, keepStoredOffer: true });
-    expect(JSON.parse(out.payload_json)).toMatchObject({
-      company: "Alpha",
-      productResearch: pages,
-    });
-    expect(ensureOfferSet).not.toHaveBeenCalled();
-    // Unasked, such a play is still left alone.
-    expect(await ensureQueueRowOffer(survey)).toBe(survey);
-  });
-
-  it("keepStoredOffer never buys research that would rewrite a reviewed offer", async () => {
-    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });
-    const reviewed = {
-      ...firm,
-      payload_json: JSON.stringify({ companyDomain: "alpha.example", offer }),
-    };
-    await ensureQueueRowOffer(reviewed, { research: true, keepStoredOffer: true });
-    expect(researchQueueRowProduct).not.toHaveBeenCalled();
-    // With no offer stored yet, the read comes first.
-    researchQueueRowProduct.mockResolvedValue({ dossier: pages, costUsd: 0.01, cached: false });
-    await ensureQueueRowOffer(firm, { research: true, keepStoredOffer: true });
-    expect(researchQueueRowProduct).toHaveBeenCalledTimes(1);
   });
 
   it("reads again a row whose only research is a homepage read, or that has only a company name", async () => {

@@ -56,7 +56,7 @@ import {
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
 } from "@oneshot-gtm/shared-types";
-import { CLICK_RESEARCH_WAIT_MS, resolveQueueTargetWithOffer } from "./queue-offer.ts";
+import { researchRefusedRows, resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
 export interface DrainOpts {
   playName: string;
@@ -248,7 +248,17 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     rows = rows.filter((row) => recoveries.has(row.id) || remaining-- > 0);
   }
 
+  let researchRunning: Promise<unknown> | null = null;
   try {
+    if (!opts.dryRun) {
+      const emails = rows.filter(
+        (row) => !recoveries.has(row.id) && channelOf(row.channel) === "email",
+      );
+      const researched = await researchRefusedRows(emails);
+      researchRunning = researched.running;
+      const byId = new Map(researched.rows.map((row) => [row.id, row]));
+      rows = rows.map((row) => byId.get(row.id) ?? row);
+    }
     let dispatchStopped = false;
     for (const row of rows) {
       let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
@@ -502,7 +512,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       }
     }
   } finally {
-    if (reservation?.granted) reservation.release();
+    // A read that outlived the wait may still be charged: its spend stays reserved.
+    if (reservation?.granted) {
+      const { release } = reservation;
+      if (researchRunning) void researchRunning.finally(() => release());
+      else release();
+    }
   }
 
   if (opts.dryRun)
@@ -581,13 +596,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  // Research left out by the finder's budget is bought here, only for rows that send.
-  const target = await resolveQueueTargetWithOffer(
-    row,
-    opts.dryRun || channelOf(row.channel) !== "email"
-      ? {}
-      : { research: true, keepStoredOffer: true, researchWaitMs: CLICK_RESEARCH_WAIT_MS },
-  );
+  const target = await resolveQueueTargetWithOffer(row);
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],

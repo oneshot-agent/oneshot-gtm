@@ -169,7 +169,7 @@ X is sent by hand: the row gets a DM draft of at most 280 characters. Copy it, s
 
 ## Research
 
-Every qualified row is researched after the finder run, never behind a click. All of it counts toward the trigger's `maxCostUsd`. If the run spends its cap before it reaches a row, the drain reads that company just before it writes the email. A row that already has an offer keeps the one you reviewed. Prices are on the [pricing page](https://docs.oneshotagent.com/pricing).
+Every qualified row is researched after the finder run, never behind a click. All of it counts toward the trigger's `maxCostUsd`. If the run spends its cap before it reaches a row, the drain reads that company just before it writes the email, unless the row already has an offer. Prices are on the [pricing page](https://docs.oneshotagent.com/pricing).
 
 | Research      | What it adds                                                              | Turn off with                |
 | ------------- | ------------------------------------------------------------------------- | ---------------------------- |
