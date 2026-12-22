@@ -9,6 +9,7 @@ import {
   llmApiKey,
   loadConfig,
   saveConfig,
+  withConfigLock,
   saveSecrets,
   secretsPath,
   isSlackWebhookUrl,
@@ -384,7 +385,7 @@ export async function configSpendCeiling(amountArg?: string): Promise<void> {
   }
 
   if (amountArg === "off") {
-    saveConfig({ ...cfg, dailySpendCeilingUsd: null });
+    withConfigLock(() => saveConfig({ ...loadConfig(), dailySpendCeilingUsd: null }));
     ok("daily spend ceiling cleared — unlimited");
     return;
   }
@@ -397,7 +398,7 @@ export async function configSpendCeiling(amountArg?: string): Promise<void> {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error(`invalid amount '${amountArg}' — pass a positive number of USD, or 'off'`);
   }
-  saveConfig({ ...cfg, dailySpendCeilingUsd: amount });
+  withConfigLock(() => saveConfig({ ...loadConfig(), dailySpendCeilingUsd: amount }));
   ok(`daily spend ceiling set to $${amount.toFixed(2)}`);
 }
 
@@ -418,7 +419,7 @@ export async function configFinderWalletFloor(amountArg?: string): Promise<void>
     return;
   }
   if (amountArg === "off") {
-    saveConfig({ ...cfg, finderWalletFloorUsd: null });
+    withConfigLock(() => saveConfig({ ...loadConfig(), finderWalletFloorUsd: null }));
     ok("finder wallet floor cleared");
     return;
   }
@@ -426,7 +427,7 @@ export async function configFinderWalletFloor(amountArg?: string): Promise<void>
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error(`invalid amount '${amountArg}' — pass a positive number of USD, or 'off'`);
   }
-  saveConfig({ ...cfg, finderWalletFloorUsd: amount });
+  withConfigLock(() => saveConfig({ ...loadConfig(), finderWalletFloorUsd: amount }));
   ok(`finders pause under $${amount.toFixed(2)}`);
 }
 

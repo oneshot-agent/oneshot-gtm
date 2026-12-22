@@ -774,12 +774,19 @@ const YEAR_HOOK = /\b(?:by|before) (?:the )?(?:year[- ]end|end of (?:the |this )
  * are finished by year end"), and is left alone.
  */
 export function mentionsClosingPeriod(text: string, now = new Date()): boolean {
-  const quarterEnd = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3 + 3, 1);
-  if (quarterEnd.getTime() - now.getTime() > CLOSING_PERIOD_DAYS * 86_400_000) return false;
+  const nextQuarter = Math.floor(now.getMonth() / 3) * 3 + 3;
+  const quarterEnd = new Date(now.getFullYear(), nextQuarter, 1);
+  // Local calendar days, so a clock change does not move the cutoff.
+  if (now < new Date(now.getFullYear(), nextQuarter, 1 - CLOSING_PERIOD_DAYS)) return false;
   const yearCloses = quarterEnd.getMonth() === 0;
   return text
-    .split(/(?<=[.!?])\s+|\n+/)
-    .some((s) => !/\d%/.test(s) && (QUARTER_HOOK.test(s) || (yearCloses && YEAR_HOOK.test(s))));
+    .split(/\n\s*\n/)
+    .flatMap((paragraph) => paragraph.replace(/\s+/g, " ").split(/(?<=[.!?]) /))
+    .some(
+      (s) =>
+        !/\d ?(?:%|per ?cent\b)/i.test(s) &&
+        (QUARTER_HOOK.test(s) || (yearCloses && YEAR_HOOK.test(s))),
+    );
 }
 
 export function lintEmail(

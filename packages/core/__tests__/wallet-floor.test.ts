@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../src/config.ts", () => ({
   loadConfig: () => ({ finderWalletFloorUsd: mocks.floor }),
 }));
-vi.mock("../src/oneshot.ts", () => ({ getBalance: mocks.getBalance }));
+vi.mock("../src/oneshot.ts", () => ({
+  oneshotStatusReads: async () => ({ balance: mocks.getBalance }),
+}));
 vi.mock("../src/events.ts", () => ({ logEvent: mocks.logEvent }));
 
 const { _resetWalletFloor, finderWalletFloorReason } = await import("../src/wallet-floor.ts");
@@ -17,7 +19,7 @@ const NOW = 1_800_000_000_000;
 beforeEach(() => {
   _resetWalletFloor();
   mocks.floor = 50;
-  mocks.getBalance.mockReset().mockResolvedValue({ balance: "12.5", raw: null });
+  mocks.getBalance.mockReset().mockResolvedValue("12.5");
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -37,19 +39,24 @@ describe("finderWalletFloorReason", () => {
   });
 
   it("lets a run start at exactly the floor", async () => {
-    mocks.getBalance.mockResolvedValue({ balance: "50", raw: null });
+    mocks.getBalance.mockResolvedValue("50");
     expect(await finderWalletFloorReason(NOW)).toBeNull();
   });
 
   it("reuses one read for five minutes, then sees a top-up", async () => {
     await finderWalletFloorReason(NOW);
-    mocks.getBalance.mockResolvedValue({ balance: "400", raw: null });
+    mocks.getBalance.mockResolvedValue("400");
     expect(await finderWalletFloorReason(NOW + 60_000)).not.toBeNull();
     expect(mocks.getBalance).toHaveBeenCalledTimes(1);
     expect(await finderWalletFloorReason(NOW + 5 * 60_000)).toBeNull();
   });
 
-  it("does not block on a balance it could not read, and asks again next time", async () => {
+  it("shares one read between finders that start together", async () => {
+    await Promise.all([finderWalletFloorReason(NOW), finderWalletFloorReason(NOW)]);
+    expect(mocks.getBalance).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not block on a balance it could not read, and asks again after five minutes", async () => {
     mocks.getBalance.mockRejectedValueOnce(new Error("rpc down"));
     expect(await finderWalletFloorReason(NOW)).toBeNull();
     expect(mocks.logEvent).toHaveBeenCalledWith(
@@ -57,8 +64,22 @@ describe("finderWalletFloorReason", () => {
       expect.objectContaining({ kind: "wallet-floor" }),
       "warn",
     );
-    mocks.getBalance.mockResolvedValueOnce({ balance: "n/a", raw: null });
-    expect(await finderWalletFloorReason(NOW)).toBeNull();
-    expect(await finderWalletFloorReason(NOW)).not.toBeNull();
+    expect(await finderWalletFloorReason(NOW + 60_000)).toBeNull();
+    expect(mocks.getBalance).toHaveBeenCalledTimes(1);
+    mocks.getBalance.mockResolvedValueOnce("n/a");
+    expect(await finderWalletFloorReason(NOW + 5 * 60_000)).toBeNull();
+    expect(await finderWalletFloorReason(NOW + 10 * 60_000)).not.toBeNull();
+  });
+
+  it("stops waiting for a slow read after five seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getBalance.mockReturnValueOnce(new Promise(() => {}));
+      const reason = finderWalletFloorReason(NOW);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await reason).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

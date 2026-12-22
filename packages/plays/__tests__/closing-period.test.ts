@@ -21,6 +21,13 @@ describe("mentionsClosingPeriod", () => {
     expect(mentionsClosingPeriod("Live by year end.", at("2030-03-25"))).toBe(false);
   });
 
+  it("starts 14 local calendar days before the quarter ends", () => {
+    const text = "Live this quarter.";
+    expect(mentionsClosingPeriod(text, new Date(2027, 2, 17, 23, 59))).toBe(false);
+    expect(mentionsClosingPeriod(text, new Date(2027, 2, 18, 0, 0))).toBe(true);
+    expect(mentionsClosingPeriod("Live this\nquarter.", new Date(2027, 2, 18))).toBe(true);
+  });
+
   it("allows the new period, other uses of the words, and statistics", () => {
     const now = at("2030-12-22");
     for (const text of [
@@ -28,6 +35,9 @@ describe("mentionsClosingPeriod", () => {
       "Not this quarter",
       "Your year-end statements go out in January.",
       "Only 47% of treatment plans are finished by year end.",
+      "Only 47% of treatment plans are finished\nby year end.",
+      "Only 47 % are finished by year end.",
+      "Only 47 percent are finished by year end.",
       "A quarter of your calls go unanswered.",
     ]) {
       expect(mentionsClosingPeriod(text, now)).toBe(false);
