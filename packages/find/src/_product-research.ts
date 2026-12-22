@@ -230,10 +230,7 @@ function externalUrls(value: unknown, out = new Set<string>()): Set<string> {
 
 const COST_CAP_WARNING = "product research skipped: cost cap reached";
 
-/**
- * True for a dossier that only says the budget ran out before any read: no
- * lookup was made, so it is not an attempt and must not hold off the next one.
- */
+/** The budget refused the read before any lookup, so this was no attempt. */
 export function skippedForCost(dossier: { warning?: unknown } | null | undefined): boolean {
   const warning = dossier?.warning;
   return typeof warning === "string" && warning.includes("cost cap reached");
@@ -561,7 +558,6 @@ export async function researchNewQueueRows(input: {
     );
     const researched = await researchQueueRowProduct(row, { remainingUsd });
     input.result.costUsd += researched.costUsd;
-    // Nothing was read: the row stays open for the read before its draft.
     if (!researched.cached && skippedForCost(researched.dossier)) return;
     payload["productResearch"] = researched.dossier;
     ledger.updateQueuePayload({ id: row.id, payload });

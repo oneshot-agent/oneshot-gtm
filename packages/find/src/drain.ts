@@ -581,9 +581,7 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  // An approved row the finder's budget left without company research is read
-  // here, so the spend lands only on rows that send. The row's sending marker
-  // refuses the write; the draft and the prospect's dossier still carry it.
+  // Research left out by the finder's budget is bought here, only for rows that send.
   const target = await resolveQueueTargetWithOffer(
     row,
     opts.dryRun || channelOf(row.channel) !== "email"
