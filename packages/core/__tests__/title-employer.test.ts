@@ -95,14 +95,14 @@ describe("titleCompanyConflict", () => {
     expect(titleCompanyConflict(title, company)).toBeNull();
   });
 
-  it("knows the company by its domain too, but not by a personal mailbox", () => {
+  it("knows the company by its domain too, but not by a mailbox provider's", () => {
     const title = "CFO at Cedar Craft";
-    expect(titleCompanyConflict(title, "Orchard Group", ["jo@cedarcraft.example"])).toBeNull();
+    expect(titleCompanyConflict(title, "Orchard Group", ["www.cedarcraft.example"])).toBeNull();
     expect(titleCompanyConflict(title, "Orchard Group", ["https://www.orchard.example"])).toEqual({
       employer: "Cedar Craft",
       company: "Orchard Group",
     });
-    expect(titleCompanyConflict("CFO at Gmail Craft", "Orchard", ["jo@gmail.com"])).not.toBeNull();
+    expect(titleCompanyConflict("CFO at Gmail Craft", "Orchard", ["gmail.com"])).not.toBeNull();
   });
 });
 
@@ -119,63 +119,32 @@ describe("titleCompanyHold", () => {
     expect(titleCompanyHold(null)).toBeNull();
   });
 
-  const person = (over: object, researched?: string) => ({
-    title: payload.title,
-    company: "Lumo",
-    email: payload.email,
-    dossier_json: researched
-      ? JSON.stringify({ person: { researchedAt: researched }, product: null })
-      : null,
-    ...over,
+  it("judges a cadence on the prospect's own record, whatever the row says now", () => {
+    const person = { title: payload.title, company: "Lumo" };
+    expect(titleCompanyHold({ ...payload, title: "Controller" }, person)).not.toBeNull();
+    expect(titleCompanyHold({ ...payload, company: "Cedar Craft" }, person)).not.toBeNull();
+    expect(titleCompanyHold(payload, { ...person, title: "Controller" })).toBeNull();
+    expect(titleCompanyHold(payload, { ...person, title: null })).toBeNull();
   });
 
-  it("follows a row corrected before it was sent, over a prospect stored earlier", () => {
-    expect(titleCompanyHold({ ...payload, title: "Controller" }, person({}))).toBeNull();
-    const moved = { ...payload, company: "Cedar Craft", email: "jo@cedar.example" };
-    expect(titleCompanyHold(moved, person({}))).toBeNull();
-    // Research on the row beats an older read of the prospect.
-    const row = {
-      ...payload,
-      title: "Controller",
-      personResearch: { researchedAt: "2026-11-02T00:00:00Z" },
-    };
-    expect(titleCompanyHold(row, person({}, "2026-10-01T00:00:00Z"))).toBeNull();
-  });
-
-  it("follows later research on the prospect, and drops the former company's names", () => {
-    const row = {
-      ...payload,
-      company: "Cedar Craft",
-      companyDomain: "cedarcraft.example",
-      email: "jo@cedarcraft.example",
-      personResearch: { researchedAt: "2026-10-01T00:00:00Z" },
-    };
-    const moved = person({ email: row.email }, "2026-11-02T00:00:00Z");
-    expect(titleCompanyHold(row, moved)).toMatchObject({
-      employer: "Cedar Craft",
-      company: "Lumo",
-    });
-    // Still at the row's company, whose domain names the title's employer.
-    const same = { ...row, company: "Lumo, Inc." };
-    expect(titleCompanyHold(same, moved)).toBeNull();
-    expect(titleCompanyHold(payload, person({ title: "CFO" }, "2026-11-02T00:00:00Z"))).toBeNull();
-  });
-
-  it("counts the prospect's address only for the prospect's own company", () => {
-    const row = { title: "Controller at Cedar Craft", company: "Lumo" };
-    const former = person({ company: "Cedar Craft", email: "jo@cedarcraft.example" });
-    expect(titleCompanyHold(row, former)).toMatchObject({ company: "Lumo" });
-    // The same address does say who Lumo is when the prospect is at Lumo.
-    expect(titleCompanyHold(row, { ...former, company: "Lumo" })).toBeNull();
-    // The row's own domain counts whatever the prospect's company says.
-    const domain = { ...row, companyDomain: "cedarcraft.example" };
-    expect(titleCompanyHold(domain, former)).toBeNull();
+  it("counts the row's sites and other names only for the row's company, and no address", () => {
+    const email = "jo@cedarcraft.example";
+    expect(titleCompanyHold({ ...payload, email })).not.toBeNull();
+    const person = { title: payload.title, company: "Lumo, Inc." };
+    for (const known of [{ companyDomain: "cedarcraft.example" }, { companyName: "Cedar Craft" }]) {
+      const row = { ...payload, ...known };
+      expect(titleCompanyHold(row)).toBeNull();
+      expect(titleCompanyHold(row, person)).toBeNull();
+      expect(titleCompanyHold(row, { ...person, company: "Birch Mills" })).not.toBeNull();
+    }
   });
 
   it("judges a cadence's prospect with the approval its row carries", () => {
-    expect(titleCompanyHold(null, person({}))).not.toBeNull();
+    expect(titleCompanyHold(null, { title: payload.title, company: "Lumo" })).not.toBeNull();
     const key = titleCompanyKey(payload.title, "Lumo");
-    expect(titleCompanyHold({ titleCompanyApproved: key }, person({}))).toBeNull();
+    expect(
+      titleCompanyHold({ titleCompanyApproved: key }, { title: payload.title, company: "Lumo" }),
+    ).toBeNull();
   });
 });
 

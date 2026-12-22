@@ -8,6 +8,7 @@ import { Ledger } from "../../core/src/ledger.ts";
 
 let ledger: Ledger;
 let drafts = 0;
+let whileDrafting: (() => void) | null = null;
 const sent: string[] = [];
 /** Replays asked for as a reply with no thread: those can deliver nothing. */
 const recordOnly: string[] = [];
@@ -40,12 +41,13 @@ vi.mock("@oneshot-gtm/intel", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
   complete: async () => {
     drafts++;
+    whileDrafting?.();
     return { content: JSON.stringify({ subject: "Cohort", body: "Would your members use it?" }) };
   },
 }));
 
 const {
-  cadenceStepAccepted,
+  cadenceStepAttempted,
   enrollInCadence,
   previewCadenceStep,
   runCadenceStepForProspect,
@@ -79,6 +81,7 @@ const flagsOf = async (input: { prospectId: number; playName: string }) => {
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   drafts = 0;
+  whileDrafting = null;
   sent.length = recordOnly.length = 0;
 });
 afterEach(() => ledger.close());
@@ -90,21 +93,25 @@ it("flags the preview, and only for a conflicting title", async () => {
   expect(await flagsOf(enroll("Controller at Lumo"))).not.toContain(FLAG);
 });
 
-it("clears for a title corrected on the row, though the prospect was stored with the old one", async () => {
+it("judges the stored prospect: a corrected row does not clear it, a corrected prospect does", async () => {
   ledger.upsertProspect({ email, company: "Lumo", title: "Controller at Cedar Craft" });
   const row = enroll("Controller");
-  expect(ledger.getProspectById(row.prospectId)?.title).toBe("Controller at Cedar Craft");
+  expect(await flagsOf(row)).toContain(FLAG);
+  ledger.setProspectCurrentRole(row.prospectId, { title: "Controller" });
   expect(await flagsOf(row)).not.toContain(FLAG);
 });
 
-it("holds again when later research moves the prospect to another company", async () => {
+it("holds an unattended step when research lands during its draft", async () => {
   const row = enroll("Controller at Lumo");
-  ledger.setProspectCurrentRole(row.prospectId, { company: "Birch Mills" });
-  ledger.setProspectDossier(
-    row.prospectId,
-    JSON.stringify({ person: { researchedAt: "2026-11-02T00:00:00Z" }, product: null }),
-  );
-  expect(await flagsOf(row)).toContain(FLAG);
+  whileDrafting = () => ledger.setProspectCurrentRole(row.prospectId, { company: "Birch Mills" });
+  const out = await runCadenceStepForProspect({ ...row, dryRun: false });
+  expect(out).toMatchObject({ action: "skipped", note: expect.stringContaining(FLAG) });
+  expect(drafts).toBe(1);
+  expect(sent).toEqual([]);
+  expect(ledger.getCadence(row.prospectId, PLAY)).toMatchObject({
+    status: "active",
+    current_step: 0,
+  });
 });
 
 it("carries over the approval given on the queue row", async () => {
@@ -162,7 +169,7 @@ it("refuses Send until it is confirmed, whether or not the stored preview has th
 });
 
 /** A held prospect whose first follow-up the ledger has a send attempt for. */
-function attempted(status: "submitted" | "failed" | "uncertain") {
+function attempted(status: "submitted" | "failed" | "uncertain" | "pending", now = new Date()) {
   const row = enroll("Controller at Cedar Craft");
   const payload = { kind: "email" as const, subject: "Cohort", body: "Would they use it?" };
   ledger.setCadenceDraft({
@@ -179,8 +186,9 @@ function attempted(status: "submitted" | "failed" | "uncertain") {
     body: payload.body,
     messageId: null,
     sentEvidence: false,
+    now,
   });
-  ledger.outboundSends.mark(key, status);
+  if (status !== "pending") ledger.outboundSends.mark(key, status);
   return row;
 }
 const stepOf = (row: { prospectId: number; playName: string }) =>
@@ -188,7 +196,7 @@ const stepOf = (row: { prospectId: number; playName: string }) =>
 
 it("records a held step the provider already accepted, without sending it again", async () => {
   const clicked = attempted("submitted");
-  expect(cadenceStepAccepted(clicked)).toBe(true);
+  expect(cadenceStepAttempted(clicked)).toBe(true);
   expect(await sendCadenceStep(clicked)).toMatchObject({
     note: "accepted email reconciled without re-send",
   });
@@ -213,7 +221,7 @@ it("moves on a held step whose event was already recorded", async () => {
     status: "sent",
     metadata: {},
   });
-  expect(cadenceStepAccepted(row)).toBe(true);
+  expect(cadenceStepAttempted(row)).toBe(true);
   expect(await sendCadenceStep(row)).toMatchObject({
     note: "already sent — reconciled without re-send",
   });
@@ -221,13 +229,20 @@ it("moves on a held step whose event was already recorded", async () => {
   expect([...sent, ...recordOnly]).toEqual([]);
 });
 
-it.each(["failed", "uncertain"] as const)(
-  "still refuses a held step whose send is %s",
-  async (status) => {
-    const row = attempted(status);
-    expect(cadenceStepAccepted(row)).toBe(false);
-    await expect(sendCadenceStep(row)).rejects.toThrow("the title names Cedar Craft");
-    expect(stepOf(row)).toBe(0);
-    expect([...sent, ...recordOnly]).toEqual([]);
-  },
-);
+it("settles a held step whose send has no known outcome, and never sends it again", async () => {
+  const row = attempted("pending", new Date(Date.now() - 3_600_000));
+  const key = outboundSendKey({ play: PLAY, who: `prospect:${row.prospectId}`, step: 1 });
+  expect(cadenceStepAttempted(row)).toBe(true);
+  expect(await sendCadenceStep(row)).toMatchObject({ action: "skipped", receiptIds: [] });
+  expect(ledger.outboundSends.get(key)?.status).toBe("uncertain");
+  expect(stepOf(row)).toBe(0);
+  expect([...sent, ...recordOnly]).toEqual([]);
+});
+
+it("still refuses a held step whose send failed: a retry is a new delivery", async () => {
+  const row = attempted("failed");
+  expect(cadenceStepAttempted(row)).toBe(false);
+  await expect(sendCadenceStep(row)).rejects.toThrow("the title names Cedar Craft");
+  expect(stepOf(row)).toBe(0);
+  expect([...sent, ...recordOnly]).toEqual([]);
+});

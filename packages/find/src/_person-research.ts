@@ -1505,22 +1505,18 @@ export async function applyPersonResearchToProspect(
   const patch = personPayloadPatch(payload, dossier);
   const merged = mergePersonResearchDossier(current.dossier_json, dossier);
   const half = readPersonHalf(merged);
-  // One write: the research date says how new the title and company are, so
-  // nobody may read it beside the old ones.
-  ledger.inTransaction(() => {
-    ledger.mergeProspectDossierHalf(prospect.id, "person", half, opts.dossierSlice);
-    // Write-once: a prospect that already has a URL in `linkedin_url` (a
-    // LinkedIn profile, or the X/GitHub URL some plays keep there) keeps it.
-    if (dossier.linkedinUrl) {
-      ledger.updateProspectIdentity(prospect.id, { linkedin_url: dossier.linkedinUrl });
-    }
-    if (patch.title !== undefined || patch.company !== undefined) {
-      ledger.setProspectCurrentRole(prospect.id, {
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.company !== undefined ? { company: patch.company } : {}),
-      });
-    }
-  });
+  ledger.mergeProspectDossierHalf(prospect.id, "person", half, opts.dossierSlice);
+  // Write-once: a prospect that already has a URL in `linkedin_url` (a
+  // LinkedIn profile, or the X/GitHub URL some plays keep there) keeps it.
+  if (dossier.linkedinUrl) {
+    ledger.updateProspectIdentity(prospect.id, { linkedin_url: dossier.linkedinUrl });
+  }
+  if (patch.title !== undefined || patch.company !== undefined) {
+    ledger.setProspectCurrentRole(prospect.id, {
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.company !== undefined ? { company: patch.company } : {}),
+    });
+  }
   let verdict: PersonVerdict | null = null;
   if (opts.rejudge) {
     const judged = await rejudgePerson({

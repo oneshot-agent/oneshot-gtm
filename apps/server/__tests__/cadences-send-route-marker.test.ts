@@ -14,8 +14,8 @@ let preview: { kind: string; configKey?: string } = { kind: "" };
 
 /** The stored prospect, for the title check. */
 let prospect: { title: string; company: string } | null = null;
-/** When the provider accepted the current step's email, if it did. */
-let acceptedAt: string | null = null;
+/** The state of the current step's outbound email, if it has one. */
+let attempt: string | null = null;
 
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
@@ -40,9 +40,7 @@ vi.mock("@oneshot-gtm/core", async () => {
           : { held_until: null, current_step: 1 },
       getProspectById: () => prospect,
       hasSentSequenceEvent: () => false,
-      outboundSends: {
-        get: () => (acceptedAt ? { status: "submitted", submittedAt: acceptedAt } : null),
-      },
+      outboundSends: { get: () => attempt && { status: attempt } },
       getCadenceDraft: () => ({
         subject: "s",
         body: "b",
@@ -201,7 +199,7 @@ describe("sendCadenceStepRoute when their title names another employer", () => {
     prospect = { title: "Controller at Cedar Craft", company: "Lumo" };
   });
   afterEach(() => {
-    prospect = acceptedAt = null;
+    prospect = attempt = null;
   });
 
   it("409s naming both employers unless the founder confirms", async () => {
@@ -217,8 +215,10 @@ describe("sendCadenceStepRoute when their title names another employer", () => {
     );
   });
 
-  it("hands a step the provider already accepted to the worker, unconfirmed", async () => {
-    acceptedAt = "2026-11-02T00:00:00.000Z";
+  it("hands a step already attempted to the worker, unconfirmed, but not a failed one", async () => {
+    attempt = "failed";
+    expect((await sendCadenceStepRoute(withBody({}), params)).status).toBe(409);
+    attempt = "pending";
     sendMock.mockResolvedValue({ action: "step-sent", payload: null, receiptIds: [1] });
     expect((await sendCadenceStepRoute(withBody({}), params)).status).toBe(202);
     await settle();

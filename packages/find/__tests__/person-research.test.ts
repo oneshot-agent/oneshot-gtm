@@ -93,11 +93,6 @@ vi.mock("@oneshot-gtm/core", async () => {
       setQueueStatus: (input: Record<string, unknown>) => statuses.push(input),
       setQueuePriority: (id: number, priority: unknown) => priorities.push({ id, priority }),
       getProspectById: () => null,
-      inTransaction: (fn: () => void) => {
-        prospectWrites.push({ kind: "begin" });
-        fn();
-        prospectWrites.push({ kind: "commit" });
-      },
       listPendingQueueAfterId: () => pendingRows,
       mergeProspectDossierHalf: (id: number, half: string, value: unknown, slice?: number) =>
         prospectWrites.push({ kind: "dossier", id, half, value, slice }),
@@ -1551,10 +1546,6 @@ describe("applyPersonResearchToProspect", () => {
       patch: { title: "Founder & Product Owner", company: "BrightLoom.App" },
     });
     expect(prospectWrites.find((w) => w["kind"] === "verdict")).toMatchObject({ verdict: "pass" });
-    // The research date and the role it dates land together.
-    const kinds = prospectWrites.map((w) => w["kind"]);
-    expect(kinds.slice(0, 2)).toEqual(["begin", "dossier"]);
-    expect(kinds.slice(-3)).toEqual(["role", "commit", "verdict"]);
   });
 });
 

@@ -5,15 +5,8 @@
  * conflict.
  */
 import { bareDomain } from "./config.ts";
-import {
-  companyTokens,
-  type ContactIdentity,
-  identityValues,
-  mergeContactIdentities,
-  queuePayloadIdentity,
-} from "./do-not-contact.ts";
+import { companyTokens, identityValues, queuePayloadIdentity } from "./do-not-contact.ts";
 import { isFreemailDomain } from "./freemail.ts";
-import { safeParseJsonRecord } from "./json.ts";
 
 /** Words many unrelated companies share: they neither prove nor rule out a match. */
 const GENERIC_WORDS = new Set(
@@ -152,7 +145,7 @@ export interface TitleCompanyConflict {
  * The conflict between a title and the company it is stored with, or null.
  * Every employer the title names must clearly be another company than every
  * name known for this one: `companies`, and the label of each of `domains`
- * (a site or work email). A title that mentions the company anywhere is none.
+ * (its sites). A title that mentions the company anywhere is none.
  */
 export function titleCompanyConflict(
   title: string | null | undefined,
@@ -185,58 +178,33 @@ export function titleCompanyKey(title: string, company: string): string {
   return `${title} @ ${company}`.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-/** A prospect in a cadence, as `titleCompanyHold` judges them. */
-export interface TitleHoldPerson {
-  title?: string | null;
-  company?: string | null;
-  email?: string | null;
-  dossier_json?: string | null;
-}
-
-const recordOf = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-
-/** When a person-research record was made, in ms; 0 when there is none. */
-const researchedAt = (research: unknown): number =>
-  Date.parse(String(recordOf(research)["researchedAt"])) || 0;
-
 const sameName = (a: string, b: string): boolean => tokensOf(a).join("") === tokensOf(b).join("");
 
 /**
- * The conflict holding a payload's sends, unless `titleCompanyApproved`.
- * With `person` (a prospect in a cadence) the later source is judged: the
- * prospect when its research is newer than the row's, else the row, since a
- * first touch never overwrites a prospect stored before it. The row's names and
- * domains count only for the row's company, the prospect's address only when it
- * is the prospect's too: neither vouches for an employer they left.
+ * The conflict holding a send, unless the row's `titleCompanyApproved` is this
+ * pair. A queue row is judged on its own title and company, a cadence on its
+ * `person`'s, the record a follow-up is written from. The row's other company
+ * names and its sites count only while its company is the one judged. An email
+ * address is never evidence: it may be at an employer they left.
  */
 export function titleCompanyHold(
   payload: unknown,
-  person?: TitleHoldPerson,
+  person?: { title?: string | null; company?: string | null },
 ): (TitleCompanyConflict & { key: string }) | null {
-  const p = recordOf(payload);
+  const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
   const row = queuePayloadIdentity(p);
-  const [rowCompany] = identityValues(row.company);
-  const prospectIsNewer =
-    researchedAt(safeParseJsonRecord(person?.dossier_json ?? "")?.["person"]) >
-    researchedAt(p["personResearch"]);
-  const pick = (stored: unknown, sent: unknown): unknown =>
-    prospectIsNewer ? stored || sent : sent || stored;
-  const title = pick(person?.title, p["title"]);
-  const company = pick(person?.company, rowCompany);
+  const rowNames = identityValues(row.company);
+  const title = person ? person.title : p["title"];
+  const company = person ? person.company : rowNames[0];
   if (typeof title !== "string" || typeof company !== "string") return null;
-  const own = person?.company && sameName(company, person.company) ? person.email : null;
-  const known: ContactIdentity =
-    !rowCompany || sameName(company, rowCompany)
-      ? mergeContactIdentities({ company, email: own }, row)
-      : { company };
-  const conflict = titleCompanyConflict(title, identityValues(known.company), [
-    ...identityValues(known.email),
-    ...identityValues(known.domain),
-    ...identityValues(known.website),
-  ]);
+  const conflict =
+    rowNames[0] && sameName(company, rowNames[0])
+      ? titleCompanyConflict(
+          title,
+          [company, ...rowNames],
+          [...identityValues(row.domain), ...identityValues(row.website)],
+        )
+      : titleCompanyConflict(title, company);
   if (!conflict) return null;
   const key = titleCompanyKey(title, conflict.company);
   return p["titleCompanyApproved"] === key ? null : { ...conflict, key };

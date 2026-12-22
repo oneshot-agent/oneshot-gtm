@@ -34,7 +34,7 @@ import {
   type BatchItem,
   type LoadedCadence,
   type PriorStepRow,
-  cadenceStepAccepted,
+  cadenceStepAttempted,
   cadenceTitleConflict,
   type EmployerConfirmation,
   employerRefusal,
@@ -782,13 +782,13 @@ export async function sendCadenceStepRoute(
       );
     }
     // Their title names another employer: the founder confirms where they
-    // work. A batch never sends one. A step already accepted goes on, only to
-    // be recorded.
+    // work. A batch never sends one. A step already attempted goes on, only to
+    // be settled.
     const refusal = employerRefusal(
       { ...parsed, ...(confirmEmployer ? { confirmEmployer } : {}) },
       draft.payload,
     );
-    if (refusal && !cadenceStepAccepted(parsed)) {
+    if (refusal && !cadenceStepAttempted(parsed)) {
       const { error, key } = refusal;
       return jsonResponse({ error, ...(key ? { employerKey: key } : {}) }, 409, req);
     }
@@ -923,7 +923,7 @@ export async function sendCadenceBatchRoute(req: Request): Promise<Response> {
       continue;
     }
     const conflict = cadenceTitleConflict(item, ledger.getCadenceDraft(item)?.payload);
-    if (conflict && !cadenceStepAccepted(item)) {
+    if (conflict && !cadenceStepAttempted(item)) {
       skipped.push({ ...item, reason: titleConflictNote(conflict) });
       continue;
     }
