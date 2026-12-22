@@ -6,6 +6,7 @@ import {
   loadConfig,
   pinnedSenderHold,
   sendEmail,
+  senderHoldOf,
   outboundSendKey,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt } from "@oneshot-gtm/intel";
@@ -116,30 +117,47 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
     const receiptIds: number[] = [];
 
     if (!input.dryRun && flags.length === 0) {
-      const send = await sendEmail(
-        {
+      let send: Awaited<ReturnType<typeof sendEmail>>;
+      try {
+        send = await sendEmail(
+          {
+            to: userEmail,
+            subject: draft.subject,
+            body,
+            // One invite per (user, survey).
+            idempotencyKey: outboundSendKey({
+              play: PLAY_NAME,
+              who: userEmail,
+              // One invite per user per survey round (a fixed form link repeats).
+              step: `invite:${new Date().toISOString().slice(0, 10)}:${surveyUrl ?? "inline"}`,
+            }),
+          },
+          {
+            playName: PLAY_NAME,
+            memo: `${PLAY_NAME} survey invite → ${userEmail}`,
+            decisionContext: {
+              source: "pmf-survey",
+              goalId: cadenceGoalId(PLAY_NAME, userEmail),
+              prospectEmail: userEmail,
+              surveyUrl,
+            },
+          },
+        );
+      } catch (err) {
+        // Out of sends since the check above: this person waits, the rest still go.
+        const late = senderHoldOf(err);
+        if (!late) throw err;
+        flags.push(`${SENDER_HELD_FLAG}: ${late.reason}`);
+        emailsDrafted.push({
           to: userEmail,
           subject: draft.subject,
           body,
-          // One invite per (user, survey).
-          idempotencyKey: outboundSendKey({
-            play: PLAY_NAME,
-            who: userEmail,
-            // One invite per user per survey round (a fixed form link repeats).
-            step: `invite:${new Date().toISOString().slice(0, 10)}:${surveyUrl ?? "inline"}`,
-          }),
-        },
-        {
-          playName: PLAY_NAME,
-          memo: `${PLAY_NAME} survey invite → ${userEmail}`,
-          decisionContext: {
-            source: "pmf-survey",
-            goalId: cadenceGoalId(PLAY_NAME, userEmail),
-            prospectEmail: userEmail,
-            surveyUrl,
-          },
-        },
-      );
+          flags,
+          sent,
+          receiptIds,
+        });
+        continue;
+      }
       receiptIds.push(send.receiptId);
       totalReceiptIds.push(send.receiptId);
       const ledger = getLedger();

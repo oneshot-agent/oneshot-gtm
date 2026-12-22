@@ -635,6 +635,47 @@ describe("sendVia provider (the default)", () => {
   });
 });
 
+describe("an email a transport already took", () => {
+  const paused = (over: Partial<EmailIdentity>) => {
+    mocks.identities = [{ ...SMTP_ID, maxPerDay: 0, ...over }];
+  };
+
+  it.each([
+    ["a caller's key", true],
+    ["the content key", false],
+  ])("is recorded from a paused mailbox, not sent again, under %s", async (_name, keyed) => {
+    const message = { to, subject: "s", body: "b", ...(keyed ? { idempotencyKey: keyFor() } : {}) };
+    const first = await sendEmail(message, ctx);
+    paused({});
+    const again = await sendEmail(message, ctx);
+    expect(again.receiptId).toBe(first.receiptId);
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+    // A different email is a new send, and waits.
+    await expect(
+      sendEmail({ ...message, body: "other", idempotencyKey: keyFor("next") }, ctx),
+    ).rejects.toMatchObject({ name: "SendDeferredError" });
+  });
+
+  it.each([
+    ["a caller's key", true],
+    ["the content key", false],
+  ])("never goes to the Smartlead API after a switch from SMTP, under %s", async (_name, keyed) => {
+    const message = { to, subject: "s", body: "b", ...(keyed ? { idempotencyKey: keyFor() } : {}) };
+    const first = await sendEmail(message, ctx);
+    vi.stubEnv("SMARTLEAD_API_KEY", "sl-test-key");
+    try {
+      for (const maxPerDay of [0, 50]) {
+        paused({ sendVia: "provider", maxPerDay });
+        expect((await sendEmail(message, ctx)).receiptId).toBe(first.receiptId);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.smtp.sendMail).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("mailbox replies", () => {
   async function inbound(id: string) {
     const raw = Buffer.from(

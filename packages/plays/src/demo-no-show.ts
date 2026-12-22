@@ -4,10 +4,12 @@ import {
   loadConfig,
   pinnedSenderHold,
   SendDeferredError,
+  senderHoldOf,
   sendSms,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
+  deferredFlag,
   draftEmailFromPrompt,
   errorDraft,
   lintEmail,
@@ -52,16 +54,25 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
     throw new Error("founder profile incomplete. Run: oneshot-gtm config founder");
   }
   const outcomes: DemoNoShowResult["outcomes"] = [];
+  // No mailbox can send today: found out after a text went, so the run can't throw.
+  let poolHeld: string | null = null;
 
   for (const t of opts.targets) {
+    if (poolHeld) {
+      const email = { subject: "", body: "", sent: false, flags: [poolHeld] };
+      outcomes.push({ target: t, sms: null, email, receiptIds: [] });
+      continue;
+    }
+    // Outside the try: a text that went out stays in the outcome whatever the email does.
+    const receiptIds: number[] = [];
+    let smsResult: DemoNoShowResult["outcomes"][number]["sms"] = null;
+    let drafted = { subject: "", body: "" };
     try {
-      const receiptIds: number[] = [];
       // Before the text goes out: a rerun once the mailbox can send would text them twice.
       const hold = opts.dryRun ? null : pinnedSenderHold(t.email);
       if (hold) throw new SendDeferredError(hold.reason, hold);
 
       // SMS first (same-day)
-      let smsResult: DemoNoShowResult["outcomes"][number]["sms"] = null;
       if (!opts.skipSms && t.phone) {
         const sms = await draftSmsBody(cfg.founderName, cfg.productOneLiner, t);
         let sent = false;
@@ -86,6 +97,7 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
           `WHAT THEY WANTED: ${t.whatTheyWanted ?? "(not captured at booking)"}`,
         ].join("\n"),
       });
+      drafted = { subject: draft.subject, body: draft.body };
       const flags = lintEmail(draft.subject, draft.body, 100);
 
       const send = await sendDraftedEmail({
@@ -126,6 +138,16 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
         receiptIds,
       });
     } catch (err) {
+      const texted = smsResult?.sent === true;
+      if (texted && isSendDeferred(err)) {
+        // A throw would lose the text, and a rerun would send it again.
+        const hold = senderHoldOf(err);
+        const flag = deferredFlag(err as Error);
+        if (hold && !hold.identityId) poolHeld = flag;
+        const email = { ...drafted, sent: false, flags: [flag] };
+        outcomes.push({ target: t, sms: smsResult, email, receiptIds });
+        continue;
+      }
       const held = senderHeldFlag(err, opts.targets.length);
       if (held) {
         outcomes.push({
@@ -143,9 +165,9 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
       const stub = errorDraft((err as Error)?.message);
       outcomes.push({
         target: t,
-        sms: null,
+        sms: texted ? smsResult : null,
         email: { subject: stub.subject, body: stub.body, sent: stub.sent, flags: stub.flags },
-        receiptIds: stub.receiptIds,
+        receiptIds: [...receiptIds, ...stub.receiptIds],
       });
     }
   }

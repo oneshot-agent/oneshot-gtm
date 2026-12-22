@@ -1,16 +1,17 @@
 import {
   cadenceGoalId,
   getLedger,
+  isSendDeferred,
   loadConfig,
   pinnedSenderHold,
   sendEmail,
-  senderHoldOf,
   voiceCall,
   type VoiceCallResult,
   outboundSendKey,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
+  deferredFlag,
   humanizeDraft,
   lintEmail,
   repairWritingLints,
@@ -61,10 +62,10 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
     const receiptIds: number[] = [];
     const window = t.callWindow ?? "in the next 30 minutes";
 
-    // Their mailbox can't send: leave the whole target, call included, for a
-    // run that can do all of it.
-    const emails = !opts.skipPrepEmail || !opts.skipSummaryEmail;
-    const hold = !opts.dryRun && emails ? pinnedSenderHold(t.email) : null;
+    // Their mailbox can't send the prep email that comes before the call: leave
+    // the whole target for a run that can do all of it. A summary comes after,
+    // so it never keeps the call from being made.
+    const hold = opts.dryRun || opts.skipPrepEmail ? null : pinnedSenderHold(t.email);
     if (hold) {
       const flags = [`${SENDER_HELD_FLAG}: ${hold.reason}`];
       const prepEmail = { subject: "", body: "", sent: false, flags };
@@ -201,11 +202,10 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
           receiptIds.push(send.receiptId);
           sent = true;
         } catch (err) {
-          // The call is made: running out of sends since keeps its outcome and
-          // the unsent summary, instead of losing both to a throw.
-          const late = senderHoldOf(err);
-          if (!late) throw err;
-          flags.push(`${SENDER_HELD_FLAG}: ${late.reason}`);
+          // The call is made: a summary that has to wait keeps its text and
+          // the call's outcome, instead of losing both to a throw.
+          if (!isSendDeferred(err)) throw err;
+          flags.push(deferredFlag(err as Error));
         }
       }
       summaryEmail = { ...draft, sent, flags };

@@ -6,16 +6,31 @@ import type { EmailIdentity } from "@oneshot-gtm/core";
 // step due with its draft and its sender. Stubbed Gmail transport and model.
 
 let llmCalls = 0;
+/** Runs while a draft is written: what changes between a play's check and its send. */
+let onLlmCall: (() => void) | null = null;
+const REPLY = {
+  subject: "Your clinic calendar",
+  body: "Hi there,\n\nWe can move your bookings over this week. Should I send the plan?",
+  message: "Sorry we missed you. Want another time?",
+};
 vi.mock("@oneshot-gtm/intel", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
   return {
     ...actual,
     complete: async () => {
       llmCalls++;
-      return { content: JSON.stringify({ subject: "a subject", body: "a body" }) };
+      onLlmCall?.();
+      return { content: JSON.stringify(REPLY) };
     },
   };
 });
+
+const paid = vi.hoisted(() => ({ sms: vi.fn(), call: vi.fn() }));
+vi.mock("@oneshot-gtm/core", async () => ({
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
+  sendSms: paid.sms,
+  voiceCall: paid.call,
+}));
 
 const core = await import("@oneshot-gtm/core");
 const { getLedger, loadConfig, saveConfig } = core;
@@ -83,7 +98,10 @@ beforeEach(() => {
   for (const address of ["a@alpha.example", "b@alpha.example"])
     core.saveGmailToken(`gmail:${address}`, { refreshToken: "rt", address });
   llmCalls = 0;
+  onLlmCall = null;
   sent = [];
+  paid.sms.mockReset().mockResolvedValue({ result: {}, receiptId: 901 });
+  paid.call.mockReset().mockResolvedValue({ result: { summary: "went well" }, receiptId: 902 });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -176,6 +194,109 @@ describe("a run over several people", () => {
       plays.runBreakupRevive({ dryRun: false, targets: [targets[0]!] as never }),
     ).rejects.toMatchObject({ name: "SendDeferredError" });
     expect(sent).not.toContain(targets[0]!.email);
-    expect(drafted[1]!.flags.some(plays.isSenderHeldFlag)).toBe(false);
+    expect(drafted[1]).toMatchObject({ sent: true, flags: [] });
+    expect(sent).toEqual([targets[1]!.email]);
+  });
+
+  const B = "gmail:b@alpha.example";
+  const person = (sender?: string) => {
+    const email = `guest${++n}@gamma.example`;
+    if (sender) getLedger().assignSender(email, sender);
+    return {
+      name: "Ana Ruiz",
+      email,
+      phone: "+15550100",
+      company: "Gamma",
+      missedAt: "2026-12-21",
+      rescheduleLink: "https://cal.example/again",
+    };
+  };
+  const heldFlag = [expect.stringMatching(/^sender-held: /)];
+
+  it("demo-no-show keeps a text that went out when the email is then held", async () => {
+    for (const others of [0, 1]) {
+      caps(5, 20);
+      // The second draft is the email's, after the text.
+      const start = llmCalls;
+      onLlmCall = () => {
+        if (llmCalls === start + 2) caps(0, 20);
+      };
+      const targets = [person(A), ...Array.from({ length: others }, () => person(B))];
+      const { outcomes } = await plays.runDemoNoShow({ dryRun: false, targets });
+      expect(outcomes[0]).toMatchObject({
+        sms: { sent: true },
+        email: { sent: false, subject: REPLY.subject, flags: heldFlag },
+        receiptIds: [901],
+      });
+      expect(outcomes.slice(1).map((o) => o.email.sent)).toEqual(others ? [true] : []);
+    }
+  });
+
+  it("demo-no-show texts nobody else once the whole pool is out of sends", async () => {
+    caps(5);
+    onLlmCall = () => {
+      if (llmCalls === 2) caps(0);
+    };
+    const { outcomes } = await plays.runDemoNoShow({
+      dryRun: false,
+      targets: [person(), person()],
+    });
+    expect(outcomes).toMatchObject([
+      { sms: { sent: true }, receiptIds: [901], email: { sent: false, flags: heldFlag } },
+      { sms: null, receiptIds: [], email: { sent: false, flags: heldFlag } },
+    ]);
+    expect(paid.sms).toHaveBeenCalledTimes(1);
+  });
+
+  it("demo-no-show held before the text sends no text", async () => {
+    caps(0, 20);
+    const { outcomes } = await plays.runDemoNoShow({
+      dryRun: false,
+      targets: [person(A), person(B)],
+    });
+    expect(outcomes[0]).toMatchObject({ sms: null, receiptIds: [], email: { flags: heldFlag } });
+    await expect(
+      plays.runDemoNoShow({ dryRun: false, targets: [person(A)] }),
+    ).rejects.toMatchObject({ name: "SendDeferredError" });
+    expect(paid.sms).toHaveBeenCalledTimes(1);
+  });
+
+  it("pmf-survey holds a person whose mailbox fills up mid-run and goes on", async () => {
+    caps(5, 20);
+    onLlmCall = () => caps(0, 20);
+    const [first, second] = [person(A).email, person(B).email];
+    const deploy = (cohortEmails: string[]) =>
+      plays.deployPmfSurvey({
+        cohortEmails,
+        productName: "Slotly",
+        productDescription: "a scheduling tool",
+        customSurveyUrl: "https://forms.example/pmf",
+        dryRun: false,
+      });
+    const { emailsDrafted } = await deploy([first, second]);
+    expect(emailsDrafted).toMatchObject([
+      { to: first, sent: false, flags: heldFlag, receiptIds: [] },
+      { to: second, sent: true, flags: [] },
+    ]);
+    expect(sent).toEqual([second]);
+    // Anything but a hold still stops the run.
+    getLedger().assignSender("gone@gamma.example", "gmail:removed@alpha.example");
+    await expect(deploy(["gone@gamma.example"])).rejects.toThrow();
+  });
+
+  it("concierge calls without a prep email from a paused mailbox, and holds only the summary", async () => {
+    caps(0, 20);
+    const targets = [person(A)];
+    const { outcomes } = await plays.runConcierge({ dryRun: false, targets, skipPrepEmail: true });
+    expect(outcomes[0]).toMatchObject({
+      prepEmail: null,
+      voice: { summary: "went well" },
+      summaryEmail: { sent: false, subject: REPLY.subject, flags: heldFlag },
+      receiptIds: [902],
+    });
+    // With a prep email first, the whole person waits.
+    const withPrep = await plays.runConcierge({ dryRun: false, targets });
+    expect(withPrep.outcomes[0]).toMatchObject({ prepEmail: { flags: heldFlag }, voice: null });
+    expect(paid.call).toHaveBeenCalledTimes(1);
   });
 });

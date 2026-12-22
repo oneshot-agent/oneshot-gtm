@@ -80,6 +80,19 @@ describe("commandFindDrain without --fail-on-empty", () => {
     expect(stderr.join("")).toBe("");
   });
 
+  it("prints why rows were deferred when the spend ceiling also halted the run", async () => {
+    nextOutcome = outcome({
+      deferred: 2,
+      deferredReasons: { "a@alpha.example is paused": 2 },
+      haltedReason: "daily spend ceiling reached",
+    });
+    await commandFindDrain({ play: "podcast-guest", dryRun: false });
+    const out = stdout.join("");
+    expect(out).toContain("2 row(s) deferred");
+    expect(out).toContain("2: a@alpha.example is paused");
+    expect([...stderr, ...stdout].join("")).toContain("daily spend ceiling reached");
+  });
+
   it("exits 0 even when rows errored", async () => {
     nextOutcome = outcome({ drained: 2, sent: 1, errors: [{ id: 7, message: "send failed" }] });
     await expect(

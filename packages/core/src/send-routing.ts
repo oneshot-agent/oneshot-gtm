@@ -491,7 +491,7 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
  * its own reservation under one BEGIN IMMEDIATE, so concurrent pickers, in
  * this process or another, can't all see the same remaining cap (#794).
  * A pinned sender (the follow-up path) takes its slot the same way.
- * `reservationId` is null when nothing was reserved (uncapped group, replay).
+ * `reservationId` is null when nothing was reserved (uncapped group).
  * The caller consumes it by passing it to the receipt write and frees
  * it with `releaseSendReservation` on a failed or deferred send.
  */
@@ -499,10 +499,6 @@ export function resolveSenderSlot(
   to: string,
   now = new Date(),
   resolvedSmtp?: ReadonlySet<string>,
-  opts: {
-    /** The transport already took this email; recording it sends nothing, so it needs no slot. */
-    replay?: boolean;
-  } = {},
 ): { identity: EmailIdentity; reservationId: number | null } {
   const cfg = loadConfig();
   const identities = resolveIdentities(cfg);
@@ -511,7 +507,6 @@ export function resolveSenderSlot(
   const pinned = (identity: EmailIdentity) => {
     const issue = credentialIssue(identity);
     if (issue) throw new SendDeferredError(issue);
-    if (opts.replay) return { identity, reservationId: null };
     return ledger.withSendCapacityLock(() => {
       const pool = computeCapacities(identities, now);
       const hold = holdFor(identity, pool);

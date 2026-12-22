@@ -1562,17 +1562,7 @@ function CadencesPage() {
                                       <Button
                                         variant={!sendDisabled ? "primary" : "ghost"}
                                         size="sm"
-                                        title={
-                                          heldTitle
-                                            ? heldTitle
-                                            : !draft
-                                              ? "click Preview first"
-                                              : draftHeld
-                                                ? `held · ${draftHeld.next}`
-                                                : c.nextStepIsBreakup
-                                                  ? `send breakup (final touch) — sends now, no more emails after this${earlyNote}`
-                                                  : `send next step — sends now${earlyNote}`
-                                        }
+                                        title={sendTitle}
                                         disabled={sendDisabled}
                                         onClick={() => {
                                           if (!draft) return;

@@ -1927,6 +1927,12 @@ export function senderHeldFlag(err: unknown, targetCount: number): string | null
   return hold?.identityId && targetCount > 1 ? `${SENDER_HELD_FLAG}: ${hold.reason}` : null;
 }
 
+/** The flag for an email deferred after its target's text or call went out, where a throw would lose that record. */
+export function deferredFlag(err: Error): string {
+  const hold = senderHoldOf(err);
+  return hold ? `${SENDER_HELD_FLAG}: ${hold.reason}` : `deferred: ${err.message}`;
+}
+
 export interface SendDraftedResult {
   receiptIds: number[];
   sent: boolean;

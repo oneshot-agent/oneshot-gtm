@@ -1155,6 +1155,11 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
     }
   }
   assertSendClaim(`email to ${input.to}`);
+  // Already taken by a transport: only its record can be missing, so it is
+  // written here, with no sender slot and without reaching any transport. One
+  // that ignores the key (the Smartlead API) would send the email again.
+  const prior = acceptedSendOf(input);
+  if (prior) return replayKeyedSend(prior, input.to, ctx);
   const resolvedSmtp = new Set<string>();
   if (!getLedger().getSenderAssignment(input.to)) {
     let missing: SendDeferredError | undefined;
@@ -1183,12 +1188,7 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
-  const prior = input.idempotencyKey ? getLedger().outboundSends.get(input.idempotencyKey) : null;
-  const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp, {
-    // Already taken by the transport: only its record is missing, and a paused
-    // or full mailbox must not keep it from being written.
-    replay: prior != null && transportAccepted(prior),
-  });
+  const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp);
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
   // that ends the attempt frees it here. An UncertainSendError keeps it: the
@@ -1203,6 +1203,21 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
     if (!(err instanceof UncertainSendError)) releaseSendReservation(reservationId);
     throw err;
   }
+}
+
+/** The recorded send of this very email, once a transport has accepted it; null otherwise. */
+function acceptedSendOf(input: SendEmailInput): OutboundSend | null {
+  let key = input.idempotencyKey;
+  if (!key) {
+    // The content key names its sender: the one this address is pinned to.
+    const pinned = getLedger().getSenderAssignment(input.to);
+    const identity = resolveIdentities(loadConfig()).find((i) => i.id === pinned);
+    if (!identity) return null;
+    const dropsThread = input.thread != null && emailThreadGap(input.thread, identity) != null;
+    key = contentSendKey(identity.id, dropsThread ? newEmailFrom(input) : input);
+  }
+  const prior = getLedger().outboundSends.get(key);
+  return prior && transportAccepted(prior) ? prior : null;
 }
 
 async function dispatchViaIdentity(
