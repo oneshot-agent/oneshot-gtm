@@ -12,6 +12,8 @@
  * The second and third groups are dropped here.
  */
 
+import { skippedForCost } from "./_product-research.ts";
+
 /** Keys that describe the source workspace's positioning or its judgment, never the prospect. */
 export const WORKSPACE_SPECIFIC_PAYLOAD_KEYS: readonly string[] = [
   "yourEdge",
@@ -37,6 +39,8 @@ export function portableQueuePayload(payload: unknown): Record<string, unknown> 
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
     if (WORKSPACE_SPECIFIC_PAYLOAD_KEYS.includes(key)) continue;
+    // The source finder's budget refused it: here it would ask a drain to buy the read.
+    if (key === "productResearch" && skippedForCost(value as { warning?: unknown })) continue;
     out[key] = value;
   }
   return out;

@@ -2191,9 +2191,12 @@ export class QueueStore {
     expect?: Array<{ path: string; value: string | null }>;
     expectPayloadJson?: string;
     discardDraft?: boolean;
+    leaseHeldAt?: string;
   }): boolean {
     const guards = input.expect ?? [];
     const whole = input.expectPayloadJson !== undefined;
+    const lease = whole ? input.leaseHeldAt : undefined;
+    // A drain adding research to its own row keeps the approval it is sending under.
     // A live drain lease holds the row: the drain sends from the payload it
     // claimed, so a patch now would store one offer while it sends another.
     const cutoff = new Date(Date.now() - DRAIN_LEASE_SECONDS * 1000).toISOString();
@@ -2202,18 +2205,19 @@ export class QueueStore {
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
               AND send_started_at IS NULL
-              AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+              AND (drain_claimed_at IS NULL OR drain_claimed_at < ?${lease ? " OR drain_claimed_at = ?" : ""})
               AND json_valid(payload_json)${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
           JSON.stringify(input.patch),
           input.id,
           cutoff,
+          ...(lease ? [lease] : []),
           ...(whole ? [input.expectPayloadJson!] : []),
           ...guards.flatMap((g) => [g.path, g.value]),
         );

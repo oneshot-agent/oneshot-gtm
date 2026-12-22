@@ -67,40 +67,18 @@ const capacity = vi.fn(() => true);
 const credentials = vi.fn<(to: string | null) => string | null>(() => null);
 
 vi.mock("@oneshot-gtm/core", async () => ({
+  // Everything not faked below is the real thing, so a new import needs no edit here.
+  ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   getLedger: () => ledgerStub,
   cadenceGoalId: () => "goal",
   recoverAcceptedEmailReceipt: () => 8,
   recordContactTouch: vi.fn(),
-  extractBusinessAddress: (
-    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
-  ).extractBusinessAddress,
   hasAnySendCapacity: capacity,
-  acceptedSendTime: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
-    .acceptedSendTime,
   senderCredentialIssue: credentials,
-  outboundSendKey: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
-    .outboundSendKey,
-  transportAccepted: (
-    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
-  ).transportAccepted,
   currentWorkspaceName: () => "alpha",
   CONTACTED_ELSEWHERE_FLAG: "contacted-elsewhere",
   recentTouchElsewhere: vi.fn(() => null),
   liveCadenceElsewhere: vi.fn(() => null),
-  channelOf: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
-    .channelOf,
-  firstTouchSender: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
-    .firstTouchSender,
-  // The real trigger-config overlay (queue-target delegates to core); it reads
-  // triggers through the lookup queue-target passes, i.e. this ledger stub.
-  resolveTriggerOverlay: (
-    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
-  ).resolveTriggerOverlay,
-  overlayOfferAngles: (
-    await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")
-  ).overlayOfferAngles,
-  withSendFence: (await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core"))
-    .withSendFence,
   isSendDeferred: (err: unknown) => err instanceof Error && err.name === "SendDeferredError",
   isLinkedInSendPending: (err: unknown) =>
     err instanceof Error && err.name === "LinkedInSendPendingError",
