@@ -11,6 +11,8 @@ let emailDrafts = new Map<number, string | undefined>();
 
 /** The stored prospect, for the title check. */
 let prospect: { title: string; company: string } | null = null;
+/** When the provider accepted the current step's email, if it did. */
+let acceptedAt: string | null = null;
 
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
@@ -39,8 +41,12 @@ vi.mock("@oneshot-gtm/core", async () => {
               hold_reason: "out-of-office",
               return_date: "2026-11-09",
             }
-          : { held_until: null },
+          : { held_until: null, current_step: 1 },
       getProspectById: () => prospect,
+      hasSentSequenceEvent: () => false,
+      outboundSends: {
+        get: () => (acceptedAt ? { status: "submitted", submittedAt: acceptedAt } : null),
+      },
       getCadenceDraft: (item: { prospectId: number }) =>
         emailDrafts.has(item.prospectId)
           ? {
@@ -282,8 +288,15 @@ describe("sendCadenceBatchRoute (fire-and-forget)", () => {
         }),
       ]);
       expect(sendBatchMock).not.toHaveBeenCalled();
+      // One the provider already accepted goes on, to be recorded.
+      acceptedAt = "2026-11-02T00:00:00.000Z";
+      sendBatchMock.mockResolvedValue([]);
+      const accepted = await sendCadenceBatchRoute(
+        jsonBody({ items: [{ prospectId: 1, playName: "show-hn" }] }),
+      );
+      expect(accepted.status).toBe(202);
     } finally {
-      prospect = null;
+      prospect = acceptedAt = null;
     }
   });
 

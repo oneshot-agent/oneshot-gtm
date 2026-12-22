@@ -1977,6 +1977,23 @@ export function employerRefusal(
   return { error: titleConflictNote(conflict), key: conflict.key };
 }
 
+/**
+ * True when the current step's email already went out: a recorded event, or a
+ * send the provider accepted before its event was written. Sending such a step
+ * only records it, so a title hold lets it through.
+ */
+export function cadenceStepAccepted(input: { prospectId: number; playName: string }): boolean {
+  const ledger = getLedger();
+  const current = ledger.getCadence(input.prospectId, input.playName)?.current_step;
+  if (current === undefined) return false;
+  const step = current + 1;
+  if (ledger.hasSentSequenceEvent(input.prospectId, input.playName, step)) return true;
+  const prior = ledger.outboundSends.get(
+    outboundSendKey({ play: input.playName, who: `prospect:${input.prospectId}`, step }),
+  );
+  return !!prior && transportAccepted(prior);
+}
+
 /** Why a step waits for a confirmed single send, naming both employers. */
 export function titleConflictNote(conflict: TitleCompanyConflict): string {
   return `${TITLE_COMPANY_FLAG}: ${describeTitleConflict(conflict)}`;
@@ -2080,8 +2097,9 @@ async function reconcileEmailStep(
   step: SequenceStep,
   claim: EmailStepClaim,
 ): Promise<RunCadenceStepResult | null> {
-  if (step.channel !== "email") return null;
   const ledger = getLedger();
+  const recorded = ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, stepEntryIndex + 1);
+  if (step.channel !== "email" && !recorded) return null;
   if (!withEmailStepClaim(opts, claim, () => {}))
     return { action: "skipped", payload: null, receiptIds: [], note: CLAIM_MOVED };
   const nextIndex = stepEntryIndex + 1;
@@ -2090,7 +2108,7 @@ async function reconcileEmailStep(
     who: `prospect:${opts.prospectId}`,
     step: nextIndex,
   });
-  if (ledger.hasSentSequenceEvent(opts.prospectId, opts.playName, nextIndex)) {
+  if (recorded) {
     const moved = withEmailStepClaim(opts, claim, () =>
       advancePastSentStep(opts, seq, stepEntryIndex, step),
     );
@@ -2632,6 +2650,10 @@ export async function runCadenceStepForProspect(
   ) {
     const conflict = cadenceTitleConflict(opts);
     if (conflict) {
+      // An email the provider already took is recorded, never held or redrafted.
+      const reconciled =
+        !opts.dryRun && (await reconcileEmailStep(opts, seq, stepEntryIndex, step, emailClaim));
+      if (reconciled) return reconciled;
       return {
         action: "skipped",
         payload: null,
@@ -3370,7 +3392,12 @@ export async function sendCadenceStep(input: {
   const cadence = ledger.getCadence(input.prospectId, input.playName);
   const seq = effectiveSequence(input.playName, input.prospectId);
   const step = cadence && seq?.steps[cadence.current_step];
-  if (cadence?.status === "active" && seq?.threadRequired && step) {
+  // Read again, not off the flag: a preview from before the check carries
+  // none, and a corrected title or company has cleared it since.
+  const refusal = employerRefusal(input, draft.payload);
+  // Records a step the provider already accepted, and can deliver nothing: a
+  // title hold stops a new email, not the record of one that went out.
+  if (cadence?.status === "active" && seq && step && (seq.threadRequired || refusal)) {
     const reconciled = await reconcileEmailStep(input, seq, cadence.current_step, step, {
       enrolledAt: cadence.enrolled_at,
       currentStep: cadence.current_step,
@@ -3384,9 +3411,6 @@ export async function sendCadenceStep(input: {
   if (lint.length > 0) {
     throw new Error(`draft held by lint (${lint.join(", ")}) — re-preview first`);
   }
-  // Read again, not off the flag: a preview from before the check carries
-  // none, and a corrected title or company has cleared it since.
-  const refusal = employerRefusal(input, draft.payload);
   if (refusal) throw new Error(refusal.error);
   // Written under another config than today's (or before drafts carried
   // one): only a confirmed single send ships it as it stands.

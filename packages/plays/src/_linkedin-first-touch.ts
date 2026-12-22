@@ -472,6 +472,9 @@ export async function sendLinkedInInvite(
   // (the claim is ours), and a second invite call must never be made. What is
   // recorded is the note LinkedIn received, whatever the draft says now.
   const pending = getLedger().linkedInPending.get(idempotencyKey);
+  // A first touch waits for the founder when the title names another employer
+  // than the company, as an email does; a cadence step was held at its preview.
+  const held = !input.continuation && !input.friend && !!titleCompanyHold(input.row.payload);
   if (pending && target && profile) {
     const byKey = (outcome: "confirm" | "release") => () => {
       settleLinkedInInviteClaim({ profile: target, workspace: input.workspace, outcome });
@@ -485,6 +488,8 @@ export async function sendLinkedInInvite(
     const unconfirmed = !pending.requestId;
     if (unconfirmed) {
       if (input.resumeOnly) return { sent: false, flags: [NOT_PENDING_FLAG] };
+      // This call may make the invite. The pending key stays for the approval.
+      if (held) return { sent: false, flags: [TITLE_COMPANY_FLAG] };
       // Everything may have changed since the 429 (an opt-out, a reply, a
       // conversation): the guard runs again, passing over only this invite's
       // own claim. A refusal sends nothing. The claim stays either way, since
@@ -547,10 +552,7 @@ export async function sendLinkedInInvite(
       flags: [`note-too-long: ${note.length}/${LINKEDIN_NOTE_HARD_LIMIT} characters`],
     };
   }
-  // A first touch waits for the founder when the title names another employer
-  // than the company, as an email does; a cadence step was held at its preview.
-  if (!input.continuation && !input.friend && titleCompanyHold(input.row.payload))
-    return { sent: false, flags: [TITLE_COMPANY_FLAG] };
+  if (held) return { sent: false, flags: [TITLE_COMPANY_FLAG] };
   // The guard every invite passes: a personal profile, a person's name, no
   // opt-out or engagement elsewhere, a passing ICP verdict, and a profile
   // nobody has invited. A refusal is recoverable; a sent invite is not. It

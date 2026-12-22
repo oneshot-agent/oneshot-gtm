@@ -744,6 +744,27 @@ describe("sendLinkedInInvite", () => {
       expect(inviteKeys(next.calls)).toEqual(["gtm:alpha:queue:7:invite"]);
     });
 
+    it("the resend waits while the title names another employer; polling a known job does not", async () => {
+      const held = { title: "Controller at Cedar Craft" };
+      const approved = { ...held, titleCompanyApproved: "controller at cedar craft @ acme" };
+      const send = (payload: Record<string, unknown>, s: ReturnType<typeof sender>["sender"]) =>
+        sendLinkedInInvite({ row: row(payload), note: "hi", sender: s, workspace: "alpha" });
+      await send(approved, tooMany().sender).catch(() => {});
+      _resetInviteLimitsCacheForTests();
+      const next = sender({ invitation_id: "inv-1", status: "sent" });
+      expect(await send(held, next.sender)).toEqual({
+        sent: false,
+        flags: ["title-company-conflict"],
+      });
+      expect(next.calls).toEqual([]);
+      // Still pending under its key, so the approval picks it up.
+      const key = "gtm:alpha:queue:7:invite";
+      expect(pendingSends.has(key)).toBe(true);
+      pendingSends.set(key, { ...pendingSends.get(key), requestId: "job-1" });
+      expect(await send(held, next.sender)).toMatchObject({ sent: true });
+      expect(inviteKeys(next.calls)).toEqual([]);
+    });
+
     it("a 429 resend refused before submission keeps the claim, the slot and the pending key: the first may have gone out", async () => {
       await sendLinkedInInvite({
         row: row(),

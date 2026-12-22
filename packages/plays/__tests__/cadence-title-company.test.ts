@@ -9,6 +9,8 @@ import { Ledger } from "../../core/src/ledger.ts";
 let ledger: Ledger;
 let drafts = 0;
 const sent: string[] = [];
+/** Replays asked for as a reply with no thread: those can deliver nothing. */
+const recordOnly: string[] = [];
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -22,8 +24,8 @@ vi.mock("@oneshot-gtm/core", async () => {
       directMailMotions: { multiplier: null },
       linkedinContinuation: false,
     }),
-    sendEmail: async (input: { to: string }) => {
-      sent.push(input.to);
+    sendEmail: async (input: { to: string; requireThread?: boolean; thread?: unknown }) => {
+      (input.requireThread && !input.thread ? recordOnly : sent).push(input.to);
       const receiptId = ledger.recordReceipt({
         playName: PLAY,
         callType: "email",
@@ -42,8 +44,14 @@ vi.mock("@oneshot-gtm/intel", async () => ({
   },
 }));
 
-const { enrollInCadence, previewCadenceStep, runCadenceStepForProspect, sendCadenceStep } =
-  await import("../src/_cadence.ts");
+const {
+  cadenceStepAccepted,
+  enrollInCadence,
+  previewCadenceStep,
+  runCadenceStepForProspect,
+  sendCadenceStep,
+} = await import("../src/_cadence.ts");
+const { outboundSendKey } = await import("@oneshot-gtm/core");
 await import("../src/multiplier.ts"); // registers the sequence
 
 const PLAY = "multiplier";
@@ -71,7 +79,7 @@ const flagsOf = async (input: { prospectId: number; playName: string }) => {
 beforeEach(() => {
   ledger = new Ledger(":memory:");
   drafts = 0;
-  sent.length = 0;
+  sent.length = recordOnly.length = 0;
 });
 afterEach(() => ledger.close());
 
@@ -152,3 +160,74 @@ it("refuses Send until it is confirmed, whether or not the stored preview has th
   expect(out.receiptIds).toHaveLength(1);
   expect(sent).toEqual([email]);
 });
+
+/** A held prospect whose first follow-up the ledger has a send attempt for. */
+function attempted(status: "submitted" | "failed" | "uncertain") {
+  const row = enroll("Controller at Cedar Craft");
+  const payload = { kind: "email" as const, subject: "Cohort", body: "Would they use it?" };
+  ledger.setCadenceDraft({
+    ...row,
+    draft: { subject: payload.subject, body: payload.body, flags: [FLAG], payload },
+  });
+  const key = outboundSendKey({ play: PLAY, who: `prospect:${row.prospectId}`, step: 1 });
+  ledger.outboundSends.claim({
+    key,
+    identityId: "id-1",
+    transport: "smtp",
+    recipient: email,
+    subject: payload.subject,
+    body: payload.body,
+    messageId: null,
+    sentEvidence: false,
+  });
+  ledger.outboundSends.mark(key, status);
+  return row;
+}
+const stepOf = (row: { prospectId: number; playName: string }) =>
+  ledger.getCadence(row.prospectId, row.playName)?.current_step;
+
+it("records a held step the provider already accepted, without sending it again", async () => {
+  const clicked = attempted("submitted");
+  expect(cadenceStepAccepted(clicked)).toBe(true);
+  expect(await sendCadenceStep(clicked)).toMatchObject({
+    note: "accepted email reconciled without re-send",
+  });
+  expect(ledger.hasSentSequenceEvent(clicked.prospectId, PLAY, 1)).toBe(true);
+  expect(stepOf(clicked)).toBe(1);
+  ledger.close();
+  ledger = new Ledger(":memory:");
+  const unattended = attempted("submitted");
+  await runCadenceStepForProspect({ ...unattended, dryRun: false });
+  expect(stepOf(unattended)).toBe(1);
+  expect(recordOnly).toEqual([email, email]);
+  expect(sent).toEqual([]);
+  expect(drafts).toBe(0);
+});
+
+it("moves on a held step whose event was already recorded", async () => {
+  const row = attempted("failed");
+  ledger.recordSequenceEvent({
+    ...row,
+    stepIndex: 1,
+    channel: "email",
+    status: "sent",
+    metadata: {},
+  });
+  expect(cadenceStepAccepted(row)).toBe(true);
+  expect(await sendCadenceStep(row)).toMatchObject({
+    note: "already sent — reconciled without re-send",
+  });
+  expect(stepOf(row)).toBe(1);
+  expect([...sent, ...recordOnly]).toEqual([]);
+});
+
+it.each(["failed", "uncertain"] as const)(
+  "still refuses a held step whose send is %s",
+  async (status) => {
+    const row = attempted(status);
+    expect(cadenceStepAccepted(row)).toBe(false);
+    await expect(sendCadenceStep(row)).rejects.toThrow("the title names Cedar Craft");
+    expect(stepOf(row)).toBe(0);
+    expect([...sent, ...recordOnly]).toEqual([]);
+  },
+);

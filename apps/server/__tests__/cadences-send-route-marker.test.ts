@@ -14,6 +14,8 @@ let preview: { kind: string; configKey?: string } = { kind: "" };
 
 /** The stored prospect, for the title check. */
 let prospect: { title: string; company: string } | null = null;
+/** When the provider accepted the current step's email, if it did. */
+let acceptedAt: string | null = null;
 
 vi.mock("@oneshot-gtm/plays", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
@@ -37,6 +39,10 @@ vi.mock("@oneshot-gtm/core", async () => {
             }
           : { held_until: null, current_step: 1 },
       getProspectById: () => prospect,
+      hasSentSequenceEvent: () => false,
+      outboundSends: {
+        get: () => (acceptedAt ? { status: "submitted", submittedAt: acceptedAt } : null),
+      },
       getCadenceDraft: () => ({
         subject: "s",
         body: "b",
@@ -195,7 +201,7 @@ describe("sendCadenceStepRoute when their title names another employer", () => {
     prospect = { title: "Controller at Cedar Craft", company: "Lumo" };
   });
   afterEach(() => {
-    prospect = null;
+    prospect = acceptedAt = null;
   });
 
   it("409s naming both employers unless the founder confirms", async () => {
@@ -209,6 +215,15 @@ describe("sendCadenceStepRoute when their title names another employer", () => {
     expect((await sendCadenceStepRoute(withBody({ confirmEmployer: true }), params)).status).toBe(
       400,
     );
+  });
+
+  it("hands a step the provider already accepted to the worker, unconfirmed", async () => {
+    acceptedAt = "2026-11-02T00:00:00.000Z";
+    sendMock.mockResolvedValue({ action: "step-sent", payload: null, receiptIds: [1] });
+    expect((await sendCadenceStepRoute(withBody({}), params)).status).toBe(202);
+    await settle();
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock.mock.calls[0]![0]).not.toHaveProperty("confirmEmployer");
   });
 
   it("refuses a confirmation of another step or another pair", async () => {

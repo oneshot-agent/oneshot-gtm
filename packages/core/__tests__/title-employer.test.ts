@@ -161,6 +161,17 @@ describe("titleCompanyHold", () => {
     expect(titleCompanyHold(payload, person({ title: "CFO" }, "2026-11-02T00:00:00Z"))).toBeNull();
   });
 
+  it("counts the prospect's address only for the prospect's own company", () => {
+    const row = { title: "Controller at Cedar Craft", company: "Lumo" };
+    const former = person({ company: "Cedar Craft", email: "jo@cedarcraft.example" });
+    expect(titleCompanyHold(row, former)).toMatchObject({ company: "Lumo" });
+    // The same address does say who Lumo is when the prospect is at Lumo.
+    expect(titleCompanyHold(row, { ...former, company: "Lumo" })).toBeNull();
+    // The row's own domain counts whatever the prospect's company says.
+    const domain = { ...row, companyDomain: "cedarcraft.example" };
+    expect(titleCompanyHold(domain, former)).toBeNull();
+  });
+
   it("judges a cadence's prospect with the approval its row carries", () => {
     expect(titleCompanyHold(null, person({}))).not.toBeNull();
     const key = titleCompanyKey(payload.title, "Lumo");

@@ -208,8 +208,9 @@ const sameName = (a: string, b: string): boolean => tokensOf(a).join("") === tok
  * The conflict holding a payload's sends, unless `titleCompanyApproved`.
  * With `person` (a prospect in a cadence) the later source is judged: the
  * prospect when its research is newer than the row's, else the row, since a
- * first touch never overwrites a prospect stored before it. The row's names,
- * domains and the address count for the company only while it is the row's.
+ * first touch never overwrites a prospect stored before it. The row's names and
+ * domains count only for the row's company, the prospect's address only when it
+ * is the prospect's too: neither vouches for an employer they left.
  */
 export function titleCompanyHold(
   payload: unknown,
@@ -226,9 +227,10 @@ export function titleCompanyHold(
   const title = pick(person?.title, p["title"]);
   const company = pick(person?.company, rowCompany);
   if (typeof title !== "string" || typeof company !== "string") return null;
+  const own = person?.company && sameName(company, person.company) ? person.email : null;
   const known: ContactIdentity =
     !rowCompany || sameName(company, rowCompany)
-      ? mergeContactIdentities({ company, email: person?.email }, row)
+      ? mergeContactIdentities({ company, email: own }, row)
       : { company };
   const conflict = titleCompanyConflict(title, identityValues(known.company), [
     ...identityValues(known.email),
