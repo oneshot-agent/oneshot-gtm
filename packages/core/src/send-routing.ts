@@ -8,14 +8,28 @@ import { TRANSIENT_TOOL_CODES, VERDICT_CODES } from "./platform-health.ts";
 import { sqliteToIso, toSqliteUtc } from "./time.ts";
 import type { EmailIdentity } from "./types.ts";
 
+/** Why capacity keeps a cold email waiting: its mailbox is paused, today's cap is used, or what is left is kept for due follow-ups. */
+export type SenderHoldKind = "paused" | "cap" | "follow-ups";
+
+export interface SenderHold {
+  kind: SenderHoldKind;
+  /** The pinned identity this recipient waits for; null when no sender in the pool can take them. */
+  identityId: string | null;
+  reason: string;
+}
+
 /**
  * Thrown by sendEmail (pre-flight, before any network or LLM spend) when
- * no sender has capacity or a pinned sender needs credentials. Cadence
- * steps stay due and queue rows stay approved so they can be retried.
+ * no sender has capacity, a pinned sender is paused or at its cap, or a
+ * pinned sender needs credentials. Cadence steps stay due and queue rows
+ * stay approved so they can be retried.
  */
 export class SendDeferredError extends Error {
-  constructor(message: string) {
+  /** Set when capacity is the reason (not credentials, not another channel's limit). */
+  readonly senderHold?: SenderHold;
+  constructor(message: string, senderHold?: SenderHold) {
     super(message);
+    if (senderHold) this.senderHold = senderHold;
     // Explicit name so isSendDeferred works across module instances /
     // serialization boundaries where instanceof would lie.
     this.name = "SendDeferredError";
@@ -30,6 +44,12 @@ export function isSendDeferred(err: unknown): boolean {
   return (
     err instanceof Error && (err.name === "SendDeferredError" || err.name === "UncertainSendError")
   );
+}
+
+/** The capacity hold behind a deferral, or null. Name-based like `isSendDeferred`. */
+export function senderHoldOf(err: unknown): SenderHold | null {
+  if (!(err instanceof Error) || err.name !== "SendDeferredError") return null;
+  return (err as SendDeferredError).senderHold ?? null;
 }
 
 /**
@@ -186,6 +206,15 @@ export function warmupCap(
 }
 
 /**
+ * `maxPerDay` 0 pauses a mailbox: no cold email leaves it, intro or follow-up,
+ * until the cap is raised. Per identity, even when others on its domain can
+ * send. Replies to people who wrote back (`replyEmail`) still go.
+ */
+export function isSenderPaused(identity: EmailIdentity): boolean {
+  return identity.maxPerDay != null && identity.maxPerDay <= 0;
+}
+
+/**
  * The unit that shares one daily ceiling + warm-up ramp. OneShot reputation is
  * PER-DOMAIN, so oneshot identities with the same sendingDomain share a budget.
  * Gmail and Smartlead warm per-account, so each of those is its own group
@@ -314,11 +343,126 @@ export function remainingToday(identity: EmailIdentity, now = new Date()): numbe
   return capacityFor(computeCapacities([identity], now), identity).remaining;
 }
 
-/** True when at least one cap-group can still send today: lets the cadence engine skip LLM drafting on fully capped days. */
-export function hasAnySendCapacity(now = new Date()): boolean {
+/**
+ * Sends to leave free for due follow-ups, by the identity each is pinned to.
+ * An intro passes it so it can't take the last slots a follow-up needs: a
+ * follow-up can only use its own mailbox, an intro can use any or go tomorrow.
+ */
+export type FollowUpRoom = ReadonlyMap<string, number>;
+
+/** `room` summed per cap-group, since the members share one budget. */
+function roomByGroup(pool: PoolCapacity, room: FollowUpRoom | undefined): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [identityId, n] of room ?? []) {
+    const key = pool.groupOf.get(identityId);
+    if (key) out.set(key, (out.get(key) ?? 0) + n);
+  }
+  return out;
+}
+
+/**
+ * True when at least one cap-group can still send today: lets the cadence
+ * engine skip LLM drafting on fully capped days. With `followUpRoom`, whether
+ * a new intro can: what is kept for due follow-ups does not count.
+ */
+export function hasAnySendCapacity(now = new Date(), followUpRoom?: FollowUpRoom): boolean {
   const pool = computeCapacities(resolveIdentities(loadConfig()), now);
-  for (const g of pool.byGroup.values()) if (g.remaining > 0) return true;
+  const room = roomByGroup(pool, followUpRoom);
+  for (const [key, g] of pool.byGroup) if (g.remaining - (room.get(key) ?? 0) > 0) return true;
   return false;
+}
+
+/** Why `identity` can't take a cold email to someone pinned to it now, or null when it can. */
+function holdFor(
+  identity: EmailIdentity,
+  pool: PoolCapacity,
+  room: Map<string, number>,
+): SenderHold | null {
+  const who = identity.address ?? identity.id;
+  if (isSenderPaused(identity)) {
+    return {
+      kind: "paused",
+      identityId: identity.id,
+      reason: `${who} is paused (daily cap 0): sends from it wait until the cap is raised`,
+    };
+  }
+  const { remaining } = capacityFor(pool, identity);
+  if (remaining <= 0) {
+    return {
+      kind: "cap",
+      identityId: identity.id,
+      reason: `${who} has reached its daily cap: it sends again tomorrow`,
+    };
+  }
+  if (remaining - (room.get(capGroupKey(identity)) ?? 0) <= 0) {
+    return {
+      kind: "follow-ups",
+      identityId: identity.id,
+      reason: `today's remaining sends from ${who} are kept for follow-ups that are due`,
+    };
+  }
+  return null;
+}
+
+/** The identity of a thread started before rotation; null when no legacy-provider identity is left. */
+function legacySender(
+  cfg: ReturnType<typeof loadConfig>,
+  identities: EmailIdentity[],
+): EmailIdentity | null {
+  const gmail = cfg.emailProvider === "gmail";
+  const legacyId = gmail ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
+  return (
+    identities.find((i) => i.id === legacyId) ??
+    identities.find((i) => i.provider === (gmail ? "gmail" : "oneshot")) ??
+    null
+  );
+}
+
+/**
+ * Finds the sender an address is tied to: its assignment, or the legacy
+ * identity of a pre-rotation thread. Null for someone with no sender yet and
+ * for a pin no longer configured. Reads the pool once; writes nothing.
+ */
+export function pinnedSenderFinder(): (to: string) => EmailIdentity | null {
+  const cfg = loadConfig();
+  const identities = resolveIdentities(cfg);
+  const byId = new Map(identities.map((i) => [i.id, i]));
+  const ledger = getLedger();
+  return (to) => {
+    const assigned = ledger.getSenderAssignment(to);
+    if (assigned) return byId.get(assigned) ?? null;
+    return ledger.hasPriorEmailSend(to) ? legacySender(cfg, identities) : null;
+  };
+}
+
+/**
+ * Reads the hold on each address's pinned sender (`pinnedSenderFinder`)
+ * against one capacity snapshot, so a page of rows reads the pool once. Null
+ * with no sender to hold it. Advisory: the send checks again under the
+ * capacity lock.
+ */
+export function senderHoldChecker(
+  now = new Date(),
+  followUpRoom?: FollowUpRoom,
+): (to: string | null | undefined) => SenderHold | null {
+  const pool = computeCapacities(resolveIdentities(loadConfig()), now);
+  const room = roomByGroup(pool, followUpRoom);
+  const senderOf = pinnedSenderFinder();
+  return (to) => {
+    const sender = to ? senderOf(to) : null;
+    // Missing credentials have their own message and their own fix.
+    if (!sender || (!isSenderPaused(sender) && credentialIssue(sender))) return null;
+    return holdFor(sender, pool, room);
+  };
+}
+
+/** `senderHoldChecker` for one address: check it before paying for a draft. */
+export function pinnedSenderHold(
+  to: string | null | undefined,
+  now = new Date(),
+  followUpRoom?: FollowUpRoom,
+): SenderHold | null {
+  return to ? senderHoldChecker(now, followUpRoom)(to) : null;
 }
 
 /** Per-identity capacity for display (setup / doctor / CLI): the shared domain ceiling + both the domain total and this mailbox's own sends today. */
@@ -372,8 +516,9 @@ export function poolSendCapacity(now = new Date()): { sentToday: number; capToda
 /**
  * Which identity sends to this address. Resolution order:
  *  1. Existing pin → that identity (error if removed from the pool. Never
- *     silently re-route a live thread).
- *  2. Emailed pre-rotation → lazy-pin to the legacy identity.
+ *     silently re-route a live thread). Paused or at its cap, the send waits
+ *     for it: SendDeferredError, never another sender.
+ *  2. Emailed pre-rotation → lazy-pin to the legacy identity, then as above.
  *  3. Fresh prospect → capped groups by most remaining, tie → fewer own sends;
  *     uncapped groups are the overflow absorber ONLY (else ∞ always wins and
  *     warming accounts never get traffic). Pinned immediately for determinism.
@@ -388,14 +533,21 @@ export function resolveSenderIdentity(to: string, now = new Date()): EmailIdenti
  * pick reads used-today (confirmed receipts + live reservations) and records
  * its own reservation under one BEGIN IMMEDIATE, so concurrent pickers, in
  * this process or another, can't all see the same remaining cap (#794).
- * `reservationId` is null when nothing was reserved (pinned sender, uncapped
- * group). The caller consumes it by passing it to the receipt write and frees
+ * A pinned sender (the follow-up path) takes its slot the same way.
+ * `reservationId` is null when nothing was reserved (uncapped group, replay).
+ * The caller consumes it by passing it to the receipt write and frees
  * it with `releaseSendReservation` on a failed or deferred send.
  */
 export function resolveSenderSlot(
   to: string,
   now = new Date(),
   resolvedSmtp?: ReadonlySet<string>,
+  opts: {
+    /** An intro's: read under the lock, and left free for due follow-ups. */
+    followUpRoom?: () => FollowUpRoom;
+    /** The transport already took this email; recording it sends nothing, so it needs no slot. */
+    replay?: boolean;
+  } = {},
 ): { identity: EmailIdentity; reservationId: number | null } {
   const cfg = loadConfig();
   const identities = resolveIdentities(cfg);
@@ -404,13 +556,25 @@ export function resolveSenderSlot(
   const pinned = (identity: EmailIdentity) => {
     const issue = credentialIssue(identity);
     if (issue) throw new SendDeferredError(issue);
-    return { identity, reservationId: null };
+    if (opts.replay) return { identity, reservationId: null };
+    return ledger.withSendCapacityLock(() => {
+      const pool = computeCapacities(identities, now);
+      const hold = holdFor(identity, pool, roomByGroup(pool, opts.followUpRoom?.()));
+      if (hold) throw new SendDeferredError(hold.reason, hold);
+      const capped = capacityFor(pool, identity).remaining !== Infinity;
+      return {
+        identity,
+        reservationId: capped
+          ? ledger.reserveSendSlot(capGroupKey(identity), identity.id, now)
+          : null,
+      };
+    });
   };
 
   // Pinned senders (sender_assignments: the follow-up / same-thread path)
-  // bypass the capacity picker BY DESIGN: a live thread must keep its From
-  // address, so no cap check or reservation happens here. That is not the
-  // concurrent-overshoot bug the picker below guards against.
+  // skip the picker BY DESIGN: a live thread must keep its From address. They
+  // don't skip the cap: `pinned` takes a slot from that mailbox's own budget,
+  // and with none left (or the mailbox paused) the send waits for it.
   const assigned = ledger.getSenderAssignment(to);
   if (assigned) {
     const identity = byId.get(assigned);
@@ -423,10 +587,7 @@ export function resolveSenderSlot(
   }
 
   if (ledger.hasPriorEmailSend(to)) {
-    const legacyId = cfg.emailProvider === "gmail" ? LEGACY_GMAIL_ID : LEGACY_ONESHOT_ID;
-    const legacy =
-      byId.get(legacyId) ??
-      identities.find((i) => i.provider === (cfg.emailProvider === "gmail" ? "gmail" : "oneshot"));
+    const legacy = legacySender(cfg, identities);
     if (legacy) {
       const winner = ledger.assignSender(to, legacy.id);
       return pinned(byId.get(winner) ?? legacy);
@@ -440,6 +601,8 @@ export function resolveSenderSlot(
 
   return ledger.withSendCapacityLock(() => {
     const pool = computeCapacities(identities, now);
+    const room = roomByGroup(pool, opts.followUpRoom?.());
+    let keptForFollowUps = false;
     let best: { identity: EmailIdentity; remaining: number; sent: number } | null = null;
     let overflow: EmailIdentity | null = null;
     for (const identity of identities) {
@@ -450,10 +613,16 @@ export function resolveSenderSlot(
         ledger.mailboxes.health(identity)?.status === "syncing"
       )
         continue;
-      const { remaining, sent } = capacityFor(pool, identity);
-      if (remaining <= 0) continue;
-      if (remaining === Infinity) {
+      if (isSenderPaused(identity)) continue;
+      const { remaining: left, sent } = capacityFor(pool, identity);
+      if (left <= 0) continue;
+      if (left === Infinity) {
         overflow ??= identity;
+        continue;
+      }
+      const remaining = left - (room.get(capGroupKey(identity)) ?? 0);
+      if (remaining <= 0) {
+        keptForFollowUps = true;
         continue;
       }
       if (
@@ -466,14 +635,18 @@ export function resolveSenderSlot(
     }
     const picked = best?.identity ?? overflow;
     if (!picked) {
-      throw new SendDeferredError(
-        "no sender has capacity — check daily caps and mailbox credentials",
-      );
+      const reason = keptForFollowUps
+        ? "today's remaining sends are kept for follow-ups that are due"
+        : "no sender has capacity — check daily caps and mailbox credentials";
+      throw new SendDeferredError(reason, {
+        kind: keptForFollowUps ? "follow-ups" : "cap",
+        identityId: null,
+        reason,
+      });
     }
     const winner = ledger.assignSender(to, picked.id);
     if (winner !== picked.id) return pinned(byId.get(winner) ?? picked);
-    // Uncapped groups have no budget to hold; a lost first-touch race means
-    // the winner's own pick already holds its slot.
+    // Uncapped groups have no budget to hold.
     const reservationId = best ? ledger.reserveSendSlot(capGroupKey(picked), picked.id, now) : null;
     return { identity: picked, reservationId };
   });

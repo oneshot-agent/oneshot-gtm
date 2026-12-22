@@ -4,11 +4,12 @@ import {
   getLedger,
   listInbox,
   loadConfig,
+  pinnedSenderHold,
   sendEmail,
   outboundSendKey,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt } from "@oneshot-gtm/intel";
-import { draftEmailFromPrompt, lintEmail } from "./_lib.ts";
+import { draftEmailFromPrompt, lintEmail, SENDER_HELD_FLAG } from "./_lib.ts";
 
 const PLAY_NAME = "pmf-survey";
 
@@ -78,6 +79,20 @@ export async function deployPmfSurvey(input: PmfSurveyDeployInput): Promise<PmfS
 
   const emailsDrafted: PmfSurveyDeployResult["emailsDrafted"] = [];
   for (const userEmail of input.cohortEmails) {
+    // Their mailbox is paused or full: not drafted, and the rest still go.
+    const hold = input.dryRun ? null : pinnedSenderHold(userEmail);
+    if (hold) {
+      const flags = [`${SENDER_HELD_FLAG}: ${hold.reason}`];
+      emailsDrafted.push({
+        to: userEmail,
+        subject: "",
+        body: "",
+        flags,
+        sent: false,
+        receiptIds: [],
+      });
+      continue;
+    }
     const draft = await draftEmailFromPrompt({
       promptName: "pmf-survey-email",
       maxBodyWords: 200,

@@ -133,8 +133,9 @@ describe("resolveSenderIdentity", () => {
     for (let i = 0; i < 3; i++) recordSend(gmailA.id);
     const first = resolveSenderIdentity("new@acme.com");
     expect(first.id).toBe(gmailB.id);
-    // Sticky even after B's capacity drops below A's.
-    for (let i = 0; i < 9; i++) recordSend(gmailB.id);
+    // Sticky even after B's capacity drops below A's. The first pick holds a
+    // slot, so 8 sends leave B exactly the one this send takes.
+    for (let i = 0; i < 8; i++) recordSend(gmailB.id);
     expect(resolveSenderIdentity("new@acme.com").id).toBe(gmailB.id);
   });
 

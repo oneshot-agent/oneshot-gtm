@@ -2,13 +2,21 @@ import {
   cadenceGoalId,
   getLedger,
   loadConfig,
+  pinnedSenderHold,
   sendEmail,
+  senderHoldOf,
   voiceCall,
   type VoiceCallResult,
   outboundSendKey,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
-import { humanizeDraft, lintEmail, repairWritingLints, withVoiceLines } from "./_lib.ts";
+import {
+  humanizeDraft,
+  lintEmail,
+  repairWritingLints,
+  SENDER_HELD_FLAG,
+  withVoiceLines,
+} from "./_lib.ts";
 
 const PLAY_NAME = "concierge";
 
@@ -52,6 +60,17 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
   for (const t of opts.targets) {
     const receiptIds: number[] = [];
     const window = t.callWindow ?? "in the next 30 minutes";
+
+    // Their mailbox can't send: leave the whole target, call included, for a
+    // run that can do all of it.
+    const emails = !opts.skipPrepEmail || !opts.skipSummaryEmail;
+    const hold = !opts.dryRun && emails ? pinnedSenderHold(t.email) : null;
+    if (hold) {
+      const flags = [`${SENDER_HELD_FLAG}: ${hold.reason}`];
+      const prepEmail = { subject: "", body: "", sent: false, flags };
+      outcomes.push({ target: t, prepEmail, voice: null, summaryEmail: null, receiptIds });
+      continue;
+    }
 
     // 1. Pre-call email (optional)
     let prepEmail: ConciergeRunResult["outcomes"][number]["prepEmail"] = null;
@@ -165,21 +184,29 @@ export async function runConcierge(opts: ConciergeRunOptions): Promise<Concierge
       const flags = lintEmail(draft.subject, draft.body, 100);
       let sent = false;
       if (!opts.dryRun && flags.length === 0) {
-        const send = await sendEmail(
-          {
-            to: t.email,
-            subject: draft.subject,
-            body: draft.body,
-            idempotencyKey: outboundSendKey({
-              play: PLAY_NAME,
-              who: t.email,
-              step: `summary:${new Date().toISOString().slice(0, 10)}`,
-            }),
-          },
-          { playName: PLAY_NAME },
-        );
-        receiptIds.push(send.receiptId);
-        sent = true;
+        try {
+          const send = await sendEmail(
+            {
+              to: t.email,
+              subject: draft.subject,
+              body: draft.body,
+              idempotencyKey: outboundSendKey({
+                play: PLAY_NAME,
+                who: t.email,
+                step: `summary:${new Date().toISOString().slice(0, 10)}`,
+              }),
+            },
+            { playName: PLAY_NAME },
+          );
+          receiptIds.push(send.receiptId);
+          sent = true;
+        } catch (err) {
+          // The call is made: running out of sends since keeps its outcome and
+          // the unsent summary, instead of losing both to a throw.
+          const late = senderHoldOf(err);
+          if (!late) throw err;
+          flags.push(`${SENDER_HELD_FLAG}: ${late.reason}`);
+        }
       }
       summaryEmail = { ...draft, sent, flags };
     }

@@ -204,6 +204,18 @@ describe("mailWaitingRows", () => {
   });
 });
 
+describe("held by its own mailbox", () => {
+  it("says so in place of overdue when paused, and beside it at the cap", () => {
+    const label = (kind: "paused" | "cap") =>
+      cadenceStateLabel(cadence({ nextDueAt: daysAgo(5), senderHold: { kind, reason: "r" } }), now);
+    expect(label("paused").text).toBe(
+      "step 2 of 4 · sent 3d ago · due 5d ago · held · mailbox paused",
+    );
+    expect(label("paused").tone).toBe("muted");
+    expect(label("cap").text).toContain("overdue · due 5d ago · held · mailbox at today's cap");
+  });
+});
+
 describe("held by another workspace's touch", () => {
   const held = {
     workspace: "beta",

@@ -288,6 +288,13 @@ export interface CadenceView {
    */
   heldElsewhere: CadenceHeldElsewhere | null;
   /**
+   * The next email waits for its own mailbox: `paused` (daily cap 0) until the
+   * cap is raised, or `cap` (today's sends used, set only on a due step) until
+   * tomorrow. It keeps its sender and its draft. Null or absent when nothing
+   * holds it.
+   */
+  senderHold?: CadenceSenderHold | null;
+  /**
    * The payload of the latest SENT queue row for this play + email. The
    * signal the finder matched on and the `fitReason` the intro was drawn from
    * (issue #599). The /cadences sheet shows both as the reminder of why this
@@ -313,6 +320,12 @@ export interface CadenceView {
    * and the runner skip it until then; a single Send asks to confirm.
    */
   heldUntil?: string | null;
+}
+
+/** Why a cadence's next email can't leave its mailbox now. */
+export interface CadenceSenderHold {
+  kind: "paused" | "cap";
+  reason: string;
 }
 
 /** Why an automatic reply or a bounce held or stopped a sequence. */
@@ -343,7 +356,7 @@ export interface CadenceCounts {
   /** Stopped because the connection request went unaccepted to the timeout (`invite_timeout`). */
   inviteTimedOut: number;
   bounced: number;
-  /** Active and past due, not counting a step waiting on an invite's acceptance. */
+  /** Active and past due, not counting a step waiting on an invite's acceptance or on a paused mailbox. */
   overdue: number;
 }
 
@@ -2299,6 +2312,8 @@ export interface DrainRequest {
 export interface DrainResult {
   drained: number;
   deferred: number;
+  /** Why rows were deferred, by reason (a paused or full mailbox, no room for new intros). Absent when none were. */
+  deferredReasons?: Record<string, number>;
   sent: number;
   errors: Array<{ id: number; message: string }>;
   /** Rows the LinkedIn invite guard refused, by reason: never sent, back to pending with the reason as a flag. */

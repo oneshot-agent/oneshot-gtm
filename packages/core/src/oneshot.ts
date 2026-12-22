@@ -96,6 +96,7 @@ import {
   releaseSendReservation,
   resolveSenderSlot,
   SendDeferredError,
+  type FollowUpRoom,
   SuppressedRecipientError,
 } from "./send-routing.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -148,6 +149,12 @@ export interface SendEmailInput {
    * can't carry it sends nothing (`ThreadUnavailableError`) instead of a new email.
    */
   requireThread?: boolean;
+  /**
+   * An intro sets it: the sends to leave free, per identity, for follow-ups
+   * that are due (`FollowUpRoom`). Read when the sender is picked. A
+   * follow-up leaves it out and takes the slot.
+   */
+  followUpRoom?: () => FollowUpRoom;
 }
 
 /** Where an earlier sent email lives, per transport (see `SendEmailInput.thread`). */
@@ -1183,7 +1190,13 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
       throw new ThreadUnavailableError("sender-changed");
     }
   }
-  const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp);
+  const prior = input.idempotencyKey ? getLedger().outboundSends.get(input.idempotencyKey) : null;
+  const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp, {
+    ...(input.followUpRoom ? { followUpRoom: input.followUpRoom } : {}),
+    // Already taken by the transport: only its record is missing, and a paused
+    // or full mailbox must not keep it from being written.
+    replay: prior != null && transportAccepted(prior),
+  });
   // The reservation rides in async-local storage to the email.send receipt
   // write (recordCallReceipt), which consumes it atomically. Anything else
   // that ends the attempt frees it here. An UncertainSendError keeps it: the
@@ -1474,8 +1487,9 @@ export function replySubject(subject: string): string {
 /**
  * Reply to an inbound email from the identity whose mailbox received it:
  * deliberately NOT sender-rotated: a reply must keep the thread's From
- * address and must not be deferred by warmup caps (callType "email.reply"
- * stays out of per-identity cap counting). Both transports thread for real
+ * address and must not be deferred by warmup caps or a paused mailbox, so it
+ * never calls `resolveSenderSlot` (callType "email.reply" stays out of
+ * per-identity cap counting). Both transports thread for real
  * (Gmail: threadId + In-Reply-To/References; OneShot: reply_to_email_id),
  * and the OneShot send carries an idempotency key.
  */

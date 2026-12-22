@@ -1,0 +1,214 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EmailIdentity } from "@oneshot-gtm/core";
+
+// Follow-ups against their own mailbox's cap, end to end on the real ledger
+// and config of the test's home: a paused (cap 0) or full mailbox leaves the
+// step due with its draft and its sender, and intros leave room for the
+// follow-ups that can go. Stubbed Gmail transport and model.
+
+let llmCalls = 0;
+vi.mock("@oneshot-gtm/intel", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+  return {
+    ...actual,
+    complete: async () => {
+      llmCalls++;
+      return { content: JSON.stringify({ subject: "a subject", body: "a body" }) };
+    },
+  };
+});
+
+const core = await import("@oneshot-gtm/core");
+const { getLedger, loadConfig, saveConfig } = core;
+const plays = await import("../src/index.ts");
+const { draftConfigKey, dueFollowUpRoom, enrollInCadence, runCadenceStepForProspect } = plays;
+
+const PLAY = "job-change";
+const A = "gmail:a@alpha.example";
+const HOUR = 3600 * 1000;
+let n = 0;
+let sent: string[] = [];
+
+function mailbox(address: string, maxPerDay: number): EmailIdentity {
+  return { id: `gmail:${address}`, provider: "gmail", address, maxPerDay, warmup: null };
+}
+function caps(a: number, b?: number): void {
+  saveConfig({
+    ...loadConfig(),
+    founderName: "Founder",
+    productOneLiner: "a scheduling tool for clinics",
+    emailProvider: "gmail",
+    emailIdentities: [
+      mailbox("a@alpha.example", a),
+      ...(b === undefined ? [] : [mailbox("b@alpha.example", b)]),
+    ],
+  });
+}
+
+/** A due follow-up pinned to mailbox A, with a stored preview unless `draft` is null. */
+function followUp(
+  draft: { flags?: string[]; configKey?: string } | null = {},
+  dueMs = Date.now() - HOUR,
+): { prospectId: number; playName: string; email: string } {
+  const ledger = getLedger();
+  const email = `person${++n}@beta.example`;
+  const prospectId = ledger.upsertProspect({ name: "Sam Roe", email });
+  ledger.assignSender(email, A);
+  enrollInCadence({ prospectId, playName: PLAY });
+  ledger.postponeCadence({ prospectId, playName: PLAY, nextDueAt: new Date(dueMs).toISOString() });
+  if (draft)
+    ledger.setCadenceDraft({
+      prospectId,
+      playName: PLAY,
+      draft: {
+        subject: "s",
+        body: "b",
+        flags: draft.flags ?? [],
+        payload: { kind: "email", subject: "s", body: "b" },
+        configKey: draft.configKey ?? currentKey(),
+      },
+    });
+  return { prospectId, playName: PLAY, email };
+}
+const currentKey = () =>
+  draftConfigKey(loadConfig(), {
+    surface: { channel: "email", stage: "follow_up" },
+    playName: PLAY,
+  });
+const cadence = (f: { prospectId: number }) => getLedger().getCadence(f.prospectId, PLAY)!;
+
+beforeEach(() => {
+  vi.stubEnv("GMAIL_CLIENT_ID", "test");
+  vi.stubEnv("GMAIL_CLIENT_SECRET", "test");
+  for (const address of ["a@alpha.example", "b@alpha.example"])
+    core.saveGmailToken(`gmail:${address}`, { refreshToken: "rt", address });
+  llmCalls = 0;
+  sent = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(String(url));
+      if (u.hostname === "oauth2.googleapis.com")
+        return Response.json({ access_token: "at", expires_in: 3600 });
+      if (u.pathname.endsWith("/profile"))
+        return Response.json({ emailAddress: "a@alpha.example" });
+      if (u.pathname.endsWith("/messages/send")) {
+        const { raw } = JSON.parse(String(init?.body)) as { raw: string };
+        sent.push(/^To: (.+)$/m.exec(Buffer.from(raw, "base64url").toString())![1]!.trim());
+        return Response.json({ id: `gm-${sent.length}-${n}`, threadId: "th" });
+      }
+      throw new Error(`unexpected fetch: ${u.hostname}${u.pathname}`);
+    }),
+  );
+});
+
+afterEach(() => {
+  // Each test starts with nothing due and nothing sent today.
+  const db = (getLedger() as unknown as { db: { run(sql: string): void } }).db;
+  db.run("UPDATE cadence_state SET status = 'stopped'");
+  db.run("DELETE FROM receipts");
+  db.run("DELETE FROM send_reservations");
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("a follow-up whose mailbox can't send", () => {
+  it("paused: stays due with its draft, not failed, and goes once the cap is raised", async () => {
+    caps(0, 20);
+    const f = followUp();
+    const out = await plays.sendCadenceStep(f);
+    expect(out).toMatchObject({ action: "skipped", note: expect.stringContaining("paused") });
+    expect(cadence(f)).toMatchObject({ status: "active", current_step: 0, last_send_error: null });
+    expect(cadence(f).next_step_draft_json).not.toBeNull();
+    expect(getLedger().getSenderAssignment(f.email)).toBe(A);
+    expect(sent).toEqual([]);
+
+    caps(5, 20);
+    expect((await plays.sendCadenceStep(f)).action).toBe("step-sent");
+    expect(sent).toEqual([f.email]);
+  });
+
+  it("paused: the unattended runner pays for no draft", async () => {
+    caps(0, 20);
+    const f = followUp(null);
+    const out = await runCadenceStepForProspect({ ...f, dryRun: false });
+    expect(out.note).toMatch(/^deferred: .*paused/);
+    expect(llmCalls).toBe(0);
+  });
+
+  it("at the cap: a batch sends what fits and leaves the rest due", async () => {
+    caps(1, 20);
+    const [first, second] = [followUp(), followUp()];
+    const out = await plays.sendCadenceStepBatch([first, second]);
+    expect(out.map((r) => r.action)).toEqual(["step-sent", "skipped"]);
+    expect(out[1]!.note).toMatch(/daily cap/);
+    expect(cadence(second)).toMatchObject({ status: "active", current_step: 0 });
+    expect(sent).toEqual([first.email]);
+  });
+});
+
+describe("dueFollowUpRoom", () => {
+  it("counts only follow-ups that could go now", () => {
+    caps(5);
+    followUp();
+    followUp();
+    followUp(null); // undrafted
+    followUp({ flags: ["slop"] });
+    followUp({ configKey: "older-setup" });
+    followUp({}, Date.now() + 24 * HOUR);
+    const away = followUp();
+    getLedger().holdCadence({
+      ...away,
+      until: new Date(Date.now() + 24 * HOUR).toISOString(),
+      reason: "out_of_office",
+    });
+    getLedger().recordCadenceSendError({ ...followUp(), error: "refused" });
+    expect([...dueFollowUpRoom()]).toEqual([[A, 2]]);
+    caps(0);
+    expect(dueFollowUpRoom().size).toBe(0);
+  });
+
+  it("an intro waits while the last slot is a follow-up's, then the follow-up takes it", async () => {
+    caps(1);
+    const f = followUp();
+    const intro = {
+      playName: PLAY,
+      to: `new${++n}@gamma.example`,
+      draft: { subject: "hi", body: "b" },
+      flags: [],
+      prospectMeta: { name: "New Person", email: `new${n}@gamma.example`, source: "test" },
+      dryRun: false,
+    };
+    await expect(plays.sendDraftedEmail(intro as never)).rejects.toMatchObject({
+      name: "SendDeferredError",
+      message: expect.stringContaining("follow-ups"),
+    });
+    expect((await plays.sendCadenceStep(f)).action).toBe("step-sent");
+    expect(dueFollowUpRoom().size).toBe(0);
+    expect(sent).toEqual([f.email]);
+  });
+});
+
+describe("a run over several people", () => {
+  it("breakup-revive holds the one on a paused mailbox and sends the others", async () => {
+    caps(0, 20);
+    const targets = [1, 2].map((i) => ({
+      email: `cold${++n}@delta.example`,
+      name: `Cold ${i}`,
+      company: "Delta",
+      daysCold: 70,
+      lastEventAt: null,
+    }));
+    getLedger().assignSender(targets[0]!.email, A);
+    getLedger().assignSender(targets[1]!.email, "gmail:b@alpha.example");
+    const { drafted } = await plays.runBreakupRevive({ dryRun: false, targets: targets as never });
+    expect(drafted[0]).toMatchObject({ sent: false, body: "" });
+    expect(drafted[0]!.flags[0]).toMatch(/^sender-held: .*paused/);
+    // Alone, as the drain runs it: the deferral reaches the caller, which keeps the row.
+    await expect(
+      plays.runBreakupRevive({ dryRun: false, targets: [targets[0]!] as never }),
+    ).rejects.toMatchObject({ name: "SendDeferredError" });
+    expect(sent).not.toContain(targets[0]!.email);
+    expect(drafted[1]!.flags.some(plays.isSenderHeldFlag)).toBe(false);
+  });
+});

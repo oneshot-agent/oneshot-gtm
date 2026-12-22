@@ -31,12 +31,14 @@ vi.mock("../src/ledger.ts", async () => {
   return { ...actual, getLedger: () => ledger };
 });
 
-const { sendEmail } = await import("../src/oneshot.ts");
+const { replyEmail, sendEmail } = await import("../src/oneshot.ts");
 const {
   SendDeferredError,
   resolveSenderIdentity,
   resolveSenderSlot,
   releaseSendReservation,
+  pinnedSenderHold,
+  senderHoldOf,
   identityCapacities,
   poolSendCapacity,
   hasAnySendCapacity,
@@ -237,16 +239,176 @@ describe("cap groups", () => {
   });
 });
 
-describe("pinned sender path (unchanged)", () => {
-  it("bypasses the picker and takes no reservation, even at the cap", () => {
-    const id = "gmail:a@x.com";
-    ledger.assignSender("pinned@acme.com", id);
-    [1, 2, 3].map((n) => resolveSenderSlot(`z${n}@acme.com`));
-    expect(() => resolveSenderIdentity("z4@acme.com")).toThrow(SendDeferredError);
-    const before = ledger.liveSendReservations().byGroup.get(`id:${id}`);
-    const pinned = resolveSenderSlot("pinned@acme.com");
-    expect(pinned.identity.id).toBe(id);
-    expect(pinned.reservationId).toBeNull();
-    expect(ledger.liveSendReservations().byGroup.get(`id:${id}`)).toBe(before);
+describe("pinned sender path", () => {
+  const A = "gmail:a@x.com";
+  const cap = (n: number) => {
+    mockCfg = {
+      emailProvider: "gmail",
+      emailIdentities: [gmail("a@x.com", n), gmail("b@x.com", 50)],
+    };
+  };
+  const deferral = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (err) {
+      expect(err).toBeInstanceOf(SendDeferredError);
+      return senderHoldOf(err);
+    }
+    throw new Error("expected a deferral");
+  };
+
+  it("takes a slot of its own mailbox and defers at the cap, never moving to another", () => {
+    cap(2);
+    for (const n of [1, 2, 3]) ledger.assignSender(`f${n}@acme.com`, A);
+    const first = resolveSenderSlot("f1@acme.com");
+    expect(first).toMatchObject({ identity: { id: A }, reservationId: expect.any(Number) });
+    resolveSenderSlot("f2@acme.com");
+    expect(ledger.liveSendReservations().byGroup.get(`id:${A}`)).toBe(2);
+    expect(deferral(() => resolveSenderSlot("f3@acme.com"))).toMatchObject({
+      kind: "cap",
+      identityId: A,
+      reason: expect.stringContaining("daily cap"),
+    });
+    expect(ledger.getSenderAssignment("f3@acme.com")).toBe(A);
+    // A failed send gives the slot back.
+    releaseSendReservation(first.reservationId);
+    expect(resolveSenderSlot("f3@acme.com").identity.id).toBe(A);
+  });
+
+  it("concurrent follow-ups and intros together never pass the cap", async () => {
+    mockCfg = { emailProvider: "gmail", emailIdentities: [gmail("a@x.com", 3)] };
+    for (const n of [1, 2, 3, 4]) ledger.assignSender(`p${n}@acme.com`, A);
+    sendDelayMs = 30;
+    const results = await Promise.allSettled(
+      [1, 2, 3, 4, 5, 6].map((n) => sendEmail(email(n), ctx)),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
+    expect(sentCount).toBe(3);
+    expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+  });
+
+  it("a failed follow-up releases its slot", async () => {
+    cap(1);
+    ledger.assignSender("p1@acme.com", A);
+    failSends = true;
+    await expect(sendEmail(email(1), ctx)).rejects.toThrow();
+    expect(ledger.liveSendReservations().byGroup.size).toBe(0);
+    failSends = false;
+    await sendEmail(email(1), ctx);
+    expect(sentCount).toBe(1);
+  });
+
+  it("maxPerDay 0 holds the thread on its sender and lets it go once the cap is raised", async () => {
+    cap(0);
+    ledger.assignSender("p1@acme.com", A);
+    expect(pinnedSenderHold("p1@acme.com")).toMatchObject({ kind: "paused", identityId: A });
+    await expect(sendEmail(email(1), ctx)).rejects.toMatchObject({
+      name: "SendDeferredError",
+      message: expect.stringContaining("paused"),
+    });
+    expect(sentCount).toBe(0);
+    expect(ledger.getSenderAssignment("p1@acme.com")).toBe(A);
+    // New people go to the mailbox that is not paused.
+    expect(resolveSenderSlot("new@acme.com").identity.id).toBe("gmail:b@x.com");
+    cap(5);
+    expect(pinnedSenderHold("p1@acme.com")).toBeNull();
+    await sendEmail(email(1), ctx);
+    expect(sentCount).toBe(1);
+  });
+
+  it("a pre-rotation thread on a paused legacy sender is held too, not routed elsewhere", () => {
+    cap(0);
+    const prospectId = ledger.upsertProspect({ email: "old@acme.com", source: "show-hn" });
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: "show-hn",
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+    });
+    expect(pinnedSenderHold("old@acme.com")).toMatchObject({ kind: "paused", identityId: A });
+    // The check alone writes no assignment.
+    expect(ledger.getSenderAssignment("old@acme.com")).toBeNull();
+    expect(deferral(() => resolveSenderSlot("old@acme.com"))?.kind).toBe("paused");
+    expect(ledger.getSenderAssignment("old@acme.com")).toBe(A);
+  });
+
+  it("a paused mailbox is held even when its domain can still send, and gets no new people", () => {
+    const paused = oneshot("os-a", "shared.example", 0);
+    mockCfg = {
+      emailProvider: "oneshot",
+      emailIdentities: [paused, oneshot("os-b", "shared.example", 5)],
+    };
+    ledger.assignSender("pinned@acme.com", "os-a");
+    expect(deferral(() => resolveSenderSlot("pinned@acme.com"))?.kind).toBe("paused");
+    expect(resolveSenderIdentity("new@acme.com").id).toBe("os-b");
+  });
+
+  it("an uncapped pinned sender reserves nothing", () => {
+    mockCfg = {
+      emailProvider: "gmail",
+      emailIdentities: [{ ...gmail("a@x.com", 1), maxPerDay: null }],
+    };
+    ledger.assignSender("p1@acme.com", A);
+    expect(resolveSenderSlot("p1@acme.com").reservationId).toBeNull();
+  });
+
+  it("an email the transport already took is recorded from a paused mailbox, not sent again", async () => {
+    cap(5);
+    ledger.assignSender("p1@acme.com", A);
+    const keyed = { ...email(1), idempotencyKey: "k1" };
+    const first = await sendEmail(keyed, ctx);
+    cap(0);
+    const again = await sendEmail(keyed, ctx);
+    expect(again.receiptId).toBe(first.receiptId);
+    expect(sentCount).toBe(1);
+  });
+
+  it("a reply to someone who wrote back goes out from a paused mailbox and uses no cap", async () => {
+    cap(0);
+    ledger.assignSender("p1@acme.com", A);
+    await replyEmail(
+      { identityId: A, to: "p1@acme.com", subject: "hello", body: "b", inReplyTo: "<m1@acme.com>" },
+      { playName: "inbox-reply" },
+    );
+    expect(sentCount).toBe(1);
+    expect(identityCapacities().get(A)!.identitySentToday).toBe(0);
+  });
+});
+
+describe("room for due follow-ups", () => {
+  const A = "gmail:a@x.com";
+  const B = "gmail:b@x.com";
+  const intro = (to: string, room: Record<string, number>) =>
+    resolveSenderSlot(to, new Date(), undefined, {
+      followUpRoom: () => new Map(Object.entries(room)),
+    });
+
+  it("an intro leaves the slots due follow-ups need, and a follow-up takes them", () => {
+    ledger.assignSender("due@acme.com", A);
+    const room = { [A]: 1 };
+    expect(hasAnySendCapacity(undefined, new Map([[A, 1]]))).toBe(true);
+    intro("i1@acme.com", room);
+    intro("i2@acme.com", room);
+    expect(hasAnySendCapacity(undefined, new Map([[A, 1]]))).toBe(false);
+    expect(hasAnySendCapacity()).toBe(true);
+    let held = null;
+    try {
+      intro("i3@acme.com", room);
+    } catch (err) {
+      held = senderHoldOf(err);
+    }
+    expect(held).toMatchObject({ kind: "follow-ups", identityId: null });
+    // Deferred before it was routed: tomorrow's pick is still free.
+    expect(ledger.getSenderAssignment("i3@acme.com")).toBeNull();
+    expect(resolveSenderSlot("due@acme.com").identity.id).toBe(A);
+  });
+
+  it("sends intros through the mailbox with more left after its follow-ups", () => {
+    mockCfg = {
+      emailProvider: "gmail",
+      emailIdentities: [gmail("a@x.com", 10), gmail("b@x.com", 5)],
+    };
+    expect(intro("i1@acme.com", { [A]: 8 }).identity.id).toBe(B);
   });
 });

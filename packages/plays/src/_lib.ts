@@ -16,6 +16,7 @@ import {
   messageOpeningOf,
   receiptUrlForId,
   sendEmail,
+  senderHoldOf,
   subjectCaseOf,
   throwIfCancelled,
   trackSend,
@@ -27,6 +28,7 @@ import {
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
 import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
+import { dueFollowUpRoom } from "./_follow-up-room.ts";
 
 /** The shape safeEnrich returns when enrichment failed (live or remembered by the paid cache). */
 const FAILED_ENRICH = { status: "failed", profile: null, cost: 0 };
@@ -1908,6 +1910,24 @@ export interface SendDraftedOpts {
   allowContactedElsewhere?: boolean;
 }
 
+/** Flag on a target of a multi-target run whose own mailbox is paused or full: nothing was sent or stored for it. */
+export const SENDER_HELD_FLAG = "sender-held";
+
+export function isSenderHeldFlag(flag: string): boolean {
+  return flag.startsWith(`${SENDER_HELD_FLAG}: `);
+}
+
+/**
+ * The flag for a target only its own (pinned) mailbox holds back, when a run
+ * has others that can still go out from theirs. Null for anything else: the
+ * whole pool is out of capacity, or a single target, whose caller keeps the
+ * row queued on the deferral itself.
+ */
+export function senderHeldFlag(err: unknown, targetCount: number): string | null {
+  const hold = senderHoldOf(err);
+  return hold?.identityId && targetCount > 1 ? `${SENDER_HELD_FLAG}: ${hold.reason}` : null;
+}
+
 export interface SendDraftedResult {
   receiptIds: number[];
   sent: boolean;
@@ -2019,6 +2039,8 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           body: opts.draft.body,
           // One first touch per (play, recipient): a re-draft keeps the key.
           idempotencyKey: outboundSendKey({ play: opts.playName, who: opts.to, step: 0 }),
+          // A follow-up can only go from its own mailbox; an intro leaves it the slot.
+          followUpRoom: dueFollowUpRoom,
         },
         firstTouchContext(opts),
       );

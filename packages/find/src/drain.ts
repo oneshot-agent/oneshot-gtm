@@ -4,9 +4,11 @@ import {
   getLedger,
   hasAnySendCapacity,
   outboundSendKey,
+  pinnedSenderHold,
   recoverAcceptedEmailReceipt,
   senderCredentialIssue,
   transportAccepted,
+  senderHoldOf,
   isSendDeferred,
   withSendFence,
   isLinkedInSendPending,
@@ -27,6 +29,7 @@ import {
   type DraftedRow,
   draftLinkedInNote,
   draftXDm,
+  dueFollowUpRoom,
   enrollInCadence,
   firstTouchContext,
   getSequence,
@@ -94,6 +97,12 @@ export interface DrainOutcome {
   sent: number;
   /** Rows left approved because their send was deferred. */
   deferred: number;
+  /**
+   * Why, by reason: the row's own mailbox is paused or at its cap, no sender
+   * has capacity, or what is left is kept for due follow-ups. Absent when
+   * none were deferred.
+   */
+  deferredReasons?: Record<string, number>;
   errors: Array<{ id: number; message: string }>;
   /**
    * Rows the LinkedIn invite guard refused, by reason (`not-a-person`,
@@ -150,6 +159,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   const recoveries = new Map<number, OutboundSend>();
   const unconfirmed: number[] = [];
   let deferred = 0;
+  const deferredReasons: Record<string, number> = {};
+  const noteDeferral = (reason: string): void => {
+    deferredReasons[reason] = (deferredReasons[reason] ?? 0) + 1;
+  };
   for (;;) {
     const need = limit - rows.length;
     if (need <= 0) break;
@@ -172,8 +185,13 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           continue;
         }
         if (sender === "api" && waitingOutTouchElsewhere(row)) continue;
-        if (batch.length === need && email && senderCredentialIssue(email)) {
+        const waits =
+          batch.length === need && email
+            ? (senderCredentialIssue(email) ?? pinnedSenderHold(email)?.reason)
+            : null;
+        if (waits) {
           deferred++;
+          noteDeferral(waits);
           continue;
         }
       }
@@ -182,6 +200,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     if (batch.length < need) break;
   }
   const outcome: DrainOutcome = { drained: 0, sent: 0, deferred, errors: [] };
+  if (deferred > 0) outcome.deferredReasons = deferredReasons;
+  const defer = (reason: string): void => {
+    outcome.deferred++;
+    noteDeferral(reason);
+    outcome.deferredReasons = deferredReasons;
+  };
 
   // Global precondition: the play must exist. Validate after initializing outcome
   // but before checking whether rows are empty, so an unknown play adds an error
@@ -197,18 +221,26 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   for (const id of unconfirmed) outcome.errors.push({ id, message: CADENCE_SEND_UNRESOLVED });
   if (rows.length === 0) return outcome;
 
-  function senderUnavailable(email: string | null): boolean {
-    return (
-      ((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity()) ||
-      !!senderCredentialIssue(email)
-    );
+  // Checked before a row is drafted: an intro that no mailbox can take today
+  // (follow-ups that are due come first) costs nothing and stays approved.
+  function senderIssue(email: string | null, room = dueFollowUpRoom()): string | null {
+    if ((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity(undefined, room))
+      return room.size > 0 && hasAnySendCapacity()
+        ? "today's remaining sends are kept for follow-ups that are due"
+        : "no sender has capacity left today";
+    return senderCredentialIssue(email) ?? pinnedSenderHold(email, undefined, room)?.reason ?? null;
   }
-  rows = rows.filter((row) => {
-    if (opts.dryRun || recoveries.has(row.id) || channelOf(row.channel) !== "email") return true;
-    if (!senderUnavailable(queueEmail(row))) return true;
-    outcome.deferred++;
-    return false;
-  });
+  const needsSender = (row: QueueRow): boolean =>
+    !opts.dryRun && !recoveries.has(row.id) && channelOf(row.channel) === "email";
+  if (rows.some(needsSender)) {
+    const room = dueFollowUpRoom();
+    rows = rows.filter((row) => {
+      if (!needsSender(row)) return true;
+      const issue = senderIssue(queueEmail(row), room);
+      if (issue) defer(issue);
+      return !issue;
+    });
+  }
 
   // Install-wide daily spend ceiling (issue #481): a drain is an AUTOMATED
   // paid path (whether fired by the button, `find drain`, or a cron-driven
@@ -249,7 +281,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   }
 
   try {
-    let dispatchStopped = false;
+    let dispatchStopped: string | null = null;
     for (const row of rows) {
       let accepted: (DrainDraft & { email: string; prior: OutboundSend }) | undefined;
       if (!opts.dryRun && channelOf(row.channel) === "email") {
@@ -265,13 +297,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             sent: true,
             receiptIds: prior.receiptId == null ? [] : [prior.receiptId],
           };
-        } else if (!dispatchStopped && outcome.drained > 0 && senderUnavailable(email)) {
-          outcome.deferred++;
-          continue;
+        } else if (!dispatchStopped && outcome.drained > 0) {
+          const issue = senderIssue(email);
+          if (issue) {
+            defer(issue);
+            continue;
+          }
         }
       }
       if (dispatchStopped && !accepted) {
-        outcome.deferred++;
+        defer(dispatchStopped);
         continue;
       }
       // The batch was read up to a lease ago: a row moved, rejected or sent
@@ -314,9 +349,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           // expires and tomorrow's drain picks them up with fresh capacity.
           // Writing the "(error)" stub here would stomp a founder-reviewed draft.
           if (isSendDeferred(err)) {
-            if (!(err as Error).message.startsWith(MISSING_CREDENTIALS_PREFIX))
-              dispatchStopped = true;
-            outcome.deferred++;
+            // One mailbox missing credentials, paused or full holds only the
+            // people pinned to it; anything else stops the batch.
+            const reason = (err as Error).message;
+            if (!reason.startsWith(MISSING_CREDENTIALS_PREFIX) && !senderHoldOf(err)?.identityId)
+              dispatchStopped = reason;
+            defer(reason);
             continue;
           }
           const msg = ((err as Error).message ?? "play failed").slice(0, 200);

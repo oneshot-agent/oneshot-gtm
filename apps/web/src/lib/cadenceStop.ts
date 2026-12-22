@@ -35,7 +35,8 @@ export function cadenceSelection(
       c.nextStepChannel !== "call" &&
       c.nextStepDraft != null &&
       c.nextStepDraft.flags.length === 0 &&
-      !isHeldElsewhere(c, nowMs),
+      !isHeldElsewhere(c, nowMs) &&
+      c.senderHold == null,
   );
   // An out-of-office holds the step: a batch skips it (the server does too),
   // and the selection bar says how many it skipped. So does a draft written
@@ -43,7 +44,9 @@ export function cadenceSelection(
   const away = ready.filter((c) => isAway(c, nowMs));
   const stale = ready.filter((c) => !isAway(c, nowMs) && c.nextStepDraft?.stale === true);
   const sendable = ready.filter((c) => !isAway(c, nowMs) && c.nextStepDraft?.stale !== true);
-  return { selectable, chosen, stoppable, previewable, sendable, away, stale };
+  // Their mailbox is paused or at today's cap: they stay due, out of the send.
+  const mailboxHeld = previewable.filter((c) => c.senderHold != null);
+  return { selectable, chosen, stoppable, previewable, sendable, away, stale, mailboxHeld };
 }
 
 /** Reuse the single-stop endpoint's validation, retaining individual failures for retry. */

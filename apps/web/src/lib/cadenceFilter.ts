@@ -62,9 +62,14 @@ function dueMs(c: CadenceView): number {
   return c.nextDueAt === null ? Number.NaN : Date.parse(c.nextDueAt);
 }
 
-/** Past due and sendable. A row waiting for acceptance is never overdue: nothing can send. */
+/** Nothing can send whatever the date says: waiting for acceptance, or on a paused mailbox. */
+function cannotSend(c: CadenceView): boolean {
+  return c.linkedinWaitingSince != null || c.senderHold?.kind === "paused";
+}
+
+/** Past due and sendable. A row that can't send (`cannotSend`) is never overdue. */
 export function isOverdueCadence(c: CadenceView, nowIso: string): boolean {
-  return c.status === "active" && c.linkedinWaitingSince == null && dueMs(c) <= Date.parse(nowIso);
+  return c.status === "active" && !cannotSend(c) && dueMs(c) <= Date.parse(nowIso);
 }
 
 export function matchesCadenceDue(c: CadenceView, due: CadenceDueFilter, nowIso: string): boolean {
@@ -77,7 +82,7 @@ export function matchesCadenceDue(c: CadenceView, due: CadenceDueFilter, nowIso:
     return c.linkedinInviteExpiresOn <= horizon.toISOString().slice(0, 10);
   }
   const nowMs = Date.parse(nowIso);
-  const soon = c.linkedinWaitingSince == null && dueMs(c) > nowMs && dueMs(c) <= nowMs + DAY_MS;
+  const soon = !cannotSend(c) && dueMs(c) > nowMs && dueMs(c) <= nowMs + DAY_MS;
   if (due === "soon") return soon;
   return !soon && !isOverdueCadence(c, nowIso);
 }
