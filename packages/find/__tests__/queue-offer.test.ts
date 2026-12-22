@@ -256,6 +256,55 @@ describe("company research before offers", () => {
     expect(researchQueueRowProduct).not.toHaveBeenCalled();
   });
 
+  it("reads a row the run's budget refused minutes ago: that was no attempt", async () => {
+    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });
+    researchQueueRowProduct.mockResolvedValue({ dossier: pages, costUsd: 0.01, cached: false });
+    const refused = {
+      ...pages,
+      status: "unavailable",
+      sources: [],
+      researchedAt: new Date().toISOString(),
+      warning: "product research skipped: cost cap reached",
+    };
+    await ensureQueueRowOffer(
+      {
+        ...firm,
+        payload_json: JSON.stringify({ companyDomain: "alpha.example", productResearch: refused }),
+      },
+      { research: true },
+    );
+    expect(researchQueueRowProduct).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads for a play that makes no offer, and hands the draft research the row refused", async () => {
+    researchQueueRowProduct.mockResolvedValue({ dossier: pages, costUsd: 0.01, cached: false });
+    // A drain's sending marker refuses the write.
+    ledger.patchLiveQueuePayload.mockReturnValueOnce(false);
+    const survey = { ...firm, play_name: "pmf-survey" };
+    const out = await ensureQueueRowOffer(survey, { research: true, keepStoredOffer: true });
+    expect(JSON.parse(out.payload_json)).toMatchObject({
+      company: "Alpha",
+      productResearch: pages,
+    });
+    expect(ensureOfferSet).not.toHaveBeenCalled();
+    // Unasked, such a play is still left alone.
+    expect(await ensureQueueRowOffer(survey)).toBe(survey);
+  });
+
+  it("keepStoredOffer never buys research that would rewrite a reviewed offer", async () => {
+    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });
+    const reviewed = {
+      ...firm,
+      payload_json: JSON.stringify({ companyDomain: "alpha.example", offer }),
+    };
+    await ensureQueueRowOffer(reviewed, { research: true, keepStoredOffer: true });
+    expect(researchQueueRowProduct).not.toHaveBeenCalled();
+    // With no offer stored yet, the read comes first.
+    researchQueueRowProduct.mockResolvedValue({ dossier: pages, costUsd: 0.01, cached: false });
+    await ensureQueueRowOffer(firm, { research: true, keepStoredOffer: true });
+    expect(researchQueueRowProduct).toHaveBeenCalledTimes(1);
+  });
+
   it("reads again a row whose only research is a homepage read, or that has only a company name", async () => {
     // The Starian shape: one excerpt (a cookie banner), no outside research, read days ago.
     ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: false });

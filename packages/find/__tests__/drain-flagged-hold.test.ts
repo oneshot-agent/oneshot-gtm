@@ -16,8 +16,14 @@ vi.mock("@oneshot-gtm/plays", async () => {
   };
 });
 
+const offerOpts: unknown[] = [];
+
 vi.mock("../src/queue-offer.ts", () => ({
-  resolveQueueTargetWithOffer: async (row: QueueRow) => JSON.parse(row.payload_json),
+  CLICK_RESEARCH_WAIT_MS: 120_000,
+  resolveQueueTargetWithOffer: async (row: QueueRow, opts?: unknown) => {
+    offerOpts.push(opts);
+    return JSON.parse(row.payload_json);
+  },
 }));
 
 const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb, outboundSendKey } =
@@ -67,6 +73,17 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it("reads missing company research for a live send, never for a dry run", async () => {
+  approve();
+  offerOpts.length = 0;
+  runMock.mockResolvedValue(drafted([]));
+  await drainQueue({ playName: PLAY, dryRun: true, limit: 10 });
+  expect(offerOpts).toEqual([{}]);
+  offerOpts.length = 0;
+  await drainNextLease();
+  expect(offerOpts).toEqual([{ research: true, keepStoredOffer: true, researchWaitMs: 120_000 }]);
 });
 
 it("settles later acceptances but stops dispatching after an uncertain send", async () => {

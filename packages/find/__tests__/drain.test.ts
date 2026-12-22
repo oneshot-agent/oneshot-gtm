@@ -164,6 +164,14 @@ vi.mock("@oneshot-gtm/plays", async () => {
   };
 });
 
+// Research before a draft is covered in queue-offer.test.ts; here no row needs any.
+vi.mock("../src/_product-research.ts", async () => ({
+  ...(await vi.importActual<typeof import("../src/_product-research.ts")>(
+    "../src/_product-research.ts",
+  )),
+  productResearchSkipsPlay: () => true,
+}));
+
 const { drainQueue, idsForSentDrafts } = await import("../src/drain.ts");
 const {
   outboundSendKey,

@@ -56,7 +56,7 @@ import {
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
 } from "@oneshot-gtm/shared-types";
-import { resolveQueueTargetWithOffer } from "./queue-offer.ts";
+import { CLICK_RESEARCH_WAIT_MS, resolveQueueTargetWithOffer } from "./queue-offer.ts";
 
 export interface DrainOpts {
   playName: string;
@@ -581,7 +581,15 @@ async function dispatchOneTarget(opts: DrainOpts, row: QueueRow): Promise<DrainD
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  const target = await resolveQueueTargetWithOffer(row);
+  // An approved row the finder's budget left without company research is read
+  // here, so the spend lands only on rows that send. The row's sending marker
+  // refuses the write; the draft and the prospect's dossier still carry it.
+  const target = await resolveQueueTargetWithOffer(
+    row,
+    opts.dryRun || channelOf(row.channel) !== "email"
+      ? {}
+      : { research: true, keepStoredOffer: true, researchWaitMs: CLICK_RESEARCH_WAIT_MS },
+  );
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],

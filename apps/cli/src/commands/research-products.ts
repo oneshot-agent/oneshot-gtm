@@ -2,6 +2,7 @@ import { getLedger, parallelMap, type QueueRow, type QueueStatus } from "@onesho
 import {
   needsCompanyResearch,
   researchQueueRowProduct,
+  skippedForCost,
   writeLiveQueueProductResearch,
 } from "@oneshot-gtm/find";
 import { c, header, note, ok } from "../output.ts";
@@ -150,7 +151,7 @@ export async function commandResearchProducts(opts: ResearchProductsOpts): Promi
       );
       costUsd += researched.costUsd;
       if (researched.cached) cached++;
-      if (!researched.cached && researched.dossier.warning?.includes("cost cap reached")) {
+      if (!researched.cached && skippedForCost(researched.dossier)) {
         heldByBudget++;
         return;
       }
@@ -170,7 +171,7 @@ export async function commandResearchProducts(opts: ResearchProductsOpts): Promi
     });
     costUsd += researched.costUsd;
     if (researched.cached) cached++;
-    if (!researched.cached && researched.dossier.warning?.includes("cost cap reached")) {
+    if (!researched.cached && skippedForCost(researched.dossier)) {
       heldByBudget++;
       return;
     }

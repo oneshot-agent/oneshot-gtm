@@ -38,6 +38,7 @@ import {
   queueRowCompanyDomain,
   researchQueueRowProduct,
   writeLiveQueueProductResearch,
+  skippedForCost,
 } from "./_product-research.ts";
 import type { FinderResult } from "./_types.ts";
 import { resolveQueueTarget } from "./queue-target.ts";
@@ -85,6 +86,11 @@ export interface QueueRowOfferOpts {
    * `researchWaitMs`.
    */
   research?: boolean;
+  /**
+   * With `research`: skip the read when the row's play makes offers and one is
+   * stored. New research rewrites an offer, and a send must carry the reviewed one.
+   */
+  keepStoredOffer?: boolean;
   /** Spend cap for that read. Default ROW_RESEARCH_BUDGET_USD. */
   researchBudgetUsd?: number;
   /**
@@ -113,13 +119,14 @@ function companyName(payload: JsonRecord): string | null {
  * is missing or lacks the outside half (`status` other than `complete`). A
  * homepage read alone is not enough: it is often a cookie banner. An attempt
  * in the last day is not repeated, so a read that keeps failing is not
- * bought again on every click.
+ * bought again on every click. A read the run's budget refused was no attempt.
  */
 export function needsCompanyResearch(playName: string, payload: JsonRecord): boolean {
   if (productResearchSkipsPlay(playName)) return false;
   const prior = payload["productResearch"] as JsonRecord | undefined;
   if (prior && typeof prior === "object" && prior["status"] === "complete") return false;
   if (!queueRowCompanyDomain(payload) && !companyName(payload)) return false;
+  if (prior && typeof prior === "object" && skippedForCost(prior)) return true;
   const at = prior && typeof prior === "object" ? Date.parse(String(prior["researchedAt"])) : NaN;
   return !(Number.isFinite(at) && Date.now() - at < RESEARCH_RETRY_AFTER_MS);
 }
@@ -183,7 +190,7 @@ async function readCompany(
     );
     opts.onResearchCost?.(out.costUsd);
     const { dossier } = out;
-    if (!out.cached && dossier.warning?.includes("cost cap reached")) {
+    if (!out.cached && skippedForCost(dossier)) {
       return { ...unchanged, costUsd: out.costUsd };
     }
     // Never replace research the row has with a read that found nothing.
@@ -277,11 +284,19 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   const stored = parsePayload(row);
   if (!stored) return row;
   try {
-    if (!playMakesOffer(row.play_name)) return row;
-    const researched = opts.research
+    // Before the offer check: a play that makes no offer still drafts from the research.
+    const makesOffer = playMakesOffer(row.play_name);
+    const research =
+      opts.research === true && !(opts.keepStoredOffer && makesOffer && stored["offer"]);
+    const researched = research
       ? await researchQueueRowCompany(row, stored, opts)
-      : { payload: stored, written: false };
+      : { payload: stored, researched: false, written: false };
     const payload = researched.payload;
+    if (!makesOffer) {
+      if (!researched.researched) return row;
+      const fresh = researched.written ? getLedger().getQueueRow(row.id) : null;
+      return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(payload) };
+    }
     // The trigger's current edge, not the offer's own angles: the angle
     // writer takes the founder's angles as material.
     const target = edgeTarget(payload, row);
@@ -290,7 +305,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       playName: row.play_name,
       // A set the judge passes none of reads the research first, unless
       // this pass already asked for it (a read still running is not bought twice).
-      ...(opts.research ? {} : { research: offerResearchRow(row, opts) }),
+      ...(research ? {} : { research: offerResearchRow(row, opts) }),
     });
     const ledger = getLedger();
     const change = offerPayloadChange(payload, set);
@@ -318,9 +333,12 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   }
 }
 
-/** `resolveQueueTarget` for a row about to be drafted: its offer made current first. */
-export async function resolveQueueTargetWithOffer(row: QueueRow): Promise<unknown> {
-  return resolveQueueTarget(await ensureQueueRowOffer(row));
+/** `resolveQueueTarget` for a row about to be drafted: its research (when asked) and offer made current first. */
+export async function resolveQueueTargetWithOffer(
+  row: QueueRow,
+  opts: QueueRowOfferOpts = {},
+): Promise<unknown> {
+  return resolveQueueTarget(await ensureQueueRowOffer(row, opts));
 }
 
 /**

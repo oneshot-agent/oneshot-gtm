@@ -228,6 +228,17 @@ function externalUrls(value: unknown, out = new Set<string>()): Set<string> {
   return out;
 }
 
+const COST_CAP_WARNING = "product research skipped: cost cap reached";
+
+/**
+ * True for a dossier that only says the budget ran out before any read: no
+ * lookup was made, so it is not an attempt and must not hold off the next one.
+ */
+export function skippedForCost(dossier: { warning?: unknown } | null | undefined): boolean {
+  const warning = dossier?.warning;
+  return typeof warning === "string" && warning.includes("cost cap reached");
+}
+
 function unavailable(
   name: string | null,
   company: string | null,
@@ -292,7 +303,7 @@ export async function researchQueueRowProduct(
   }
   if (opts.remainingUsd <= 0) {
     return {
-      dossier: unavailable(seed.name, seed.company, "product research skipped: cost cap reached"),
+      dossier: unavailable(seed.name, seed.company, COST_CAP_WARNING),
       costUsd: 0,
       cached: false,
     };
@@ -550,6 +561,8 @@ export async function researchNewQueueRows(input: {
     );
     const researched = await researchQueueRowProduct(row, { remainingUsd });
     input.result.costUsd += researched.costUsd;
+    // Nothing was read: the row stays open for the read before its draft.
+    if (!researched.cached && skippedForCost(researched.dossier)) return;
     payload["productResearch"] = researched.dossier;
     ledger.updateQueuePayload({ id: row.id, payload });
     if (researched.dossier.status === "unavailable") {
