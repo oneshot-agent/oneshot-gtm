@@ -8,6 +8,7 @@ import {
   senderCredentialIssue,
   transportAccepted,
   isSendDeferred,
+  logEvent,
   withSendFence,
   isLinkedInSendPending,
   tryReserveDailySpend,
@@ -515,8 +516,20 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     // A read that outlived the wait may still be charged: its spend stays reserved.
     if (reservation?.granted) {
       const { release } = reservation;
-      if (researchRunning) void researchRunning.finally(() => release());
-      else release();
+      if (researchRunning) {
+        researchRunning
+          .finally(() => release())
+          .catch((err: unknown) =>
+            logEvent(
+              "error.swallowed",
+              {
+                kind: "drain-reservation-release",
+                message_120: ((err as Error).message ?? "").slice(0, 120),
+              },
+              "warn",
+            ),
+          );
+      } else release();
     }
   }
 

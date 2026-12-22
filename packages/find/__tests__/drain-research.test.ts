@@ -7,6 +7,7 @@ import type { QueueRow } from "@oneshot-gtm/core";
 const run = vi.fn();
 const read = vi.fn();
 const release = vi.fn();
+const ensureOfferSet = vi.fn();
 
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
@@ -18,6 +19,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
     ...actual,
     PLAYS: { ...actual.PLAYS, "stack-consolidation": { run: (o: unknown) => run(o) } },
     playMakesOffer: () => makesOffer,
+    ensureOfferSet: (input: unknown) => ensureOfferSet(input),
   };
 });
 vi.mock("../src/_product-research.ts", async () => ({
@@ -59,7 +61,7 @@ const drain = (dryRun = false) => drainQueue({ playName: PLAY, dryRun, limit: 10
 
 beforeEach(() => {
   makesOffer = false;
-  for (const mock of [run, read, release]) mock.mockReset();
+  for (const mock of [run, read, release, ensureOfferSet]) mock.mockReset();
   read.mockResolvedValue({ dossier, costUsd: 0.01, cached: false });
   run.mockResolvedValue({
     drafted: [{ subject: "hi", body: "body", flags: [], sent: false, receiptIds: [] }],
@@ -113,22 +115,60 @@ describe("drain research", () => {
   it("waits once for the batch, drafts without a slow read, and keeps its spend reserved", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      let land!: (value: unknown) => void;
-      read.mockReturnValue(new Promise((resolve) => (land = resolve)));
+      const land: Array<() => void> = [];
+      read.mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            land.push(() => resolve({ dossier, costUsd: 0.01, cached: false })),
+          ),
+      );
       const ids = [approve(), approve()];
       const done = drain();
-      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(land).toHaveLength(2));
       await vi.advanceTimersByTimeAsync(DRAIN_RESEARCH_WAIT_MS);
       await done;
       expect(run).toHaveBeenCalledTimes(2);
+      land[0]!();
+      await vi.advanceTimersByTimeAsync(10);
       expect(release).not.toHaveBeenCalled();
-      land({ dossier, costUsd: 0.01, cached: false });
+      land[1]!();
       await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
       // The drain's lease no longer covers a late write.
       expect(stored(ids[0]!).productResearch).toEqual(refused);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not let the offer writer buy a read that is still running", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let land!: (value: unknown) => void;
+      read.mockReturnValue(new Promise((resolve) => (land = resolve)));
+      makesOffer = true;
+      approve();
+      const done = drain();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(DRAIN_RESEARCH_WAIT_MS);
+      await done;
+      expect(ensureOfferSet).toHaveBeenCalledTimes(1);
+      expect(ensureOfferSet.mock.calls[0]![0]).not.toHaveProperty("research");
+      land({ dossier, costUsd: 0.01, cached: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a lease alone never writes a leased row: the payload it read must still stand", () => {
+    const ledger = getLedger();
+    const id = approve();
+    const [row] = ledger.dequeueApproved({ playName: PLAY, limit: 1 });
+    expect(row!.id).toBe(id);
+    const leaseHeldAt = ledger.getQueueRow(id)!.drain_claimed_at!;
+    const patch = { company: "Beta" };
+    expect(ledger.patchLiveQueuePayload({ id, patch, leaseHeldAt })).toBe(false);
+    const expectPayloadJson = row!.payload_json;
+    expect(ledger.patchLiveQueuePayload({ id, patch, expectPayloadJson, leaseHeldAt })).toBe(true);
   });
 
   it("never overwrites a payload changed during the read", async () => {

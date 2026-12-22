@@ -256,6 +256,9 @@ function offerPayloadChange(
   };
 }
 
+/** Rows whose drain read is still running: the offer writer must not buy the same read again. */
+const readsRunning = new Set<number>();
+
 /** Longest a drain waits for its batch's company reads before drafting without them. */
 export const DRAIN_RESEARCH_WAIT_MS = 60_000;
 
@@ -282,6 +285,7 @@ export async function researchRefusedRows(
   let late = false;
   const settled = parallelMap(wanted, 5, async (row) => {
     if (late) return;
+    readsRunning.add(row.id);
     try {
       const lease = ledger.getQueueRow(row.id)?.drain_claimed_at;
       const { dossier, cached } = await researchQueueRowProduct(row, {
@@ -305,6 +309,8 @@ export async function researchRefusedRows(
         },
         "warn",
       );
+    } finally {
+      readsRunning.delete(row.id);
     }
   });
   await withDeadline(settled, DRAIN_RESEARCH_WAIT_MS, "drain research").catch(() => {
@@ -351,7 +357,9 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       playName: row.play_name,
       // A set the judge passes none of reads the research first, unless
       // this pass already asked for it (a read still running is not bought twice).
-      ...(opts.research ? {} : { research: offerResearchRow(row, opts) }),
+      ...(opts.research || readsRunning.has(row.id)
+        ? {}
+        : { research: offerResearchRow(row, opts) }),
     });
     const ledger = getLedger();
     const change = offerPayloadChange(payload, set);

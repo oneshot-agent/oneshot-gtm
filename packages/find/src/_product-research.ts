@@ -449,10 +449,11 @@ export function writeLiveQueueProductResearch(
     const before = payloadOf(ledger, id);
     if (!ledger.patchLiveQueuePayload({ id, patch: { productResearch: null }, ...opts }))
       return { written: false, before, after: null };
+    const cleared = opts.leaseHeldAt ? payloadOf(ledger, id) : null;
     const written = ledger.patchLiveQueuePayload({
       id,
       patch: { productResearch: dossier },
-      ...(opts.leaseHeldAt ? { leaseHeldAt: opts.leaseHeldAt } : {}),
+      ...(cleared !== null ? { expectPayloadJson: cleared, leaseHeldAt: opts.leaseHeldAt! } : {}),
     });
     return { written, before, after: written ? payloadOf(ledger, id) : null };
   };
