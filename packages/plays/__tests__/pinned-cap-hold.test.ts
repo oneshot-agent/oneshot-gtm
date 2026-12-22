@@ -3,8 +3,7 @@ import type { EmailIdentity } from "@oneshot-gtm/core";
 
 // Follow-ups against their own mailbox's cap, end to end on the real ledger
 // and config of the test's home: a paused (cap 0) or full mailbox leaves the
-// step due with its draft and its sender, and intros leave room for the
-// follow-ups that can go. Stubbed Gmail transport and model.
+// step due with its draft and its sender. Stubbed Gmail transport and model.
 
 let llmCalls = 0;
 vi.mock("@oneshot-gtm/intel", async () => {
@@ -21,7 +20,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
 const core = await import("@oneshot-gtm/core");
 const { getLedger, loadConfig, saveConfig } = core;
 const plays = await import("../src/index.ts");
-const { draftConfigKey, dueFollowUpRoom, enrollInCadence, runCadenceStepForProspect } = plays;
+const { draftConfigKey, enrollInCadence, runCadenceStepForProspect } = plays;
 
 const PLAY = "job-change";
 const A = "gmail:a@alpha.example";
@@ -45,27 +44,28 @@ function caps(a: number, b?: number): void {
   });
 }
 
-/** A due follow-up pinned to mailbox A, with a stored preview unless `draft` is null. */
-function followUp(
-  draft: { flags?: string[]; configKey?: string } | null = {},
-  dueMs = Date.now() - HOUR,
-): { prospectId: number; playName: string; email: string } {
+/** A due follow-up pinned to mailbox A, with a stored preview unless `drafted` is false. */
+function followUp(drafted = true): { prospectId: number; playName: string; email: string } {
   const ledger = getLedger();
   const email = `person${++n}@beta.example`;
   const prospectId = ledger.upsertProspect({ name: "Sam Roe", email });
   ledger.assignSender(email, A);
   enrollInCadence({ prospectId, playName: PLAY });
-  ledger.postponeCadence({ prospectId, playName: PLAY, nextDueAt: new Date(dueMs).toISOString() });
-  if (draft)
+  ledger.postponeCadence({
+    prospectId,
+    playName: PLAY,
+    nextDueAt: new Date(Date.now() - HOUR).toISOString(),
+  });
+  if (drafted)
     ledger.setCadenceDraft({
       prospectId,
       playName: PLAY,
       draft: {
         subject: "s",
         body: "b",
-        flags: draft.flags ?? [],
+        flags: [],
         payload: { kind: "email", subject: "s", body: "b" },
-        configKey: draft.configKey ?? currentKey(),
+        configKey: currentKey(),
       },
     });
   return { prospectId, playName: PLAY, email };
@@ -130,7 +130,7 @@ describe("a follow-up whose mailbox can't send", () => {
 
   it("paused: the unattended runner pays for no draft", async () => {
     caps(0, 20);
-    const f = followUp(null);
+    const f = followUp(false);
     const out = await runCadenceStepForProspect({ ...f, dryRun: false });
     expect(out.note).toMatch(/^deferred: .*paused/);
     expect(llmCalls).toBe(0);
@@ -145,47 +145,14 @@ describe("a follow-up whose mailbox can't send", () => {
     expect(cadence(second)).toMatchObject({ status: "active", current_step: 0 });
     expect(sent).toEqual([first.email]);
   });
-});
 
-describe("dueFollowUpRoom", () => {
-  it("counts only follow-ups that could go now", () => {
-    caps(5);
-    followUp();
-    followUp();
-    followUp(null); // undrafted
-    followUp({ flags: ["slop"] });
-    followUp({ configKey: "older-setup" });
-    followUp({}, Date.now() + 24 * HOUR);
-    const away = followUp();
-    getLedger().holdCadence({
-      ...away,
-      until: new Date(Date.now() + 24 * HOUR).toISOString(),
-      reason: "out_of_office",
-    });
-    getLedger().recordCadenceSendError({ ...followUp(), error: "refused" });
-    expect([...dueFollowUpRoom()]).toEqual([[A, 2]]);
-    caps(0);
-    expect(dueFollowUpRoom().size).toBe(0);
-  });
-
-  it("an intro waits while the last slot is a follow-up's, then the follow-up takes it", async () => {
+  it("a first email can take the last slot ahead of a due follow-up, which then waits", async () => {
     caps(1);
     const f = followUp();
-    const intro = {
-      playName: PLAY,
-      to: `new${++n}@gamma.example`,
-      draft: { subject: "hi", body: "b" },
-      flags: [],
-      prospectMeta: { name: "New Person", email: `new${n}@gamma.example`, source: "test" },
-      dryRun: false,
-    };
-    await expect(plays.sendDraftedEmail(intro as never)).rejects.toMatchObject({
-      name: "SendDeferredError",
-      message: expect.stringContaining("follow-ups"),
-    });
-    expect((await plays.sendCadenceStep(f)).action).toBe("step-sent");
-    expect(dueFollowUpRoom().size).toBe(0);
-    expect(sent).toEqual([f.email]);
+    expect(core.resolveSenderSlot("new@beta.example").identity.id).toBe(A);
+    const out = await plays.sendCadenceStep(f);
+    expect(out).toMatchObject({ action: "skipped", note: expect.stringContaining("daily cap") });
+    expect(cadence(f)).toMatchObject({ status: "active", current_step: 0 });
   });
 });
 

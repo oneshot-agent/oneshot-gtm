@@ -28,7 +28,6 @@ import {
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
 import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
-import { dueFollowUpRoom } from "./_follow-up-room.ts";
 
 /** The shape safeEnrich returns when enrichment failed (live or remembered by the paid cache). */
 const FAILED_ENRICH = { status: "failed", profile: null, cost: 0 };
@@ -2039,8 +2038,6 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
           body: opts.draft.body,
           // One first touch per (play, recipient): a re-draft keeps the key.
           idempotencyKey: outboundSendKey({ play: opts.playName, who: opts.to, step: 0 }),
-          // A follow-up can only go from its own mailbox; an intro leaves it the slot.
-          followUpRoom: dueFollowUpRoom,
         },
         firstTouchContext(opts),
       );

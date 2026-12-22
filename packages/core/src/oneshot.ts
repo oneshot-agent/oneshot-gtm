@@ -96,7 +96,6 @@ import {
   releaseSendReservation,
   resolveSenderSlot,
   SendDeferredError,
-  type FollowUpRoom,
   SuppressedRecipientError,
 } from "./send-routing.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -149,12 +148,6 @@ export interface SendEmailInput {
    * can't carry it sends nothing (`ThreadUnavailableError`) instead of a new email.
    */
   requireThread?: boolean;
-  /**
-   * An intro sets it: the sends to leave free, per identity, for follow-ups
-   * that are due (`FollowUpRoom`). Read when the sender is picked. A
-   * follow-up leaves it out and takes the slot.
-   */
-  followUpRoom?: () => FollowUpRoom;
 }
 
 /** Where an earlier sent email lives, per transport (see `SendEmailInput.thread`). */
@@ -1192,7 +1185,6 @@ async function dispatchEmail(input: SendEmailInput, ctx: CallContext) {
   }
   const prior = input.idempotencyKey ? getLedger().outboundSends.get(input.idempotencyKey) : null;
   const { identity, reservationId } = resolveSenderSlot(input.to, new Date(), resolvedSmtp, {
-    ...(input.followUpRoom ? { followUpRoom: input.followUpRoom } : {}),
     // Already taken by the transport: only its record is missing, and a paused
     // or full mailbox must not keep it from being written.
     replay: prior != null && transportAccepted(prior),

@@ -15,7 +15,6 @@ import {
   sendDraftedEmail,
   senderHeldFlag,
 } from "./_lib.ts";
-import { dueFollowUpRoom } from "./_follow-up-room.ts";
 import { buildFollowUpEmail, enrollInCadence, registerSequence } from "./_cadence.ts";
 
 const PLAY_NAME = "demo-no-show";
@@ -58,7 +57,7 @@ export async function runDemoNoShow(opts: DemoNoShowRunOptions): Promise<DemoNoS
     try {
       const receiptIds: number[] = [];
       // Before the text goes out: a rerun once the mailbox can send would text them twice.
-      const hold = opts.dryRun ? null : pinnedSenderHold(t.email, undefined, dueFollowUpRoom());
+      const hold = opts.dryRun ? null : pinnedSenderHold(t.email);
       if (hold) throw new SendDeferredError(hold.reason, hold);
 
       // SMS first (same-day)

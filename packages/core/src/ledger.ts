@@ -44,7 +44,6 @@ import {
   cadencesForQueueRows as cadCadencesForQueueRows,
   type CadenceOfferJson,
   type CadenceWithProspect,
-  type DueDraftedEmailStep,
   type QueueRowCadence,
   clearCadenceDraft as cadClearCadenceDraft,
   countActiveCadences as cadCountActiveCadences,
@@ -74,7 +73,6 @@ import {
   hasSentSequenceEvent as cadHasSentSequenceEvent,
   latestSentPlayForProspect as cadLatestSentPlayForProspect,
   listActiveCadences as cadListActiveCadences,
-  listDueDraftedEmailSteps as cadListDueDraftedEmailSteps,
   listAllCadences as cadListAllCadences,
   listCadencesForProspect as cadListCadencesForProspect,
   listSequenceEventsForCadences as cadListSequenceEventsForCadences,
@@ -804,11 +802,6 @@ export class Ledger {
 
   listActiveCadences(opts: { dueByIso?: string } = {}): CadenceWithProspect[] {
     return cadListActiveCadences(this.db, opts);
-  }
-
-  /** @see ledger-cadence.ts#listDueDraftedEmailSteps */
-  listDueDraftedEmailSteps(dueByIso: string): DueDraftedEmailStep[] {
-    return cadListDueDraftedEmailSteps(this.db, dueByIso);
   }
 
   listAllCadences(): CadenceWithProspect[] {

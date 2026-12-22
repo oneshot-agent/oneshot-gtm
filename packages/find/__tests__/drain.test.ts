@@ -135,7 +135,6 @@ vi.mock("@oneshot-gtm/plays", async () => {
   return {
     ...(await import("../../plays/src/_email-first-touch.ts")),
     enrollInCadence: vi.fn(),
-    dueFollowUpRoom: () => new Map(),
     getSequence: () => ({ steps: [{}] }),
     offerOf: () => null,
     PLAYS,

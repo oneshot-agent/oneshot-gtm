@@ -330,7 +330,7 @@ function senderHoldFor(
   if (!holdOf || row.status !== "active") return null;
   try {
     const hold = cadenceSenderHold(row, holdOf, channel ?? null);
-    if (!hold || hold.kind === "follow-ups") return null;
+    if (!hold) return null;
     const due = row.next_due_at != null && Date.parse(row.next_due_at) <= Date.now();
     return hold.kind === "paused" || due ? { kind: hold.kind, reason: hold.reason } : null;
   } catch {
@@ -356,7 +356,7 @@ function senderHoldForItem(
     )
       return null;
     const hold = cadenceSenderHold(row, holdOf);
-    return hold && hold.kind !== "follow-ups" ? { kind: hold.kind, reason: hold.reason } : null;
+    return hold ? { kind: hold.kind, reason: hold.reason } : null;
   } catch {
     return null;
   }

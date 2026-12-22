@@ -29,7 +29,6 @@ import {
   type DraftedRow,
   draftLinkedInNote,
   draftXDm,
-  dueFollowUpRoom,
   enrollInCadence,
   firstTouchContext,
   getSequence,
@@ -98,9 +97,8 @@ export interface DrainOutcome {
   /** Rows left approved because their send was deferred. */
   deferred: number;
   /**
-   * Why, by reason: the row's own mailbox is paused or at its cap, no sender
-   * has capacity, or what is left is kept for due follow-ups. Absent when
-   * none were deferred.
+   * Why, by reason: the row's own mailbox is paused or at its cap, or no
+   * sender has capacity. Absent when none were deferred.
    */
   deferredReasons?: Record<string, number>;
   errors: Array<{ id: number; message: string }>;
@@ -221,26 +219,18 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   for (const id of unconfirmed) outcome.errors.push({ id, message: CADENCE_SEND_UNRESOLVED });
   if (rows.length === 0) return outcome;
 
-  // Checked before a row is drafted: an intro that no mailbox can take today
-  // (follow-ups that are due come first) costs nothing and stays approved.
-  function senderIssue(email: string | null, room = dueFollowUpRoom()): string | null {
-    if ((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity(undefined, room))
-      return room.size > 0 && hasAnySendCapacity()
-        ? "today's remaining sends are kept for follow-ups that are due"
-        : "no sender has capacity left today";
-    return senderCredentialIssue(email) ?? pinnedSenderHold(email, undefined, room)?.reason ?? null;
+  // Checked before a row is drafted: one that can't send today costs nothing.
+  function senderIssue(email: string | null): string | null {
+    if ((!email || !ledger.getSenderAssignment(email)) && !hasAnySendCapacity())
+      return "no sender has capacity left today";
+    return senderCredentialIssue(email) ?? pinnedSenderHold(email)?.reason ?? null;
   }
-  const needsSender = (row: QueueRow): boolean =>
-    !opts.dryRun && !recoveries.has(row.id) && channelOf(row.channel) === "email";
-  if (rows.some(needsSender)) {
-    const room = dueFollowUpRoom();
-    rows = rows.filter((row) => {
-      if (!needsSender(row)) return true;
-      const issue = senderIssue(queueEmail(row), room);
-      if (issue) defer(issue);
-      return !issue;
-    });
-  }
+  rows = rows.filter((row) => {
+    if (opts.dryRun || recoveries.has(row.id) || channelOf(row.channel) !== "email") return true;
+    const issue = senderIssue(queueEmail(row));
+    if (issue) defer(issue);
+    return !issue;
+  });
 
   // Install-wide daily spend ceiling (issue #481): a drain is an AUTOMATED
   // paid path (whether fired by the button, `find drain`, or a cron-driven

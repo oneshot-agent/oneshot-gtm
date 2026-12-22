@@ -618,43 +618,6 @@ export function listActiveCadences(
   return db.query(sql).all(...(args as never[])) as never;
 }
 
-/** A due follow-up whose email is written: what `listDueDraftedEmailSteps` reads per row. */
-export interface DueDraftedEmailStep {
-  prospect_id: number;
-  play_name: string;
-  current_step: number;
-  next_step_draft_json: string;
-  prospect_email: string;
-}
-
-/**
- * Active cadences whose next step is due with a stored email preview that no
- * lint holds, not away, not off-ICP and with no failed try on record, longest
- * due first. A narrow read: it runs on every intro send, so it takes none of
- * `listActiveCadences`' joins.
- */
-export function listDueDraftedEmailSteps(db: Database, dueByIso: string): DueDraftedEmailStep[] {
-  return db
-    .query(
-      `SELECT c.prospect_id, c.play_name, c.current_step, c.next_step_draft_json,
-              p.email AS prospect_email
-         FROM cadence_state c
-         JOIN prospects p ON p.id = c.prospect_id
-        WHERE c.status = 'active'
-          AND (c.next_due_at IS NULL OR c.next_due_at <= ?)
-          AND (c.held_until IS NULL OR julianday(c.held_until) <= julianday(?))
-          AND c.last_send_error IS NULL
-          AND p.email IS NOT NULL
-          AND COALESCE(p.icp_verdict, '') <> 'reject'
-          AND CASE WHEN json_valid(c.next_step_draft_json)
-                   THEN json_extract(c.next_step_draft_json, '$.payload.kind') = 'email'
-                        AND COALESCE(json_array_length(c.next_step_draft_json, '$.flags'), 0) = 0
-                   ELSE 0 END
-        ORDER BY c.next_due_at ASC NULLS LAST`,
-    )
-    .all(dueByIso, dueByIso) as DueDraftedEmailStep[];
-}
-
 export function listAllCadences(db: Database): CadenceWithProspect[] {
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,

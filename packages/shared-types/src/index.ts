@@ -2312,7 +2312,7 @@ export interface DrainRequest {
 export interface DrainResult {
   drained: number;
   deferred: number;
-  /** Why rows were deferred, by reason (a paused or full mailbox, no room for new intros). Absent when none were. */
+  /** Why rows were deferred, by reason (a paused or full mailbox, no sender with capacity). Absent when none were. */
   deferredReasons?: Record<string, number>;
   sent: number;
   errors: Array<{ id: number; message: string }>;
