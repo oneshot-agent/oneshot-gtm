@@ -2,6 +2,7 @@ import { getLedger, parallelMap, type QueueRow, type QueueStatus } from "@onesho
 import {
   needsCompanyResearch,
   researchQueueRowProduct,
+  skippedForCost,
   writeLiveQueueProductResearch,
 } from "@oneshot-gtm/find";
 import { c, header, note, ok } from "../output.ts";
@@ -35,7 +36,8 @@ function productAlreadyPresent(value: string | null | undefined): boolean {
 export function hasProductResearch(payloadJson: string): boolean {
   try {
     const payload = recordPayload(JSON.parse(payloadJson) as unknown);
-    return Boolean(payload?.["productResearch"]);
+    const research = payload?.["productResearch"];
+    return Boolean(research) && !skippedForCost(research as { warning?: unknown });
   } catch {
     return false;
   }
@@ -150,7 +152,7 @@ export async function commandResearchProducts(opts: ResearchProductsOpts): Promi
       );
       costUsd += researched.costUsd;
       if (researched.cached) cached++;
-      if (!researched.cached && researched.dossier.warning?.includes("cost cap reached")) {
+      if (!researched.cached && skippedForCost(researched.dossier)) {
         heldByBudget++;
         return;
       }
@@ -170,7 +172,7 @@ export async function commandResearchProducts(opts: ResearchProductsOpts): Promi
     });
     costUsd += researched.costUsd;
     if (researched.cached) cached++;
-    if (!researched.cached && researched.dossier.warning?.includes("cost cap reached")) {
+    if (!researched.cached && skippedForCost(researched.dossier)) {
       heldByBudget++;
       return;
     }

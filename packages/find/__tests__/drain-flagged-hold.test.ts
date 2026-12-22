@@ -17,6 +17,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
 });
 
 vi.mock("../src/queue-offer.ts", () => ({
+  researchRefusedRows: async (rows: QueueRow[]) => ({ rows, tried: new Set(), running: null }),
   resolveQueueTargetWithOffer: async (row: QueueRow) => JSON.parse(row.payload_json),
 }));
 

@@ -3233,6 +3233,8 @@ export class Ledger {
     expectPayloadJson?: string;
     /** Drop the stored draft in the same write (its open version closes as a redraft). */
     discardDraft?: boolean;
+    /** The caller's own drain lease: it may write the row it is about to send, only with `expectPayloadJson`. */
+    leaseHeldAt?: string;
   }): boolean {
     return this.queue.patchLiveQueuePayload(input);
   }
