@@ -12,13 +12,7 @@ import {
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
-import {
-  channelOf,
-  firstTouchSender,
-  OUTREACH_CHANNELS,
-  type OutreachChannel,
-  rowChannelFor,
-} from "./channels.ts";
+import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import { titleCompanyHold, withTitleConflictNote } from "./title-employer.ts";
@@ -1731,8 +1725,6 @@ export class QueueStore {
       formatKey?: string | null;
       /** The `influencer` play only: which configured ask the draft makes. */
       askKey?: string | null;
-      /** The offer version the draft was written from (`LastDraft.offerKey`), when its writer recorded it. */
-      offerKey?: string;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };
@@ -2201,14 +2193,6 @@ export class QueueStore {
    * scalar value the caller read (null: absent), checked in the same
    * statement, so a write bound to what the caller reviewed never lands on
    * something that replaced it.
-   *
-   * `discardDraft` drops the stored draft in the same write;
-   * `discardDraftOnOfferChange` only when the patch changes the offer the
-   * draft restates (`offerKeySql`), so an approval stamp keeps it. A row left
-   * approved then has no draft to send as reviewed: the next one is written
-   * from the new offer. An approved hand-sent row's draft may already have
-   * gone out: it is kept, stamped `offerChanged` with the offer key the draft
-   * itself carries (`LastDraft.offerKey`) or none, never the row's own.
    */
   patchLiveQueuePayload(input: {
     id: number;
@@ -2216,60 +2200,21 @@ export class QueueStore {
     expect?: Array<{ path: string; value: string | null }>;
     expectPayloadJson?: string;
     discardDraft?: boolean;
-    discardDraftOnOfferChange?: boolean;
     leaseHeldAt?: string;
   }): boolean {
     const guards = input.expect ?? [];
     const whole = input.expectPayloadJson !== undefined;
     const lease = whole ? input.leaseHeldAt : undefined;
-    const patch = JSON.stringify(input.patch);
     // A drain adding research to its own row keeps the approval it is sending under.
     // A live drain lease holds the row: the drain sends from the payload it
     // claimed, so a patch now would store one offer while it sends another.
     const cutoff = new Date(Date.now() - DRAIN_LEASE_SECONDS * 1000).toISOString();
     return this.db.transaction(() => {
       this.stepRevision();
-      // Read after the revision write took the lock: the update sees this payload.
-      const read =
-        input.discardDraftOnOfferChange === true
-          ? (this.db
-              .query(
-                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed,
-                        channel, status,
-                        CASE WHEN json_valid(d)
-                             THEN trim(COALESCE(json_extract(d, '$.body'), '')) <> ''
-                                  AND json_extract(d, '$.sent') IS NOT 1 END AS usable
-                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n,
-                                channel, status, last_draft_json AS d
-                           FROM target_queue WHERE id = ? AND json_valid(payload_json))`,
-              )
-              .get(patch, input.id) as {
-              changed: number;
-              channel: string;
-              status: string;
-              usable: number | null;
-            } | null)
-          : null;
-      const changed = read?.changed === 1;
-      const keep =
-        !input.discardDraft &&
-        changed &&
-        read.usable === 1 &&
-        read.status === "approved" &&
-        firstTouchSender(channelOf(read.channel)) === "manual";
-      const discard = input.discardDraft || (changed && !keep);
-      const stamp = keep
-        ? `, last_draft_json = CASE WHEN json_type(last_draft_json, '$.offerChanged') IS NULL
-               THEN json_set(last_draft_json, '$.offerChanged', json(
-                      CASE WHEN json_type(last_draft_json, '$.offerKey') = 'text'
-                           THEN json_object('offerKey', json_extract(last_draft_json, '$.offerKey'))
-                           ELSE '{}' END))
-               ELSE last_draft_json END`
-        : "";
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = NULL, last_drafted_at = NULL" : stamp}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
@@ -2278,7 +2223,7 @@ export class QueueStore {
               AND json_valid(payload_json)${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
-          patch,
+          JSON.stringify(input.patch),
           input.id,
           cutoff,
           ...(lease ? [lease] : []),
@@ -2286,7 +2231,7 @@ export class QueueStore {
           ...guards.flatMap((g) => [g.path, g.value]),
         );
       if (r.changes !== 1) return false;
-      if (discard) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
+      if (input.discardDraft) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
       return true;
     })();
   }

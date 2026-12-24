@@ -117,36 +117,6 @@ describe("markSentRoute", () => {
     });
   });
 
-  it("records the offer the draft names, and the stamp's alone once the row's offer changed", async () => {
-    const draft = {
-      subject: "X DM → @someone",
-      body: "dm text",
-      flags: [],
-      offerKey: "a".repeat(16),
-    };
-    // Sent with no offer edit in between: the draft's own.
-    row.last_draft_json = JSON.stringify(draft);
-    expect((await markSentRoute(req, { id: "1" })).status).toBe(200);
-    expect(events[0]!.metadata).toMatchObject({ body: "dm text", offerKey: "a".repeat(16) });
-    // Stamped at an offer change: the stamp decides, also when it names none.
-    for (const [offerChanged, recorded] of [
-      [{ offerKey: "b".repeat(16) }, "b".repeat(16)],
-      [{}, undefined],
-    ] as const) {
-      events.length = 0;
-      row.status = "approved";
-      row.last_draft_json = JSON.stringify({ ...draft, offerChanged });
-      expect((await markSentRoute(req, { id: "1" })).status).toBe(200);
-      expect(events[0]!.metadata?.["offerKey"]).toBe(recorded);
-    }
-    // A draft that names none records none.
-    events.length = 0;
-    row.status = "approved";
-    row.last_draft_json = JSON.stringify({ ...draft, offerKey: undefined });
-    expect((await markSentRoute(req, { id: "1" })).status).toBe(200);
-    expect(events[0]!.metadata).not.toHaveProperty("offerKey");
-  });
-
   it("records which ask a hand-sent influencer DM made", async () => {
     row.play_name = "influencer";
     row.payload_json = JSON.stringify({ name: "Some One", handle: "someone" });

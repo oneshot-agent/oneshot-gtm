@@ -44,7 +44,6 @@ const {
   importRederiveSettled,
   listQueueRoute,
   markSentRoute,
-  regenerateDraftRoute,
   sendDraftRoute,
   setQueueChannelRoute,
   toView,
@@ -111,52 +110,6 @@ describe("an influencer queue row", () => {
     }
   });
 
-  it("an X DM of a play that makes an offer names the offer it was written from, through an offer edit to Mark sent", async () => {
-    const first = {
-      offer: "Audit your renewals",
-      steps: "a list in a week",
-      evidence: [],
-      stage: "startup",
-      level: "role",
-    };
-    const id = ledger.enqueueTarget({
-      playName: "show-hn",
-      channel: "x",
-      dedupeKey: "x:dana_lee",
-      source: "find:show-hn",
-      payload: { name: "Dana Lee", handle: "dana_lee", offer: first },
-    })!;
-    ledger.setQueueStatus({ id, status: "approved" });
-    const key = ledger.offerVersionKey(first);
-    const stored = () =>
-      JSON.parse(ledger.getQueueRow(id)!.last_draft_json!) as Record<string, unknown>;
-    // Drafted by the drain, then again by Regenerate: both name the offer given to the writer.
-    expect(await drainQueue({ playName: "show-hn", dryRun: false })).toMatchObject({ errors: [] });
-    expect(stored()).toMatchObject({ body: DM, offerKey: key });
-    const again = await regenerateDraftRoute(post(`${id}/regenerate`), { id: String(id) });
-    expect(again.status).toBe(200);
-    expect(stored()).toMatchObject({ body: DM, offerKey: key });
-    // The founder sends it by hand; the offer is edited before Mark sent.
-    ledger.setQueueStatus({ id, status: "approved" });
-    const edit = { id, patch: { offer: { offer: "Clean your pipeline" } } };
-    // Past the drain's lease on the row, as an edit made later is.
-    vi.useFakeTimers({ now: Date.now() + 16 * 60_000, toFake: ["Date"] });
-    try {
-      expect(ledger.patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(stored()).toMatchObject({ body: DM, offerChanged: { offerKey: key } });
-    expect((await markSentRoute(post(`${id}/mark-sent`), { id: String(id) })).status).toBe(200);
-    const sent = ledger.getQueueRow(id)!;
-    const [event] = ledger.listSequenceEventsForProspect(sent.prospect_id!);
-    expect(JSON.parse(event!.metadata_json!)).toMatchObject({
-      body: DM,
-      offerKey: key,
-      manual: true,
-    });
-  });
-
   it("with no email lands on X, is drafted as a DM, and leaves the queue only by Mark sent", async () => {
     const imported = await importQueueRowRoute(
       post("import", {
@@ -184,8 +137,6 @@ describe("an influencer queue row", () => {
     const stored = JSON.parse(row.last_draft_json!) as Record<string, unknown>;
     expect(stored).toMatchObject({ subject: "X DM → @dana_lee", body: DM, askKey: "goal" });
     expect(stored["sent"]).toBe(false);
-    // The play makes no offer: the draft names none.
-    expect(stored).not.toHaveProperty("offerKey");
     expect(DM.length).toBeLessThanOrEqual(280);
     expect(row).toMatchObject({ channel: "x", status: "approved" });
 

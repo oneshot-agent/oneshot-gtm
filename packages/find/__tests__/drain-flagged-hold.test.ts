@@ -444,33 +444,6 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(getLedger().getQueueRow(id)!.status).toBe("pending");
   });
 
-  it("a dry run drops a draft written from a row edited meanwhile, and stores it otherwise", async () => {
-    const id = approve();
-    runMock.mockImplementationOnce(async () => {
-      // The founder edits the offer once the lease lapsed: the row has no draft before or after.
-      vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
-      const edit = { id, patch: { offer: { offer: "another offer" } } };
-      expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
-        true,
-      );
-      return drafted([]);
-    });
-    const dry = await drainQueue({ playName: PLAY, dryRun: true });
-    expect(dry.errors).toEqual([
-      { id, message: "the row changed during this dry run; its draft was not kept" },
-    ]);
-    expect(getLedger().getQueueRow(id)!.last_draft_json).toBeNull();
-
-    // The next pass drafts from the row as it is, and nothing changes under it.
-    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
-    runMock.mockResolvedValueOnce(drafted([]));
-    expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([]);
-    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toMatchObject({
-      body: "body",
-      dryRun: true,
-    });
-  });
-
   it("a dry run never writes its snapshot, or its marker, over a draft regenerated meanwhile", async () => {
     const id = approve();
     runMock.mockResolvedValueOnce(drafted(["ai-vocab"]));
@@ -494,7 +467,7 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     const dry = await drainQueue({ playName: PLAY, dryRun: true });
 
     expect(dry.errors).toEqual([
-      { id, message: "the row changed during this dry run; its draft was not kept" },
+      { id, message: "the row's draft changed during this dry run; its draft was not kept" },
     ]);
     const saved = JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!);
     expect(saved.body).toBe("regenerated");

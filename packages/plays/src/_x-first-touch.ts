@@ -1,10 +1,4 @@
-import {
-  CHANNEL_SPECS,
-  getLedger,
-  type InfluencerAskKind,
-  loadConfig,
-  xHandleFrom,
-} from "@oneshot-gtm/core";
+import { CHANNEL_SPECS, type InfluencerAskKind, loadConfig, xHandleFrom } from "@oneshot-gtm/core";
 import { complete, loadPrompt } from "@oneshot-gtm/intel";
 import {
   INFLUENCER_PLAY,
@@ -45,8 +39,6 @@ export async function draftXDm(
   voiceKey: string | null;
   /** The `influencer` play only: which configured ask the DM makes. */
   askKey?: InfluencerAskKind;
-  /** The version (`offerVersionKey`) of the offer the writer was given; absent when it was given none. */
-  offerKey?: string;
 }> {
   const cfg = loadConfig();
   const maxChars = CHANNEL_SPECS.x.firstTouchMaxChars ?? 280;
@@ -62,10 +54,7 @@ export async function draftXDm(
   const ask =
     row.playName === INFLUENCER_PLAY ? influencerAskFor(cfg, influencerSplitKey(row.id, p)) : null;
   const posts = ask ? influencerPosts(p) : [];
-  const offer = offerOf(p);
-  const offerLines = offerBlock(offer, cfg, row.playName, { brief: false });
-  // A record of what the DM was written from: never part of the prompt.
-  const offerKey = offer && offerLines ? getLedger().offerVersionKey({ ...offer }) : null;
+  const offerLines = offerBlock(offerOf(p), cfg, row.playName, { brief: false });
   const input = [
     ...(ask
       ? [...influencerFactLines(cfg, ask), "CHANNEL: x"]
@@ -102,6 +91,5 @@ export async function draftXDm(
     flags,
     voiceKey: voice?.key ?? null,
     ...(ask ? { askKey: ask.kind } : {}),
-    ...(offerKey ? { offerKey } : {}),
   };
 }

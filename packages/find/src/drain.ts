@@ -78,8 +78,6 @@ export interface DrainOpts {
 /** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
-  /** An X DM: the offer version its writer was given (`draftXDm`). */
-  offerKey?: string;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
@@ -390,13 +388,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
 
         try {
           const persist = (): boolean => {
-            // A dry run holds no claim: never overwrite a draft saved since its
-            // read, nor keep one written from a row changed since (an offer edit).
+            // A dry run holds no claim: never overwrite a draft saved since its read.
             if (!draft.sent) {
-              const now = opts.dryRun ? ledger.getQueueRow(row.id) : null;
               const current = opts.dryRun
-                ? now?.last_draft_json === row.last_draft_json &&
-                  (now.revision ?? null) === (row.revision ?? null)
+                ? ledger.getQueueRow(row.id)?.last_draft_json === row.last_draft_json
                 : stillClaimed(row.id, claimedAt);
               if (!current) return false;
             }
@@ -465,7 +460,6 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
                 ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
                 ...(draft.askKey ? { askKey: draft.askKey } : {}),
-                ...(draft.offerKey ? { offerKey: draft.offerKey } : {}),
                 ...(draft.evidenceClause !== undefined
                   ? { evidenceClause: draft.evidenceClause }
                   : {}),
@@ -524,7 +518,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             outcome.errors.push({
               id: row.id,
               message: opts.dryRun
-                ? "the row changed during this dry run; its draft was not kept"
+                ? "the row's draft changed during this dry run; its draft was not kept"
                 : "another sender took the row over; this drain's draft was not kept",
             });
             continue;

@@ -21,7 +21,6 @@ import {
   offerTarget,
   readOfferEditBody,
   selectOfferCandidate,
-  STALE_DRAFT,
   weakApproval,
 } from "./_offer-edit.ts";
 
@@ -49,12 +48,9 @@ import {
  *   that offer object carries the approval: picking another or writing new
  *   ones starts without it. 400 when the active offer is not held as weak.
  *
- * A change to what a draft restates (the offer's text, steps or return)
- * drops the row's stored draft in the same write, so a draft written for the
- * previous offer can never be sent, on an approved row either; an approval
- * stamp keeps it. The caller regenerates the draft next, so the letter opens
- * with the offer on screen. Only a live row (pending or approved, not
- * sending) is changed.
+ * Either way the caller regenerates the draft next, so the letter opens with
+ * the offer on screen. Only a live row (pending or approved, not sending) is
+ * changed.
  */
 export async function queueOfferRoute(
   req: Request,
@@ -127,7 +123,7 @@ export async function queueOfferRoute(
   // The new offer replaces the stored one whole: an approval or judge label
   // the old one carried must not survive the JSON merge patch.
   const patch = activeOfferPatch(storedOffer(row.payload_json), offer, candidates);
-  if (!ledger.patchLiveQueuePayload({ id, patch, ...STALE_DRAFT })) {
+  if (!ledger.patchLiveQueuePayload({ id, patch })) {
     return jsonResponse({ error: "row is no longer pending or approved" }, 409, req);
   }
   return jsonResponse({ offer, candidates }, 200, req);
@@ -171,8 +167,7 @@ export async function regenerateQueueRowOffer(
   if (!set) return "no-offer";
   if (isOfferSkipped(set)) {
     const patch = offerSkipPatch(storedOffer(row.payload_json), set.skipped);
-    if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT }))
-      return "not-live";
+    if (!getLedger().patchLiveQueuePayload({ id: row.id, patch })) return "not-live";
     return { skipped: set.skipped };
   }
   const previous = storedOffer(row.payload_json);
@@ -187,7 +182,7 @@ export async function regenerateQueueRowOffer(
   // The new offer replaces the stored one whole: an approval or judge label
   // the old one carried must not survive the JSON merge patch.
   const patch = activeOfferPatch(previous, set.offer, candidates);
-  if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT })) return "not-live";
+  if (!getLedger().patchLiveQueuePayload({ id: row.id, patch })) return "not-live";
   return { offer: set.offer, candidates };
 }
 
@@ -230,7 +225,6 @@ function approveWeakOffer(id: number, payloadJson: string, req: Request): Respon
   const written = getLedger().patchLiveQueuePayload({
     id,
     patch: { offer: approval.stamp },
-    ...STALE_DRAFT,
     expect: Object.entries(approval.expect).map(([key, value]) => ({
       path: `$.offer.${key}`,
       value,

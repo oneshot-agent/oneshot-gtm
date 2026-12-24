@@ -165,7 +165,7 @@ Once a hold ends a run, any candidate lookup still to come is refused before it 
 
 Set it in `config.json` for the workspace or on one trigger. The trigger wins. A LinkedIn row goes out as a [connection request with a note](./linkedin.md#connection-requests-as-a-first-touch). `linkedinContinuation` makes an email cadence [carry on to LinkedIn](./linkedin.md#continuing-an-email-cadence-on-linkedin).
 
-X is sent by hand: the row gets a DM draft of at most 280 characters. Copy it, send it on X, then **Mark sent**. If the row's offer changes after its draft was approved, the draft is marked out of date and can no longer be copied: **Mark sent** records it if you had already sent it, otherwise regenerate. A person is queued on X only when the finder already holds their handle.
+X is sent by hand: the row gets a DM draft of at most 280 characters. Copy it, send it on X, then **Mark sent**. A person is queued on X only when the finder already holds their handle.
 
 ## Research
 

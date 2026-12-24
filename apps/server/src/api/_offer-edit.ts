@@ -25,13 +25,6 @@ export interface OfferEditBody {
   approveWeak?: unknown;
 }
 
-/**
- * How a queue row's offer write treats its stored draft
- * (`patchLiveQueuePayload`): dropped when the write changes what a draft
- * restates, as `setCadenceOffer` drops a cadence's preview.
- */
-export const STALE_DRAFT = { discardDraftOnOfferChange: true } as const;
-
 /** A refused change: the message and its HTTP status. */
 export interface OfferEditError {
   error: string;
