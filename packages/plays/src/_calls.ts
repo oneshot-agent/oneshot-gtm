@@ -557,8 +557,9 @@ function briefPlay(prospectId: number, playName: string | null | undefined): str
  * the caller read. The exact snapshot first: `offerRef` among the shown
  * offers (`recordOfferShown`), then in a stored brief (the cadence's
  * preview, the on-demand one). Only then `offerKey`, in the same two places.
- * Otherwise the prospect's current offer, marked `unverified` when the
- * caller named another one; null when they have none, or `noOffer`.
+ * Otherwise the prospect's current offer, marked `unverified` unless it is
+ * the one the caller named (a request that names none has no brief to check
+ * it against); null when they have none, or `noOffer`.
  */
 export function callOfferFor(input: {
   prospectId: number;
@@ -599,7 +600,7 @@ export function callOfferFor(input: {
   const prospect = ledger.getProspectById(input.prospectId);
   const playName = briefPlay(input.prospectId, input.playName);
   const current = prospect && playName ? offerSnapshotOf(sequenceOffer(prospect, playName)) : null;
-  if (!current || !named) return current;
+  if (!current) return null;
   // Nothing kept matches what the caller named. The same offer still in
   // force is that offer; anything else is only what stood at logging.
   const same = offerRef ? current.ref === offerRef : !!offerKey && current.key === offerKey;
@@ -902,7 +903,7 @@ type ConfirmedNotes = Partial<Record<CallConfirmedNote, string | null>>;
 function saveRefusal(
   stored: CallRecordView,
   read: CallReadState | undefined,
-  sent: { outcome: CallOutcome } & ConfirmedNotes,
+  sent: { outcome: CallOutcome; note?: string | null; noteSuggested?: boolean } & ConfirmedNotes,
   suggested: readonly CallConfirmedNote[],
   byId: boolean,
 ): typeof CALL_CHANGED_CODE | typeof CALL_READ_REQUIRED_CODE | null {
@@ -910,6 +911,17 @@ function saveRefusal(
     read?.outcome !== undefined &&
     stored.outcome !== read.outcome &&
     stored.outcome !== sent.outcome
+  )
+    return CALL_CHANGED_CODE;
+  // The free-text note, only when the save says what it read of it and will
+  // write one (`setCallOutcome` keeps the stored note for none, or a fenced one).
+  const note = stored.note?.trim() || null;
+  const writesNote = !!sent.note && !(sent.noteSuggested && stored.discard != null);
+  if (
+    read?.note !== undefined &&
+    writesNote &&
+    note !== sent.note &&
+    note !== (read.note?.trim() || null)
   )
     return CALL_CHANGED_CODE;
   for (const { field, now } of notesChanged(stored, sent, suggested)) {
@@ -993,7 +1005,7 @@ function applyCallOutcome(
     ? saveRefusal(
         existing,
         req.read,
-        { outcome, ...confirmed },
+        { outcome, note, noteSuggested: req.noteSuggested === true, ...confirmed },
         req.suggestedNotes ?? [],
         req.callId != null,
       )

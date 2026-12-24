@@ -366,8 +366,9 @@ describe("startBridgedCall", () => {
         ...(offerKey ? { offerKey } : {}),
         ...(offerRef ? { offerRef } : {}),
       });
+    // Started with no brief named: the offer in force, marked as only that.
     const call = await start();
-    expect(call.offer).toEqual({ key: first.key, offer: first.offer });
+    expect(call.offer).toEqual({ key: first.key, offer: first.offer, unverified: true });
     ledger.setCadenceOffer({
       prospectId: id,
       playName: "renewals",
@@ -375,7 +376,7 @@ describe("startBridgedCall", () => {
     });
     // Logged after the switch: the call still says what it was made with.
     recordCall(id, { outcome: "interested", callId: call.id });
-    expect(ledger.getCallOffer(call.id)).toEqual(first);
+    expect(ledger.getCallOffer(call.id)).toEqual({ ...first, unverified: true });
 
     // The brief the member reads names its offer: the call takes that one.
     endLiveCalls();

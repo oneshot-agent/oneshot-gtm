@@ -65,8 +65,9 @@ export interface CallOfferSnapshot {
   return?: string;
   evidence: string[];
   /**
-   * On a call only: the brief the caller named was not found, so this is the
-   * offer in force when the call was logged, not proven to be the one read.
+   * On a call only: the brief the caller named was not found, or none was
+   * named, so this is the offer in force when the call was logged, not
+   * proven to be the one read.
    */
   unverified?: true;
 }
@@ -276,7 +277,7 @@ export interface CallRecordView {
 }
 
 /** What a dashboard read of a call before saving over it: null for nothing stored. */
-export type CallReadState = { outcome?: CallOutcome | null } & Partial<
+export type CallReadState = { outcome?: CallOutcome | null; note?: string | null } & Partial<
   Record<CallConfirmedNote, string | null>
 >;
 
@@ -326,7 +327,8 @@ export interface LogCallRequest {
    * and each confirmed note this save changes. A value stored since that is
    * neither the one read nor the one sent refuses the save (409,
    * `CALL_CHANGED_CODE`). A logged call's saved note is cleared or replaced
-   * only with its `read` (`CALL_READ_REQUIRED_CODE`).
+   * only with its `read` (`CALL_READ_REQUIRED_CODE`). `read.note` puts the
+   * free-text `note` under the same check; without it the note sent is written.
    */
   read?: CallReadState;
   /**

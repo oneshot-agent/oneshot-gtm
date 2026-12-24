@@ -242,15 +242,17 @@ export function visibleDraft<
   T extends {
     note: string;
     noteFromCall?: boolean;
+    noteSaved?: boolean;
     confirmedFromCall?: CallConfirmedNote[];
     confirmedSaved?: CallConfirmedNote[];
   },
 >(state: T, masked: boolean): T {
   const hidden = hiddenNotes(state, masked);
-  if (!(masked && state.noteFromCall) && hidden.length === 0) return state;
+  const hiddenNote = masked && (!!state.noteFromCall || !!state.noteSaved);
+  if (!hiddenNote && hidden.length === 0) return state;
   return {
     ...state,
-    ...(state.noteFromCall ? { note: "" } : {}),
+    ...(hiddenNote ? { note: "" } : {}),
     ...Object.fromEntries(hidden.map((f) => [f, ""])),
   };
 }

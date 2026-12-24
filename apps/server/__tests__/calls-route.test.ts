@@ -218,7 +218,8 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       { read: ["objection"] },
       { read: { outcome: "maybe" } },
       { read: { objection: 7 } },
-      { read: { note: "x" } },
+      { read: { note: 7 } },
+      { read: { hold: "x" } },
     ])
       expect((await log(id, { outcome: "interested", ...bad })).status).toBe(400);
     expect(ledger.listCallsForProspect(id)).toEqual([]);
@@ -253,7 +254,8 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       (await log(id, { ...body, offerRef: "e".repeat(16), offerKey: "f".repeat(16) })).body.call
         .offer,
     ).toEqual({ ...current, unverified: true });
-    expect((await log(id, body)).body.call.offer).toEqual(current);
+    // No brief named at all: the same.
+    expect((await log(id, body)).body.call.offer).toEqual({ ...current, unverified: true });
     // The ref names one brief among those shown, whatever the key says.
     const earlier = { ...kept, evidence: ["31 vendors"] };
     const earlierShown = { ...earlier, ref: offerSnapshotRef(earlier) };
@@ -363,6 +365,14 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       read: { outcome: "interested", objection: "Timing" },
     });
     expect(reread.body.call.objection).toBe("Price");
+    // The free-text note is under the same check once the save says what it read of it.
+    const note = { outcome: "interested", callId, note: "Mine" };
+    expect((await log(id, { ...note, note: "Theirs" })).body.call.note).toBe("Theirs");
+    const staleNote = await log(id, { ...note, read: { note: null } });
+    expect(staleNote.status).toBe(409);
+    expect(staleNote.body.code).toBe("call_changed");
+    expect(ledger.getCall(callId)!.note).toBe("Theirs");
+    expect((await log(id, { ...note, read: { note: "Theirs" } })).body.call.note).toBe("Mine");
   });
 
   it("does not write a suggested note once the call's recording was deleted", async () => {

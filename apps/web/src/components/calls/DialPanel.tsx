@@ -378,7 +378,12 @@ export function DialPanel({
   // show, and a save says what it read. Before the suggestion: saved words
   // win. Read again whenever what is stored changes.
   const callRead = call
-    ? { callId: call.id, outcome: call.outcome, notes: storedNotes(call) }
+    ? {
+        callId: call.id,
+        outcome: call.outcome,
+        notes: storedNotes(call),
+        note: call.note?.trim() || null,
+      }
     : null;
   const callReadKey = callRead ? JSON.stringify(callRead) : null;
   useEffect(() => {
@@ -450,6 +455,7 @@ export function DialPanel({
         callId: already.id,
         outcome: already.outcome,
         notes: storedNotes(already),
+        note: already.note?.trim() || null,
         replace: true,
       });
       const logged = already.outcome ? outcomeTitle(already.outcome) : "no outcome";
@@ -473,6 +479,7 @@ export function DialPanel({
           callId: c.id,
           outcome: c.outcome,
           notes: storedNotes(c),
+          note: c.note?.trim() || null,
           replace: true,
         });
       });
@@ -863,9 +870,9 @@ export function DialPanel({
           <p className="mt-2 text-[13px] text-ink-cream-2">Suggested note · {suggestion.note}</p>
         )}
         {!talking &&
-          (noteSuggested && masked ? (
+          ((noteSuggested || state.noteSaved) && masked ? (
             <div className="mt-3 text-[12px] text-ink-faint">
-              Suggested note hidden while privacy mode is on.
+              {noteSuggested ? "Suggested" : "Saved"} note hidden while privacy mode is on.
             </div>
           ) : (
             notes
@@ -979,7 +986,7 @@ export function ConfirmedNotes({
 }
 
 /** A call whose brief could not be matched: the offer is the one in force when it was logged. */
-const UNVERIFIED_OFFER_LABEL = "Offer when logged (not matched to the brief read)";
+const UNVERIFIED_OFFER_LABEL = "Offer when logged (not matched to a brief read)";
 
 /** What privacy mode hides: the brief restates research and the offer. */
 function PrivacyHidden() {

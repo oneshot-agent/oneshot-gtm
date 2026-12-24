@@ -191,6 +191,8 @@ export interface CallRead {
   callId: number;
   outcome: CallOutcome | null;
   notes: Record<CallConfirmedNote, string | null>;
+  /** The call's free-text note; undefined when the read did not carry it. */
+  note?: string | null;
 }
 
 export interface DialState {
@@ -209,6 +211,8 @@ export interface DialState {
   read?: CallRead;
   /** The note was filled from the call's transcript; edits keep it so. */
   noteFromCall?: boolean;
+  /** The note shows what the call has saved, not edited here: left out of a save, hidden in privacy mode. */
+  noteSaved?: boolean;
   /**
    * What the founder confirms of a conversation; saved only with an outcome
    * where they spoke. Undefined is untouched: Save leaves it out, so the
@@ -294,6 +298,21 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
     fromCall.delete(field);
     emptied.delete(field);
   }
+  // The free-text note, as a confirmed one: the stored text shows unless the
+  // member wrote their own here, which stays with what was read before.
+  let readNote = before?.note;
+  if (action.note !== undefined) {
+    const stored = action.note?.trim() || null;
+    const typed = state.note.trim() && !state.noteSaved ? state.note.trim() : null;
+    if (action.replace || !(before?.note !== undefined && stored === before.note)) {
+      if (action.replace || !typed || typed === stored) {
+        next.note = stored ?? "";
+        next.noteSaved = !!stored;
+        next.noteFromCall = false;
+        readNote = stored;
+      } else if (readNote === undefined) readNote = stored;
+    }
+  }
   // A refused save puts the stored outcome back too: the member picks again
   // with the stored notes in view.
   const restore = action.outcome != null && (action.replace || !state.outcomePicked);
@@ -309,6 +328,7 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
           ? before.outcome
           : action.outcome,
       notes,
+      ...(readNote !== undefined ? { note: readNote } : {}),
     },
     confirmedSaved: [...saved],
     confirmedFromCall: [...fromCall],
@@ -381,7 +401,12 @@ export function dialReducer(state: DialState, action: DialAction): DialState {
     };
   }
   if (action.kind === "note")
-    return { ...state, note: action.note, noteFromCall: !!state.noteFromCall && !!action.note };
+    return {
+      ...state,
+      note: action.note,
+      noteFromCall: !!state.noteFromCall && !!action.note,
+      noteSaved: false,
+    };
   return { ...state, holdUntil: action.holdUntil, holdPicked: true };
 }
 
@@ -490,7 +515,8 @@ export function logCallRequest(
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
-  const note = state.note.trim();
+  // The call's own note, shown and not edited here, is not this save's to send back.
+  const note = state.noteSaved ? "" : state.note.trim();
   // Confirmed notes are about a conversation: a missed call sends none.
   const spoke = isCallConversation(state.outcome);
   const fromCall = spoke ? (state.confirmedFromCall ?? []) : [];
@@ -531,6 +557,7 @@ export function logCallRequest(
       ? {
           read: {
             outcome: was.outcome,
+            ...(note && was.note !== undefined ? { note: was.note } : {}),
             // An outcome where nobody spoke clears all three: it says what it read of each.
             ...(spoke
               ? Object.fromEntries(confirmed.map(([field]) => [field, was.notes[field]]))

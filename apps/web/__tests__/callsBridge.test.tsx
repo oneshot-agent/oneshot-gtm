@@ -566,6 +566,56 @@ describe("confirmed notes after a call", () => {
     expect(logCallRequest(late, { callId: 7 })).toMatchObject({ nextStep: null });
   });
 
+  it("shows a logged call's note, and sends it only when edited, with what was read of it", () => {
+    const logged = call({ status: "ended", outcome: "not_now", note: "Call back in March" });
+    const read = { outcome: "not_now" as const, notes: storedNotes(logged) };
+    const opened = load(blank, { ...read, note: "Call back in March" });
+    expect(opened).toMatchObject({ note: "Call back in March", noteSaved: true });
+    // Saved with no edit, or with another field changed: the note is not sent back.
+    expect(logCallRequest(opened, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      read: { outcome: "not_now" },
+    });
+    const other = dialReducer(opened, { kind: "confirm", field: "nextStep", text: "Call" });
+    expect(logCallRequest(other, { callId: 7 })).not.toHaveProperty("note");
+    // Privacy mode hides it, as a saved field.
+    expect(visibleDraft(opened, true).note).toBe("");
+    // Edited: it goes, with the note the panel read.
+    const edited = dialReducer(opened, { kind: "note", note: "Call back in April" });
+    expect(logCallRequest(edited, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      note: "Call back in April",
+      read: { outcome: "not_now", note: "Call back in March" },
+    });
+    // Changed elsewhere meanwhile: their text stays, with what was read, so the save is refused.
+    const moved = load(edited, { ...read, note: "Call back in May" });
+    expect(moved.note).toBe("Call back in April");
+    expect(logCallRequest(moved, { callId: 7 })).toMatchObject({
+      read: { note: "Call back in March" },
+    });
+    // After that refusal the stored note shows, and is again not this save's to send.
+    const replaced = dialReducer(moved, {
+      kind: "loaded",
+      callId: 7,
+      ...read,
+      note: "Call back in May",
+      replace: true,
+    });
+    expect(replaced).toMatchObject({ note: "Call back in May", noteSaved: true });
+    expect(logCallRequest(replaced, { callId: 7 })).not.toHaveProperty("note");
+    // A note typed before the call was read (a new call) is theirs, read against none.
+    const typed = load(dialReducer(blank, { kind: "note", note: "Typed first" }), {
+      ...read,
+      note: null,
+    });
+    expect(logCallRequest(typed, { callId: 7 })).toMatchObject({
+      note: "Typed first",
+      read: { note: null },
+    });
+  });
+
   it("shows a logged call's outcome and saved notes, and sends back only what was changed", () => {
     const logged = call({ status: "ended", outcome: "not_now", ...notes, nextStep: undefined });
     expect(storedNotes(logged)).toEqual({ ...notes, nextStep: null });
@@ -935,7 +985,7 @@ describe("confirmed notes after a call", () => {
       />,
     );
     expect(unmatched).toContain(
-      "Offer when logged (not matched to the brief read) · Audit your renewals",
+      "Offer when logged (not matched to a brief read) · Audit your renewals",
     );
     expect(unmatched).not.toContain("Offer · Audit");
     expect(html).toContain("Budget is frozen");

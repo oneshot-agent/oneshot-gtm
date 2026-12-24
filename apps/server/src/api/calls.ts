@@ -133,6 +133,10 @@ function readStateOf(value: unknown): CallReadState | null | { error: string } {
     if (key === "outcome") {
       if (was !== null && !isCallOutcome(was)) return { error: "read.outcome is not an outcome" };
       read.outcome = was;
+    } else if (key === "note") {
+      if (was !== null && (typeof was !== "string" || was.length > MAX_NOTE_CHARS))
+        return { error: "read.note must be text or null" };
+      read.note = was;
     } else if (isConfirmedNote(key)) {
       if (was !== null && (typeof was !== "string" || was.length > MAX_CONFIRMED_CHARS))
         return { error: `read.${key} must be text or null` };

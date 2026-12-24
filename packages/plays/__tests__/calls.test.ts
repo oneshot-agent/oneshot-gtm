@@ -1458,9 +1458,12 @@ describe("the offer a call keeps", () => {
     expect(call).not.toHaveProperty("offer");
     expect(ledger.getCallOffer(call.id)).toBeNull();
     // A log that names no brief at all (an older dashboard, no brief loaded)
-    // still takes the offer in force, unmarked.
+    // takes the offer in force too, marked: there is no brief to check it against.
     const unnamed = recordCall(id, { outcome: "voicemail", playName: PLAY });
-    expect(ledger.getCallOffer(unnamed.id)).toEqual(snapshot("Audit your renewals"));
+    expect(ledger.getCallOffer(unnamed.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
     // The brief read kept no record of its offer: the one in force, marked as only that.
     const older = recordCall(id, { outcome: "voicemail", playName: PLAY, offerUnrecorded: true });
     expect(ledger.getCallOffer(older.id)).toEqual({
@@ -1493,9 +1496,9 @@ describe("the offer a call keeps", () => {
       offer: current.offer,
       unverified: true,
     });
-    // No brief named at all: the current offer is simply what the call was made with.
+    // No brief named at all: the current offer, said to be only that.
     const absent = recordCall(id, { outcome: "voicemail", playName: PLAY });
-    expect(absent.offer).toEqual({ key: current.key, offer: current.offer });
+    expect(absent.offer).toEqual({ key: current.key, offer: current.offer, unverified: true });
     // The current offer named before any brief showed it is still that offer.
     const unshown = recordCall(id, {
       outcome: "voicemail",
@@ -1505,7 +1508,10 @@ describe("the offer a call keeps", () => {
     });
     expect(ledger.getCallOffer(unshown.id)).toEqual(current);
     // No play named: the live cadence's offer, as the brief reads it.
-    expect(ledger.getCallOffer(recordCall(id, { outcome: "no_answer" }).id)).toEqual(current);
+    expect(ledger.getCallOffer(recordCall(id, { outcome: "no_answer" }).id)).toEqual({
+      ...current,
+      unverified: true,
+    });
     // Nobody's brief and no offer of their own: none is recorded.
     const bare = ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" });
     const none = recordCall(bare, { outcome: "no_answer", offerKey: shown.key });
@@ -1616,7 +1622,10 @@ describe("the offer a call keeps", () => {
     offer(id, "Cut one vendor this quarter");
     const retried = recordCall(id, { ...save, offerKey: "f".repeat(16) });
     expect(retried.id).toBe(first.id);
-    expect(ledger.getCallOffer(first.id)).toEqual(snapshot("Audit your renewals"));
+    expect(ledger.getCallOffer(first.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
   });
 
   it("an offer switch after the call never changes what the call recorded", () => {
@@ -1634,8 +1643,12 @@ describe("the offer a call keeps", () => {
     expect(again.offer).toEqual({
       key: snapshot("Audit your renewals").key,
       offer: "Audit your renewals",
+      unverified: true,
     });
-    expect(ledger.getCallOffer(call.id)).toEqual(snapshot("Audit your renewals"));
+    expect(ledger.getCallOffer(call.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
   });
 
   it("a brief stored under the older offer hash stays valid until its offer changes", async () => {
@@ -1968,6 +1981,33 @@ describe("confirmed call notes", () => {
       // A call with no saved notes is corrected as before, with no read at all.
       const bare = recordCall(id, { outcome: "interested", note: "Only a note" });
       expect(recordCall(id, { outcome: "no_answer", callId: bare.id }).outcome).toBe("no_answer");
+    });
+
+    it("covers the free-text note once the save says what it read of it", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = recordCall(id, { outcome: "interested", note: "First" });
+      const noted = () => ledger.getCall(call.id)!.note;
+      // A teammate rewrites the note after this panel read "First".
+      recordCall(id, { outcome: "interested", callId: call.id, note: "Second" });
+      const mine = { outcome: "interested" as const, callId: call.id, note: "Mine" };
+      expect(refused(id, { ...mine, read: { note: "First" } })).toMatchObject({
+        status: 409,
+        code: "call_changed",
+      });
+      expect(noted()).toBe("Second");
+      // A save that sends no note never trips on it, whatever it read.
+      expect(refused(id, { outcome: "interested", callId: call.id, read: { note: "First" } })).toBe(
+        null,
+      );
+      expect(noted()).toBe("Second");
+      // Read again, it is written; sent again after it landed, it passes.
+      expect(recordCall(id, { ...mine, read: { note: "Second" } }).note).toBe("Mine");
+      expect(refused(id, { ...mine, read: { note: "Second" } })).toBeNull();
+      // An older client says nothing of what it read: its note is written, as before.
+      expect(recordCall(id, { ...mine, note: "Older client" }).note).toBe("Older client");
+      expect(recordCall(id, { ...mine, note: "With other reads", read: {} }).note).toBe(
+        "With other reads",
+      );
     });
 
     it("is refused when the outcome it replaces is not the one it read", () => {

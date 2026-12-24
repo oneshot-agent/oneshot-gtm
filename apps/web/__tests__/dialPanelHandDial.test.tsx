@@ -466,14 +466,16 @@ it("a save answered with a call that holds another note stays open on that call"
     const success = vi.spyOn(toast, "success");
     await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
     await act(async () => button("Interested").click());
-    const note = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-        note,
-        "Wants the pilot terms",
-      );
-      note.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const note = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!;
+    const write = (text: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          note(),
+          text,
+        );
+        note().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await write("Wants the pilot terms");
     logCall.mockResolvedValueOnce({ call: stored });
     await act(async () => button("Save").click());
     // The outcome matches, the note does not: the stored call is shown, not a success.
@@ -481,10 +483,33 @@ it("a save answered with a call that holds another note stays open on that call"
     expect(logCall.mock.calls[0]![1]).toMatchObject({ note: "Wants the pilot terms" });
     expect(said.mock.calls[0]![0]).toBe("this call was already logged · Interested");
     expect(success).not.toHaveBeenCalled();
+    // The stored note is the one on screen now; written over, it goes with what was read.
+    expect(note().value).toBe("Corrected since");
+    await write("Wants the pilot terms");
     await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
     await act(async () => button("Save").click());
     await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
-    expect(logCall.mock.calls[1]![1]).toMatchObject({ callId: 9, note: "Wants the pilot terms" });
+    expect(logCall.mock.calls[1]![1]).toMatchObject({
+      callId: 9,
+      note: "Wants the pilot terms",
+      read: { note: "Corrected since" },
+    });
+  });
+});
+
+it("a panel opened on a logged call shows its note, and a correction of a field sends none", async () => {
+  const noted = { ...LOGGED, note: "Budget review in March" };
+  await onPage({ open: 1, call: 7, calls: [noted] }, async ({ host, logCall, button, field }) => {
+    const note = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!;
+    await vi.waitFor(() => expect(note().value).toBe("Budget review in March"));
+    await act(async () => type(field("Next step")!, "Call in March"));
+    await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+    const sent = logCall.mock.calls[0]![1];
+    expect(sent).toMatchObject({ callId: 7, nextStep: "Call in March" });
+    expect(sent).not.toHaveProperty("note");
+    expect(sent.read).not.toHaveProperty("note");
   });
 });
 
