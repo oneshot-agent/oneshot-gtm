@@ -257,13 +257,16 @@ export function visibleDraft<
   };
 }
 
-/** The suggested promises the member kept: all of them but the ones they removed (by position). */
+/**
+ * The promises the member kept: all of them but the ones they removed (by
+ * position). From the suggestion, or from a logged call's stored list.
+ */
 export function keptCommitments(
-  suggestion: CallRecordView["suggestion"],
+  from: CallRecordView["suggestion"] | readonly string[],
   removed: readonly number[],
 ): { text: string; index: number }[] {
-  return (suggestion?.commitments ?? [])
-    .map((text, index) => ({ text: text.trim(), index }))
+  return (Array.isArray(from) ? from : ((from as CallRecordView["suggestion"])?.commitments ?? []))
+    .map((text: string, index: number) => ({ text: text.trim(), index }))
     .filter((c) => c.text && !removed.includes(c.index));
 }
 
@@ -317,6 +320,12 @@ export function savedAsSent(req: LogCallRequest, call: CallRecordView): boolean 
   const note = req.note?.trim() || null;
   const fenced = call.discard != null && req.noteSuggested === true;
   if (note && !fenced && note !== (call.note?.trim() || null)) return false;
+  // The hold asked for, when a cadence took one. A date not in the future is
+  // replaced by the server's default, so it is not compared.
+  const held = call.holdUntil?.slice(0, 10);
+  if (req.outcome === "not_now" && req.holdUntil && held && held !== req.holdUntil) {
+    if (Date.parse(`${req.holdUntil}T00:00:00.000Z`) > Date.now()) return false;
+  }
   const stored = storedNotes(call);
   return CALL_CONFIRMED_NOTES.every(({ field }) => {
     const sent = req[field];

@@ -383,6 +383,8 @@ export function DialPanel({
         outcome: call.outcome,
         notes: storedNotes(call),
         note: call.note?.trim() || null,
+        // Only the call's own read carries its hold; the history's row says nothing of it.
+        ...(call === live.data ? { holdUntil: call.holdUntil ?? null } : {}),
       }
     : null;
   const callReadKey = callRead ? JSON.stringify(callRead) : null;
@@ -392,19 +394,34 @@ export function DialPanel({
   }, [callReadKey]);
   const suggestedFor = useRef<number | null>(null);
   const suggestion = suggestedPick(call?.suggestion ?? null);
-  // The suggested promises the member removed before saving, for this call only.
-  const [removed, setRemoved] = useState<{ callId: number; indices: number[] } | null>(null);
-  const commitments = keptCommitments(
-    call?.suggestion ?? null,
-    removed && removed.callId === call?.id ? removed.indices : [],
-  );
+  // The promises the member removed before saving, for this call only. A
+  // logged call lists the ones it has stored, as they stood at the first
+  // removal (`from`): that is what a save says it read. Before that, the
+  // transcript's.
+  const [removed, setRemoved] = useState<{
+    callId: number;
+    indices: number[];
+    from: string[];
+  } | null>(null);
+  const removedHere = removed && removed.callId === call?.id ? removed : null;
+  const loggedCall = call != null && call.outcome != null;
+  const promises = loggedCall
+    ? (removedHere?.from ?? call.commitments ?? [])
+    : (call?.suggestion?.commitments ?? []);
+  const commitments = keptCommitments(promises, removedHere?.indices ?? []);
   const removeCommitment = (index: number) => {
     if (!call) return;
     setRemoved((r) => ({
       callId: call.id,
       indices: [...(r && r.callId === call.id ? r.indices : []), index],
+      from: r && r.callId === call.id ? r.from : promises,
     }));
   };
+  // The recording was discarded, here or elsewhere: what its transcript wrote leaves the panel.
+  const discarded = call?.discard != null;
+  useEffect(() => {
+    if (discarded) dispatch({ kind: "forget-call" });
+  }, [discarded, call?.id]);
   const suggestionCallId = call?.suggestion ? call.id : null;
   useEffect(() => {
     if (suggestionCallId == null || suggestedFor.current === suggestionCallId) return;
@@ -456,11 +473,17 @@ export function DialPanel({
         outcome: already.outcome,
         notes: storedNotes(already),
         note: already.note?.trim() || null,
+        holdUntil: already.holdUntil ?? null,
         replace: true,
       });
       const logged = already.outcome ? outcomeTitle(already.outcome) : "no outcome";
+      const held = already.holdUntil?.slice(0, 10);
+      const hold =
+        held && req.holdUntil && held !== req.holdUntil
+          ? `Its hold runs to ${held}, not ${req.holdUntil}. `
+          : "";
       toast.message(`this call was already logged · ${logged}`, {
-        description: "It is shown as stored. Pick an outcome and save to correct it.",
+        description: `${hold}It is shown as stored. Pick an outcome and save to correct it.`,
       });
     },
     onError: (err, { req }) => {
@@ -480,6 +503,7 @@ export function DialPanel({
           outcome: c.outcome,
           notes: storedNotes(c),
           note: c.note?.trim() || null,
+          holdUntil: c.holdUntil ?? null,
           replace: true,
         });
       });
@@ -499,8 +523,14 @@ export function DialPanel({
     state.outcome != null &&
     !isCallConversation(state.outcome) &&
     Object.values(storedNotes(call)).some(Boolean);
+  // A logged call keeps its length: only its first log names one.
   const bridgedOpts = call
-    ? { durationSec: call.durationSec, playName: row.playName, phone: ringPhone, callId: call.id }
+    ? {
+        durationSec: loggedCall ? null : call.durationSec,
+        playName: row.playName,
+        phone: ringPhone,
+        callId: call.id,
+      }
     : null;
   const request = logCallRequest(
     visibleDraft(state, masked),
@@ -510,7 +540,12 @@ export function DialPanel({
           ...(call ? bridgedStep(call, row.playName, started, opened) : {}),
           clientKey: saveKey,
           scriptTechnique: call?.scriptTechnique ?? started?.scriptTechnique ?? null,
-          commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked),
+          // A logged call's promises go only when one was removed here, with the list read.
+          ...(loggedCall
+            ? removedHere && !masked
+              ? { commitments: commitments.map((c) => c.text), readCommitments: removedHere.from }
+              : {}
+            : { commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked) }),
           notesLocked,
         }
       : {

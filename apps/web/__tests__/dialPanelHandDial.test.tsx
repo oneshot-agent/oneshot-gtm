@@ -513,6 +513,111 @@ it("a panel opened on a logged call shows its note, and a correction of a field 
   });
 });
 
+it("a not-now save answered with a call held to another date stays open and says so", async () => {
+  // The first save landed with its answer lost; its hold was moved later since.
+  const stored = {
+    ...LOGGED,
+    id: 9,
+    provider: "tel" as const,
+    holdUntil: "2026-12-20T00:00:00.000Z",
+  };
+  await onPage({ open: 1, calls: [stored] }, async ({ host, logCall, button, field }) => {
+    const said = vi.spyOn(toast, "message");
+    const success = vi.spyOn(toast, "success");
+    await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
+    await act(async () => button("Not now").click());
+    logCall.mockResolvedValueOnce({ call: stored });
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(logCall.mock.calls[0]![1]).toMatchObject({
+      outcome: "not_now",
+      holdUntil: "2026-11-25",
+    });
+    expect(success).not.toHaveBeenCalled();
+    expect(said.mock.calls[0]![1]).toMatchObject({
+      description: expect.stringContaining("Its hold runs to 2026-12-20, not 2026-11-25."),
+    });
+    // The date sent is no longer this panel's: the stored hold is kept unless they pick again.
+    expect(host.textContent).toContain("The hold date already set is kept");
+  });
+});
+
+it("a logged recorded call lists its stored promises, and sends them only when one is removed here", async () => {
+  const recorded: CallRecordView = {
+    ...LOGGED,
+    transcriptStatus: "ready",
+    suggestion: {
+      outcome: "not_now",
+      note: "",
+      commitments: ["Send the terms", "Call back Friday", "Intro to finance"],
+    },
+    // Saved with the third one removed.
+    commitments: ["Send the terms", "Call back Friday"],
+  };
+  // A correction of one field: the promises, and the call's length, are not sent back.
+  await onPage(
+    { open: 1, call: 7, calls: [recorded] },
+    async ({ host, logCall, button, field }) => {
+      await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+      expect(host.textContent).toContain("Call back Friday");
+      expect(host.textContent).not.toContain("Intro to finance");
+      await act(async () => type(field("Next step")!, "Call in March"));
+      await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+      await act(async () => button("Save").click());
+      await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+      const sent = logCall.mock.calls[0]![1];
+      expect(sent).toMatchObject({ callId: 7, nextStep: "Call in March" });
+      for (const kept of ["commitments", "durationSec", "holdUntil", "note"])
+        expect(sent).not.toHaveProperty(kept);
+    },
+  );
+  // One removed here: the list goes, with the stored one it was edited from.
+  await onPage(
+    { open: 1, call: 7, calls: [recorded] },
+    async ({ host, logCall, button, field }) => {
+      await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+      const remove = host.querySelector<HTMLButtonElement>(
+        '[aria-label="Remove: Call back Friday"]',
+      )!;
+      await act(async () => remove.click());
+      expect(host.textContent).not.toContain("Call back Friday");
+      await act(async () => button("Save").click());
+      await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+      expect(logCall.mock.calls[0]![1]).toMatchObject({
+        commitments: ["Send the terms"],
+        read: { commitments: ["Send the terms", "Call back Friday"] },
+      });
+    },
+  );
+});
+
+it("a recording discarded elsewhere takes its suggested text out of an open panel", async () => {
+  const ended: CallRecordView = {
+    ...LOGGED,
+    outcome: null,
+    objection: "",
+    currentProcess: "",
+    transcriptStatus: "ready",
+    suggestion: {
+      outcome: "interested",
+      note: "Wants the pilot terms.",
+      commitments: [],
+      findings: [{ label: "Next step", text: "Send two examples", line: 0 }],
+    },
+  };
+  const calls = [ended];
+  await onPage({ open: 1, call: 7, calls }, async ({ host, client, field }) => {
+    const note = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!;
+    await vi.waitFor(() => expect(field("Next step")?.value).toBe("Send two examples"));
+    expect(note().value).toBe("Wants the pilot terms.");
+    // Another panel deletes the recording; this one reads the call again.
+    calls[0] = { ...ended, discard: "pending", suggestion: null, transcriptStatus: "none" };
+    await act(async () => client.invalidateQueries({ queryKey: ["call", 7] }));
+    await vi.waitFor(() => expect(field("Next step")?.value).toBe(""));
+    expect(note().value).toBe("");
+  });
+});
+
 it("the owner's call, with no member recorded, shows its confirmed notes read-only to a member", async () => {
   const owners = { ...LOGGED, member: null };
   await onPage({ open: 1, call: 7, calls: [owners] }, async ({ host, button, field }) => {

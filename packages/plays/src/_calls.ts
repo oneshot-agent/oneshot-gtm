@@ -885,7 +885,34 @@ export function recordCall(
   );
   if (!replay)
     logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
-  return ledger.getCall(callId)!;
+  return withCallHold(ledger.getCall(callId)!);
+}
+
+/**
+ * When the not-now hold a call's log left ends: on its own cadence, else the
+ * latest on the prospect's; null for a call not logged not now, or no hold.
+ */
+function callHoldUntil(
+  call: Pick<CallRecordView, "prospectId" | "playName" | "outcome">,
+): string | null {
+  if (call.outcome !== "not_now") return null;
+  const held = getLedger()
+    .listCadencesForProspect(call.prospectId)
+    .filter((c) => c.hold_reason === "not-now" && c.held_until);
+  const own = held.find((c) => c.play_name === call.playName);
+  const until =
+    own?.held_until ??
+    held
+      .map((c) => c.held_until!)
+      .sort()
+      .at(-1);
+  return until ?? null;
+}
+
+/** The call with `holdUntil`, as a single read and a save's answer carry it. */
+export function withCallHold(call: CallRecordView): CallRecordView {
+  const holdUntil = callHoldUntil(call);
+  return holdUntil ? { ...call, holdUntil } : call;
 }
 
 /** The founder's confirmed notes as a save carries them: trimmed, null to clear, absent to keep. */
@@ -902,7 +929,15 @@ type ConfirmedNotes = Partial<Record<CallConfirmedNote, string | null>>;
 function saveRefusal(
   stored: CallRecordView,
   read: CallReadState | undefined,
-  sent: { outcome: CallOutcome; note?: string | null; noteSuggested?: boolean } & ConfirmedNotes,
+  sent: {
+    outcome: CallOutcome;
+    note?: string | null;
+    noteSuggested?: boolean;
+    /** The promises it will store; absent keeps the stored ones. */
+    commitments?: string[];
+    /** The hold it will set (ISO), when it sets one. */
+    holdUntil?: string;
+  } & ConfirmedNotes,
   suggested: readonly CallConfirmedNote[],
   byId: boolean,
 ): typeof CALL_CHANGED_CODE | typeof CALL_READ_REQUIRED_CODE | null {
@@ -921,6 +956,24 @@ function saveRefusal(
     writesNote &&
     note !== sent.note &&
     note !== (read.note?.trim() || null)
+  )
+    return CALL_CHANGED_CODE;
+  // The promises (not written once the recording is discarded) and the hold, the same way.
+  const promises = JSON.stringify(stored.commitments ?? []);
+  if (
+    read?.commitments !== undefined &&
+    sent.commitments !== undefined &&
+    stored.discard == null &&
+    promises !== JSON.stringify(sent.commitments) &&
+    promises !== JSON.stringify(read.commitments)
+  )
+    return CALL_CHANGED_CODE;
+  const held = callHoldUntil(stored);
+  if (
+    read?.holdUntil !== undefined &&
+    sent.holdUntil !== undefined &&
+    held !== sent.holdUntil &&
+    held !== (read.holdUntil ?? null)
   )
     return CALL_CHANGED_CODE;
   for (const { field, now } of notesChanged(stored, sent, suggested)) {
@@ -1000,11 +1053,24 @@ function applyCallOutcome(
       "only the member who placed this call, or an owner, can change its objection, current process or next step",
       403,
     );
+  // A repeat of a not_now (a retried save) with no date keeps the deadline
+  // the first set: the default counts from when it was logged, not retried.
+  const hold =
+    outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)
+      ? holdUntilIso(req.holdUntil, now)
+      : null;
   const refusal = existing
     ? saveRefusal(
         existing,
         req.read,
-        { outcome, note, noteSuggested: req.noteSuggested === true, ...confirmed },
+        {
+          outcome,
+          note,
+          noteSuggested: req.noteSuggested === true,
+          ...(req.commitments ? { commitments: req.commitments } : {}),
+          ...(hold && req.holdUntil !== undefined ? { holdUntil: hold } : {}),
+          ...confirmed,
+        },
         req.suggestedNotes ?? [],
         req.callId != null,
       )
@@ -1103,13 +1169,10 @@ function applyCallOutcome(
   // Only the number that rang the wrong person: a replacement stays.
   if (outcome === "wrong_number" && !sameOutcome)
     ledger.clearProspectPhone(prospectId, dialled, country);
-  // A repeat of a not_now (a retried save) with no date keeps the deadline
-  // the first set: the default counts from when it was logged, not retried.
-  if (outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)) {
-    const until = holdUntilIso(req.holdUntil, now);
+  if (hold) {
     for (const c of ledger.listCadencesForProspect(prospectId)) {
       if (c.status !== "active") continue;
-      ledger.holdCadence({ prospectId, playName: c.play_name, until, reason: "not-now" });
+      ledger.holdCadence({ prospectId, playName: c.play_name, until: hold, reason: "not-now" });
     }
   }
   if (sameOutcome) return { callId, stepPlay };

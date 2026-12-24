@@ -40,6 +40,7 @@ import {
   keptCommitments,
   resumableCall,
   saveHeld,
+  savedAsSent,
   storedNotes,
   suggestedNotes,
   suggestedPick,
@@ -614,6 +615,56 @@ describe("confirmed notes after a call", () => {
       note: "Typed first",
       read: { note: null },
     });
+  });
+
+  it("says what it read of the hold and the promises when it sends them", () => {
+    const held = "2026-12-10T00:00:00.000Z";
+    const opened = load(blank, { outcome: "not_now", holdUntil: held });
+    // Neither touched: neither is sent, nor said to be read.
+    expect(logCallRequest(opened, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      read: { outcome: "not_now" },
+    });
+    const dated = dialReducer(opened, { kind: "hold", holdUntil: "2027-01-10" });
+    expect(logCallRequest(dated, { callId: 7 })).toMatchObject({
+      holdUntil: "2027-01-10",
+      read: { holdUntil: held },
+    });
+    // The hold moved elsewhere after the date was picked: the old read stays, so the save is refused.
+    const moved = load(dated, { outcome: "not_now", holdUntil: "2026-12-20T00:00:00.000Z" });
+    expect(moved.read?.holdUntil).toBe(held);
+    // After that refusal the stored hold is read, and the date is no longer this panel's.
+    const replaced = load(moved, {
+      outcome: "not_now",
+      holdUntil: "2026-12-20T00:00:00.000Z",
+      replace: true,
+    });
+    expect(holdKept(replaced, 7)).toBe(true);
+    expect(logCallRequest(replaced, { callId: 7 })).not.toHaveProperty("holdUntil");
+    // A read that carries no hold (the history's row) leaves the one read before.
+    expect(load(opened, { outcome: "not_now" }).read?.holdUntil).toBe(held);
+    // Promises go with the list they were edited from, when the panel has one.
+    const both = ["Send terms", "Call Friday"];
+    expect(
+      logCallRequest(opened, { callId: 7, commitments: ["Send terms"], readCommitments: both }),
+    ).toMatchObject({ commitments: ["Send terms"], read: { commitments: both } });
+    expect(logCallRequest(opened, { callId: 7, commitments: both }).read).not.toHaveProperty(
+      "commitments",
+    );
+    expect(keptCommitments(both, [1])).toEqual([{ text: "Send terms", index: 0 }]);
+  });
+
+  it("takes a not-now answer held to another date as not what was sent", () => {
+    const req = { outcome: "not_now" as const, holdUntil: "2026-12-10" };
+    const stored = call({ status: "ended", outcome: "not_now" });
+    expect(savedAsSent(req, { ...stored, holdUntil: "2026-12-10T00:00:00.000Z" })).toBe(true);
+    expect(savedAsSent(req, { ...stored, holdUntil: "2027-01-05T00:00:00.000Z" })).toBe(false);
+    // No cadence took a hold: nothing to compare.
+    expect(savedAsSent(req, stored)).toBe(true);
+    // A date not in the future is replaced by the server's default: not compared.
+    const past = { ...req, holdUntil: "2026-11-01" };
+    expect(savedAsSent(past, { ...stored, holdUntil: "2026-11-25T16:05:00.000Z" })).toBe(true);
   });
 
   it("shows a logged call's outcome and saved notes, and sends back only what was changed", () => {

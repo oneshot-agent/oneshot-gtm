@@ -25,6 +25,7 @@ import {
   startBridgedRecording,
   setBridgedRecordingPaused,
   verifyMemberPhone,
+  withCallHold,
 } from "@oneshot-gtm/plays";
 import {
   CALL_CONFIRMED_NOTES,
@@ -133,6 +134,14 @@ function readStateOf(value: unknown): CallReadState | null | { error: string } {
     if (key === "outcome") {
       if (was !== null && !isCallOutcome(was)) return { error: "read.outcome is not an outcome" };
       read.outcome = was;
+    } else if (key === "commitments") {
+      if (!Array.isArray(was) || was.some((c) => typeof c !== "string"))
+        return { error: "read.commitments must be a list of text" };
+      read.commitments = was as string[];
+    } else if (key === "holdUntil") {
+      if (was !== null && (typeof was !== "string" || was.length > 40))
+        return { error: "read.holdUntil must be a date or null" };
+      read.holdUntil = was;
     } else if (key === "note") {
       if (was !== null && (typeof was !== "string" || was.length > MAX_NOTE_CHARS))
         return { error: "read.note must be text or null" };
@@ -483,7 +492,7 @@ export async function getCallRoute(
   const id = prospectIdOf(params["id"]);
   if (id == null) return jsonResponse({ error: "bad id" }, 400, req);
   try {
-    return jsonResponse(await refreshBridgedCall(id), 200, req);
+    return jsonResponse(withCallHold(await refreshBridgedCall(id)), 200, req);
   } catch (err) {
     return bridgeError(req, err, "reading the call failed");
   }

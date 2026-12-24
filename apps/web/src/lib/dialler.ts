@@ -193,6 +193,8 @@ export interface CallRead {
   notes: Record<CallConfirmedNote, string | null>;
   /** The call's free-text note; undefined when the read did not carry it. */
   note?: string | null;
+  /** When its not-now hold ends (`CallRecordView.holdUntil`), null for none; undefined when not carried. */
+  holdUntil?: string | null;
 }
 
 export interface DialState {
@@ -316,10 +318,17 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
   // A refused save puts the stored outcome back too: the member picks again
   // with the stored notes in view.
   const restore = action.outcome != null && (action.replace || !state.outcomePicked);
+  // A date picked here stays with the hold read before it, as a picked outcome does.
+  const holdRead =
+    action.holdUntil === undefined ||
+    (state.holdPicked && !action.replace && before?.holdUntil !== undefined)
+      ? before?.holdUntil
+      : action.holdUntil;
   return {
     ...next,
     outcome: restore ? action.outcome : state.outcome,
     outcomePicked: restore ? false : state.outcomePicked,
+    holdPicked: action.replace ? false : state.holdPicked,
     read: {
       callId: action.callId,
       // A picked outcome keeps what was read with it, as a changed note does.
@@ -329,6 +338,7 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
           : action.outcome,
       notes,
       ...(readNote !== undefined ? { note: readNote } : {}),
+      ...(holdRead !== undefined ? { holdUntil: holdRead } : {}),
     },
     confirmedSaved: [...saved],
     confirmedFromCall: [...fromCall],
@@ -498,6 +508,8 @@ export function logCallRequest(
     callId?: number | null;
     /** A bridged call: the suggested promises kept; null when there were none to keep. */
     commitments?: string[] | null;
+    /** A logged call: the stored promises `commitments` was edited from, for `read`. */
+    readCommitments?: string[];
     /** The row's `currentStep`: null on the call list, where no step is due. */
     currentStep?: number | null;
     enrolledAt?: string | null;
@@ -534,6 +546,7 @@ export function logCallRequest(
   const suggested = opts.notesLocked ? [] : fromCall.filter((field) => state[field]?.trim());
   const was = opts.callId != null && state.read?.callId === opts.callId ? state.read : null;
   const heldAsRead = holdKept(state, opts.callId);
+  const hold = state.outcome === "not_now" && state.holdUntil && !heldAsRead;
   return {
     outcome: state.outcome,
     ...(opts.callId != null ? { callId: opts.callId } : {}),
@@ -558,6 +571,10 @@ export function logCallRequest(
           read: {
             outcome: was.outcome,
             ...(note && was.note !== undefined ? { note: was.note } : {}),
+            ...(opts.commitments && opts.readCommitments
+              ? { commitments: opts.readCommitments }
+              : {}),
+            ...(hold && was.holdUntil !== undefined ? { holdUntil: was.holdUntil } : {}),
             // An outcome where nobody spoke clears all three: it says what it read of each.
             ...(spoke
               ? Object.fromEntries(confirmed.map(([field]) => [field, was.notes[field]]))
@@ -565,9 +582,7 @@ export function logCallRequest(
           },
         }
       : {}),
-    ...(state.outcome === "not_now" && state.holdUntil && !heldAsRead
-      ? { holdUntil: state.holdUntil }
-      : {}),
+    ...(hold ? { holdUntil: state.holdUntil } : {}),
   };
 }
 

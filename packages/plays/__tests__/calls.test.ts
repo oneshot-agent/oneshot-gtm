@@ -2010,6 +2010,62 @@ describe("confirmed call notes", () => {
       );
     });
 
+    it("covers the confirmed promises once the save says what it read of them", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const callId = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-01T10:00:00Z",
+        provider: "oneshot",
+        callRef: "CA-promises",
+        status: "ended",
+      });
+      const promised = () => ledger.getCall(callId)!.commitments;
+      const both = ["Send terms", "Call Friday"];
+      const save = { outcome: "interested" as const, callId };
+      recordCall(id, { ...save, commitments: both });
+      // A correction of a field sends no promises: the stored ones stay.
+      recordCall(id, { ...save, objection: "Price" });
+      expect(promised()).toEqual(both);
+      // A teammate drops one after this panel read both; this panel drops the other.
+      recordCall(id, { ...save, commitments: ["Send terms"] });
+      const mine = { ...save, commitments: ["Call Friday"] };
+      expect(refused(id, { ...mine, read: { commitments: both } })).toMatchObject({
+        status: 409,
+        code: "call_changed",
+      });
+      expect(promised()).toEqual(["Send terms"]);
+      // Read again, it is written; sent again after it landed, it passes.
+      expect(
+        recordCall(id, { ...mine, read: { commitments: ["Send terms"] } }).commitments,
+      ).toEqual(["Call Friday"]);
+      expect(refused(id, { ...mine, read: { commitments: ["Send terms"] } })).toBeNull();
+      // An older client says nothing of what it read: its list is written, as before.
+      expect(recordCall(id, { ...save, commitments: [] }).commitments).toEqual([]);
+    });
+
+    it("answers with the hold a not-now call left, and covers it once the save says what it read", () => {
+      callsOn();
+      const id = enroll();
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const create = { outcome: "not_now" as const, clientKey: "k-hold-0001", holdUntil: day(10) };
+      const call = recordCall(id, create);
+      expect(call.holdUntil).toBe(iso(10));
+      // Corrected elsewhere to a later date; the first save, sent again, is answered with that one.
+      const save = { outcome: "not_now" as const, callId: call.id };
+      recordCall(id, { ...save, holdUntil: day(40) });
+      expect(recordCall(id, create).holdUntil).toBe(iso(40));
+      // A date set over a hold changed since it was read is refused.
+      const stale = { ...save, holdUntil: day(60), read: { holdUntil: iso(10) } };
+      expect(refused(id, stale)).toMatchObject({ status: 409, code: "call_changed" });
+      expect(recordCall(id, { ...save }).holdUntil).toBe(iso(40));
+      // Read again, it is set; an older client's date is set as before.
+      expect(recordCall(id, { ...stale, read: { holdUntil: iso(40) } }).holdUntil).toBe(iso(60));
+      expect(recordCall(id, { ...save, holdUntil: day(70) }).holdUntil).toBe(iso(70));
+      // A call that is not held says nothing of a hold.
+      expect(recordCall(id, { outcome: "voicemail" })).not.toHaveProperty("holdUntil");
+    });
+
     it("is refused when the outcome it replaces is not the one it read", () => {
       const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
       const call = logged(id);

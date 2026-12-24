@@ -19,7 +19,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
   return { ...actual, previewCadenceStep: (input: unknown) => previewMock(input) };
 });
 
-const { listCallsRoute, callBriefRoute, logCallRoute, prospectCallsRoute } =
+const { getCallRoute, listCallsRoute, callBriefRoute, logCallRoute, prospectCallsRoute } =
   await import("../src/api/calls.ts");
 const { previewCadenceStepRoute, sendCadenceStepRoute } = await import("../src/api/cadences.ts");
 const { mergeCalls, SetupValidationError } = await import("../src/api/setup.ts");
@@ -219,6 +219,8 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       { read: { outcome: "maybe" } },
       { read: { objection: 7 } },
       { read: { note: 7 } },
+      { read: { commitments: "Send terms" } },
+      { read: { holdUntil: 7 } },
       { read: { hold: "x" } },
     ])
       expect((await log(id, { outcome: "interested", ...bad })).status).toBe(400);
@@ -373,6 +375,33 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
     expect(staleNote.body.code).toBe("call_changed");
     expect(ledger.getCall(callId)!.note).toBe("Theirs");
     expect((await log(id, { ...note, read: { note: "Theirs" } })).body.call.note).toBe("Mine");
+  });
+
+  it("a not-now save and the call's own read both carry the hold it left", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    ledger.enrollCadence({ prospectId: id, playName: "p", nextDueAt: new Date().toISOString() });
+    const day = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    const saved = await log(id, { outcome: "not_now", playName: "p", holdUntil: day });
+    expect(saved.body.call.holdUntil).toBe(`${day}T00:00:00.000Z`);
+    const read = await getCallRoute(post("/x"), { id: String(saved.body.call.id) });
+    expect(((await read.json()) as { holdUntil?: string }).holdUntil).toBe(`${day}T00:00:00.000Z`);
+    // Sent again, the same date passes; another date over a hold it did not read is refused.
+    const stale = await log(id, {
+      outcome: "not_now",
+      callId: saved.body.call.id,
+      holdUntil: day,
+      read: { holdUntil: null },
+    });
+    expect(stale.status).toBe(200);
+    const later = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+    const refused = await log(id, {
+      outcome: "not_now",
+      callId: saved.body.call.id,
+      holdUntil: later,
+      read: { holdUntil: null },
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("call_changed");
   });
 
   it("does not write a suggested note once the call's recording was deleted", async () => {

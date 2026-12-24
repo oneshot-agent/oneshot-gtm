@@ -245,6 +245,12 @@ export interface CallRecordView {
   statusReason?: string;
   /** The promises the member confirmed when logging it (`LogCallRequest.commitments`). */
   commitments?: string[];
+  /**
+   * A call logged not now, on its own read and a save's answer only: when
+   * the not-now hold on its prospect's cadence ends (ISO). A hold never
+   * moves earlier, so it may be later than the date the log asked for.
+   */
+  holdUntil?: string;
   /** A bridged call's recording: from the prospect's answer, or from the member's Record press. */
   recordedFrom?: "answer" | "consent";
   /** A recording the prospect declined: still being deleted, or deleted. */
@@ -277,9 +283,14 @@ export interface CallRecordView {
 }
 
 /** What a dashboard read of a call before saving over it: null for nothing stored. */
-export type CallReadState = { outcome?: CallOutcome | null; note?: string | null } & Partial<
-  Record<CallConfirmedNote, string | null>
->;
+export type CallReadState = {
+  outcome?: CallOutcome | null;
+  note?: string | null;
+  /** The confirmed promises as read; compared when the save sends `commitments`. */
+  commitments?: string[];
+  /** `CallRecordView.holdUntil` as read (null: none); compared when the save sends `holdUntil`. */
+  holdUntil?: string | null;
+} & Partial<Record<CallConfirmedNote, string | null>>;
 
 /** The `code` of the 409 that answers a save over a call changed since it was read. */
 export const CALL_CHANGED_CODE = "call_changed";
@@ -328,7 +339,8 @@ export interface LogCallRequest {
    * neither the one read nor the one sent refuses the save (409,
    * `CALL_CHANGED_CODE`). A logged call's saved note is cleared or replaced
    * only with its `read` (`CALL_READ_REQUIRED_CODE`). `read.note` puts the
-   * free-text `note` under the same check; without it the note sent is written.
+   * free-text `note` under the same check, as `read.commitments` and
+   * `read.holdUntil` do theirs; without one, what is sent is written.
    */
   read?: CallReadState;
   /**
