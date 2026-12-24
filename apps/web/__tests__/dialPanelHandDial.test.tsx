@@ -303,6 +303,9 @@ it("a panel opened on a logged call shows its outcome and saved notes, and a sav
     expect(field("Current process")!.value).toBe("A shared spreadsheet");
     expect(field("Next step")!.value).toBe("");
     await act(async () => type(field("Current process")!, ""));
+    // Pressing the outcome the call already has is no new choice: the date box stays empty.
+    await act(async () => button("Not now").click());
+    expect(host.querySelector<HTMLInputElement>('input[type="date"]')!.value).toBe("");
     await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
     await act(async () => button("Save").click());
     await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
@@ -336,6 +339,27 @@ it("a logged call reopened keeps a note left empty, whatever the transcript sugg
     expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!.value).toBe("");
     // The suggestion is still there to read.
     expect(host.textContent).toContain("Suggested note · Wants the pilot terms.");
+  });
+});
+
+it("a refused save that would have cleared the notes puts the stored outcome back", async () => {
+  const calls = [LOGGED];
+  await onPage({ open: 1, call: 7, calls }, async ({ logCall, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    // Nobody was reached after all: the notes are off screen and would be cleared.
+    await act(async () => button("Left voicemail").click());
+    expect(field("Objection")).toBeNull();
+    calls[0] = { ...LOGGED, objection: "No budget owner" };
+    const message = "this call was changed elsewhere; reload it and save again";
+    logCall.mockRejectedValueOnce(new ApiError(message, { error: message, code: "call_changed" }));
+    await act(async () => button("Save").click());
+    // The call's own outcome is back, with the note written elsewhere in view.
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("No budget owner"));
+    expect(button("Not now").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Left voicemail").getAttribute("aria-pressed")).toBe("false");
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
+    expect(logCall.mock.calls[1]![1]).toMatchObject({ outcome: "not_now" });
   });
 });
 

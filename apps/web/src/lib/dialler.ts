@@ -294,10 +294,13 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
     fromCall.delete(field);
     emptied.delete(field);
   }
-  const keepOutcome = state.outcomePicked || action.outcome == null;
+  // A refused save puts the stored outcome back too: the member picks again
+  // with the stored notes in view.
+  const restore = action.outcome != null && (action.replace || !state.outcomePicked);
   return {
     ...next,
-    outcome: keepOutcome ? state.outcome : action.outcome,
+    outcome: restore ? action.outcome : state.outcome,
+    outcomePicked: restore ? false : state.outcomePicked,
     read: {
       callId: action.callId,
       // A picked outcome keeps what was read with it, as a changed note does.
@@ -314,7 +317,12 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
 }
 
 export function dialReducer(state: DialState, action: DialAction): DialState {
-  if (action.kind === "pick") return { ...state, outcome: action.outcome, outcomePicked: true };
+  if (action.kind === "pick") {
+    // The outcome the call already has, shown and untouched: picking it changes nothing.
+    const asLogged = state.read?.outcome === action.outcome && state.outcome === action.outcome;
+    if (asLogged && !state.outcomePicked) return state;
+    return { ...state, outcome: action.outcome, outcomePicked: true };
+  }
   if (action.kind === "suggest") {
     // A call already logged shows what is stored: no suggestion fills it.
     if (state.read?.outcome != null) return state;

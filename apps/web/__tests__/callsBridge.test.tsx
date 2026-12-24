@@ -50,6 +50,7 @@ import {
   bridgedStep,
   dialledOffer,
   dialReducer,
+  holdKept,
   logCallRequest,
   offerOfLog,
   rowId,
@@ -608,11 +609,21 @@ describe("confirmed notes after a call", () => {
     // Privacy mode hides a saved note; one the member edited is theirs and shows.
     expect(form(edited, true)).not.toContain(notes.currentProcess);
     expect(form(edited, true)).toContain('value="Budget is frozen until March"');
-    // A date the member sets, or an outcome they pick, is sent.
+    // A date the member sets is sent.
     const dated = dialReducer(opened, { kind: "hold", holdUntil: "2027-01-10" });
     expect(logCallRequest(dated, { callId: 7 })).toMatchObject({ holdUntil: "2027-01-10" });
+    // Picking the outcome the call already has is no new choice: its hold date is kept.
     const repicked = dialReducer(opened, { kind: "pick", outcome: "not_now" });
-    expect(logCallRequest(repicked, { callId: 7 })).toMatchObject({ holdUntil: "2026-11-25" });
+    expect(repicked).toBe(opened);
+    expect(holdKept(repicked, 7)).toBe(true);
+    expect(logCallRequest(repicked, { callId: 7 })).not.toHaveProperty("holdUntil");
+    // Changed to another outcome and back is one: the date in the box goes.
+    const back = dialReducer(dialReducer(opened, { kind: "pick", outcome: "interested" }), {
+      kind: "pick",
+      outcome: "not_now",
+    });
+    expect(holdKept(back, 7)).toBe(false);
+    expect(logCallRequest(back, { callId: 7 })).toMatchObject({ holdUntil: "2026-11-25" });
     // Corrected to an outcome where nobody spoke: the notes go, so it says what it read of all three.
     const missed = dialReducer(opened, { kind: "pick", outcome: "voicemail" });
     expect(logCallRequest(missed, { callId: 7 })).toEqual({
@@ -698,14 +709,21 @@ describe("confirmed notes after a call", () => {
     expect(logCallRequest(restored, { callId: 7 })).not.toHaveProperty("nextStep");
     // An ordinary refresh keeps it.
     expect(load(both, elsewhere).nextStep).toBe("Mine as well");
-    // A picked outcome survives the reload, and then says what is stored now.
-    const picked = dialReducer(edited, { kind: "pick", outcome: "meeting_booked" });
+    // A picked outcome survives an ordinary refresh, with what was read when it was picked.
+    const picked = dialReducer(edited, { kind: "pick", outcome: "voicemail" });
+    expect(load(picked, elsewhere).outcome).toBe("voicemail");
     expect(logCallRequest(load(picked, elsewhere), { callId: 7 })!.read!.outcome).toBe(
       "interested",
     );
+    // The forced reload puts the stored outcome back with the notes: the next
+    // save clears nothing the member has not seen, until they pick again.
     const after = load(picked, { ...elsewhere, replace: true });
-    expect(after.outcome).toBe("meeting_booked");
-    expect(logCallRequest(after, { callId: 7 })!.read!.outcome).toBe("not_now");
+    expect(after).toMatchObject({ outcome: "not_now", outcomePicked: false, objection: "Theirs" });
+    expect(logCallRequest(after, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      read: { outcome: "not_now" },
+    });
     // This panel's own save read back (its answer was lost, or it stayed open): what it
     // holds is what is stored, so it is saved, and a later edit reads from there.
     const landed = load(edited, { outcome: "interested", notes: { ...notes, objection: "Mine" } });
