@@ -62,6 +62,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { ProspectMetricSelects } from "../components/ProspectMetricSelects.tsx";
 import { api } from "../api/client.ts";
+import { IS_DEMO } from "../api/demo.ts";
 import { prefetchQueueRoute } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
@@ -1724,6 +1725,7 @@ export function QueueRow({
                   rowId={row.id}
                   payload={row.payload}
                   skip={row.offerSkip ?? null}
+                  redraft={row.channel !== "call"}
                   editable={
                     (row.status === "pending" || row.status === "approved") &&
                     !row.lastDraft?.sent &&
@@ -1814,6 +1816,7 @@ export function QueueRow({
               generating={generating}
               isSending={row.isSending}
               prospectId={row.prospectId}
+              playName={row.playName}
             />
           }
         />
@@ -1857,6 +1860,19 @@ export function RowPayloadJson({ row }: { row: QueueRowView }) {
 }
 
 /** What a sent LinkedIn row shows in place of Withdraw once its invite is no longer pending. */
+/** Calls are on for this workspace, from the nav's own read. */
+function useCallsOn(): boolean {
+  return (
+    useQuery({
+      queryKey: ["nav-summary"],
+      queryFn: () => api.navSummary(),
+      enabled: !IS_DEMO,
+      staleTime: 15_000,
+      retry: false,
+    }).data?.callsEnabled === true
+  );
+}
+
 function inviteStateLabel(invite: NonNullable<QueueRowView["linkedinInvite"]>): string {
   if (invite.state === "withdrawn") {
     return invite.withdrawnBy === "timeout"
@@ -1884,6 +1900,7 @@ export function DraftSection({
   generating,
   isSending,
   prospectId,
+  playName,
   sendHold,
   offerSkip = null,
   delivery,
@@ -1906,6 +1923,8 @@ export function DraftSection({
   generating: boolean;
   /** Set once the send has created a prospect row; null before that. */
   prospectId: number | null;
+  /** The row's play: which first call "Open on Calls" opens. */
+  playName?: string;
   /**
    * True when the server's `target_queue.send_started_at` marker is set:
    * survives nav-away-and-back AND `bun --watch` reloads, unlike the
@@ -2063,11 +2082,18 @@ export function DraftSection({
     mutationFn: (next: QueueRowView["channel"]) => api.setQueueChannel(id, next),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ["queue"] });
-      toast.success(`moved to ${res.channel} · regenerate to draft it`);
+      void qc.invalidateQueries({ queryKey: ["calls"] });
+      toast.success(
+        res.channel === "call"
+          ? "first touch is a call · make it from the Calls page once the row is approved"
+          : `moved to ${res.channel} · regenerate to draft it`,
+      );
     },
     onError: (err) => toast.error(`couldn't switch channel · ${err.message}`),
   });
-  const reachable = reachableChannels(payload);
+  // With calls on, a row with a phone can go on `call`.
+  const callsOn = useCallsOn();
+  const reachable = reachableChannels(payload, { calls: callsOn || channel === "call" });
   const channelButtons = (
     <>
       {channel === "linkedin" &&
@@ -2344,6 +2370,37 @@ export function DraftSection({
               : "Send now"}
     </Button>
   ) : null;
+
+  // A first call has no letter: the brief is on the Calls page, where the call is made and logged.
+  if (channel === "call") {
+    return (
+      <LetterEmpty
+        note={
+          status === "sent"
+            ? "The first touch was a call, logged on the Calls page. No email was sent for this row."
+            : status === "approved"
+              ? "Waiting for its first call. Nothing is drafted or sent for this row."
+              : status === "pending"
+                ? "The first touch is a call. Approve the row to put it on the Calls page."
+                : "The first touch of this row is a call."
+        }
+        actions={
+          <>
+            {status === "approved" && prospectId != null && (
+              <Link
+                to="/calls"
+                search={{ prospect: prospectId, ...(playName ? { play: playName } : {}) }}
+                className="font-mono text-[11px] text-ink-cream-2 underline decoration-ink-rule underline-offset-2 hover:text-ink-cream"
+              >
+                Open on Calls
+              </Link>
+            )}
+            {channelButtons}
+          </>
+        }
+      />
+    );
+  }
 
   if (!draft) {
     return (

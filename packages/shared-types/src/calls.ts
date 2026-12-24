@@ -73,6 +73,24 @@ export interface CallOfferSnapshot {
 }
 
 /**
+ * The offer a call would be made with, the others written for the same
+ * person, and where they are kept: a queue row before any cadence exists
+ * (change it with POST /api/queue/:id/offer), else the cadence (POST
+ * /api/cadences/:id/offer?play=). `fixed`: it can no longer change.
+ */
+export interface CallOfferView {
+  at: "queue" | "cadence";
+  /** The queue row that holds it, when `at` is "queue". */
+  queueId: number | null;
+  playName: string;
+  /** The active offer's version key and text; null when none is written yet. */
+  offer: Pick<CallOfferSnapshot, "key" | "offer" | "steps" | "return"> | null;
+  /** The ranked offers, the active one among them; `{ select: index }` picks one. */
+  candidates: { offer: string; return?: string; active: boolean }[];
+  fixed: boolean;
+}
+
+/**
  * Cold-call opener and flow techniques. `split` assigns one deterministically
  * per prospect so `/measure` can compare conversion rates and talk time side by
  * side; a single key pins that style for every call.
@@ -186,8 +204,12 @@ export interface CallListRow {
   currentStep: number | null;
   /** That cadence's enrolment (`enrolled_at`) when the row was read; null on the call list. */
   enrolledAt: string | null;
-  /** "due" = a cadence call step is due now; "list" = anyone else with a number. */
-  section: "due" | "list";
+  /**
+   * "due" = a cadence call step is due now; "first" = an approved queue row
+   * whose first touch is this call (`queueId` names it, `playName` its play);
+   * "list" = anyone else with a number.
+   */
+  section: "due" | "first" | "list";
   /** Why this row ranks where it does ("replied: interested", "LinkedIn connected", …). */
   reason: string;
   /** ISO of the last touch on any channel; null when none. */
@@ -201,6 +223,8 @@ export interface CallListResponse {
   dialMode: "tel" | "bridge";
   window: { start: string; end: string; weekdays: boolean };
   due: CallListRow[];
+  /** First calls: approved queue rows on the call channel, not called yet. Absent from a server without them. */
+  first?: CallListRow[];
   list: CallListRow[];
   /** A role or size filter stopped at its read limit before the candidates ran out: the list may miss later matches. */
   listScanCapped?: boolean;

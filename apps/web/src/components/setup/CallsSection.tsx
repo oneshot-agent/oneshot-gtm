@@ -156,6 +156,18 @@ export function CallsSection({
       </div>
       <div>
         <Checkbox
+          label="Start with a call when a row has a phone number"
+          checked={v.firstTouchCall}
+          disabled={!v.enabled}
+          onChange={(e) => s.set("firstTouchCall", e.target.checked)}
+        />
+        <p className="m-0 mt-1 text-[12px] leading-5 text-ink-muted">
+          The approved row waits on the Calls page for its first call instead of sending the intro
+          email. If nobody answers, the email goes out as usual.
+        </p>
+      </div>
+      <div>
+        <Checkbox
           checked={v.phoneOnApprove}
           onChange={(e) => s.set("phoneOnApprove", e.target.checked)}
           label="Look up a phone number for each row I approve"

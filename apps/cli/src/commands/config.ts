@@ -581,6 +581,7 @@ const RECORD_TEXT: Record<string, string> = {
 
 /**
  * Show or set the dialler (`calls`); off by default. Subcommands: `on|off`,
+ * `first email|call` (the first touch of a row that has a phone),
  * `step <position> [delay] [hold]` (position counts the first email as 1),
  * `step off`, `window <HH:MM-HH:MM> [weekdays|every-day]`, `record ask|always|off`, `minutes <1-60>`.
  * Anything but whole numbers is refused rather than saved.
@@ -597,6 +598,11 @@ export async function configCalls(action?: string, args: string[] = []): Promise
       calls.cadenceStep
         ? `call step at position ${calls.cadenceStep.position} of new email cadences, ${calls.cadenceStep.delayDays} days after the touch before it; skipped after ${calls.cadenceStep.holdDays} days unlogged`
         : "no call step in cadences (the Calls page only)",
+    );
+    note(
+      calls.firstTouch === "call"
+        ? "first touch: a call for a row with a phone, the intro email for the rest"
+        : "first touch: the intro email (a row can be moved to a call by hand)",
     );
     note(
       `call window ${calls.window.start}–${calls.window.end} their time, ${calls.window.weekdays ? "weekdays" : "every day"}`,
@@ -617,7 +623,7 @@ export async function configCalls(action?: string, args: string[] = []): Promise
     );
     note(
       c.dim(
-        "set with: oneshot-gtm config calls <on|off> | step <position> [delay] [hold] | step off | window <09:00-17:00> [weekdays|every-day] | script <split|dos|pbo|context|value|question|callout> | arms <t1,t2,...> | record <ask|always|off> | minutes <1-60>",
+        "set with: oneshot-gtm config calls <on|off> | first <email|call> | step <position> [delay] [hold] | step off | window <09:00-17:00> [weekdays|every-day] | script <split|dos|pbo|context|value|question|callout> | arms <t1,t2,...> | record <ask|always|off> | minutes <1-60>",
       ),
     );
     return;
@@ -629,6 +635,19 @@ export async function configCalls(action?: string, args: string[] = []): Promise
       action === "on"
         ? "calls on for this workspace (a cadence already running keeps its plan)"
         : "calls off for this workspace",
+    );
+    return;
+  }
+
+  if (action === "first") {
+    const value = args[0];
+    if (value !== "email" && value !== "call")
+      throw new Error(`invalid first touch '${value ?? ""}' — pass email or call`);
+    saveConfig({ ...cfg, calls: { ...current, firstTouch: value } });
+    ok(
+      value === "call"
+        ? "a row with a phone starts as a first call on the Calls page; the rest start with the intro email"
+        : "every row starts with the intro email; a row can still be moved to a call by hand",
     );
     return;
   }
@@ -742,7 +761,7 @@ export async function configCalls(action?: string, args: string[] = []): Promise
   }
 
   throw new Error(
-    `unknown action '${action}' — pass on, off, step, window, script, arms, record or minutes`,
+    `unknown action '${action}' — pass on, off, first, step, window, script, arms, record or minutes`,
   );
 }
 

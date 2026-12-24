@@ -171,6 +171,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
     if (need <= 0) break;
     const batch = ledger.dequeueApproved({ playName: opts.playName, limit: need });
     for (const row of batch) {
+      // A first call is made and logged on the Calls page: nothing to draft or send.
+      if (channelOf(row.channel) === "call") continue;
       const sender = firstTouchSender(channelOf(row.channel));
       // No sender for this channel yet: leave the row approved rather than
       // letting an email play dispatch it.

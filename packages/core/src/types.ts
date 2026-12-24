@@ -975,6 +975,12 @@ export interface CallsConfig {
    * techniques (`dos`, `pbo`, `context`, `value`, `question`, `callout`).
    */
   scriptArms?: CallTechnique[];
+  /**
+   * The first touch of a row that has a phone: `"call"` puts it on the call
+   * channel (the Calls page) instead of sending the intro email. Default
+   * `"email"`. A row can always be switched by hand.
+   */
+  firstTouch?: "email" | "call";
 }
 
 export type QueueStatus = "pending" | "approved" | "rejected" | "sent" | "expired";

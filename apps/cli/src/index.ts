@@ -474,7 +474,7 @@ config
 config
   .command("calls [action] [values...]")
   .description(
-    "Show or set the dialler: 'on' or 'off'; 'step <position> [delay] [hold]' puts a call in new email cadences (the first email is 1), 'step off' removes it; 'window <09:00-17:00> [weekdays|every-day]' sets the prospect's local hours; 'script <split|dos|pbo|context|value|question|callout>' sets the script technique (default split); 'arms <t1,t2,...>' chooses which techniques split randomizes over; 'minutes <1-60>' limits OneShot call duration, 'record <ask|always|off>' sets when bridged calls are recorded",
+    "Show or set the dialler: 'on' or 'off'; 'first <email|call>' makes a call the first touch of rows that have a phone; 'step <position> [delay] [hold]' puts a call in new email cadences (the first email is 1), 'step off' removes it; 'window <09:00-17:00> [weekdays|every-day]' sets the prospect's local hours; 'script <split|dos|pbo|context|value|question|callout>' sets the script technique (default split); 'arms <t1,t2,...>' chooses which techniques split randomizes over; 'minutes <1-60>' limits OneShot call duration, 'record <ask|always|off>' sets when bridged calls are recorded",
   )
   .action(runOrFail((action?: string, values?: string[]) => configCalls(action, values ?? [])));
 

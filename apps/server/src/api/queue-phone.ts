@@ -14,6 +14,7 @@ import {
   type QueuePhoneLookup,
   type QueueRow,
 } from "@oneshot-gtm/core";
+import { applyFirstCallDefault } from "@oneshot-gtm/plays";
 import type { FindPhonesPreview, PhoneLookupSkipView } from "@oneshot-gtm/shared-types";
 import { jsonResponse } from "../server.ts";
 
@@ -290,6 +291,8 @@ async function runPhoneLookup(id: number, trigger: Trigger, fresh: boolean): Pro
       });
       return;
     }
+    // With `calls.firstTouch: "call"`, a row that just got a number becomes a first call.
+    const firstCall = written === "written" && !!job.phone && applyFirstCallDefault(id);
     logEvent("queue.phone_lookup", {
       queue_id: id,
       play: job.playName,
@@ -298,6 +301,7 @@ async function runPhoneLookup(id: number, trigger: Trigger, fresh: boolean): Pro
       cost_usd: job.lookup.costUsd ?? 0,
       cached: job.cached,
       written,
+      ...(firstCall ? { first_call: true } : {}),
     });
   } catch (err) {
     logEvent(

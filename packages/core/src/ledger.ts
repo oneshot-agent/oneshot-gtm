@@ -1,6 +1,11 @@
 import { recoverLearningApplications } from "./learning-decisions.ts";
 import type { CadenceEndReason, DecisionReason } from "@oneshot-gtm/shared-types";
-import { recordManualQueueSend, type ManualQueueSend } from "./ledger-manual.ts";
+import {
+  linkFirstCallProspect,
+  recordFirstCallReached,
+  recordManualQueueSend,
+  type ManualQueueSend,
+} from "./ledger-manual.ts";
 import { extractBusinessAddress } from "./mail-address.ts";
 import type { DirectMailDraft, PostalAddress } from "./direct-mail.ts";
 import { Database } from "bun:sqlite";
@@ -11,7 +16,7 @@ import { demoMode } from "./demo.ts";
 import { openStateDatabase } from "./sqlite-open.ts";
 import type { OutreachChannel } from "./channels.ts";
 import { workspaceNameForHome, workspacesDir } from "./workspaces.ts";
-import { configDir } from "./config.ts";
+import { callIsDefaultFirstTouch, configDir } from "./config.ts";
 import {
   applyReadonlyBusyTimeout,
   freePages as adminFreePages,
@@ -192,6 +197,7 @@ import {
   lastTouchFor as callsLastTouchFor,
   listCallCandidates as callsListCallCandidates,
   listCallsForProspect as callsListCallsForProspect,
+  listFirstCallRows as callsListFirstCallRows,
   listLiveCalls as callsListLiveCalls,
   phoneForCall as callsPhoneForCall,
   wrongNumbersFor as callsWrongNumbersFor,
@@ -199,6 +205,7 @@ import {
   saveCallBrief as callsSaveCallBrief,
   setCallOutcome as callsSetCallOutcome,
   type CallCandidate,
+  type FirstCallRow,
 } from "./ledger-calls.ts";
 import type { CallRecordView } from "@oneshot-gtm/shared-types";
 import { normalizePhone } from "./phone-timezone.ts";
@@ -410,6 +417,16 @@ export class Ledger {
   readonly mailboxes: MailboxStore;
   recordManualQueueSend(input: ManualQueueSend): { prospectId: number } {
     return recordManualQueueSend(this.db, this, input);
+  }
+
+  /** @see ledger-manual.ts#linkFirstCallProspect */
+  linkFirstCallProspect(input: Parameters<typeof linkFirstCallProspect>[2]): number | null {
+    return linkFirstCallProspect(this.db, this, input);
+  }
+
+  /** @see ledger-manual.ts#recordFirstCallReached */
+  recordFirstCallReached(input: Parameters<typeof recordFirstCallReached>[2]): boolean {
+    return recordFirstCallReached(this.db, this, input);
   }
 
   private db: Database;
@@ -2244,6 +2261,11 @@ export class Ledger {
     return callsListCallsForProspect(this.db, prospectId);
   }
 
+  /** @see ledger-calls.ts#listFirstCallRows */
+  listFirstCallRows(opts: { limit: number }): FirstCallRow[] {
+    return callsListFirstCallRows(this.db, opts);
+  }
+
   /** @see ledger-calls.ts#lastCallsFor */
   lastCallsFor(prospectIds: readonly number[]): ReturnType<typeof callsLastCallsFor> {
     return callsLastCallsFor(this.db, prospectIds);
@@ -2551,7 +2573,24 @@ export class Ledger {
     /** Outreach channel of the first touch; defaults to email (channels.ts). */
     channel?: OutreachChannel;
   }): number | null {
-    return this.queue.enqueueTarget(input);
+    // Only a row that would start with the email: a call that reaches nobody falls back to it.
+    const call = (input.channel ?? "email") === "email" && this.startsOnCall(input.payload);
+    return this.queue.enqueueTarget(call ? { ...input, channel: "call" } : input);
+  }
+
+  /**
+   * Whether an email row with this payload starts on the call channel: the
+   * workspace's `calls.firstTouch` is `call`, the row has a phone, and its
+   * person (by the payload's address) has no outreach or call on record.
+   */
+  startsOnCall(payload: unknown, prospectId?: number | null, cfg?: { calls?: unknown }): boolean {
+    if (!callIsDefaultFirstTouch(payload, cfg)) return false;
+    const p = payload as Record<string, unknown>;
+    const email = [p["email"], p["founderEmail"]].find(
+      (v): v is string => typeof v === "string" && v.trim() !== "",
+    );
+    const id = prospectId ?? (email ? this.findProspectByEmail(email)?.id : null);
+    return id == null || !(this.hasOutreachHistory(id) || this.lastCallsFor([id]).has(id));
   }
 
   isQueueDuplicate(playName: string, dedupeKey: string): boolean {
@@ -2684,6 +2723,16 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.getQueueRowForProspect */
   getQueueRowForProspect(prospectId: number): QueueRow | null {
     return this.queue.getQueueRowForProspect(prospectId);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.unsentQueueRowFor */
+  unsentQueueRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return this.queue.unsentQueueRowFor(prospectId, playName);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.firstCallRowsFor */
+  firstCallRowsFor(prospectId: number): QueueRow[] {
+    return this.queue.firstCallRowsFor(prospectId);
   }
 
   /** @see ledger-queue.ts#QueueStore.listQueueRowsForProspect */

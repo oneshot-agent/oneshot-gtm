@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Ledger } from "./ledger.ts";
 import { channelOf, firstTouchSender } from "./channels.ts";
+import type { ProspectRecord, QueueRow } from "./types.ts";
 
 export interface ManualQueueSend {
   id: number;
@@ -27,6 +28,8 @@ export function recordManualQueueSend(
       if (row.status === "sent" && row.prospect_id != null) return { prospectId: row.prospect_id };
       if (row.status !== "approved" || firstTouchSender(channelOf(row.channel)) !== "manual")
         throw new Error("approve a manual-channel row before recording it");
+      if (channelOf(row.channel) === "call")
+        throw new Error("a first call is logged from the Calls page");
       if (row.last_draft_json !== input.draftJson)
         throw new Error("draft changed; refresh before recording it");
       const existing = db
@@ -59,6 +62,76 @@ export function recordManualQueueSend(
       });
       ledger.closeQueueDraftVersion(row.id, "sent");
       return { prospectId };
+    })
+    .immediate();
+}
+
+/** An approved row waiting for its first call: on `call`, not sent. */
+function awaitsFirstCall(row: QueueRow | null): row is QueueRow {
+  return (
+    !!row && row.status === "approved" && row.sent_at == null && channelOf(row.channel) === "call"
+  );
+}
+
+/**
+ * The prospect of an approved `call` row, created or linked so the Calls
+ * page can list the person. Nothing is sent, drafted or enrolled. Null when
+ * the row is not waiting for its first call.
+ */
+export function linkFirstCallProspect(
+  db: Database,
+  ledger: Ledger,
+  input: {
+    id: number;
+    prospect: Partial<ProspectRecord> & { email?: string | null };
+    icp?: { verdict: "pass" | "reject" | "unclear"; reason?: string | null };
+  },
+): number | null {
+  return db
+    .transaction(() => {
+      const row = ledger.getQueueRow(input.id);
+      if (!awaitsFirstCall(row)) return null;
+      if (row.prospect_id != null) return row.prospect_id;
+      const prospectId = ledger.upsertProspect(input.prospect);
+      if (input.icp)
+        ledger.setProspectIcpVerdict(prospectId, input.icp.verdict, input.icp.reason ?? null);
+      ledger.setQueueProspectId(row.id, prospectId);
+      return prospectId;
+    })
+    .immediate();
+}
+
+/**
+ * A first call that reached the person: the row is sent, with a step-0
+ * `call` event, so no intro email follows it. No draft and no cadence.
+ * False when the row is not waiting for its first call.
+ */
+export function recordFirstCallReached(
+  db: Database,
+  ledger: Ledger,
+  input: { id: number; member?: string | null; metadata: Record<string, unknown> },
+): boolean {
+  return db
+    .transaction(() => {
+      const row = ledger.getQueueRow(input.id);
+      if (!awaitsFirstCall(row) || row.prospect_id == null) return false;
+      if (!ledger.hasSentSequenceEvent(row.prospect_id, row.play_name, 0)) {
+        ledger.recordSequenceEvent({
+          prospectId: row.prospect_id,
+          playName: row.play_name,
+          stepIndex: 0,
+          channel: "call",
+          status: "sent",
+          metadata: { label: "first call", ...input.metadata, queueId: row.id, manual: true },
+        });
+      }
+      ledger.setQueueStatus({
+        id: row.id,
+        status: "sent",
+        decidedBy: "human",
+        member: input.member,
+      });
+      return true;
     })
     .immediate();
 }

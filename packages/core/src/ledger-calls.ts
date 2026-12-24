@@ -1394,6 +1394,40 @@ export function listCallCandidates(
   }));
 }
 
+/** An approved queue row waiting for its first call, with the prospect it is linked to (null until linked). */
+export interface FirstCallRow {
+  queueId: number;
+  playName: string;
+  payloadJson: string;
+  prospectId: number | null;
+  name: string | null;
+  title: string | null;
+  company: string | null;
+  email: string | null;
+  prospectPhone: string | null;
+}
+
+/**
+ * Approved, unsent rows on the `call` channel: the Calls page's first calls.
+ * Highest queue priority first, then the oldest approval. The caller applies
+ * the call gates, the company list and the phone check.
+ */
+export function listFirstCallRows(db: Database, opts: { limit: number }): FirstCallRow[] {
+  return db
+    .query(
+      `SELECT q.id AS queueId, q.play_name AS playName, q.payload_json AS payloadJson,
+              p.id AS prospectId, p.name, p.title, p.company, p.email,
+              NULLIF(trim(COALESCE(p.phone, '')), '') AS prospectPhone
+         FROM target_queue q LEFT JOIN prospects p ON p.id = q.prospect_id
+        WHERE q.status = 'approved' AND q.sent_at IS NULL AND q.channel = 'call'
+        ORDER BY COALESCE(CASE WHEN json_valid(q.priority_json)
+                               THEN json_extract(q.priority_json, '$.total') END, -1) DESC,
+                 q.reviewed_at ASC, q.id ASC
+        LIMIT ?`,
+    )
+    .all(opts.limit) as FirstCallRow[];
+}
+
 /** "2026-11-17 10:00:00" (SQLite) or an ISO string, as ISO. */
 function sqliteToIso(value: string): string {
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return `${value.replace(" ", "T")}Z`;

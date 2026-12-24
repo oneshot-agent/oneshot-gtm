@@ -71,7 +71,9 @@ import {
   MANUAL_PLAYS,
   PLAYS,
   enrollInCadence,
+  firstCallRefusal,
   generateRejectReason,
+  linkFirstCallProspects,
   logTargetError,
   NO_OFFER_PLAYS,
   offerCandidatesOf,
@@ -1391,6 +1393,8 @@ export async function approveQueueRoute(
   scheduleNewsfeedOnApproval([id]);
   // So is a phone number, when the workspace turned that on.
   schedulePhoneOnApproval([id]);
+  // A row whose first touch is a call gets its prospect, for the Calls page.
+  linkFirstCallProspects([id]);
   return jsonResponse({ ok: true }, 200, req);
 }
 
@@ -2368,6 +2372,7 @@ export async function approveAllRoute(req: Request): Promise<Response> {
   if (n > 0) {
     scheduleNewsfeedOnApproval(pendingIds);
     schedulePhoneOnApproval(pendingIds);
+    linkFirstCallProspects(pendingIds);
   }
   // Rows of the batch left pending: changed or found after the page was read,
   // or held by a move that has not reported.
@@ -2506,6 +2511,7 @@ async function regenerateDraftInner(
 
   if (isCommunityPlatform(row.channel) && row.play_name !== "community-reply")
     return answer({ error: "Public replies require the community-reply play" }, 400);
+  if (channelOf(row.channel) === "call") return answer({ error: FIRST_CALL_ROW }, 400);
   // Read before anything is awaited (the row's offer, then the draft): a
   // setup saved meanwhile leaves this draft stale, never current.
   const configKey = queueDraftConfigKey(row.play_name, row.channel);
@@ -2684,6 +2690,10 @@ function answer<T>(body: T, status: number): { status: number; body: T } {
   return { status, body };
 }
 
+/** What a draft or send route answers for a row whose first touch is a call. */
+const FIRST_CALL_ROW =
+  "This row's first touch is a call: nothing is drafted or sent for it. Make the call and log it on the Calls page, or move the row to another channel.";
+
 /**
  * Record that a MANUAL play's draft was sent by hand (e.g. x-amplify-dm: the
  * founder copied the DM text and sent it from the X app). No transport, no
@@ -2703,6 +2713,7 @@ export async function markSentRoute(
   // Hand-sent channels only (X DMs today: channels.ts); every other channel
   // goes through its real sender.
   const channel = channelOf(row.channel);
+  if (channel === "call") return jsonResponse({ error: FIRST_CALL_ROW }, 400, req);
   if (firstTouchSender(channel) !== "manual") {
     return jsonResponse(
       { error: `${row.play_name} rows are sent on ${channel}, not by hand — use send-draft` },
@@ -2915,6 +2926,7 @@ export async function sendDraftRoute(
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
+  if (channelOf(row.channel) === "call") return jsonResponse({ error: FIRST_CALL_ROW }, 400, req);
   if (firstTouchSender(channelOf(row.channel)) !== "api" || row.play_name === "community-reply") {
     return jsonResponse(
       { error: "This channel is posted by hand; use Open thread, Copy reply and Mark posted." },
@@ -3545,7 +3557,10 @@ export async function withdrawInviteRoute(
 
 /**
  * Move an unsent row to another outreach channel it has an address for. The
- * old draft is dropped; Regenerate writes one for the new channel.
+ * old draft is dropped; Regenerate writes one for the new channel. `call`
+ * (the founder's call as the first touch) needs calls on and a phone on the
+ * row; an approved row is then listed on the Calls page, and nothing is
+ * drafted or sent for it.
  */
 export async function setQueueChannelRoute(
   req: Request,
@@ -3560,7 +3575,7 @@ export async function setQueueChannelRoute(
     return jsonResponse({ error: "body must be {channel}" }, 400, req);
   }
   if (!isOutreachChannel(body.channel)) {
-    return jsonResponse({ error: "channel must be email, linkedin or x" }, 400, req);
+    return jsonResponse({ error: "channel must be email, linkedin, x or call" }, 400, req);
   }
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
@@ -3579,6 +3594,9 @@ export async function setQueueChannelRoute(
     return jsonResponse({ error: "Community replies stay on their source platform" }, 400, req);
   if (isCommunityPlatform(body.channel) && row.play_name !== "community-reply")
     return jsonResponse({ error: "Public replies require the community-reply play" }, 400, req);
+  // A call needs the dialler on and a number to dial.
+  const noCall = body.channel === "call" ? firstCallRefusal(payload) : null;
+  if (noCall) return jsonResponse({ error: noCall }, 400, req);
   if (!channelAddresses(payload).includes(body.channel)) {
     return jsonResponse({ error: `this person has no ${body.channel} address` }, 400, req);
   }
@@ -3601,5 +3619,7 @@ export async function setQueueChannelRoute(
       req,
     );
   }
+  // An approved row put on the call channel is a first call from now on.
+  if (body.channel === "call") linkFirstCallProspects([id]);
   return jsonResponse({ ok: true, channel: body.channel }, 200, req);
 }

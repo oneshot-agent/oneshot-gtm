@@ -900,6 +900,35 @@ export class QueueStore {
   }
 
   /**
+   * The newest unsent row (pending or approved) linked to a prospect, of
+   * `playName` when one is named: where their offer is kept before any
+   * cadence exists. Null when none.
+   */
+  unsentQueueRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return (
+      (this.db
+        .query(
+          `SELECT * FROM target_queue
+            WHERE prospect_id = ?1 AND status IN ('pending', 'approved') AND sent_at IS NULL
+              AND (?2 IS NULL OR play_name = ?2)
+            ORDER BY id DESC LIMIT 1`,
+        )
+        .get(prospectId, playName ?? null) as QueueRow) ?? null
+    );
+  }
+
+  /** A prospect's approved rows waiting for their first call (channel `call`, unsent). */
+  firstCallRowsFor(prospectId: number): QueueRow[] {
+    return this.db
+      .query(
+        `SELECT * FROM target_queue
+          WHERE prospect_id = ? AND status = 'approved' AND sent_at IS NULL AND channel = 'call'
+          ORDER BY id DESC`,
+      )
+      .all(prospectId) as QueueRow[];
+  }
+
+  /**
    * The two halves of a search filter. `inner` only needs the queue row
    * (status, play, decided_by), unqualified so it applies to `target_queue`
    * under any alias and the status/play indexes prune first; `terms` are
@@ -1522,7 +1551,8 @@ export class QueueStore {
   /**
    * Atomic claim-and-return: SELECT + `drain_claimed_at` UPDATE in one
    * transaction so concurrent drains can't overlap. 15-min lease self-heals a
-   * crashed drain; held/error rows back off for the lease duration.
+   * crashed drain; held/error rows back off for the lease duration. A row
+   * waiting for its first call (channel `call`) is never claimed.
    */
   dequeueApproved(opts: { playName: string; limit?: number; leaseSeconds?: number }): QueueRow[] {
     // Never longer than the shared lease: the payload and channel writers
@@ -1536,6 +1566,7 @@ export class QueueStore {
         .query(
           `SELECT * FROM target_queue
            WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+             AND channel IS NOT 'call'
              AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
              AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
            ORDER BY found_at ASC, id ASC
@@ -1603,11 +1634,12 @@ export class QueueStore {
    * any status/play filter the caller is showing: /queue's drain button needs
    * to know a play has drainable rows even when the visible page is filtered
    * to `pending`. Plays with zero approved rows are absent from the map.
+   * Rows waiting for a first call are left out: a drain never takes them.
    */
   approvedCountsByPlay(): Record<string, number> {
     const rows = this.db
       .query(
-        "SELECT play_name, COUNT(*) AS n FROM target_queue WHERE status = 'approved' GROUP BY play_name",
+        "SELECT play_name, COUNT(*) AS n FROM target_queue WHERE status = 'approved' AND channel IS NOT 'call' GROUP BY play_name",
       )
       .all() as Array<{ play_name: string; n: number }>;
     const out: Record<string, number> = {};

@@ -134,20 +134,27 @@ export function sectionRows(
   data: CallListResponse,
   row: Pick<CallListRow, "section">,
 ): CallListRow[] {
-  return row.section === "due" ? data.due : data.list;
+  return row.section === "due"
+    ? data.due
+    : row.section === "first"
+      ? (data.first ?? [])
+      : data.list;
 }
 
 /**
- * The row to open: the Due row of this play when one is named (a cadence's
- * "Open call"), and none when that play's row is gone, so the panel never
- * logs against another play; else the person's first row, Due first.
+ * The row to open: the Due or first-call row of this play when one is named
+ * (a cadence's "Open call", the queue's "Open on Calls"), and none when that
+ * play's row is gone, so the panel never logs against another play; else the
+ * person's first row: Due, then first calls, then the call list.
  */
 export function findRow(
   data: CallListResponse,
   prospectId: number,
   playName?: string,
 ): CallListRow | null {
-  const rows = [...data.due, ...data.list].filter((r) => r.prospectId === prospectId);
+  const rows = [...data.due, ...(data.first ?? []), ...data.list].filter(
+    (r) => r.prospectId === prospectId,
+  );
   return (playName ? rows.find((r) => r.playName === playName) : rows[0]) ?? null;
 }
 

@@ -1,0 +1,473 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Ledger } from "@oneshot-gtm/core";
+import type { CallListResponse } from "@oneshot-gtm/shared-types";
+
+// A call as the first touch, through the routes the dashboard uses: the
+// queue's channel and approve routes, the Calls page's list and log routes,
+// and the production drain. A real in-memory ledger per test and the real
+// play; the models, the send and the phone lookup are stubbed, so nothing is
+// dialled, sent or paid for.
+
+let db: Ledger;
+
+const h = vi.hoisted(() => ({
+  cfg: {} as Record<string, unknown>,
+  /** Every prompt the intro writer was given (system and user text). */
+  drafts: [] as string[],
+  sent: [] as Array<{ to: string; subject: string; body: string }>,
+  findPhone: vi.fn(),
+}));
+const BASE = {
+  founderName: "Founder",
+  productOneLiner: "thing",
+  productBrief: "Thing drafts quotes, checks price lists and sends them for approval.",
+  pilotOffer: "a month on one team",
+  cadenceOverrides: null,
+};
+const OFFERS = [
+  {
+    offer: "get every renewal quote out the same day it is asked for",
+    steps: "drafts the quote, checks the price list and sends it for approval",
+    evidence: ["renewal quotes"],
+    stage: "enterprise",
+    level: "researched",
+    return: "renewals closed before the customer shops around",
+  },
+  {
+    offer: "chase every quote that got no answer after a week",
+    steps: "lists the quiet quotes and drafts one follow-up each",
+    evidence: [],
+    stage: "enterprise",
+    level: "researched",
+  },
+];
+
+vi.mock("@oneshot-gtm/core", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+  return {
+    ...actual,
+    getLedger: () => db,
+    loadConfig: () => h.cfg,
+    isDraining: () => false,
+    demoMode: () => false,
+    getCachedNewsfeed: () => null,
+    recentTouchElsewhere: () => null,
+    liveCadenceElsewhere: () => null,
+    hasAnySendCapacity: () => true,
+    senderCredentialIssue: () => null,
+    pinnedSenderHold: () => null,
+    tryReserveDailySpend: () => ({ granted: true, status: {}, release: () => {} }),
+    dailySpendStatus: () => ({ ceilingReached: false }),
+    findPhone: h.findPhone,
+    enrichProfile: async () => ({ result: { profile: { note: "renewal quotes" } }, receiptId: 0 }),
+    sendEmail: async (input: { to: string; subject: string; body: string }) => {
+      // The real send's own backstop (`dispatchEmail`): an opted-out address is refused.
+      if (db.contactSuppressionFor(input.to))
+        throw new actual.SuppressedRecipientError(`${input.to} asked not to be contacted`);
+      h.sent.push({ to: input.to, subject: input.subject, body: input.body });
+      const receiptId = db.recordReceipt({
+        playName: "x",
+        callType: "email.send",
+        signedReceipt: { provider: "test" },
+      });
+      return { receiptId, result: { status: "sent", cost: 0 }, subject: input.subject };
+    },
+  };
+});
+
+const reply = (content: string) => ({ content, provider: "t", model: "t" });
+const BRIEF = {
+  opener: "Hi Jamie, this is Founder.",
+  offer: "We get renewal quotes out the same day.",
+  questions: ["Who sends renewal quotes today?"],
+  objections: [],
+  voicemail: "Hi Jamie, Founder here about renewal quotes.",
+  gatekeeper: null,
+};
+vi.mock("@oneshot-gtm/intel", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+  return {
+    ...actual,
+    loadPrompt: (name: string) => name,
+    complete: async (input: { messages: Array<{ role: string; content: string }> }) => {
+      const name = (input.messages[0]?.content ?? "").split(/\s/)[0]!;
+      if (name === "prospect-offer") return reply(JSON.stringify({ offers: OFFERS }));
+      if (name === "prospect-offer-judge") {
+        return reply(
+          JSON.stringify({
+            judgements: OFFERS.map((_, i) => ({ offer: i + 1, label: "relevant", why: "t" })),
+          }),
+        );
+      }
+      if (name === "offer-angles") return reply(JSON.stringify({ angles: [] }));
+      if (name === "call-brief") return reply(JSON.stringify(BRIEF));
+      h.drafts.push(input.messages.map((m) => m.content).join("\n"));
+      return reply(
+        JSON.stringify({
+          subject: "renewal quotes",
+          body: "I can get every renewal quote out the same day, start to finish. Worth trying on one team?\n\nFounder",
+        }),
+      );
+    },
+  };
+});
+vi.mock("../src/telemetry.ts", () => ({ reportServerExecution: () => {} }));
+
+const { drainQueue } = await import("@oneshot-gtm/find");
+const { recordCall } = await import("@oneshot-gtm/plays");
+const {
+  approveAllRoute,
+  approveQueueRoute,
+  markSentRoute,
+  regenerateDraftRoute,
+  sendDraftRoute,
+  setQueueChannelRoute,
+  toView,
+} = await import("../src/api/queue.ts");
+const { queueOfferRoute } = await import("../src/api/queue-offer.ts");
+const { _resetPhoneLookups, findQueuePhoneRoute } = await import("../src/api/queue-phone.ts");
+const { callBriefRoute, callOfferRoute, listCallsRoute, logCallRoute } =
+  await import("../src/api/calls.ts");
+const { firstCallTargets } = await import("../src/api/run.ts");
+
+const PLAY = "design-partner-loi";
+const PHONE = "+15126531187";
+const ledger = () => db;
+let n = 0;
+
+function payload(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  n++;
+  return {
+    name: "Jamie Buyer",
+    email: `jamie${n}@enterprise-corp.example`,
+    company: "Enterprise Corp",
+    title: "COO",
+    buyerType: "enterprise",
+    yourEdge: "quotes the same day",
+    linkedinUrl: `https://www.linkedin.com/in/jamie-buyer-${n}`,
+    phone: PHONE,
+    offer: OFFERS[0],
+    offerCandidates: OFFERS,
+    ...extra,
+  };
+}
+function queued(extra: Record<string, unknown> = {}): number {
+  const p = payload(extra);
+  return ledger().enqueueTarget({
+    playName: PLAY,
+    payload: p,
+    dedupeKey: `call-first-${n}`,
+    source: "find:test",
+  })!;
+}
+const row = (id: number) => ledger().getQueueRow(id)!;
+const post = (path: string, body?: unknown) =>
+  new Request(`http://127.0.0.1:3030/api/${path}`, {
+    method: "POST",
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+const toCall = (id: number) =>
+  setQueueChannelRoute(post(`queue/${id}/channel`, { channel: "call" }), { id: String(id) });
+const approve = (id: number) =>
+  approveQueueRoute(post(`queue/${id}/approve`, { revision: toView(row(id)).revision }), {
+    id: String(id),
+  });
+const log = (prospectId: number, body: Record<string, unknown>) =>
+  logCallRoute(post(`prospects/${prospectId}/call`, body), { id: String(prospectId) });
+async function calls(): Promise<CallListResponse> {
+  const res = await listCallsRoute(new Request("http://127.0.0.1:3030/api/calls"));
+  return (await res.json()) as CallListResponse;
+}
+/** A row put on the call channel and approved through the routes: a first call. */
+async function firstCall(extra: Record<string, unknown> = {}) {
+  const id = queued(extra);
+  expect((await toCall(id)).status).toBe(200);
+  expect((await approve(id)).status).toBe(200);
+  return { id, prospectId: row(id).prospect_id! };
+}
+const drain = () => drainQueue({ playName: PLAY, dryRun: false });
+
+beforeEach(() => {
+  db = new Ledger(":memory:");
+  h.cfg = { ...BASE, calls: { enabled: true } };
+  h.drafts.length = 0;
+  h.sent.length = 0;
+  h.findPhone.mockReset();
+  _resetPhoneLookups();
+});
+afterEach(() => db.close());
+
+describe("putting a row on the call channel", () => {
+  it("a new prospect: switched, approved, listed under first, and never drained, drafted or sent", async () => {
+    const id = queued();
+    expect((await toCall(id)).status).toBe(200);
+    // Pending: on the call channel, with nobody to list yet.
+    expect(row(id)).toMatchObject({ channel: "call", status: "pending", prospect_id: null });
+    expect((await calls()).first).toEqual([]);
+
+    expect((await approve(id)).status).toBe(200);
+    const prospectId = row(id).prospect_id!;
+    expect(ledger().getProspectById(prospectId)).toMatchObject({
+      name: "Jamie Buyer",
+      company: "Enterprise Corp",
+      title: "COO",
+    });
+    expect(toView(row(id))).toMatchObject({
+      channel: "call",
+      sender: "manual",
+      status: "approved",
+      sendHold: null,
+      prospectId,
+      lastDraft: null,
+    });
+    const page = await calls();
+    expect(page.first).toMatchObject([
+      { prospectId, queueId: id, playName: PLAY, phone: PHONE, section: "first" },
+    ]);
+    expect(page.list).toEqual([]);
+
+    expect(await drain()).toMatchObject({ drained: 0, sent: 0, errors: [] });
+    const refused = [
+      await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) }),
+      await sendDraftRoute(post(`queue/${id}/send-draft`), { id: String(id) }),
+      await markSentRoute(post(`queue/${id}/mark-sent`), { id: String(id) }),
+    ];
+    for (const res of refused) {
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toContain("log it on the Calls page");
+    }
+    // A run loaded from the queue leaves the row out too.
+    expect(
+      firstCallTargets(PLAY, {
+        dryRun: true,
+        targets: [{}, {}],
+        dedupeKeys: [row(id).dedupe_key, null],
+      }),
+    ).toEqual([0]);
+    expect(row(id)).toMatchObject({ status: "approved", last_draft_json: null, sent_at: null });
+    expect(h.drafts).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(ledger().listSequenceEventsForProspect(prospectId)).toEqual([]);
+    expect(ledger().listCadencesForProspect(prospectId)).toEqual([]);
+  });
+
+  it("is refused for a row with no phone, and while calls are off", async () => {
+    const noPhone = queued({ phone: undefined });
+    const res = await toCall(noPhone);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "this person has no phone number" });
+    h.cfg = { ...BASE };
+    const off = await toCall(queued());
+    expect(off.status).toBe(400);
+    expect(await off.json()).toEqual({ error: "calls are off for this workspace" });
+    expect(row(noPhone).channel).toBe("email");
+  });
+
+  it("an approved email row switched to call is linked then; a bulk approval links too", async () => {
+    const id = queued();
+    expect((await approve(id)).status).toBe(200);
+    expect(row(id).prospect_id).toBeNull();
+    expect((await toCall(id)).status).toBe(200);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    expect(row(id).prospect_id).not.toBeNull();
+
+    const bulk = queued();
+    await toCall(bulk);
+    const res = await approveAllRoute(
+      post("queue/approve-all", { play: PLAY, queueRevision: ledger().queueRevision() }),
+    );
+    expect(await res.json()).toMatchObject({ approved: 1 });
+    expect(row(bulk).prospect_id).not.toBeNull();
+    expect(((await calls()).first ?? []).map((r) => r.queueId).toSorted()).toEqual(
+      [id, bulk].toSorted(),
+    );
+  });
+});
+
+describe("the outcome of a first call", () => {
+  it("no answer: the row returns to email and the ordinary intro goes out, never mentioning the call", async () => {
+    const { id, prospectId } = await firstCall();
+    const res = await log(prospectId, {
+      outcome: "no_answer",
+      playName: PLAY,
+      note: "rang out twice, tried the front desk",
+    });
+    expect(res.status).toBe(200);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "email", sent_at: null });
+    expect((await calls()).first).toEqual([]);
+
+    expect(await drain()).toMatchObject({ drained: 1, sent: 1, errors: [] });
+    expect(row(id).status).toBe("sent");
+    // What the intro writer read: the same inputs as any cold intro, with
+    // nothing about the call, its note or its outcome.
+    expect(h.drafts.length).toBeGreaterThan(0);
+    for (const prompt of h.drafts) {
+      expect(prompt).not.toMatch(/PRIOR CALLS|no.answer|voicemail|rang out|front desk/i);
+      expect(prompt).not.toMatch(/\bcall(s|ed|ing)?\b/i);
+    }
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.body).not.toMatch(/\bcall(s|ed|ing)?\b|voicemail|phone/i);
+    // The email is the play's step 0; the call left only its own log.
+    const events = ledger().listSequenceEventsForProspectPlay(prospectId, PLAY);
+    expect(events).toMatchObject([{ step_index: 0, channel: "email", status: "sent" }]);
+    expect(ledger().listCallsForProspect(prospectId)).toMatchObject([{ outcome: "no_answer" }]);
+  });
+
+  it("interested: the row is sent by the call, and no intro email ever follows", async () => {
+    const { id, prospectId } = await firstCall();
+    expect((await log(prospectId, { outcome: "interested", playName: PLAY })).status).toBe(200);
+    expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
+    expect(ledger().listSequenceEventsForProspectPlay(prospectId, PLAY)).toMatchObject([
+      { step_index: 0, channel: "call", status: "replied" },
+    ]);
+    expect(ledger().listCadencesForProspect(prospectId)).toEqual([]);
+    expect(await drain()).toMatchObject({ drained: 0, sent: 0 });
+    // A second row for the same person on this play is refused at the send, not emailed.
+    const again = queued({ email: JSON.parse(row(id).payload_json).email, phone: undefined });
+    await approve(again);
+    expect(await drain()).toMatchObject({ sent: 0 });
+    expect(h.sent).toEqual([]);
+    expect(row(again).status).not.toBe("sent");
+  });
+
+  it("do not contact: the row is rejected and a later email to them is blocked", async () => {
+    const { id, prospectId } = await firstCall();
+    const email = JSON.parse(row(id).payload_json).email as string;
+    expect((await log(prospectId, { outcome: "do_not_contact", playName: PLAY })).status).toBe(200);
+    expect(row(id)).toMatchObject({ status: "rejected", decision_reason: "other" });
+    expect(row(id).notes).toMatch(/^do not contact: they asked on the first call/);
+    // What every send reads before it dispatches.
+    expect(ledger().contactSuppressionFor(email)).toMatchObject({ kind: "unsubscribe" });
+    expect((await calls()).first).toEqual([]);
+
+    const later = queued({ email, phone: undefined });
+    await approve(later);
+    expect(await drain()).toMatchObject({ sent: 0 });
+    expect(h.sent).toEqual([]);
+    expect(row(later).status).not.toBe("sent");
+  });
+});
+
+describe("the offer before any cadence", () => {
+  const offerOf = async (prospectId: number) => {
+    const res = callOfferRoute(
+      new Request(`http://127.0.0.1:3030/api/prospects/${prospectId}/call-offer?play=${PLAY}`),
+      { id: String(prospectId) },
+    );
+    return ((await res.json()) as { offer: Record<string, unknown> | null }).offer;
+  };
+  const brief = async (prospectId: number) => {
+    const res = await callBriefRoute(post("calls/brief", { prospectId, playName: PLAY }));
+    expect(res.status).toBe(200);
+    return (await res.json()) as {
+      brief: { contextKey: string; offerSnapshot?: { key: string; offer: string } };
+      offer?: { at: string; queueId: number | null };
+    };
+  };
+
+  it("the brief says where the offer is kept, and a switch through the queue route rewrites it", async () => {
+    const { id, prospectId } = await firstCall();
+    expect(await offerOf(prospectId)).toMatchObject({
+      at: "queue",
+      queueId: id,
+      playName: PLAY,
+      fixed: false,
+      offer: { offer: OFFERS[0]!.offer },
+      candidates: [{ active: true }, { offer: OFFERS[1]!.offer, active: false }],
+    });
+    const before = await brief(prospectId);
+    expect(before.offer).toMatchObject({ at: "queue", queueId: id });
+    expect(before.brief.offerSnapshot!.offer).toBe(OFFERS[0]!.offer);
+
+    const picked = await queueOfferRoute(post(`queue/${id}/offer`, { select: 1 }), {
+      id: String(id),
+    });
+    expect(picked.status).toBe(200);
+    // The row stays an approved first call; only its offer moved.
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    expect(await offerOf(prospectId)).toMatchObject({
+      offer: { offer: OFFERS[1]!.offer },
+      candidates: [{ active: false }, { active: true }],
+    });
+    const after = await brief(prospectId);
+    expect(after.brief.contextKey).not.toBe(before.brief.contextKey);
+    expect(after.brief.offerSnapshot!.offer).toBe(OFFERS[1]!.offer);
+
+    // The call keeps the offer it was made with.
+    const call = recordCall(prospectId, {
+      outcome: "not_now",
+      playName: PLAY,
+      offerKey: after.brief.offerSnapshot!.key,
+    });
+    expect(call.offer).toEqual({
+      key: after.brief.offerSnapshot!.key,
+      offer: OFFERS[1]!.offer,
+    });
+  });
+
+  it("answers no offer for an unknown prospect or one with nothing queued", async () => {
+    const res = callOfferRoute(
+      new Request("http://127.0.0.1:3030/api/prospects/99999/call-offer"),
+      {
+        id: "99999",
+      },
+    );
+    expect(res.status).toBe(404);
+    const bare = ledger().upsertProspect({
+      name: "Lee Park",
+      email: "lee@enterprise-corp.example",
+    });
+    expect(await offerOf(bare)).toBeNull();
+  });
+});
+
+/** Let a background phone lookup take its turn. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe("calls.firstTouch as the workspace default", () => {
+  const lookUp = async (id: number) => {
+    const res = await findQueuePhoneRoute(post(`queue/${id}/find-phone`, { force: true }), {
+      id: String(id),
+    });
+    expect(res.status).toBe(202);
+    for (let i = 0; i < 5; i++) await settle();
+  };
+
+  it("an approved row that gets a phone becomes a first call, once", async () => {
+    h.cfg = { ...BASE, calls: { enabled: true, firstTouch: "call" } };
+    h.findPhone.mockResolvedValue({ phone: PHONE, lookup: "found", receiptId: 1, cost: 0 });
+    const id = queued({ phone: undefined });
+    await approve(id);
+    expect(row(id)).toMatchObject({ channel: "email", prospect_id: null });
+    await lookUp(id);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    const prospectId = row(id).prospect_id!;
+    expect((await calls()).first).toMatchObject([{ prospectId, queueId: id, phone: PHONE }]);
+
+    // The first call reached nobody: the row is an email row from now on,
+    // whatever number is found for it later.
+    await log(prospectId, { outcome: "voicemail", playName: PLAY });
+    expect(row(id).channel).toBe("email");
+    h.findPhone.mockResolvedValue({
+      phone: "+15126531199",
+      lookup: "found",
+      receiptId: 2,
+      cost: 0,
+    });
+    await lookUp(id);
+    expect(JSON.parse(row(id).payload_json).phone).toBe("+15126531199");
+    expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+  });
+
+  it("without it, a phone found for an approved row changes nothing and the intro is drained as before", async () => {
+    h.findPhone.mockResolvedValue({ phone: PHONE, lookup: "found", receiptId: 1, cost: 0 });
+    const id = queued({ phone: undefined });
+    await approve(id);
+    await lookUp(id);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "email", prospect_id: null });
+    expect((await calls()).first).toEqual([]);
+    expect(await drain()).toMatchObject({ drained: 1, sent: 1, errors: [] });
+    expect(row(id).status).toBe("sent");
+    expect(h.sent).toHaveLength(1);
+  });
+});

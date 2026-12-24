@@ -39,6 +39,7 @@ import {
   isOfferSkip,
   isOfferSkipped,
   isProspectOffer,
+  offerCandidatesOf,
   offerConfigIsCurrent,
   offerExclusionsCurrent,
   offerHoldsSend,
@@ -175,6 +176,42 @@ export function sequenceOfferRecord(input: {
     offer_json: cadence?.offer_json ?? null,
     queue_id: cadence?.queue_id ?? null,
   });
+}
+
+/** Where a prospect's offer for a play is kept (`prospectOfferHome`). */
+export type ProspectOfferHome =
+  | { at: "cadence"; record: SequenceOfferRecord; active: boolean }
+  | { at: "queue"; queueId: number; offer: ProspectOffer | null; candidates: ProspectOffer[] };
+
+/**
+ * Where a prospect's offer for a play is kept: the cadence when one exists
+ * (`sequenceOfferRecord`), else the newest unsent queue row linked to them
+ * (`payload.offer`), which is all there is before a first call. Null when
+ * they have neither. Never throws.
+ */
+export function prospectOfferHome(prospectId: number, playName: string): ProspectOfferHome | null {
+  try {
+    const ledger = getLedger();
+    const cadence = ledger.getCadence(prospectId, playName);
+    if (cadence) {
+      return {
+        at: "cadence",
+        record: sequenceOfferRecord({ prospectId, playName, cadence }),
+        active: cadence.status === "active",
+      };
+    }
+    const row = ledger.unsentQueueRowFor(prospectId, playName);
+    if (!row) return null;
+    const payload = tryParseJsonObject<JsonRecord>(row.payload_json, {});
+    return {
+      at: "queue",
+      queueId: row.id,
+      offer: isProspectOffer(payload["offer"]) ? payload["offer"] : null,
+      candidates: offerCandidatesOf(payload),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

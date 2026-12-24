@@ -66,6 +66,7 @@ import {
   type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
+import { CallOffer } from "./CallOffer.tsx";
 import { CallScript, CallContext } from "./CallScript.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 export { TranscriptView } from "./TranscriptView.tsx";
@@ -459,6 +460,8 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["calls"] });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["cadences"] });
+      // A first call settles its queue row (sent, back to email, or rejected).
+      void qc.invalidateQueries({ queryKey: ["queue"] });
       void qc.invalidateQueries({ queryKey: ["person", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
       // A logged call leaves the live bar.
@@ -780,6 +783,7 @@ export function DialPanel({
         </div>
         {tab === "Script" && (
           <section className="space-y-3">
+            {!talking && !masked && <CallOffer row={row} disabled={starting} />}
             {!talking && !masked && (
               <div
                 className="flex flex-wrap items-center gap-1"

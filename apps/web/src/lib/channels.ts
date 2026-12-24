@@ -8,6 +8,7 @@ export const CHANNEL_LABELS: Record<Channel, string> = {
   x: "X",
   reddit: "Reddit",
   "hacker-news": "Hacker News",
+  call: "Call",
 };
 
 /** First-touch length limit per channel, in characters; null when words govern (email). */
@@ -17,13 +18,15 @@ export const CHANNEL_MAX_CHARS: Record<Channel, number | null> = {
   x: 280,
   reddit: null,
   "hacker-news": null,
+  call: null,
 };
 
 /**
  * Channels a row's person can be reached on, from its payload. The same
  * rule the server's channelAddresses applies before it switches a channel.
+ * `call` needs a phone on the row and calls on for the workspace (`calls`).
  */
-export function reachableChannels(payload: unknown): Channel[] {
+export function reachableChannels(payload: unknown, opts: { calls?: boolean } = {}): Channel[] {
   const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
   if ((p.platform === "reddit" || p.platform === "hacker-news") && typeof p.postUrl === "string")
     return [p.platform];
@@ -35,6 +38,7 @@ export function reachableChannels(payload: unknown): Channel[] {
   }
   const text = (key: string) => (typeof p[key] === "string" ? (p[key] as string) : null);
   if (xHandleFrom(text("handle")) ?? xHandleFrom(text("twitterUrl"))) out.push("x");
+  if (opts.calls && has("phone")) out.push("call");
   return out;
 }
 

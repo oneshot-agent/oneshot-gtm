@@ -107,4 +107,25 @@ describe("config calls", () => {
     await expect(configCalls("arms", ["dos"])).rejects.toThrow(/at least two/);
     await expect(configCalls("arms", ["dos,bogus"])).rejects.toThrow(/unknown technique/);
   });
+
+  it("sets the first touch of rows that have a phone, and shows it", async () => {
+    saveConfig({ ...loadConfig(), calls: { enabled: true } });
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const text = () => out.mock.calls.map((c) => String(c[0])).join("");
+    try {
+      await configCalls();
+      expect(text()).toContain("first touch: the intro email");
+      await configCalls("first", ["call"]);
+      expect(loadConfig().calls).toEqual({ enabled: true, firstTouch: "call" });
+      out.mockClear();
+      await configCalls();
+      expect(text()).toContain("first touch: a call for a row with a phone");
+      await configCalls("first", ["email"]);
+      expect(loadConfig().calls?.firstTouch).toBe("email");
+      for (const bad of [[], ["sms"]])
+        await expect(configCalls("first", bad)).rejects.toThrow(/invalid first touch/);
+    } finally {
+      out.mockRestore();
+    }
+  });
 });

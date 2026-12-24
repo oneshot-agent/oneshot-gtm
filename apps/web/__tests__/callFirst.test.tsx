@@ -1,0 +1,303 @@
+import type { ComponentProps, ReactElement, ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import type { CallListResponse, CallListRow, CallOfferView } from "@oneshot-gtm/shared-types";
+import { api } from "../src/api/client.ts";
+import { CallOffer, callOfferKey } from "../src/components/calls/CallOffer.tsx";
+import { briefKey } from "../src/components/calls/DialPanel.tsx";
+import { ProspectOffer } from "../src/components/queue/ProspectOffer.tsx";
+import { callSectionRequest, callSectionValues, callsSettings } from "../src/lib/callSettings.ts";
+import { CHANNEL_LABELS, reachableChannels } from "../src/lib/channels.ts";
+import { findRow, nextRow, sectionRows } from "../src/lib/dialler.ts";
+import { CallsView } from "../src/routes/calls.tsx";
+import { DraftSection } from "../src/routes/queue.tsx";
+
+// A call as the first touch, in the dashboard: the queue's channel picker and
+// its waiting row, the Calls page's first-call section, the offer picker in
+// the dial panel and the Setup switch.
+
+// Capture a rendered button's handler by its title; the component stays real.
+const buttons = vi.hoisted(() => new Map<string, () => void>());
+vi.mock("../src/components/primitives/Button.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/components/primitives/Button.tsx")>();
+  return {
+    ...actual,
+    Button: (props: ComponentProps<typeof actual.Button>) => {
+      if (props.title && props.onClick) buttons.set(props.title, () => props.onClick!(null!));
+      return <actual.Button {...props} />;
+    },
+  };
+});
+// Links need a router; render them as plain anchors.
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+  return {
+    ...actual,
+    Link: (props: { to: string; search?: Record<string, unknown>; children: ReactNode }) => (
+      <a
+        href={`${props.to}${props.search ? `?${new URLSearchParams(props.search as Record<string, string>)}` : ""}`}
+      >
+        {props.children}
+      </a>
+    ),
+  };
+});
+
+const PHONE = "+15125551234";
+const row = (over: Partial<CallListRow> = {}): CallListRow => ({
+  prospectId: 7,
+  name: "Dana Reyes",
+  title: "COO",
+  company: "Acme",
+  roleGroup: "operations",
+  phone: PHONE,
+  queueId: 31,
+  local: { zones: [], localTime: null, inWindow: true, opensAt: null },
+  playName: "post-funding",
+  currentStep: null,
+  enrolledAt: null,
+  section: "first",
+  reason: "first call · post-funding",
+  lastTouchAt: null,
+  lastCall: null,
+  ...over,
+});
+const listed = row({ prospectId: 2, name: "Sam Ortiz", section: "list", playName: null });
+const data = (over: Partial<CallListResponse> = {}): CallListResponse => ({
+  enabled: true,
+  dialMode: "tel",
+  window: { start: "09:00", end: "17:00", weekdays: true },
+  due: [],
+  first: [row(), row({ prospectId: 8, name: "Lee Park", queueId: 32 })],
+  list: [listed],
+  ...over,
+});
+const offer: CallOfferView = {
+  at: "queue",
+  queueId: 31,
+  playName: "post-funding",
+  offer: { key: "0123456789abcdef", offer: "Audit your renewals", steps: "a list in a week" },
+  candidates: [
+    { offer: "Audit your renewals", active: true },
+    { offer: "Cut one vendor this quarter", active: false },
+  ],
+  fixed: false,
+};
+const USE = "Call with this offer instead; the brief is written again for it";
+
+let client: QueryClient;
+function render(node: ReactElement): string {
+  return renderToStaticMarkup(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+}
+const letter = (props: Partial<ComponentProps<typeof DraftSection>> = {}) =>
+  render(
+    <DraftSection
+      id={31}
+      channel="call"
+      sender="manual"
+      payload={{ email: "dana@acme.test", phone: PHONE }}
+      status="approved"
+      draft={null}
+      draftedAt={null}
+      generating={false}
+      isSending={false}
+      prospectId={7}
+      {...props}
+    />,
+  );
+
+beforeEach(() => {
+  client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  buttons.clear();
+  vi.spyOn(toast, "success").mockImplementation(() => "toast");
+  vi.spyOn(toast, "error").mockImplementation(() => "toast");
+});
+afterEach(() => {
+  client.clear();
+  vi.restoreAllMocks();
+});
+
+describe("the call channel in the queue", () => {
+  it("is offered only with calls on and a phone on the row", () => {
+    const payload = { email: "dana@acme.test", phone: PHONE };
+    expect(CHANNEL_LABELS.call).toBe("Call");
+    expect(reachableChannels(payload)).toEqual(["email"]);
+    expect(reachableChannels(payload, { calls: true })).toEqual(["email", "call"]);
+    expect(reachableChannels({ email: "dana@acme.test" }, { calls: true })).toEqual(["email"]);
+  });
+
+  it("an approved call row waits for its call, with a link to the Calls page and no draft or send", () => {
+    const html = letter();
+    expect(html).toContain("Waiting for its first call. Nothing is drafted or sent for this row.");
+    expect(html).toContain('<a href="/calls?prospect=7">Open on Calls</a>');
+    // The row's play names which first call to open, for a person listed twice.
+    expect(letter({ playName: "post-funding" })).toContain(
+      '<a href="/calls?prospect=7&amp;play=post-funding">Open on Calls</a>',
+    );
+    expect(html).not.toContain("Generate draft");
+    expect(html).not.toContain("Send now");
+    expect(html).not.toContain("Mark sent");
+    // It can still be moved back to email.
+    expect(html).toContain('<option value="email">Email</option>');
+    expect(html).toContain('<option value="call" selected="">Call</option>');
+  });
+
+  it("a pending call row says to approve it; a sent one that the call was the first touch", () => {
+    const pending = letter({ status: "pending", prospectId: null });
+    expect(pending).toContain("Approve the row to put it on the Calls page.");
+    expect(pending).not.toContain("Open on Calls");
+    const sent = letter({ status: "sent" });
+    expect(sent).toContain("The first touch was a call, logged on the Calls page.");
+    expect(sent).not.toContain("<select");
+  });
+
+  it("an email row's picker lists Call once the nav says calls are on", () => {
+    const email = { channel: "email" as const, sender: "api" as const };
+    expect(letter(email)).not.toContain('value="call"');
+    client.setQueryData(["nav-summary"], { callsEnabled: true });
+    expect(letter(email)).toContain('<option value="call">Call</option>');
+    // No phone on the row: nothing to call.
+    expect(letter({ ...email, payload: { email: "dana@acme.test" } })).not.toContain("<select");
+  });
+});
+
+describe("the offer block of a call row on the queue", () => {
+  it("saves a changed offer without asking for a draft", async () => {
+    const candidates = ["one", "two"].map((text) => ({ offer: text, steps: "a, b" }));
+    const select = vi
+      .spyOn(api, "setQueueOffer")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof api.setQueueOffer>>);
+    const redraft = vi.spyOn(api, "regenerateDraft");
+    render(
+      <ProspectOffer
+        rowId={31}
+        payload={{ offer: candidates[0], offerCandidates: candidates }}
+        editable
+        redraft={false}
+      />,
+    );
+    buttons.get("Use the next offer and rewrite the draft around it")!();
+    await vi.waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("offer saved · the call brief is written from it"),
+    );
+    expect(select).toHaveBeenCalledWith(31, { select: 1 });
+    expect(redraft).not.toHaveBeenCalled();
+  });
+});
+
+describe("first calls on the Calls page", () => {
+  const page = (d: CallListResponse, selected?: number) =>
+    render(<CallsView data={d} selected={selected} onOpen={() => {}} />);
+
+  it("has its own section above the call list, each row saying it is a first call", () => {
+    const html = page(data());
+    expect(html).toContain(">First calls (2)</h2>");
+    expect(html.indexOf("First calls (2)")).toBeLessThan(html.indexOf("Call list (1)"));
+    expect(html.indexOf("Due")).toBeLessThan(html.indexOf("First calls (2)"));
+    expect(html).toContain("first call · post-funding");
+    expect(html).toContain("Dana Reyes");
+  });
+
+  it("shows no section when there are none, or the server sends none", () => {
+    expect(page(data({ first: [] }))).not.toContain("First calls");
+    const { first: _first, ...older } = data();
+    expect(page(older)).not.toContain("First calls");
+  });
+
+  it("opens a first-call row by person, and Save & next stays within the section", () => {
+    const d = data();
+    expect(findRow(d, 7)).toMatchObject({ section: "first", queueId: 31 });
+    expect(findRow(d, 7, "post-funding")).toMatchObject({ section: "first" });
+    expect(findRow(d, 7, "other-play")).toBeNull();
+    expect(sectionRows(d, row()).map((r) => r.prospectId)).toEqual([7, 8]);
+    expect(nextRow(sectionRows(d, row()), row())).toMatchObject({ prospectId: 8 });
+    expect(sectionRows({ ...d, first: undefined }, row())).toEqual([]);
+    client.setQueryData(briefKey(row()), {
+      opener: "Hi Dana.",
+      offer: "Audit your renewals.",
+      questions: [],
+      objections: [],
+      voicemail: "Hi Dana.",
+      gatekeeper: null,
+    });
+    expect(page(d, 7)).toContain("Save &amp; next");
+  });
+});
+
+describe("the offer picker in the dial panel", () => {
+  const picker = (view: CallOfferView | null, disabled = false) => {
+    client.setQueryData(callOfferKey(row()), view);
+    return render(<CallOffer row={row()} disabled={disabled} />);
+  };
+
+  it("shows the active offer, where it is kept, and the others to pick", () => {
+    const html = picker(offer);
+    expect(html).toContain("Offer · on their queue row");
+    expect(html).toContain("Audit your renewals");
+    expect(html).toContain("Cut one vendor this quarter");
+    expect(html.match(/Use this/g)).toHaveLength(1);
+    expect(picker({ ...offer, at: "cadence", queueId: null })).toContain("on their cadence");
+  });
+
+  it("renders nothing without an offer, and no picks for an offer that was already sent", () => {
+    expect(picker(null)).toBe("");
+    expect(picker({ ...offer, offer: null, candidates: [] })).toBe("");
+    const fixed = picker({ ...offer, at: "cadence", queueId: null, fixed: true });
+    expect(fixed).toContain("This offer was already sent, so it stays.");
+    expect(fixed).not.toContain("Use this");
+    expect(picker(offer, true)).toMatch(/<button[^>]*disabled=""[^>]*>Use this/);
+  });
+
+  it("a pick goes to the queue row's offer route and the brief is written again", async () => {
+    const select = vi
+      .spyOn(api, "setQueueOffer")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof api.setQueueOffer>>);
+    const cadence = vi.spyOn(api, "setCadenceOffer");
+    const reset = vi.spyOn(client, "resetQueries");
+    vi.spyOn(api, "callOffer").mockResolvedValue({ offer });
+    picker(offer);
+    buttons.get(USE)!();
+    await vi.waitFor(() => expect(reset).toHaveBeenCalled());
+    expect(select).toHaveBeenCalledWith(31, { select: 1 });
+    expect(cadence).not.toHaveBeenCalled();
+    expect(reset).toHaveBeenCalledWith({ queryKey: ["call-brief", 7] });
+  });
+
+  it("a pick on a cadence's offer goes to the cadence's route", async () => {
+    const select = vi
+      .spyOn(api, "setCadenceOffer")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof api.setCadenceOffer>>);
+    const queue = vi.spyOn(api, "setQueueOffer");
+    vi.spyOn(api, "callOffer").mockResolvedValue({ offer });
+    picker({ ...offer, at: "cadence", queueId: null });
+    buttons.get(USE)!();
+    await vi.waitFor(() => expect(select).toHaveBeenCalledWith(7, "post-funding", { select: 1 }));
+    expect(queue).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Setup switch", () => {
+  const settings = (firstTouch?: "call") =>
+    callsSettings({
+      cfg: {},
+      calls: {
+        enabled: true,
+        cadenceStep: null,
+        window: { start: "09:00", end: "17:00", weekdays: true },
+        bridge: null,
+        ...(firstTouch ? { firstTouch } : {}),
+      },
+    });
+
+  it("reads calls.firstTouch and sends it only when it was changed", () => {
+    expect(callSectionValues(settings()).firstTouchCall).toBe(false);
+    const on = callSectionValues(settings("call"));
+    expect(on.firstTouchCall).toBe(true);
+    expect(callSectionRequest(on, { enabled: true }).calls).not.toHaveProperty("firstTouch");
+    expect(callSectionRequest(on, { firstTouchCall: true }).calls?.firstTouch).toBe("call");
+    const off = { ...on, firstTouchCall: false };
+    expect(callSectionRequest(off, { firstTouchCall: false }).calls?.firstTouch).toBe("email");
+  });
+});

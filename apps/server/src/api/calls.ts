@@ -10,6 +10,7 @@ import {
   CallLogError,
   PREVIEW_STEP_MOVED,
   callBriefFor,
+  callOfferView,
   callsMe,
   checkMemberPhone,
   discardBridgedRecording,
@@ -178,13 +179,16 @@ export async function callBriefRoute(req: Request): Promise<Response> {
   if (!getLedger().getProspectById(prospectId))
     return jsonResponse({ error: "prospect not found" }, 404, req);
   try {
+    const play = typeof playName === "string" && playName ? playName : null;
     const brief = await callBriefFor({
       prospectId,
-      ...(typeof playName === "string" && playName ? { playName } : {}),
+      ...(play ? { playName: play } : {}),
       ...(isCallTechnique(technique) ? { technique } : {}),
       regenerate,
     });
-    return jsonResponse({ brief }, 200, req);
+    // Where the offer it restates is kept, so the panel knows which route changes it.
+    const offer = callOfferView(prospectId, play);
+    return jsonResponse({ brief, ...(offer ? { offer } : {}) }, 200, req);
   } catch (err) {
     const message = (err as Error).message ?? "brief failed";
     // The cadence moved on while the brief was written: nothing was stored.
@@ -358,6 +362,22 @@ export async function logCallRoute(
       );
     return jsonResponse({ error: (err as Error).message ?? "logging the call failed" }, 500, req);
   }
+}
+
+/**
+ * GET /api/prospects/:id/call-offer?play=: the offer a call to this person
+ * would be made with, the others written for them, and where they are kept
+ * (`CallOfferView`), so the dial panel can switch offers before dialling
+ * through the queue's or the cadence's offer route. Reads only; `offer` is
+ * null when they have none to pick.
+ */
+export function callOfferRoute(req: Request, params: Record<string, string>): Response {
+  const prospectId = prospectIdOf(params["id"]);
+  if (prospectId == null) return jsonResponse({ error: "bad id" }, 400, req);
+  if (!getLedger().getProspectById(prospectId))
+    return jsonResponse({ error: "prospect not found" }, 404, req);
+  const play = new URL(req.url).searchParams.get("play");
+  return jsonResponse({ offer: callOfferView(prospectId, play || null) }, 200, req);
 }
 
 export function prospectCallsRoute(req: Request, params: Record<string, string>): Response {

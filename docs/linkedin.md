@@ -46,7 +46,7 @@ A queue row on the LinkedIn channel gets a connection note from the [templates](
 - **Workspace share.** `config linkedin-invites <count>` gives this workspace a share of that limit, so the first workspace to send does not spend the day. Unset (`off`), only the account's limit applies. `0` pauses this workspace's invites; the quota line says "paused". The share never raises the account's limit.
 - **What is left.** Queue, Cadences and Setup show it: `LinkedIn invites today: 4 of 12 left · account 9 left`.
 - **Withdraw.** **Withdraw invite** on the row, while its invite is pending; otherwise the row says whether it was accepted, withdrawn or ended. Withdrawing ends the person's LinkedIn cadence. It never removes an accepted connection.
-- **Switch channel.** An unsent row can move to another channel the person has an address on. Its draft is dropped; Regenerate writes a new one.
+- **Switch channel.** An unsent row can move to another channel the person has an address on. Its draft is dropped; Regenerate writes a new one. With calls on, a row that has a phone can also move to **Call**: [a call as the first touch](./calls.md#a-call-as-the-first-touch).
 
 A LinkedIn first touch starts a LinkedIn cadence, never an email one.
 

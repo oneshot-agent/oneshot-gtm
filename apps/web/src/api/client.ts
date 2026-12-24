@@ -9,6 +9,7 @@ import type { RoleGroup, SizeBucket } from "@oneshot-gtm/shared-types";
 import type {
   CallBrief,
   CallListResponse,
+  CallOfferView,
   CallRecordView,
   CallScriptStyle,
   CallTechnique,
@@ -47,6 +48,7 @@ import type { InboxArchiveRequest, InboxArchiveResult } from "@oneshot-gtm/share
 import type {
   AddProspectResult,
   QueueDossierView,
+  QueueRowView,
   PersonView,
   BusinessMailAddress,
   CadenceOfferView,
@@ -248,6 +250,8 @@ export interface CallsSettingsView {
   } | null;
   scriptStyle?: CallScriptStyle;
   scriptArms?: CallTechnique[];
+  /** Set when a row with a phone starts as a first call; absent, every row starts with the email. */
+  firstTouch?: "call";
 }
 
 export const api = {
@@ -631,7 +635,12 @@ export const api = {
       const doc = await getJson<CallListResponse>("/calls");
       const keep = (r: CallListResponse["list"][number]) =>
         matchesProspectMetrics(filter, r.title, { staff: r.staff, sites: r.sites });
-      return { ...doc, due: doc.due.filter(keep), list: doc.list.filter(keep) };
+      return {
+        ...doc,
+        due: doc.due.filter(keep),
+        ...(doc.first ? { first: doc.first.filter(keep) } : {}),
+        list: doc.list.filter(keep),
+      };
     }
     const q = new URLSearchParams();
     if (filter.role) q.set("role", filter.role);
@@ -655,6 +664,13 @@ export const api = {
       ...(opts.technique ? { technique: opts.technique } : {}),
     });
   },
+  // The offer a call would be made with, the others written for them, and which route changes it.
+  callOffer: (prospectId: number, playName?: string | null) =>
+    IS_DEMO
+      ? Promise.resolve<{ offer: CallOfferView | null }>({ offer: null })
+      : getJson<{ offer: CallOfferView | null }>(
+          `/prospects/${prospectId}/call-offer${playName ? `?play=${encodeURIComponent(playName)}` : ""}`,
+        ),
   logCall: (prospectId: number, req: LogCallRequest) =>
     postJson<{ call: CallRecordView }>(`/prospects/${prospectId}/call`, req),
   prospectCalls: (prospectId: number) =>
@@ -919,7 +935,8 @@ export const api = {
   withdrawInvite: (id: number) =>
     postJson<{ ok: boolean; status: string | null }>(`/queue/${id}/withdraw-invite`, {}),
   // Move an unsent row to another channel; its draft is dropped for a redraft.
-  setQueueChannel: (id: number, channel: "email" | "linkedin" | "x" | "reddit" | "hacker-news") =>
+  // `call` makes the founder's call the first touch (calls on, a phone on the row).
+  setQueueChannel: (id: number, channel: QueueRowView["channel"]) =>
     postJson<{ ok: boolean; channel: string }>(`/queue/${id}/channel`, { channel }),
   // Hand the row to another workspace's queue (started if needed); the row
   // here is rejected with a "moved to" note once the destination holds it.

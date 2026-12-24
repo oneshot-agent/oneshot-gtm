@@ -1,6 +1,7 @@
 import {
   abortRun,
   cancelReasonOf,
+  channelOf,
   getLedger,
   isRunCancelled,
   logEvent,
@@ -55,6 +56,18 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
     return jsonResponse(
       {
         error: `target ${mismatched.map((i) => i + 1).join(", ")} does not match the queue row its key names. Reload the queue rows and run again.`,
+      },
+      400,
+      req,
+    );
+  }
+
+  // A row waiting for its first call is never run: a run would email it.
+  const calls = firstCallTargets(playName, body);
+  if (calls.length > 0) {
+    return jsonResponse(
+      {
+        error: `target ${calls.map((i) => i + 1).join(", ")} is waiting for a first call. Log the call on the Calls page, or move the row to another channel.`,
       },
       400,
       req,
@@ -655,6 +668,25 @@ export function mismatchedQueueTargets(playName: string, body: RunPlayRequest): 
       out.push(i);
   });
   return out;
+}
+
+/** Indexes of targets whose queue row is an unsent row on the call channel. Exported for its test. */
+export function firstCallTargets(playName: string, body: RunPlayRequest): number[] {
+  const keys =
+    Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length
+      ? body.dedupeKeys
+      : null;
+  if (!keys) return [];
+  const ledger = getLedger();
+  return keys.flatMap((key, i) => {
+    if (typeof key !== "string" || key.length === 0) return [];
+    try {
+      const row = ledger.getQueueRowByDedupe(playName, key);
+      return row && row.status !== "sent" && channelOf(row.channel) === "call" ? [i] : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /**

@@ -175,11 +175,14 @@ export function ProspectOffer({
   payload,
   editable,
   skip = null,
+  redraft = true,
 }: {
   rowId: number;
   payload: unknown;
   /** False once the row is sent or sending. */
   editable: boolean;
+  /** False for a row with no letter (its first touch is a call): the offer is saved and nothing is drafted. */
+  redraft?: boolean;
   /** The writer declined to write one: its reason (`QueueRowView.offerSkip`). */
   skip?: OfferSkipView | null;
 }) {
@@ -191,6 +194,7 @@ export function ProspectOffer({
       const token = setRowActivity(rowId, offerChangeLabel(body));
       try {
         await api.setQueueOffer(rowId, body);
+        if (!redraft) return { redrafted: null };
         setRowActivity(rowId, "Rewriting the draft around the offer…", token);
         const stamp = markDraftGenerating(rowId);
         try {
@@ -209,7 +213,9 @@ export function ProspectOffer({
       // A call brief restates the offer too (the server writes a new one on its next read).
       void qc.invalidateQueries({ queryKey: ["call-brief"] });
       void qc.invalidateQueries({ queryKey: ["queue"] });
-      if (result.redrafted) toast.success("offer saved · draft rewritten around it, not sent");
+      if (result.redrafted === null)
+        toast.success("offer saved · the call brief is written from it");
+      else if (result.redrafted) toast.success("offer saved · draft rewritten around it, not sent");
       else
         toast.error(
           `offer saved, but the draft still carries the old one · ${result.message}. Regenerate the draft.`,
