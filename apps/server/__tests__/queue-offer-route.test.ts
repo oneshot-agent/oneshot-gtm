@@ -532,10 +532,10 @@ describe("queueOfferRoute: the stored draft", () => {
     expect(ledger.draftVersionsFor({ queueId: approved }).map((v) => v.outcome)).toEqual(["open"]);
   });
 
-  it("keeps an approved hand-sent row's draft for Mark sent alone, bound to the offer it was written for", async () => {
+  it("keeps an approved hand-sent row's draft for Mark sent alone, with the offer key the draft carries", async () => {
     const { markSentRoute, sendDraftRoute, toView } = await import("../src/api/queue.ts");
     const draft = { subject: "s", flags: [], sent: false, receiptIds: [], dryRun: true };
-    const onX = (handle: string, status?: "approved") => {
+    const onX = (handle: string, status?: "approved", bound: { offerKey?: string } = {}) => {
       const id = ledger.enqueueTarget({
         playName: "show-hn",
         channel: "x",
@@ -544,34 +544,48 @@ describe("queueOfferRoute: the stored draft", () => {
         source: "find:show-hn",
       })!;
       if (status) ledger.setQueueStatus({ id, status });
-      ledger.setQueueDraft({ id, draft: { ...draft, body: "about the old offer" } });
+      ledger.setQueueDraft({ id, draft: { ...draft, ...bound, body: "about the old offer" } });
       return id;
     };
-    const id = onX("dana_lee", "approved");
+    const sentAs = async (id: number) => {
+      expect((await markSentRoute(post({}), { id: String(id) })).status).toBe(200);
+      const sent = ledger.getQueueRow(id)!;
+      expect(sent.status).toBe("sent");
+      const [event] = ledger.listSequenceEventsForProspect(sent.prospect_id!);
+      return JSON.parse(event!.metadata_json!) as Record<string, unknown>;
+    };
+    // A draft that names the offer it was written from: not the row's offer at any later time.
+    const key = "0123456789abcdef";
+    expect(key).not.toBe(ledger.offerVersionKey(first));
+    const id = onX("dana_lee", "approved", { offerKey: key });
     expect(ledger.getQueueRow(id)!.channel).toBe("x");
     // The founder copied and sent it; the offer is changed before they press Mark sent.
     expect((await change(id, { select: 1 })).status).toBe(200);
-    const key = ledger.offerVersionKey(first);
-    expect(key).toMatch(/^[0-9a-f]{16}$/);
     const stamped = { body: "about the old offer", offerChanged: { offerKey: key } };
     expect(JSON.parse(draftOf(id)!)).toMatchObject(stamped);
     expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["open"]);
     // Not the current draft: the view marks it, and nothing sends it.
     expect(toView(ledger.getQueueRow(id)!).lastDraft).toMatchObject(stamped);
     expect((await sendDraftRoute(post({}), { id: String(id) })).status).toBe(400);
-    // A later change leaves it bound to the offer it was written for.
+    // Changed a second time: still the draft's own key.
     expect((await change(id, { offer: "my own offer" })).status).toBe(200);
-    expect(JSON.parse(draftOf(id)!)).toMatchObject(stamped);
-    expect((await markSentRoute(post({}), { id: String(id) })).status).toBe(200);
-    const sent = ledger.getQueueRow(id)!;
-    expect(sent.status).toBe("sent");
-    const [event] = ledger.listSequenceEventsForProspect(sent.prospect_id!);
-    expect(JSON.parse(event!.metadata_json!)).toMatchObject({
+    expect(JSON.parse(draftOf(id)!).offerChanged).toEqual({ offerKey: key });
+    expect(await sentAs(id)).toMatchObject({
       body: "about the old offer",
       offerKey: key,
       manual: true,
     });
     expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["sent"]);
+
+    // A draft that names none (every draft written today): the change is
+    // stamped without a key, and Mark sent records no offer for it.
+    const unbound = onX("kim_oh", "approved");
+    expect((await change(unbound, { select: 1 })).status).toBe(200);
+    expect(JSON.parse(draftOf(unbound)!).offerChanged).toEqual({});
+    expect(toView(ledger.getQueueRow(unbound)!).lastDraft!.offerChanged).toEqual({});
+    const recorded = await sentAs(unbound);
+    expect(recorded).toMatchObject({ body: "about the old offer", manual: true });
+    expect(recorded).not.toHaveProperty("offerKey");
 
     // Regenerate is the other way forward: the new draft is the current one.
     const redone = onX("lee_park", "approved");

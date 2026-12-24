@@ -453,6 +453,41 @@ it("a save answered with a call that left a submitted note unapplied shows it as
   });
 });
 
+it("a save answered with a call that holds another note stays open on that call", async () => {
+  const stored = {
+    ...LOGGED,
+    id: 9,
+    provider: "tel" as const,
+    outcome: "interested" as const,
+    note: "Corrected since",
+  };
+  await onPage({ open: 1, calls: [stored] }, async ({ host, logCall, button, field }) => {
+    const said = vi.spyOn(toast, "message");
+    const success = vi.spyOn(toast, "success");
+    await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
+    await act(async () => button("Interested").click());
+    const note = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        note,
+        "Wants the pilot terms",
+      );
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    logCall.mockResolvedValueOnce({ call: stored });
+    await act(async () => button("Save").click());
+    // The outcome matches, the note does not: the stored call is shown, not a success.
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(logCall.mock.calls[0]![1]).toMatchObject({ note: "Wants the pilot terms" });
+    expect(said.mock.calls[0]![0]).toBe("this call was already logged · Interested");
+    expect(success).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
+    expect(logCall.mock.calls[1]![1]).toMatchObject({ callId: 9, note: "Wants the pilot terms" });
+  });
+});
+
 it("the owner's call, with no member recorded, shows its confirmed notes read-only to a member", async () => {
   const owners = { ...LOGGED, member: null };
   await onPage({ open: 1, call: 7, calls: [owners] }, async ({ host, button, field }) => {

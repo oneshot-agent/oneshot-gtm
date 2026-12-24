@@ -306,11 +306,15 @@ export function storedNotes(
 
 /**
  * Whether the call a save was answered with holds what the save sent: its
- * outcome and each confirmed note it submitted. A suggested note the server
- * leaves alone once the recording is discarded is not compared.
+ * outcome, its note and each confirmed note it submitted. Suggested text the
+ * server leaves alone once the recording is discarded is not compared.
  */
 export function savedAsSent(req: LogCallRequest, call: CallRecordView): boolean {
   if (call.outcome !== req.outcome) return false;
+  // A blank note keeps the stored one: only text is a note to find saved.
+  const note = req.note?.trim() || null;
+  const fenced = call.discard != null && req.noteSuggested === true;
+  if (note && !fenced && note !== (call.note?.trim() || null)) return false;
   const stored = storedNotes(call);
   return CALL_CONFIRMED_NOTES.every(({ field }) => {
     const sent = req[field];
