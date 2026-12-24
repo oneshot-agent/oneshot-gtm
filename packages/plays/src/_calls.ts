@@ -557,9 +557,8 @@ function briefPlay(prospectId: number, playName: string | null | undefined): str
  * the caller read. The exact snapshot first: `offerRef` among the shown
  * offers (`recordOfferShown`), then in a stored brief (the cadence's
  * preview, the on-demand one). Only then `offerKey`, in the same two places.
- * Otherwise the prospect's current offer, marked `unverified` unless it is
- * the one the caller named (a request that names none has no brief to check
- * it against); null when they have none, or `noOffer`.
+ * Otherwise the prospect's current offer, `unverified` unless it is the one
+ * the caller named (naming none checks nothing); null for none, or `noOffer`.
  */
 export function callOfferFor(input: {
   prospectId: number;
