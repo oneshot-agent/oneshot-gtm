@@ -37,6 +37,7 @@ import {
   panelCallId,
   recordingDeletable,
   visibleDraft,
+  savedAsSent,
   saveHeld,
   storedNotes,
   suggestedNotes,
@@ -413,14 +414,14 @@ export function DialPanel({
   const save = useMutation({
     mutationFn: async ({ req }: { req: LogCallRequest; timer: number | null }) => {
       // A save sent again that had already landed is answered with the call
-      // as stored: with another outcome, it was corrected since.
+      // as stored: with another outcome or note, it was corrected since.
       const got: { already?: CallRecordView } = {};
       await saveCall(
         async (prospectId, body) => {
           const saved = await api.logCall(prospectId, body);
           // An existing call as it now stands: a panel still open reads it, not what it read before.
           if (body.callId != null) qc.setQueryData(callKey(saved.call.id), saved.call);
-          if (saved.call.outcome !== body.outcome) got.already = saved.call;
+          if (!savedAsSent(body, saved.call)) got.already = saved.call;
           return saved;
         },
         row,
@@ -477,13 +478,14 @@ export function DialPanel({
       });
     },
   });
-  // A teammate's call: what they confirmed is shown, not edited (the server
-  // refuses it), and neither is an outcome that would clear it.
+  // A teammate's call, or the owner's (no member recorded): what they
+  // confirmed is shown, not edited (the server refuses it), and neither is an
+  // outcome that would clear it.
   const notesLocked =
     !IS_DEMO &&
-    call?.member != null &&
-    !isOwnCall(call.member, me.data) &&
-    me.data?.role !== "owner";
+    !!call &&
+    me.data?.role !== "owner" &&
+    !(call.member != null && isOwnCall(call.member, me.data));
   const clearsLocked =
     notesLocked &&
     !!call &&

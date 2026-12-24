@@ -467,6 +467,21 @@ describe("bridged-call routes", () => {
       expect((await log("mia@example.com", { outcome: "meeting_booked" })).status).toBe(200);
       const byOwner = await log("owner@example.com", { outcome: "meeting_booked", ...edit });
       expect((await byOwner.json()).call).toMatchObject({ objection: "Budget" });
+      // The owner's own log names no member: it is the owner's, not any member's.
+      const unattributed = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-12T10:00:00Z",
+        outcome: "interested",
+        provider: "tel",
+        member: null,
+        objection: "Price",
+      });
+      const theirs = { callId: unattributed, ...edit };
+      expect((await log("mia@example.com", theirs)).status).toBe(403);
+      expect((await log("mia@example.com", { ...theirs, outcome: "no_answer" })).status).toBe(403);
+      expect(ledger.getCall(unattributed)!.objection).toBe("Price");
+      expect((await log("owner@example.com", theirs)).status).toBe(200);
+      expect(ledger.getCall(unattributed)!.objection).toBe("Budget");
     } finally {
       if (sharedBefore === undefined) delete process.env["ONESHOT_GTM_SHARED"];
       else process.env["ONESHOT_GTM_SHARED"] = sharedBefore;

@@ -532,6 +532,62 @@ describe("queueOfferRoute: the stored draft", () => {
     expect(ledger.draftVersionsFor({ queueId: approved }).map((v) => v.outcome)).toEqual(["open"]);
   });
 
+  it("keeps an approved hand-sent row's draft for Mark sent alone, bound to the offer it was written for", async () => {
+    const { markSentRoute, sendDraftRoute, toView } = await import("../src/api/queue.ts");
+    const draft = { subject: "s", flags: [], sent: false, receiptIds: [], dryRun: true };
+    const onX = (handle: string, status?: "approved") => {
+      const id = ledger.enqueueTarget({
+        playName: "show-hn",
+        channel: "x",
+        payload: { name: "Dana", handle, offer: first, offerCandidates: [first, second] },
+        dedupeKey: `x:${handle}`,
+        source: "find:show-hn",
+      })!;
+      if (status) ledger.setQueueStatus({ id, status });
+      ledger.setQueueDraft({ id, draft: { ...draft, body: "about the old offer" } });
+      return id;
+    };
+    const id = onX("dana_lee", "approved");
+    expect(ledger.getQueueRow(id)!.channel).toBe("x");
+    // The founder copied and sent it; the offer is changed before they press Mark sent.
+    expect((await change(id, { select: 1 })).status).toBe(200);
+    const key = ledger.offerVersionKey(first);
+    expect(key).toMatch(/^[0-9a-f]{16}$/);
+    const stamped = { body: "about the old offer", offerChanged: { offerKey: key } };
+    expect(JSON.parse(draftOf(id)!)).toMatchObject(stamped);
+    expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["open"]);
+    // Not the current draft: the view marks it, and nothing sends it.
+    expect(toView(ledger.getQueueRow(id)!).lastDraft).toMatchObject(stamped);
+    expect((await sendDraftRoute(post({}), { id: String(id) })).status).toBe(400);
+    // A later change leaves it bound to the offer it was written for.
+    expect((await change(id, { offer: "my own offer" })).status).toBe(200);
+    expect(JSON.parse(draftOf(id)!)).toMatchObject(stamped);
+    expect((await markSentRoute(post({}), { id: String(id) })).status).toBe(200);
+    const sent = ledger.getQueueRow(id)!;
+    expect(sent.status).toBe("sent");
+    const [event] = ledger.listSequenceEventsForProspect(sent.prospect_id!);
+    expect(JSON.parse(event!.metadata_json!)).toMatchObject({
+      body: "about the old offer",
+      offerKey: key,
+      manual: true,
+    });
+    expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["sent"]);
+
+    // Regenerate is the other way forward: the new draft is the current one.
+    const redone = onX("lee_park", "approved");
+    expect((await change(redone, { select: 1 })).status).toBe(200);
+    ledger.setQueueDraft({
+      id: redone,
+      draft: { ...draft, body: "about the other offer" },
+      discardReason: "regenerate",
+    });
+    expect(JSON.parse(draftOf(redone)!)).not.toHaveProperty("offerChanged");
+    // Not approved: it was never offered to copy, so it is dropped as on any row.
+    const pending = onX("sam_roe");
+    expect((await change(pending, { select: 1 })).status).toBe(200);
+    expect(draftOf(pending)).toBeNull();
+  });
+
   it("an approved row keeps its approval and has no draft left to send as reviewed", async () => {
     const id = drafted(first, "approved");
     expect((await change(id, { select: 1 })).status).toBe(200);

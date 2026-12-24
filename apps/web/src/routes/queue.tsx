@@ -2187,23 +2187,35 @@ export function DraftSection({
       : (pstr("tweetUrl") ?? pstr("twitterUrl") ?? "");
   // Same review gate as the send button: a rejected (or still-pending) row
   // must not offer Mark sent. The server refuses non-approved rows too.
+  // The offer changed after this draft was written: it is not the text to
+  // copy now. Mark sent records it if it already went out; else Regenerate.
+  const outdatedDraft = draft?.offerChanged != null;
   const manualButtons =
     isManualPlay && draft != null && draft.body.trim() && status === "approved" && !draft.sent ? (
       <>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            void navigator.clipboard.writeText(draft.body);
-            toast.success(
-              community ? "copied — paste your reply into the thread" : "copied — paste it into X",
-            );
-          }}
-          title={community ? "Copy your public reply" : "Copy the draft text to paste into X"}
-        >
-          <Copy size={11} /> {community ? "Copy reply" : "Copy text"}
-        </Button>
-        {openOnXUrl && (
+        {outdatedDraft ? (
+          <span className="text-[11.5px] text-ink-spend-2">
+            The offer changed after this draft was written. Already sent it? Mark it. If not,
+            regenerate.
+          </span>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void navigator.clipboard.writeText(draft.body);
+              toast.success(
+                community
+                  ? "copied — paste your reply into the thread"
+                  : "copied — paste it into X",
+              );
+            }}
+            title={community ? "Copy your public reply" : "Copy the draft text to paste into X"}
+          >
+            <Copy size={11} /> {community ? "Copy reply" : "Copy text"}
+          </Button>
+        )}
+        {!outdatedDraft && openOnXUrl && (
           <a
             href={openOnXUrl}
             target="_blank"

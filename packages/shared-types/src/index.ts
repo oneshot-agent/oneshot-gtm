@@ -1529,6 +1529,13 @@ export interface LastDraft {
    * drafts carried one). Send asks to confirm; regenerate to clear it.
    */
   stale?: boolean;
+  /**
+   * A hand-sent row only: the row's offer changed after this draft was
+   * written, for the offer version keyed here (null: no offer). It may
+   * already have been sent, so it is kept for Mark sent alone: never the
+   * draft to copy for the new offer.
+   */
+  offerChanged?: { offerKey: string | null };
 }
 
 /**

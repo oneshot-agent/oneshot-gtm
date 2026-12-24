@@ -1,6 +1,6 @@
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -12,7 +12,13 @@ import {
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
-import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
+import {
+  channelOf,
+  firstTouchSender,
+  OUTREACH_CHANNELS,
+  type OutreachChannel,
+  rowChannelFor,
+} from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import { titleCompanyHold, withTitleConflictNote } from "./title-employer.ts";
@@ -408,6 +414,10 @@ const DRAIN_LEASE_SECONDS = 900;
 export const offerKeySql = (holder: string): string =>
   `json_array(json_extract(${holder}, '$.offer.offer'), json_extract(${holder}, '$.offer.steps'),
               json_extract(${holder}, '$.offer.return'))`;
+
+/** The short key of an offer version, from its `offerKeySql` string (`offerVersionKey`). */
+export const offerKeyHash = (key: string): string =>
+  createHash("sha256").update(key).digest("hex").slice(0, 16);
 
 /** The queue revision as a SQL value: right after `stepRevision`, the one a changed row takes. */
 const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
@@ -2198,7 +2208,9 @@ export class QueueStore {
    * `discardDraftOnOfferChange` only when the patch changes the offer the
    * draft restates (`offerKeySql`), so an approval stamp keeps it. A row left
    * approved then has no draft to send as reviewed: the next one is written
-   * from the new offer.
+   * from the new offer. An approved hand-sent row's draft may already have
+   * gone out, so it is kept, stamped `offerChanged` with the key of the offer
+   * it was written for (`LastDraft.offerChanged`), for Mark sent to record.
    */
   patchLiveQueuePayload(input: {
     id: number;
@@ -2220,22 +2232,48 @@ export class QueueStore {
     return this.db.transaction(() => {
       this.stepRevision();
       // Read after the revision write took the lock: the update sees this payload.
-      const discard =
-        input.discardDraft ||
-        (input.discardDraftOnOfferChange === true &&
-          (
-            this.db
+      const read =
+        input.discardDraftOnOfferChange === true
+          ? (this.db
               .query(
-                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed
-                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n
+                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed,
+                        ${offerKeySql("o")} AS was,
+                        trim(COALESCE(json_extract(o, '$.offer.offer'), '')) <> '' AS had,
+                        channel, status,
+                        CASE WHEN json_valid(d)
+                             THEN trim(COALESCE(json_extract(d, '$.body'), '')) <> ''
+                                  AND json_extract(d, '$.sent') IS NOT 1 END AS usable
+                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n,
+                                channel, status, last_draft_json AS d
                            FROM target_queue WHERE id = ? AND json_valid(payload_json))`,
               )
-              .get(patch, input.id) as { changed: number } | null
-          )?.changed === 1);
+              .get(patch, input.id) as {
+              changed: number;
+              was: string;
+              had: number;
+              channel: string;
+              status: string;
+              usable: number | null;
+            } | null)
+          : null;
+      const changed = read?.changed === 1;
+      const keep =
+        !input.discardDraft &&
+        changed &&
+        read.usable === 1 &&
+        read.status === "approved" &&
+        firstTouchSender(channelOf(read.channel)) === "manual";
+      const discard = input.discardDraft || (changed && !keep);
+      // The first stamp stands: the draft was written for that offer, whatever came since.
+      const stamp = keep
+        ? `, last_draft_json = CASE WHEN json_type(last_draft_json, '$.offerChanged') IS NULL
+               THEN json_set(last_draft_json, '$.offerChanged', json_object('offerKey', ?))
+               ELSE last_draft_json END`
+        : "";
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = NULL, last_drafted_at = NULL" : stamp}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
@@ -2245,6 +2283,7 @@ export class QueueStore {
         )
         .run(
           patch,
+          ...(keep ? [read.had === 1 ? offerKeyHash(read.was) : null] : []),
           input.id,
           cutoff,
           ...(lease ? [lease] : []),

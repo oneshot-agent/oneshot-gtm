@@ -2053,10 +2053,47 @@ describe("confirmed call notes", () => {
     expect(recordCall(id, own, at, "Jo@Acme.test").objection).toBe("Budget");
     const byOwner = { outcome: "meeting_booked" as const, callId: jo.id, nextStep: "Call" };
     expect(recordCall(id, byOwner, at, "ann@acme.test", "owner").nextStep).toBe("Call");
-    // A call with no recorded member is anyone's, as before.
-    const old = recordCall(id, { outcome: "interested" });
-    expect(asSam({ outcome: "interested", callId: old.id, objection: "Timing" })).toBe(null);
-    expect(ledger.getCall(old.id)!.objection).toBe("Timing");
+  });
+
+  it("a call with no recorded member is the owner's: a member writes none of its confirmed notes", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const at = new Date();
+    // The local owner's own log: a single-user install, or before members were added.
+    const own = recordCall(id, { outcome: "interested", objection: "Price" });
+    expect(ledger.getCall(own.id)!.member ?? null).toBeNull();
+    const edit = { outcome: "interested" as const, callId: own.id, read: { objection: "Price" } };
+    for (const req of [
+      { ...edit, nextStep: "Send terms" },
+      { ...edit, objection: "Budget" },
+      { ...edit, objection: null },
+      { ...edit, outcome: "no_answer" as const },
+    ])
+      expect(() => recordCall(id, req, at, "sam@acme.test")).toThrow(
+        expect.objectContaining({
+          status: 403,
+          message:
+            "only the member who placed this call, or an owner, can change its objection, current process or next step",
+        }),
+      );
+    expect(ledger.getCall(own.id)).toMatchObject({ outcome: "interested", objection: "Price" });
+    // The outcome is still a member's to correct.
+    expect(
+      recordCall(id, { ...edit, outcome: "meeting_booked" }, at, "sam@acme.test").outcome,
+    ).toBe("meeting_booked");
+    // The local owner, with no members configured, edits as before; so does a listed owner.
+    const mine = { ...edit, outcome: "meeting_booked" as const };
+    expect(recordCall(id, { ...mine, objection: "Budget" }).objection).toBe("Budget");
+    expect(
+      recordCall(id, { ...mine, read: {}, nextStep: "Call" }, at, "ann@acme.test", "owner")
+        .nextStep,
+    ).toBe("Call");
+    expect(
+      recordCall(id, {
+        outcome: "no_answer",
+        callId: own.id,
+        read: { objection: "Budget", nextStep: "Call" },
+      }),
+    ).not.toHaveProperty("objection");
   });
 
   it("keeps none for a call where nobody was reached", () => {

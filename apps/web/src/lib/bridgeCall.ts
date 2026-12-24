@@ -3,6 +3,7 @@ import {
   type CallConfirmedNote,
   type CallOutcome,
   type CallRecordView,
+  type LogCallRequest,
   type CurrentMember,
 } from "@oneshot-gtm/shared-types";
 
@@ -301,6 +302,22 @@ export function storedNotes(
     currentProcess: call.currentProcess?.trim() || null,
     nextStep: call.nextStep?.trim() || null,
   };
+}
+
+/**
+ * Whether the call a save was answered with holds what the save sent: its
+ * outcome and each confirmed note it submitted. A suggested note the server
+ * leaves alone once the recording is discarded is not compared.
+ */
+export function savedAsSent(req: LogCallRequest, call: CallRecordView): boolean {
+  if (call.outcome !== req.outcome) return false;
+  const stored = storedNotes(call);
+  return CALL_CONFIRMED_NOTES.every(({ field }) => {
+    const sent = req[field];
+    if (sent === undefined) return true;
+    if (call.discard != null && req.suggestedNotes?.includes(field)) return true;
+    return (sent?.trim() || null) === stored[field];
+  });
 }
 
 /** What the suggestion puts in the panel: its outcome and note, untouched until the member changes them. */

@@ -383,6 +383,9 @@ export function toView(
             ? { evidenceClause: parsed.evidenceClause }
             : {}),
           ...(parsed.enrichmentFailed === true ? { enrichmentFailed: true } : {}),
+          ...(parsed.offerChanged && typeof parsed.offerChanged === "object"
+            ? { offerChanged: { offerKey: formerOfferKey(parsed) } }
+            : {}),
           ...(typeof parsed.knownConnection?.readAt === "string"
             ? { knownConnection: { readAt: parsed.knownConnection.readAt } }
             : {}),
@@ -439,6 +442,12 @@ export function toView(
     ...(offerSkip ? { offerSkip } : {}),
     ...(linkedinInvite && row.status === "sent" ? { linkedinInvite } : {}),
   };
+}
+
+/** The key of the offer a hand-sent draft was written for, once the row's offer changed; null: none. */
+function formerOfferKey(draft: Partial<LastDraft>): string | null {
+  const key = draft.offerChanged?.offerKey;
+  return typeof key === "string" && key ? key : null;
 }
 
 /**
@@ -2769,6 +2778,8 @@ export async function markSentRoute(
         body,
         // The row's offer and the draft's angle, as a sent email records them.
         ...reviewedIntroMetadata(row.play_name, payload, draft),
+        // Sent before the row's offer changed: the offer this text was written for.
+        ...(draft.offerChanged ? { offerKey: formerOfferKey(draft) } : {}),
         ...(thread
           ? { postUrl: thread.postUrl, threadId: thread.threadId, platform: thread.platform }
           : {}),

@@ -43,7 +43,8 @@ const storedOffer = (text: string) => ({
 function post(path: string, body?: unknown): Request {
   return new Request(`http://localhost${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    // On the host machine: the install's local owner.
+    headers: { host: "localhost", "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }

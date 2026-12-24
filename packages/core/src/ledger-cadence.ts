@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { LINKEDIN_SEND_PENDING, type CadenceEndReason } from "@oneshot-gtm/shared-types";
 import { contactAllowedClause } from "./contact-optout.ts";
@@ -8,7 +7,7 @@ import {
   type DraftDiscardReason,
   type DraftVersionStore,
 } from "./ledger-drafts.ts";
-import { offerKeySql, QueueStore } from "./ledger-queue.ts";
+import { offerKeyHash, offerKeySql, QueueStore } from "./ledger-queue.ts";
 import { toSqliteUtc } from "./time.ts";
 import type { CadencePlanStep, ChannelEventRecord, SequenceEventRecord } from "./types.ts";
 
@@ -287,7 +286,7 @@ export function offerVersionKey(
   offer: Record<string, unknown> | null | undefined,
 ): string | null {
   if (!offer || typeof offer["offer"] !== "string" || !offer["offer"].trim()) return null;
-  return createHash("sha256").update(cadenceOfferKeyOf(db, offer)).digest("hex").slice(0, 16);
+  return offerKeyHash(cadenceOfferKeyOf(db, offer));
 }
 
 /**

@@ -121,7 +121,7 @@ async function onPage(
   vi.spyOn(api, "callsLive").mockResolvedValue({ enabled: false, record: false, calls: [] });
   const logCall = vi
     .spyOn(api, "logCall")
-    .mockImplementation(async (_id, req) => ({ call: { id: 9, outcome: req.outcome } }) as never);
+    .mockImplementation(async (_id, req) => ({ call: { id: 9, ...req } }) as never);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   document.body.append(host);
@@ -422,6 +422,45 @@ it("a save answered with a call already logged otherwise shows it, and the next 
       callId: 9,
       read: { outcome: "not_now" },
     });
+  });
+});
+
+it("a save answered with a call that left a submitted note unapplied shows it as stored", async () => {
+  // Same outcome as sent, but the objection is the one a correction saved since.
+  const stored = { ...LOGGED, id: 9, provider: "tel" as const, outcome: "interested" as const };
+  await onPage({ open: 1, calls: [stored] }, async ({ host, logCall, button, field }) => {
+    const said = vi.spyOn(toast, "message");
+    const success = vi.spyOn(toast, "success");
+    await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
+    await dial(telLinks(host).at(-1)!);
+    await act(async () => button("Interested").click());
+    await act(async () => type(field("Objection")!, "Too pricey this year"));
+    logCall.mockResolvedValueOnce({ call: stored });
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(logCall.mock.calls[0]![1]).toMatchObject({ objection: "Too pricey this year" });
+    expect(said.mock.calls[0]![0]).toBe("this call was already logged · Interested");
+    expect(success).not.toHaveBeenCalled();
+    await act(async () => type(field("Objection")!, "Too pricey this year"));
+    await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
+    expect(logCall.mock.calls[1]![1]).toMatchObject({
+      callId: 9,
+      objection: "Too pricey this year",
+      read: { objection: "Budget is frozen" },
+    });
+  });
+});
+
+it("the owner's call, with no member recorded, shows its confirmed notes read-only to a member", async () => {
+  const owners = { ...LOGGED, member: null };
+  await onPage({ open: 1, call: 7, calls: [owners] }, async ({ host, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(field("Objection")!.disabled).toBe(true);
+    expect(host.textContent).toContain("Only the member who placed this call, or an owner");
+    await act(async () => button("No answer").click());
+    expect(button("Save").disabled).toBe(true);
   });
 });
 

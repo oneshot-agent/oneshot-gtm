@@ -975,14 +975,14 @@ function applyCallOutcome(
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
-  // What the caller confirmed is theirs: on a call with a recorded member,
-  // only that member or an owner writes it, as with deleting its recording.
+  // What the caller confirmed is theirs: only the member who placed the call
+  // or an owner writes it, as with deleting its recording. A call with no
+  // recorded member is the local owner's.
   const placedBy = existing?.member ? memberPhoneKey(existing.member) : null;
   if (
     existing &&
-    placedBy != null &&
-    placedBy !== memberPhoneKey(member) &&
     ctx.role !== "owner" &&
+    (placedBy == null || placedBy !== memberPhoneKey(member)) &&
     notesChanged(existing, { outcome, ...confirmed }, req.suggestedNotes ?? []).length > 0
   )
     throw new CallLogError(
