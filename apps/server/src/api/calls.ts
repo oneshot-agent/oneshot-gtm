@@ -327,8 +327,14 @@ export async function logCallRoute(
       : {}),
   };
   try {
-    const member = currentMember(req)?.email ?? null;
-    const call = recordCall(prospectId, request, new Date(), member);
+    const actor = currentMember(req);
+    const call = recordCall(
+      prospectId,
+      request,
+      new Date(),
+      actor?.email ?? null,
+      actor?.role ?? "member",
+    );
     return jsonResponse({ call }, 200, req);
   } catch (err) {
     if (err instanceof CallLogError)

@@ -2012,6 +2012,53 @@ describe("confirmed call notes", () => {
     });
   });
 
+  it("only the member who placed a call, or an owner, writes its confirmed notes", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const at = new Date();
+    const jo = recordCall(id, { outcome: "interested", objection: "Price" }, at, "jo@acme.test");
+    const asSam = (req: Parameters<typeof recordCall>[1]) => {
+      try {
+        recordCall(id, req, at, "sam@acme.test");
+      } catch (err) {
+        return err as { message: string; status: number };
+      }
+      return null;
+    };
+    const edit = { outcome: "interested" as const, callId: jo.id, read: { objection: "Price" } };
+    // A teammate sets, replaces or clears none of them, by the field or by an outcome where nobody spoke.
+    for (const req of [
+      { ...edit, nextStep: "Send terms" },
+      { ...edit, objection: "Budget" },
+      { ...edit, objection: null },
+      { ...edit, outcome: "no_answer" as const },
+    ])
+      expect(asSam(req)).toMatchObject({
+        status: 403,
+        message:
+          "only the member who placed this call, or an owner, can change its objection, current process or next step",
+      });
+    expect(ledger.getCall(jo.id)).toMatchObject({ outcome: "interested", objection: "Price" });
+    expect(ledger.getCall(jo.id)).not.toHaveProperty("nextStep");
+    // The outcome and the note stay a teammate's to correct, and a note sent as it stands.
+    expect(asSam({ ...edit, outcome: "meeting_booked", note: "Booked", objection: "Price" })).toBe(
+      null,
+    );
+    expect(ledger.getCall(jo.id)).toMatchObject({
+      outcome: "meeting_booked",
+      note: "Booked",
+      objection: "Price",
+    });
+    // The caller, however their email is cased, and an owner may.
+    const own = { ...edit, outcome: "meeting_booked" as const, objection: "Budget" };
+    expect(recordCall(id, own, at, "Jo@Acme.test").objection).toBe("Budget");
+    const byOwner = { outcome: "meeting_booked" as const, callId: jo.id, nextStep: "Call" };
+    expect(recordCall(id, byOwner, at, "ann@acme.test", "owner").nextStep).toBe("Call");
+    // A call with no recorded member is anyone's, as before.
+    const old = recordCall(id, { outcome: "interested" });
+    expect(asSam({ outcome: "interested", callId: old.id, objection: "Timing" })).toBe(null);
+    expect(ledger.getCall(old.id)!.objection).toBe("Timing");
+  });
+
   it("keeps none for a call where nobody was reached", () => {
     const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
     const missed = recordCall(id, { outcome: "no_answer", objection: "Too busy" });

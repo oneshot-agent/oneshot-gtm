@@ -485,6 +485,8 @@ export function logCallRequest(
     noOffer?: boolean;
     /** That brief kept no record of its offer. */
     offerUnrecorded?: boolean;
+    /** A teammate's call: its confirmed notes are not this member's to write, so none is sent. */
+    notesLocked?: boolean;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
@@ -494,7 +496,7 @@ export function logCallRequest(
   const fromCall = spoke ? (state.confirmedFromCall ?? []) : [];
   const emptied = state.confirmedEmptied ?? [];
   const confirmed: Array<[CallConfirmedNote, string | null]> = [];
-  for (const { field } of spoke ? CALL_CONFIRMED_NOTES : []) {
+  for (const { field } of spoke && !opts.notesLocked ? CALL_CONFIRMED_NOTES : []) {
     // Still what the call has saved: not this save's to send back.
     if (state.confirmedSaved?.includes(field)) continue;
     const text = state[field]?.trim();
@@ -503,7 +505,7 @@ export function logCallRequest(
     if (text) confirmed.push([field, text]);
     else if (emptied.includes(field)) confirmed.push([field, null]);
   }
-  const suggested = fromCall.filter((field) => state[field]?.trim());
+  const suggested = opts.notesLocked ? [] : fromCall.filter((field) => state[field]?.trim());
   const was = opts.callId != null && state.read?.callId === opts.callId ? state.read : null;
   const heldAsRead = holdKept(state, opts.callId);
   return {

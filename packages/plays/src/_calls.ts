@@ -36,6 +36,7 @@ import {
   getLedger,
   loadConfig,
   logEvent,
+  memberPhoneKey,
   normalizePhone,
   offerSnapshotRef,
   phoneLocalTime,
@@ -820,7 +821,7 @@ function holdUntilIso(raw: string | undefined, now: Date): string {
 export class CallLogError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 403 | 404 | 409,
     /** A machine-readable reason the route passes on, when the dashboard acts on it. */
     readonly code?: string,
   ) {
@@ -846,6 +847,8 @@ export function recordCall(
   req: LogCallRequest,
   now: Date = new Date(),
   member: string | null = null,
+  /** The acting member's role; no member is the install's local owner. */
+  role: "owner" | "member" = member == null ? "owner" : "member",
 ): CallRecordView {
   const ledger = getLedger();
   const outcome: CallOutcome = req.outcome;
@@ -877,6 +880,7 @@ export function recordCall(
       cfg,
       now,
       member,
+      role,
     }),
   );
   if (!replay)
@@ -908,19 +912,31 @@ function saveRefusal(
     stored.outcome !== sent.outcome
   )
     return CALL_CHANGED_CODE;
-  const clears = !isCallConversation(sent.outcome);
-  for (const { field } of CALL_CONFIRMED_NOTES) {
-    const now = stored[field]?.trim() || null;
-    // As `setCallOutcome` writes: a suggested note is left alone once the recording is discarded.
-    const fenced = stored.discard != null && suggested.includes(field);
-    const written = clears ? null : fenced ? undefined : sent[field];
-    if (written === undefined || now === written) continue;
+  for (const { field, now } of notesChanged(stored, sent, suggested)) {
     const was = read?.[field];
     if (was === undefined) {
       if (byId && stored.outcome != null && now) return CALL_READ_REQUIRED_CODE;
     } else if (now !== (was?.trim() || null)) return CALL_CHANGED_CODE;
   }
   return null;
+}
+
+/** The confirmed notes a save would set, replace or clear, each with what is stored now. */
+function notesChanged(
+  stored: CallRecordView,
+  sent: { outcome: CallOutcome } & ConfirmedNotes,
+  suggested: readonly CallConfirmedNote[],
+): Array<{ field: CallConfirmedNote; now: string | null }> {
+  const clears = !isCallConversation(sent.outcome);
+  const changed: Array<{ field: CallConfirmedNote; now: string | null }> = [];
+  for (const { field } of CALL_CONFIRMED_NOTES) {
+    const now = stored[field]?.trim() || null;
+    // As `setCallOutcome` writes: a suggested note is left alone once the recording is discarded.
+    const fenced = stored.discard != null && suggested.includes(field);
+    const written = clears ? null : fenced ? undefined : sent[field];
+    if (written !== undefined && now !== written) changed.push({ field, now });
+  }
+  return changed;
 }
 
 /** `recordCall`'s writes, run inside its transaction. */
@@ -937,6 +953,7 @@ function applyCallOutcome(
     cfg: OneShotConfig;
     now: Date;
     member: string | null;
+    role: "owner" | "member";
   },
 ): { callId: number; stepPlay: string | null; replay?: true } {
   const ledger = getLedger();
@@ -958,6 +975,20 @@ function applyCallOutcome(
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
+  // What the caller confirmed is theirs: on a call with a recorded member,
+  // only that member or an owner writes it, as with deleting its recording.
+  const placedBy = existing?.member ? memberPhoneKey(existing.member) : null;
+  if (
+    existing &&
+    placedBy != null &&
+    placedBy !== memberPhoneKey(member) &&
+    ctx.role !== "owner" &&
+    notesChanged(existing, { outcome, ...confirmed }, req.suggestedNotes ?? []).length > 0
+  )
+    throw new CallLogError(
+      "only the member who placed this call, or an owner, can change its objection, current process or next step",
+      403,
+    );
   const refusal = existing
     ? saveRefusal(
         existing,

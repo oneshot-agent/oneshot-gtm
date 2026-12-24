@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { toast } from "sonner";
 import { expect, it, vi } from "vitest";
 import type {
   CallBrief,
@@ -44,7 +45,8 @@ const row: CallListRow = {
   lastTouchAt: null,
   lastCall: null,
 };
-// Open all day, every day: the test does not depend on the clock.
+// Open all day, every day; `onPage` holds the clock at a time inside it.
+const NOW = new Date("2026-11-18T16:05:00Z");
 const data: CallListResponse = {
   enabled: true,
   dialMode: "tel",
@@ -103,6 +105,8 @@ async function onPage(
   }) => Promise<void>,
 ) {
   const calls = props.calls ?? [];
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
   vi.spyOn(api, "callBrief").mockImplementation(
     props.fetchBrief ?? (async () => ({ brief: READ })),
   );
@@ -115,7 +119,9 @@ async function onPage(
     record: false,
   });
   vi.spyOn(api, "callsLive").mockResolvedValue({ enabled: false, record: false, calls: [] });
-  const logCall = vi.spyOn(api, "logCall").mockResolvedValue({ call: { id: 9 } } as never);
+  const logCall = vi
+    .spyOn(api, "logCall")
+    .mockImplementation(async (_id, req) => ({ call: { id: 9, outcome: req.outcome } }) as never);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   document.body.append(host);
@@ -147,6 +153,7 @@ async function onPage(
     client.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   }
 }
 
@@ -386,5 +393,56 @@ it.each([
     await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
     expect(logCall.mock.calls[1]![1]).not.toHaveProperty("objection");
     expect(logCall.mock.calls[1]![1]).toMatchObject({ read: { outcome: "not_now" } });
+  });
+});
+
+it("a save answered with a call already logged otherwise shows it, and the next save corrects it", async () => {
+  // The first save landed with its answer lost; the call was corrected to not now since.
+  const stored = { ...LOGGED, id: 9, provider: "tel" as const };
+  await onPage({ open: 1, calls: [stored] }, async ({ host, logCall, button, field }) => {
+    const said = vi.spyOn(toast, "message");
+    const success = vi.spyOn(toast, "success");
+    await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
+    await dial(telLinks(host).at(-1)!);
+    await act(async () => button("Interested").click());
+    logCall.mockResolvedValueOnce({ call: stored });
+    await act(async () => button("Save").click());
+    // Still open, on the stored outcome and notes, and told so.
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(button("Not now").getAttribute("aria-pressed")).toBe("true");
+    expect(said.mock.calls[0]![0]).toBe("this call was already logged · Not now");
+    expect(success).not.toHaveBeenCalled();
+    expect(logCall.mock.calls[0]![1]).not.toHaveProperty("callId");
+    await act(async () => button("Interested").click());
+    await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
+    expect(logCall.mock.calls[1]![1]).toMatchObject({
+      outcome: "interested",
+      callId: 9,
+      read: { outcome: "not_now" },
+    });
+  });
+});
+
+it("a teammate's call shows its confirmed notes read-only, and a save sends none of them", async () => {
+  const theirs = { ...LOGGED, member: "sam@example.com" };
+  await onPage({ open: 1, call: 7, calls: [theirs] }, async ({ host, logCall, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    for (const label of ["Objection", "Current process", "Next step"])
+      expect(field(label)!.disabled, label).toBe(true);
+    expect(host.textContent).toContain("Only the member who placed this call, or an owner");
+    // An outcome where nobody spoke would clear them: not theirs to save.
+    await act(async () => button("No answer").click());
+    expect(button("Save").disabled).toBe(true);
+    expect(host.textContent).toContain("only the caller or an owner can pick an outcome");
+    await act(async () => button("Interested").click());
+    await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+    const sent = logCall.mock.calls[0]![1];
+    expect(sent).toMatchObject({ outcome: "interested", callId: 7 });
+    for (const note of ["objection", "currentProcess", "nextStep", "suggestedNotes"])
+      expect(sent).not.toHaveProperty(note);
   });
 });

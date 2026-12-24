@@ -411,21 +411,27 @@ export function DialPanel({
   }, [suggestionCallId]);
 
   const save = useMutation({
-    mutationFn: ({ req }: { req: LogCallRequest; timer: number | null }) =>
-      saveCall(
+    mutationFn: async ({ req }: { req: LogCallRequest; timer: number | null }) => {
+      // A save sent again that had already landed is answered with the call
+      // as stored: with another outcome, it was corrected since.
+      const got: { already?: CallRecordView } = {};
+      await saveCall(
         async (prospectId, body) => {
           const saved = await api.logCall(prospectId, body);
           // An existing call as it now stands: a panel still open reads it, not what it read before.
           if (body.callId != null) qc.setQueryData(callKey(saved.call.id), saved.call);
+          if (saved.call.outcome !== body.outcome) got.already = saved.call;
           return saved;
         },
         row,
         req,
         next,
         onOpen,
-        isOpen,
-      ),
-    onSuccess: (_data, { req, timer }) => {
+        (r) => !got.already && isOpen(r),
+      );
+      return got.already ?? null;
+    },
+    onSuccess: (already, { req, timer }) => {
       onLogged(row, timer, req.clientKey ?? "");
       void qc.invalidateQueries({ queryKey: ["calls"] });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -434,7 +440,21 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
       // A logged call leaves the live bar.
       void qc.invalidateQueries({ queryKey: liveCallsKey });
-      toast.success(`logged · ${outcomeTitle(req.outcome)}`);
+      if (!already) return void toast.success(`logged · ${outcomeTitle(req.outcome)}`);
+      // The panel stays open on that call, showing what is stored: the next save corrects it.
+      qc.setQueryData(callKey(already.id), already);
+      setPinnedId(already.id);
+      dispatch({
+        kind: "loaded",
+        callId: already.id,
+        outcome: already.outcome,
+        notes: storedNotes(already),
+        replace: true,
+      });
+      const logged = already.outcome ? outcomeTitle(already.outcome) : "no outcome";
+      toast.message(`this call was already logged · ${logged}`, {
+        description: "It is shown as stored. Pick an outcome and save to correct it.",
+      });
     },
     onError: (err, { req }) => {
       toast.error(`couldn't log the call · ${err.message}`);
@@ -457,6 +477,19 @@ export function DialPanel({
       });
     },
   });
+  // A teammate's call: what they confirmed is shown, not edited (the server
+  // refuses it), and neither is an outcome that would clear it.
+  const notesLocked =
+    !IS_DEMO &&
+    call?.member != null &&
+    !isOwnCall(call.member, me.data) &&
+    me.data?.role !== "owner";
+  const clearsLocked =
+    notesLocked &&
+    !!call &&
+    state.outcome != null &&
+    !isCallConversation(state.outcome) &&
+    Object.values(storedNotes(call)).some(Boolean);
   const bridgedOpts = call
     ? { durationSec: call.durationSec, playName: row.playName, phone: ringPhone, callId: call.id }
     : null;
@@ -469,6 +502,7 @@ export function DialPanel({
           clientKey: saveKey,
           scriptTechnique: call?.scriptTechnique ?? started?.scriptTechnique ?? null,
           commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked),
+          notesLocked,
         }
       : {
           durationSec: startedAt != null ? elapsed : null,
@@ -488,12 +522,14 @@ export function DialPanel({
     historyKnown: history.data !== undefined,
     memberKnown: IS_DEMO || me.data !== undefined,
   });
-  const holdSave = saveHeld(call, {
-    starting,
-    discarding: discard.isPending && discard.variables === call?.id,
-    checking,
-    endedByMember: call != null && endedByMember === call.id,
-  });
+  const holdSave =
+    clearsLocked ||
+    saveHeld(call, {
+      starting,
+      discarding: discard.isPending && discard.variables === call?.id,
+      checking,
+      endedByMember: call != null && endedByMember === call.id,
+    });
   const submit = () => {
     if (request && !holdSave && !save.isPending) save.mutate({ req: request, timer: startedAt });
   };
@@ -837,6 +873,7 @@ export function DialPanel({
           <ConfirmedNotes
             state={state}
             masked={masked}
+            locked={notesLocked}
             onChange={(field, text) => dispatch({ kind: "confirm", field, text })}
           />
         )}
@@ -856,9 +893,11 @@ export function DialPanel({
                 ? history.error || me.error
                   ? "couldn't check for a call to log against; retry under calls"
                   : "checking for a call to log against…"
-                : holdSave
-                  ? "save once the call ends"
-                  : "1–0 pick · ↵ save · ⌘↵ from the note"}
+                : clearsLocked
+                  ? "only the caller or an owner can pick an outcome that clears the confirmed notes"
+                  : holdSave
+                    ? "save once the call ends"
+                    : "1–0 pick · ↵ save · ⌘↵ from the note"}
           </span>
           <Button
             size="sm"
@@ -885,10 +924,13 @@ export function DialPanel({
 export function ConfirmedNotes({
   state,
   masked,
+  locked = false,
   onChange,
 }: {
   state: DialState;
   masked: boolean;
+  /** A teammate's call: shown, not edited. */
+  locked?: boolean;
   onChange: (field: CallConfirmedNote, text: string) => void;
 }) {
   if (!isCallConversation(state.outcome)) return null;
@@ -918,12 +960,18 @@ export function ConfirmedNotes({
                 aria-label={label}
                 maxLength={1000}
                 value={state[field] ?? ""}
+                disabled={locked}
                 onChange={(e) => onChange(field, e.target.value)}
               />
             )}
           </label>
         );
       })}
+      {locked && (
+        <div className="text-[11.5px] text-ink-faint">
+          Only the member who placed this call, or an owner, can change these.
+        </div>
+      )}
     </div>
   );
 }

@@ -427,4 +427,50 @@ describe("bridged-call routes", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("refuses a teammate writing the confirmed notes of a call, and lets an owner", async () => {
+    const sharedBefore = process.env["ONESHOT_GTM_SHARED"];
+    const dir = mkdtempSync(join(tmpdir(), "oneshot-gtm-calls-notes-"));
+    process.env["ONESHOT_GTM_SHARED"] = dir;
+    const host = "gtm.example.ts.net";
+    getSharedDb().addMember({ email: "owner@example.com", role: "owner" });
+    getSharedDb().addMember({ email: "mia@example.com", role: "member" });
+    getSharedDb().allowHost(host);
+    try {
+      const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test", phone: PROSPECT });
+      const callId = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-11T10:00:00Z",
+        outcome: "interested",
+        provider: "tel",
+        member: "jo@example.com",
+        objection: "Price",
+      });
+      const log = (who: string, body: Record<string, unknown>) =>
+        routes.logCallRoute(
+          new Request(`https://${host}/x`, {
+            method: "POST",
+            headers: { host, "tailscale-user-login": who, "content-type": "application/json" },
+            body: JSON.stringify({ outcome: "interested", callId, ...body }),
+          }),
+          { id: String(id) },
+        );
+      const edit = { objection: "Budget", read: { objection: "Price" } };
+      const refused = await log("mia@example.com", edit);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({
+        error:
+          "only the member who placed this call, or an owner, can change its objection, current process or next step",
+      });
+      expect(ledger.getCall(callId)!.objection).toBe("Price");
+      // The outcome is still a teammate's to correct.
+      expect((await log("mia@example.com", { outcome: "meeting_booked" })).status).toBe(200);
+      const byOwner = await log("owner@example.com", { outcome: "meeting_booked", ...edit });
+      expect((await byOwner.json()).call).toMatchObject({ objection: "Budget" });
+    } finally {
+      if (sharedBefore === undefined) delete process.env["ONESHOT_GTM_SHARED"];
+      else process.env["ONESHOT_GTM_SHARED"] = sharedBefore;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
