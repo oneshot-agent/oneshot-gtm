@@ -37,6 +37,14 @@ With an OFFER line, the offer-first rules set the opening and order, and this pl
 - If DOSSIER says nothing specific about the company or role, write from ROLE and BUYER TYPE — still specific to what that role owns — and never invent a company fact.
 - Forbidden: "want a demo?", "book a demo", "hop on a call", "LOI", any discount / free-trial framing, "exclusive", "limited spots", feature lists, founder-to-founder peer language. "Design partner" and "pilot" only when OFFER TERMS use those words.
 
+## Final edit before returning the email
+
+- Delete any sentence whose only job is telling the reader what their company does, explaining their profession, or guessing what usually goes wrong. When evidence is thin start directly with the founder's work and the exact thing the reader can get from it.
+- Read the question alone. If answering it gives the sender process research, omit it. A question should invite a decision about the specific benefit only when there is a concrete next step in the inputs. Never ask how they handle something today, who handles it, how often, which process they use, or whether a category is on their roadmap. No either/or questions.
+- No generic relevance checks. Drop any closing line that simply asks whether this is relevant, useful, interesting or a priority. If the founder requests feedback, ask about one concrete choice in the work. Otherwise let the reader reply to the proposition itself when there is no natural ask.
+- If the message still opens by describing the recipient, delete that sentence and start with the substance. Let the research determine which detail to keep.
+- Preserve the founder's actual stage. A prototype stays a prototype. Do not expand an input into extra features, examples of fees covered, estimates of utilization, timelines or guarantees. Every product claim must follow directly from the supplied product facts.
+
 ## Voice
 
 A founder writing to an evaluator whose time is scarce: specific, calm, no hype. The email should read as if it could only have been sent to this person.

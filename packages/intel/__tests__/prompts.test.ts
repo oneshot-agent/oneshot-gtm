@@ -166,3 +166,23 @@ describe("last-touch prompts", () => {
     );
   });
 });
+
+describe("founder cold email guidance", () => {
+  it("keeps claims grounded and avoids extracting process research", () => {
+    const intro = loadPrompt("design-partner-loi-email");
+    expect(intro).toContain("Never invent demand");
+    expect(intro).toContain("decision about the specific benefit");
+    expect(intro).not.toContain("Shape without an OFFER");
+  });
+
+  it.each(["design-partner-loi-offer-followup", "design-partner-loi-pilot-followup"])(
+    "%s keeps the topic without prescribing a stock closing line",
+    (name) => {
+      const prompt = loadPrompt(name, { humanizer: "followup" });
+      expect(prompt).toContain("original subject and outcome");
+      expect(prompt).not.toMatch(
+        /Worth a short call to scope it|one-word no|Always give the product a sentence/i,
+      );
+    },
+  );
+});
