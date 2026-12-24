@@ -1127,6 +1127,37 @@ describe("review fixes", () => {
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
   });
 
+  it("a correction that keeps the outcome touches the call alone; a changed outcome still acts", () => {
+    callsOn();
+    const id = enroll();
+    const old = recordCall(id, { outcome: "interested", playName: PLAY, note: "First note" });
+    expect(cadence(id).status).not.toBe("active");
+    // Later, a new cadence for the same person, nothing to do with that call.
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: OTHER_PLAY,
+      nextDueAt: new Date(Date.now() + DAY).toISOString(),
+    });
+    const state = () => ({
+      cadences: ledger.listCadencesForProspect(id),
+      events: ledger.listSequenceEventsForProspectPlay(id, PLAY),
+      touches: ledger.listChannelEventsForProspect(id),
+    });
+    const before = state();
+    expect(ledger.getCadence(id, OTHER_PLAY)!.status).toBe("active");
+    // The old call's note and next step are corrected; its outcome is sent back as loaded.
+    const fixed = recordCall(
+      id,
+      { outcome: "interested", callId: old.id, note: "Corrected note", nextStep: "Send terms" },
+      new Date(Date.now() + 2 * DAY),
+    );
+    expect(fixed).toMatchObject({ note: "Corrected note", nextStep: "Send terms" });
+    expect(state()).toEqual(before);
+    // The outcome itself corrected: that still stops what is live, as a reply would.
+    recordCall(id, { outcome: "not_interested", callId: old.id });
+    expect(ledger.getCadence(id, OTHER_PLAY)!.status).not.toBe("active");
+  });
+
   it("a create sent again does not put its outcome back over a correction", () => {
     callsOn();
     const id = enroll();

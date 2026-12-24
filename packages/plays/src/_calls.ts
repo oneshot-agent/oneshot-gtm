@@ -969,7 +969,11 @@ function applyCallOutcome(
   // cadence whose next step happens to be a call, and only the step it was
   // made for: the one its row was opened on, when the request names it.
   const nextCall = callStepPlay(prospectId, existing?.playName ?? req.playName);
+  // A correction that leaves the outcome as logged touches the call alone:
+  // what the outcome does to cadences ran then, on the cadences of then.
+  const sameOutcome = req.callId != null && existing?.outcome === outcome;
   const stepPlay =
+    !sameOutcome &&
     nextCall &&
     (!existing || callOwnsCurrentStep(existing, nextCall)) &&
     openedOnStep(prospectId, req, nextCall)
@@ -1032,7 +1036,8 @@ function applyCallOutcome(
     });
   }
   const nowIso = now.toISOString();
-  ledger.recordCallChannelEvent({ callId, prospectId, outcome, occurredAt: nowIso });
+  if (!sameOutcome)
+    ledger.recordCallChannelEvent({ callId, prospectId, outcome, occurredAt: nowIso });
   const stepMeta = { outcome, callId, ...(note ? { note } : {}) };
   const replied = CALL_REPLY_OUTCOMES.has(outcome);
   if (stepPlay) {
@@ -1044,7 +1049,8 @@ function applyCallOutcome(
     });
   }
   // Only the number that rang the wrong person: a replacement stays.
-  if (outcome === "wrong_number") ledger.clearProspectPhone(prospectId, dialled, country);
+  if (outcome === "wrong_number" && !sameOutcome)
+    ledger.clearProspectPhone(prospectId, dialled, country);
   // A repeat of a not_now (a retried save) with no date keeps the deadline
   // the first set: the default counts from when it was logged, not retried.
   if (outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)) {
@@ -1054,6 +1060,7 @@ function applyCallOutcome(
       ledger.holdCadence({ prospectId, playName: c.play_name, until, reason: "not-now" });
     }
   }
+  if (sameOutcome) return { callId, stepPlay };
   const replyLike =
     outcome === "interested" || outcome === "meeting_booked" || outcome === "not_interested";
   // A call that completed its step earlier (the cadence has moved on since)
