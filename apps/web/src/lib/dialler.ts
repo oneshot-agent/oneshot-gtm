@@ -1,6 +1,9 @@
 import {
+  CALL_CONFIRMED_NOTES,
   CALL_OUTCOMES,
+  isCallConversation,
   matchesProspectMetrics,
+  type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
   type CallOutcome,
@@ -187,14 +190,29 @@ export interface DialState {
   holdUntil: string;
   /** The note was filled from the call's transcript; edits keep it so. */
   noteFromCall?: boolean;
+  /** What the founder confirms of a conversation; saved only with an outcome where they spoke. */
+  objection?: string;
+  currentProcess?: string;
+  nextStep?: string;
+  /** The ones filled from the call's transcript: shown as suggested until emptied. */
+  confirmedFromCall?: CallConfirmedNote[];
 }
 
 export type DialAction =
   | { kind: "pick"; outcome: CallOutcome }
   | { kind: "note"; note: string }
   | { kind: "hold"; holdUntil: string }
-  /** The transcript's suggestion: fills only a panel the member hasn't touched. */
-  | { kind: "suggest"; outcome: CallOutcome; note: string }
+  | { kind: "confirm"; field: CallConfirmedNote; text: string }
+  /**
+   * The transcript's suggestion: the outcome and note fill only a panel the
+   * member hasn't touched; each confirmed note fills only while it is empty.
+   */
+  | {
+      kind: "suggest";
+      outcome: CallOutcome;
+      note: string;
+      confirmed?: Partial<Record<CallConfirmedNote, string>>;
+    }
   /** A new call started: a blank draft for it. */
   | { kind: "reset"; holdUntil: string }
   /** The prospect declined recording: drop a note the transcript wrote. */
@@ -202,13 +220,43 @@ export type DialAction =
 
 export function dialReducer(state: DialState, action: DialAction): DialState {
   if (action.kind === "pick") return { ...state, outcome: action.outcome };
-  if (action.kind === "suggest")
-    return state.outcome == null && !state.note.trim()
-      ? { ...state, outcome: action.outcome, note: action.note, noteFromCall: !!action.note }
-      : state;
+  if (action.kind === "suggest") {
+    const untouched = state.outcome == null && !state.note.trim();
+    const filled = CALL_CONFIRMED_NOTES.map((n) => n.field).filter(
+      (f) => !state[f]?.trim() && !!action.confirmed?.[f]?.trim(),
+    );
+    if (!untouched && filled.length === 0) return state;
+    return {
+      ...state,
+      ...(untouched
+        ? { outcome: action.outcome, note: action.note, noteFromCall: !!action.note }
+        : {}),
+      ...Object.fromEntries(filled.map((f) => [f, action.confirmed![f]!.trim()])),
+      ...(filled.length > 0
+        ? { confirmedFromCall: [...(state.confirmedFromCall ?? []), ...filled] }
+        : {}),
+    };
+  }
   if (action.kind === "reset") return { outcome: null, note: "", holdUntil: action.holdUntil };
-  if (action.kind === "forget-call")
-    return state.noteFromCall ? { ...state, note: "", noteFromCall: false } : state;
+  if (action.kind === "forget-call") {
+    const fromCall = state.confirmedFromCall ?? [];
+    if (!state.noteFromCall && fromCall.length === 0) return state;
+    return {
+      ...state,
+      ...(state.noteFromCall ? { note: "", noteFromCall: false } : {}),
+      ...Object.fromEntries(fromCall.map((f) => [f, ""])),
+      confirmedFromCall: [],
+    };
+  }
+  if (action.kind === "confirm")
+    return {
+      ...state,
+      [action.field]: action.text,
+      // As the note: text the transcript wrote stays marked until the field is emptied.
+      ...(action.text || !state.confirmedFromCall
+        ? {}
+        : { confirmedFromCall: state.confirmedFromCall.filter((f) => f !== action.field) }),
+    };
   if (action.kind === "note")
     return { ...state, note: action.note, noteFromCall: !!state.noteFromCall && !!action.note };
   return { ...state, holdUntil: action.holdUntil };
@@ -274,7 +322,7 @@ export function dialKeyAction(
   return hit ? { kind: "pick", outcome: hit.outcome } : null;
 }
 
-/** The body Save posts: the note trimmed, the hold date only for Not now. */
+/** The body Save posts: the note and confirmed notes trimmed, the hold date only for Not now. */
 export function logCallRequest(
   state: DialState,
   opts: {
@@ -290,10 +338,19 @@ export function logCallRequest(
     enrolledAt?: string | null;
     clientKey?: string;
     scriptTechnique?: CallTechnique | null;
+    /** The key of the offer on the brief shown (a new call; a bridged one took it at start). */
+    offerKey?: string | null;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
   const note = state.note.trim();
+  // Confirmed notes are about a conversation: a missed call sends none.
+  const confirmed = isCallConversation(state.outcome)
+    ? CALL_CONFIRMED_NOTES.flatMap(({ field }) => {
+        const text = state[field]?.trim();
+        return text ? [[field, text] as const] : [];
+      })
+    : [];
   return {
     outcome: state.outcome,
     ...(opts.callId != null ? { callId: opts.callId } : {}),
@@ -306,6 +363,8 @@ export function logCallRequest(
     ...(opts.enrolledAt ? { enrolledAt: opts.enrolledAt } : {}),
     ...(opts.clientKey ? { clientKey: opts.clientKey } : {}),
     ...(opts.scriptTechnique ? { scriptTechnique: opts.scriptTechnique } : {}),
+    ...(opts.offerKey ? { offerKey: opts.offerKey } : {}),
+    ...Object.fromEntries(confirmed),
     ...(state.outcome === "not_now" && state.holdUntil ? { holdUntil: state.holdUntil } : {}),
   };
 }

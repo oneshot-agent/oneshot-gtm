@@ -16,6 +16,7 @@ import {
   BridgeCallView,
   callKey,
   CallHistory,
+  ConfirmedNotes,
   TranscriptView,
 } from "../src/components/calls/DialPanel.tsx";
 import { callsMeKey, YourPhoneView } from "../src/components/setup/YourPhone.tsx";
@@ -39,6 +40,7 @@ import {
   keptCommitments,
   resumableCall,
   saveHeld,
+  suggestedNotes,
   suggestedPick,
   TRANSCRIPT_POLL_MS,
   transcriptTurns,
@@ -413,6 +415,160 @@ describe("bridged call logic", () => {
     expect(dialReducer(typed, { kind: "forget-call" })).toBe(typed);
     const cleared = dialReducer(edited, { kind: "note", note: "" });
     expect(dialReducer(cleared, { kind: "note", note: "mine" }).noteFromCall).toBe(false);
+  });
+});
+
+describe("confirmed notes after a call", () => {
+  const blank: DialState = { outcome: null, note: "", holdUntil: "2026-11-25" };
+  const withFindings = {
+    ...suggestion,
+    findings: [
+      { label: "Concern" as const, text: " Budget is frozen ", line: 2 },
+      { label: "Current solution" as const, text: "A shared spreadsheet", line: 2 },
+      { label: "Next step" as const, text: "Send two examples", line: 4 },
+      { label: "Situation" as const, text: "Runs operations", line: 2 },
+    ],
+  };
+  const notes = {
+    objection: "Budget is frozen",
+    currentProcess: "A shared spreadsheet",
+    nextStep: "Send two examples",
+  };
+  const suggest = (state: DialState) =>
+    dialReducer(state, {
+      kind: "suggest",
+      ...suggestedPick(withFindings)!,
+      confirmed: suggestedNotes(withFindings),
+    });
+
+  it("reads the objection, current process and next step off the transcript's findings", () => {
+    expect(suggestedNotes(withFindings)).toEqual(notes);
+    expect(suggestedNotes(suggestion)).toEqual({});
+    expect(suggestedNotes(null)).toEqual({});
+  });
+
+  it("prefills each empty field and marks it as from the call", () => {
+    const seeded = suggest(blank);
+    expect(seeded).toMatchObject({ ...notes, outcome: "interested" });
+    expect(seeded.confirmedFromCall).toEqual(["objection", "currentProcess", "nextStep"]);
+    // An outcome picked first keeps it; a field the member typed keeps their words.
+    const typed = dialReducer(
+      { ...blank, outcome: "not_now" },
+      { kind: "confirm", field: "objection", text: "Mine" },
+    );
+    const mixed = suggest(typed);
+    expect(mixed).toMatchObject({ ...notes, objection: "Mine", outcome: "not_now", note: "" });
+    expect(mixed.confirmedFromCall).toEqual(["currentProcess", "nextStep"]);
+  });
+
+  it("keeps a field marked while it has text, and forgets the call's on a declined recording", () => {
+    const edited = dialReducer(suggest(blank), {
+      kind: "confirm",
+      field: "nextStep",
+      text: "Send three examples",
+    });
+    expect(edited.confirmedFromCall).toContain("nextStep");
+    const emptied = dialReducer(edited, { kind: "confirm", field: "nextStep", text: "" });
+    expect(emptied.confirmedFromCall).toEqual(["objection", "currentProcess"]);
+    const own = dialReducer(emptied, { kind: "confirm", field: "nextStep", text: "Call Friday" });
+    expect(dialReducer(own, { kind: "forget-call" })).toMatchObject({
+      objection: "",
+      currentProcess: "",
+      nextStep: "Call Friday",
+      confirmedFromCall: [],
+    });
+    expect(dialReducer(own, { kind: "reset", holdUntil: "x" })).toEqual({
+      outcome: null,
+      note: "",
+      holdUntil: "x",
+    });
+  });
+
+  it("sends only what stands at Save, and none for a call that reached nobody", () => {
+    const seeded = suggest(blank);
+    expect(logCallRequest(seeded, { callId: 7 })).toEqual({
+      outcome: "interested",
+      callId: 7,
+      note: "Wants the pilot terms.",
+      ...notes,
+    });
+    const trimmed = dialReducer(
+      dialReducer(seeded, { kind: "confirm", field: "objection", text: "  Timing  " }),
+      { kind: "confirm", field: "currentProcess", text: "  " },
+    );
+    expect(logCallRequest(trimmed, {})).toMatchObject({ objection: "Timing" });
+    expect(logCallRequest(trimmed, {})).not.toHaveProperty("currentProcess");
+    // The member picks No answer over the suggestion: nothing of a conversation goes.
+    const missed = dialReducer(seeded, { kind: "pick", outcome: "no_answer" });
+    expect(logCallRequest(missed, {})).toEqual({
+      outcome: "no_answer",
+      note: "Wants the pilot terms.",
+    });
+    // Privacy mode hid the suggested fields: unchecked, so unsent; the member's own goes.
+    const own = dialReducer(
+      { ...blank, outcome: "interested" },
+      { kind: "confirm", field: "objection", text: "Mine" },
+    );
+    const hidden = visibleDraft(suggest(own), true);
+    expect(logCallRequest(hidden, {})).toEqual({ outcome: "interested", objection: "Mine" });
+  });
+
+  it("names the brief's offer on a new call's log", () => {
+    const state: DialState = { ...blank, outcome: "voicemail" };
+    expect(logCallRequest(state, { offerKey: "0123456789abcdef" })).toEqual({
+      outcome: "voicemail",
+      offerKey: "0123456789abcdef",
+    });
+    expect(logCallRequest(state, { offerKey: null })).toEqual({ outcome: "voicemail" });
+  });
+
+  it("shows the three fields once they spoke, the transcript's marked as suggested", () => {
+    const form = (state: DialState) =>
+      render(<ConfirmedNotes state={state} masked={privacy.masked} onChange={() => {}} />);
+    expect(form(blank)).toBe("");
+    expect(form({ ...blank, outcome: "voicemail" })).toBe("");
+    const own = form({ ...blank, outcome: "not_interested", objection: "Mine" });
+    for (const label of ["Objection", "Current process", "Next step"])
+      expect(own).toContain(`aria-label="${label}"`);
+    expect(own).toContain('value="Mine"');
+    expect(own).not.toContain("suggested");
+    const seeded = form(suggest(blank));
+    expect(seeded.match(/suggested/g)).toHaveLength(3);
+    expect(seeded).toContain('value="Budget is frozen"');
+    privacy.masked = true;
+    const masked = form(suggest(blank));
+    expect(masked).not.toContain("Budget is frozen");
+    expect(masked.match(/hidden while privacy mode is on/g)).toHaveLength(3);
+  });
+
+  it("the history shows what was confirmed and the offer the call was made with", () => {
+    const logged = call({
+      status: "ended",
+      outcome: "not_now",
+      offer: { key: "0123456789abcdef", offer: "Audit your renewals" },
+      objection: "Budget is frozen",
+      nextStep: "Call again in March",
+      // Never shown as confirmed: only what was saved is.
+      suggestion: withFindings,
+    });
+    const history = () =>
+      render(
+        <CallHistory
+          calls={[logged]}
+          isLoading={false}
+          error={null}
+          onRetry={() => {}}
+          masked={privacy.masked}
+        />,
+      );
+    const html = history();
+    expect(html).toContain("Offer · Audit your renewals");
+    expect(html).toContain("Budget is frozen");
+    expect(html).toContain("Call again in March");
+    expect(html).not.toContain("Current process");
+    expect(html).not.toContain("A shared spreadsheet");
+    privacy.masked = true;
+    expect(history()).not.toMatch(/Audit your renewals|Budget is frozen|Call again in March/);
   });
 });
 

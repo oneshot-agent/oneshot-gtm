@@ -1,4 +1,10 @@
-import type { CallOutcome, CallRecordView, CurrentMember } from "@oneshot-gtm/shared-types";
+import {
+  CALL_CONFIRMED_NOTES,
+  type CallConfirmedNote,
+  type CallOutcome,
+  type CallRecordView,
+  type CurrentMember,
+} from "@oneshot-gtm/shared-types";
 
 /**
  * A bridged call as the dial panel shows it: Call rings the member's own
@@ -222,12 +228,17 @@ export function discardToast(c: Pick<CallRecordView, "discard">): string {
     : "deletion requested; the provider's copy is removed in the background";
 }
 
-/** The draft Save sends: a transcript-written note privacy mode hides is left out, as nobody checked it. */
-export function visibleDraft<T extends { note: string; noteFromCall?: boolean }>(
-  state: T,
-  masked: boolean,
-): T {
-  return masked && state.noteFromCall ? { ...state, note: "" } : state;
+/** The draft Save sends: what the transcript wrote and privacy mode hides is left out, as nobody checked it. */
+export function visibleDraft<
+  T extends { note: string; noteFromCall?: boolean; confirmedFromCall?: CallConfirmedNote[] },
+>(state: T, masked: boolean): T {
+  const hidden = masked ? (state.confirmedFromCall ?? []) : [];
+  if (!(masked && state.noteFromCall) && hidden.length === 0) return state;
+  return {
+    ...state,
+    ...(state.noteFromCall ? { note: "" } : {}),
+    ...Object.fromEntries(hidden.map((f) => [f, ""])),
+  };
 }
 
 /** The suggested promises the member kept: all of them but the ones they removed (by position). */
@@ -251,6 +262,21 @@ export function commitmentsToSend(
 ): string[] | null {
   if (masked || !suggestion?.commitments.length) return null;
   return kept.map((c) => c.text);
+}
+
+/**
+ * The suggestion's findings that prefill the confirmed notes (objection,
+ * current process, next step). Only a prefill: the member saves what stands.
+ */
+export function suggestedNotes(
+  suggestion: CallRecordView["suggestion"],
+): Partial<Record<CallConfirmedNote, string>> {
+  const out: Partial<Record<CallConfirmedNote, string>> = {};
+  for (const { field, finding } of CALL_CONFIRMED_NOTES) {
+    const text = suggestion?.findings?.find((f) => f.label === finding)?.text.trim();
+    if (text) out[field] = text;
+  }
+  return out;
 }
 
 /** What the suggestion puts in the panel: its outcome and note, untouched until the member changes them. */

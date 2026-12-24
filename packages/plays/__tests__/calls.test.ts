@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../core/src/ledger.ts";
 
@@ -1282,6 +1283,173 @@ describe("review fixes", () => {
     expect(batch).toHaveBeenCalledTimes(1);
     expect(perRow).not.toHaveBeenCalled();
     expect(getCadence).not.toHaveBeenCalled();
+  });
+});
+
+describe("the offer a call keeps", () => {
+  const STEPS = "a list in a week";
+  const RETURN = "renewals signed on time";
+  const offer = (id: number, text: string) =>
+    ledger.setCadenceOffer({
+      prospectId: id,
+      playName: PLAY,
+      offer: { offer: text, steps: STEPS, return: RETURN, evidence: ["40 vendors renew yearly"] },
+      origin: "derived",
+    });
+  const snapshot = (text: string) => ({
+    key: ledger.offerVersionKey({ offer: text, steps: STEPS, return: RETURN })!,
+    offer: text,
+    steps: STEPS,
+    return: RETURN,
+    evidence: ["40 vendors renew yearly"],
+  });
+  /** The hash a brief stored before offer snapshots carries. */
+  const legacyKey = (text: string) =>
+    createHash("sha256").update(`${text}\n${STEPS}`).digest("hex").slice(0, 16);
+
+  it("a brief carries the offer it was written from, on demand and as a call step's preview", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    responses.push(BRIEF_JSON, BRIEF_JSON, BRIEF_JSON);
+    const onDemand = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(onDemand.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    expect(ledger.getCallBrief(id)!.brief.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    atCallStep(id);
+    const due = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(due.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    const stored = ledger.getCadenceDraft({ prospectId: id, playName: PLAY })!.payload as {
+      brief: { offerSnapshot?: unknown };
+      offerKey?: string;
+    };
+    expect(stored.brief.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    expect(stored).not.toHaveProperty("offerKey");
+    // Someone with no offer: nothing to carry.
+    const bare = ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" });
+    expect(await callBriefFor({ prospectId: bare })).not.toHaveProperty("offerSnapshot");
+  });
+
+  it("a logged call takes the offer of the brief the dashboard showed, else the current one", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    responses.push(BRIEF_JSON);
+    const shown = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    // The offer is switched while the panel still shows the brief written from the first.
+    offer(id, "Cut one vendor this quarter");
+    const current = snapshot("Cut one vendor this quarter");
+    const matching = recordCall(id, { outcome: "no_answer", playName: PLAY, offerKey: shown.key });
+    expect(matching.offer).toEqual({ key: shown.key, offer: "Audit your renewals" });
+    expect(ledger.getCallOffer(matching.id)).toEqual(snapshot("Audit your renewals"));
+    const mismatching = recordCall(id, {
+      outcome: "no_answer",
+      playName: PLAY,
+      offerKey: "f".repeat(16),
+    });
+    expect(ledger.getCallOffer(mismatching.id)).toEqual(current);
+    const absent = recordCall(id, { outcome: "voicemail", playName: PLAY });
+    expect(absent.offer).toEqual({ key: current.key, offer: current.offer });
+    // No play named: the live cadence's offer, as the brief reads it.
+    expect(ledger.getCallOffer(recordCall(id, { outcome: "no_answer" }).id)).toEqual(current);
+    // Nobody's brief and no offer of their own: none is recorded.
+    const bare = ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" });
+    const none = recordCall(bare, { outcome: "no_answer", offerKey: shown.key });
+    expect(none).not.toHaveProperty("offer");
+    expect(ledger.getCallOffer(none.id)).toBeNull();
+  });
+
+  it("an offer switch after the call never changes what the call recorded", () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    const call = recordCall(id, { outcome: "not_now", playName: PLAY });
+    expect(offer(id, "Cut one vendor this quarter")).toBe(true);
+    // Logged again, naming the new offer: the call keeps the one it was made with.
+    const again = recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      offerKey: snapshot("Cut one vendor this quarter").key,
+    });
+    expect(again.offer).toEqual({
+      key: snapshot("Audit your renewals").key,
+      offer: "Audit your renewals",
+    });
+    expect(ledger.getCallOffer(call.id)).toEqual(snapshot("Audit your renewals"));
+  });
+
+  it("a brief stored under the older offer hash stays valid until its offer changes", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    ledger.saveCallBrief({
+      prospectId: id,
+      playName: PLAY,
+      brief: { ...JSON.parse(BRIEF_JSON), offerKey: legacyKey("Audit your renewals") },
+    });
+    const served = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts).toHaveLength(0);
+    expect(served).not.toHaveProperty("offerSnapshot");
+    // It names no offer to the dashboard, so a call logged from it takes the current one.
+    const call = recordCall(id, { outcome: "no_answer", playName: PLAY });
+    expect(call.offer?.offer).toBe("Audit your renewals");
+    offer(id, "Cut one vendor this quarter");
+    responses.push(BRIEF_JSON);
+    const rewritten = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts).toHaveLength(1);
+    expect(rewritten.offerSnapshot).toEqual(snapshot("Cut one vendor this quarter"));
+  });
+
+  it("a due call step's brief stored under the older hash is served as it is", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    atCallStep(id);
+    const brief = JSON.parse(BRIEF_JSON);
+    const payload = {
+      kind: "call",
+      toPhone: "+15126531187",
+      brief,
+      offerKey: legacyKey("Audit your renewals"),
+    };
+    expect(
+      ledger.setCadenceDraft({
+        prospectId: id,
+        playName: PLAY,
+        draft: { subject: "Call brief", body: "b", flags: [], payload },
+      }),
+    ).toBe(true);
+    expect(await callBriefFor({ prospectId: id, playName: PLAY })).toEqual(brief);
+    expect(prompts).toHaveLength(0);
+  });
+});
+
+describe("confirmed call notes", () => {
+  it("saves the founder's objection, current process and next step with the outcome", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const call = recordCall(id, {
+      outcome: "not_interested",
+      objection: "  They built it\tin-house ",
+      currentProcess: "A weekly export",
+      nextStep: "  ",
+    });
+    expect(call).toMatchObject({
+      objection: "They built it\tin-house",
+      currentProcess: "A weekly export",
+    });
+    expect(call).not.toHaveProperty("nextStep");
+    expect(ledger.listCallsForProspect(id)[0]).toMatchObject({
+      objection: "They built it\tin-house",
+    });
+  });
+
+  it("keeps none for a call where nobody was reached", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const missed = recordCall(id, { outcome: "no_answer", objection: "Too busy" });
+    expect(missed).not.toHaveProperty("objection");
+    const spoke = recordCall(id, { outcome: "interested", nextStep: "Send two examples" });
+    // Corrected to a voicemail: what was confirmed of a conversation goes.
+    const corrected = recordCall(id, { outcome: "voicemail", callId: spoke.id });
+    expect(corrected).not.toHaveProperty("nextStep");
   });
 });
 

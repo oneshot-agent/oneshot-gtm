@@ -3,15 +3,18 @@ import type {
   CadenceSequenceView,
   CadenceUpcomingStep,
   CallBrief,
+  CallRecordView,
   CallTechnique,
   DraftAngleChoice,
 } from "@oneshot-gtm/shared-types";
 import {
   CADENCE_SEND_UNCONFIRMED,
   CADENCE_SEND_UNRESOLVED,
+  CALL_CONFIRMED_NOTES,
   CALL_OUTCOMES,
   LINKEDIN_SEND_PENDING,
   MISSING_CREDENTIALS_PREFIX,
+  isCallConversation,
   isCallTechnique,
   isFounderOrCeoTitle,
   replyIntentMeta,
@@ -309,8 +312,9 @@ export type StepPayload =
    * A call the founder places (never an AI voice; that is `voice`): its brief,
    * the number (E.164; empty when none is known yet) and the prospect's local
    * time when it was written. Never dispatched: the outcome the founder logs
-   * on the Calls page moves the cadence on (`recordCall`). `offerKey` names
-   * the offer the brief restates, so a replaced offer makes it stale.
+   * on the Calls page moves the cadence on (`recordCall`). The brief carries
+   * the offer it was written from (`offerSnapshot`), which a call copies.
+   * `offerKey` is on a brief stored before that: the older hash of its offer.
    */
   | { kind: "call"; toPhone: string; brief: CallBrief; localTime?: string; offerKey?: string }
   | {
@@ -4778,16 +4782,19 @@ function buildPriorEmailsBlock(prospectId: number, playName: string): string | n
   return lines.join("\n");
 }
 
-/** Calls a follow-up reads: the newest few with an outcome logged, past the ones that never reached the person. */
+/** Calls a follow-up reads: the newest few conversations, and the newest few attempts that reached nobody. */
 const PRIOR_CALLS_MAX = 3;
 const CALLS_NOT_WITH_THEM = new Set(["wrong_number", "wrong_person"]);
 const callLine = (text: string, max: number) => text.replace(/\s+/g, " ").trim().slice(0, max);
 
 /**
  * The calls logged with this prospect (any play), newest first, for a
- * follow-up's history: when, the outcome, the note and what was promised
- * (only what the member confirmed). A call with no outcome logged is not
- * confirmed, and one that reached someone else says nothing about this
+ * follow-up's history. Conversations come with what the founder confirmed:
+ * the note, the objection, the current process, the next step and what was
+ * promised. Attempts where nobody was reached (no answer, a voicemail, a
+ * gatekeeper) are listed apart, under a heading that says so. The
+ * transcript's suggestion is never read. A call with no outcome logged is
+ * not confirmed, and one that reached someone else says nothing about this
  * person. A call a teammate placed (not the sender, `senderEmail`) names
  * them, so the email never claims it. Null when none is left.
  */
@@ -4798,23 +4805,45 @@ export function buildPriorCallsBlock(
 ): string | null {
   const calls = getLedger()
     .listCallsForProspect(prospectId)
-    .filter((c) => c.outcome != null && !CALLS_NOT_WITH_THEM.has(c.outcome))
-    .slice(0, PRIOR_CALLS_MAX);
-  if (calls.length === 0) return null;
-  const lines = [
-    surface === "call"
-      ? "PRIOR CALLS (confirmed logs, newest first. Respect the named caller and outstanding requests. A missed call is not a conversation):"
-      : 'PRIOR CALLS (calls with this prospect, newest first; one marked "by" was a colleague\'s call: say so, e.g. "when my colleague spoke with you", never "I called". When they spoke, this email picks up from the latest call: refer to it plainly, keep any promise listed, never re-introduce yourself or repeat the first email\'s pitch):',
-  ];
-  for (const c of calls) {
+    .filter((c) => c.outcome != null && !CALLS_NOT_WITH_THEM.has(c.outcome));
+  const spoke = calls.filter((c) => isCallConversation(c.outcome)).slice(0, PRIOR_CALLS_MAX);
+  const attempts = calls.filter((c) => !isCallConversation(c.outcome)).slice(0, PRIOR_CALLS_MAX);
+  if (spoke.length === 0 && attempts.length === 0) return null;
+  const entry = (c: CallRecordView, conversation: boolean): string[] => {
     const title = CALL_OUTCOMES.find((o) => o.outcome === c.outcome)?.title ?? c.outcome;
     const by = colleagueOf(c.member ?? null, senderEmail);
-    lines.push(`- ${c.startedAt.slice(0, 10)}: ${title}${by ? ` (by ${by})` : ""}`);
-    if (c.note?.trim()) lines.push(`  Note: ${callLine(c.note, 400)}`);
+    const out = [`- ${c.startedAt.slice(0, 10)}: ${title}${by ? ` (by ${by})` : ""}`];
+    if (c.note?.trim()) out.push(`  Note: ${callLine(c.note, 400)}`);
+    if (conversation) {
+      for (const { field, label } of CALL_CONFIRMED_NOTES) {
+        const text = c[field]?.trim();
+        if (text) out.push(`  ${label}: ${callLine(text, 400)}`);
+      }
+    }
     const promised = c.commitments?.filter((x) => x.trim()) ?? [];
     // The log route's own limit: a condition at the end of a promise is kept.
     if (promised.length > 0)
-      lines.push(`  Promised: ${promised.map((x) => callLine(x, 300)).join("; ")}`);
+      out.push(`  Promised: ${promised.map((x) => callLine(x, 300)).join("; ")}`);
+    return out;
+  };
+  const lines = [
+    surface === "call"
+      ? "PRIOR CALLS (confirmed logs, newest first. Respect the named caller and outstanding requests):"
+      : 'PRIOR CALLS (calls to this prospect, newest first; one marked "by" was a colleague\'s call: say so, e.g. "when my colleague spoke with you", never "I called"):',
+  ];
+  if (spoke.length > 0) {
+    lines.push(
+      surface === "call"
+        ? "Conversations (they spoke with the caller; pick up from the latest one):"
+        : "Conversations (they spoke with the caller; this email picks up from the latest one: refer to it plainly, keep any promise listed, never re-introduce yourself or repeat the first email's pitch):",
+      ...spoke.flatMap((c) => entry(c, true)),
+    );
+  }
+  if (attempts.length > 0) {
+    lines.push(
+      "Attempts with no conversation (nobody spoke with the prospect on these calls: never mention a conversation or imply one happened):",
+      ...attempts.flatMap((c) => entry(c, false)),
+    );
   }
   return lines.join("\n");
 }

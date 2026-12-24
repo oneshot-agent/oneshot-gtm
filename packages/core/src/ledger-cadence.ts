@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { LINKEDIN_SEND_PENDING, type CadenceEndReason } from "@oneshot-gtm/shared-types";
 import { contactAllowedClause } from "./contact-optout.ts";
@@ -7,7 +8,7 @@ import {
   type DraftDiscardReason,
   type DraftVersionStore,
 } from "./ledger-drafts.ts";
-import { QueueStore } from "./ledger-queue.ts";
+import { offerKeySql, QueueStore } from "./ledger-queue.ts";
 import { toSqliteUtc } from "./time.ts";
 import type { CadencePlanStep, ChannelEventRecord, SequenceEventRecord } from "./types.ts";
 
@@ -260,8 +261,7 @@ export function cadenceOfferKey(
 ): string | null {
   const row = db
     .query(
-      `SELECT json_array(json_extract(o, '$.offer.offer'), json_extract(o, '$.offer.steps'),
-                         json_extract(o, '$.offer.return')) AS k
+      `SELECT ${offerKeySql("o")} AS k
          FROM (SELECT CASE WHEN json_valid(offer_json) THEN offer_json END AS o
                  FROM cadence_state WHERE prospect_id = ? AND play_name = ?)`,
     )
@@ -272,13 +272,22 @@ export function cadenceOfferKey(
 /** `cadenceOfferKey` as it reads while `offer` is the stored offer, built by the same JSON functions. */
 export function cadenceOfferKeyOf(db: Database, offer: Record<string, unknown>): string {
   const row = db
-    .query(
-      `SELECT json_array(json_extract(o, '$.offer'), json_extract(o, '$.steps'),
-                         json_extract(o, '$.return')) AS k
-         FROM (SELECT json(?) AS o)`,
-    )
+    .query(`SELECT ${offerKeySql("o")} AS k FROM (SELECT json_object('offer', json(?)) AS o)`)
     .get(JSON.stringify(offer)) as { k: string };
   return row.k;
+}
+
+/**
+ * One short key per offer version, for a brief, a call and a queue draft: a
+ * hash of `cadenceOfferKeyOf`, so two offers share it exactly when a draft
+ * restates the same text, steps and return. Null without an offer text.
+ */
+export function offerVersionKey(
+  db: Database,
+  offer: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!offer || typeof offer["offer"] !== "string" || !offer["offer"].trim()) return null;
+  return createHash("sha256").update(cadenceOfferKeyOf(db, offer)).digest("hex").slice(0, 16);
 }
 
 /**

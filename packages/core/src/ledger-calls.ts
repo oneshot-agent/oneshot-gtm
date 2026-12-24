@@ -12,8 +12,10 @@ import {
   REPLY_INTENTS,
   callTechniqueLabel,
   companySizeOf,
+  isCallConversation,
   isCallTechnique,
   type CallBrief,
+  type CallOfferSnapshot,
   type CallOutcome,
   type CallRecordView,
   type CallTechnique,
@@ -98,6 +100,26 @@ interface CallRow {
   connected_at?: string | null;
   recording_paused?: number;
   script_technique?: string | null;
+  offer_key?: string | null;
+  offer_json?: string | null;
+  objection?: string | null;
+  current_process?: string | null;
+  next_step?: string | null;
+}
+
+/** The offer a call row keeps: null when it has none, or one that does not read. */
+function offerOf(row: Pick<CallRow, "offer_key" | "offer_json">): CallOfferSnapshot | null {
+  const stored = parseJson<Partial<CallOfferSnapshot>>(row.offer_json ?? null);
+  if (!row.offer_key || typeof stored?.offer !== "string") return null;
+  return {
+    key: row.offer_key,
+    offer: stored.offer,
+    steps: typeof stored.steps === "string" ? stored.steps : "",
+    ...(typeof stored.return === "string" ? { return: stored.return } : {}),
+    evidence: Array.isArray(stored.evidence)
+      ? stored.evidence.filter((e): e is string => typeof e === "string")
+      : [],
+  };
 }
 
 /** A bridged call's live states (`CallRecordView.status`). */
@@ -126,6 +148,7 @@ function parseJson<T>(raw: string | null): T | null {
 function toView(row: CallRow): CallRecordView {
   const status = row.transcript_status;
   const commitments = parseJson<unknown>(row.commitments_json);
+  const offer = offerOf(row);
   return {
     id: row.id,
     prospectId: row.prospect_id,
@@ -159,6 +182,10 @@ function toView(row: CallRow): CallRecordView {
         ? { discard: "done" as const }
         : {}),
     ...(isCallTechnique(row.script_technique) ? { scriptTechnique: row.script_technique } : {}),
+    ...(offer ? { offer: { key: offer.key, offer: offer.offer } } : {}),
+    ...(row.objection ? { objection: row.objection } : {}),
+    ...(row.current_process ? { currentProcess: row.current_process } : {}),
+    ...(row.next_step ? { nextStep: row.next_step } : {}),
     transcriptStatus:
       status === "pending" || status === "ready" || status === "failed" ? status : "none",
     transcript: parseJson<CallRecordView["transcript"]>(row.transcript_json),
@@ -273,14 +300,23 @@ export function insertCall(
     clientKey?: string | null;
     /** The script technique shown on the brief when placed/logged. */
     scriptTechnique?: CallTechnique | null;
+    /** The offer the call is made with: kept as written, whatever the offer becomes. */
+    offer?: CallOfferSnapshot | null;
+    /** What the founder confirmed; kept only with an outcome where they spoke (`isCallConversation`). */
+    objection?: string | null;
+    currentProcess?: string | null;
+    nextStep?: string | null;
   },
 ): number {
+  const spoke = isCallConversation(input.outcome);
+  const { key: offerKey, ...offer } = input.offer ?? { key: null };
   const result = db
     .prepare(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
-                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet, script_technique)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                          member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet, script_technique,
+                          offer_key, offer_json, objection, current_process, next_step)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE ? IS NULL OR EXISTS (
          SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.prospect_id = ? AND b.member = ?
            AND b.cleanup_call_ref IS NULL
@@ -308,6 +344,11 @@ export function insertCall(
       input.bridgeStartKey ?? null,
       input.bridgeWallet?.toLowerCase() ?? null,
       input.scriptTechnique ?? null,
+      offerKey,
+      offerKey ? JSON.stringify(offer) : null,
+      (spoke && input.objection) || null,
+      (spoke && input.currentProcess) || null,
+      (spoke && input.nextStep) || null,
       // Backfilled rows have no admission. A live start must still own its reservation.
       input.bridgeStartKey ?? null,
       input.bridgeStartKey ?? null,
@@ -388,8 +429,16 @@ export function setCallOutcome(
     commitments?: readonly string[] | null;
     /** Preserves an existing technique recorded at call start; fills it when absent. */
     scriptTechnique?: CallTechnique | null;
+    /**
+     * What the founder confirmed; absent keeps what is stored. An outcome
+     * where nobody spoke with the prospect (`isCallConversation`) clears them.
+     */
+    objection?: string | null;
+    currentProcess?: string | null;
+    nextStep?: string | null;
   },
 ): boolean {
+  const spoke = isCallConversation(input.outcome) ? 1 : 0;
   return (
     db
       .prepare(
@@ -397,7 +446,10 @@ export function setCallOutcome(
                 duration_sec = COALESCE(?, duration_sec), play_name = COALESCE(play_name, ?),
                 commitments_json = CASE WHEN discard_recording <> 0 THEN NULL
                                         ELSE COALESCE(?, commitments_json) END,
-                script_technique = COALESCE(script_technique, ?)
+                script_technique = COALESCE(script_technique, ?),
+                objection = CASE WHEN ? THEN COALESCE(?, objection) END,
+                current_process = CASE WHEN ? THEN COALESCE(?, current_process) END,
+                next_step = CASE WHEN ? THEN COALESCE(?, next_step) END
          WHERE id = ? AND prospect_id = ?
            AND (COALESCE(outcome, '') <> 'do_not_contact' OR ? = 'do_not_contact')`,
       )
@@ -409,6 +461,12 @@ export function setCallOutcome(
         input.playName ?? null,
         input.commitments ? JSON.stringify(input.commitments) : null,
         input.scriptTechnique ?? null,
+        spoke,
+        input.objection || null,
+        spoke,
+        input.currentProcess || null,
+        spoke,
+        input.nextStep || null,
         input.id,
         input.prospectId,
         input.outcome,
@@ -726,6 +784,15 @@ export function getCall(db: Database, id: number): CallRecordView | null {
   return row ? toView(row) : null;
 }
 
+/** The whole offer a call was made with (the view carries its key and text only); null for none. */
+export function getCallOffer(db: Database, id: number): CallOfferSnapshot | null {
+  const row = db.query("SELECT offer_key, offer_json FROM calls WHERE id = ?").get(id) as Pick<
+    CallRow,
+    "offer_key" | "offer_json"
+  > | null;
+  return row ? offerOf(row) : null;
+}
+
 /** A prospect's calls, newest first. */
 export function listCallsForProspect(db: Database, prospectId: number): CallRecordView[] {
   return (
@@ -944,10 +1011,10 @@ function queuePhoneRow(
 }
 
 /**
- * The brief cached for a prospect outside a cadence, or null. `offerKey`
- * names the offer it was written under (stored with the brief; null for
- * none, or a brief stored before it was kept): the caller writes a new one
- * when the offer changed since.
+ * The brief cached for a prospect outside a cadence, or null. A brief
+ * carries the offer it was written from (`offerSnapshot`). `offerKey` is
+ * what a brief stored before that carries instead: the older hash of its
+ * offer, read only for a brief with no `contextKey`.
  */
 export function getCallBrief(
   db: Database,
@@ -973,13 +1040,9 @@ export function saveCallBrief(
     prospectId: number;
     playName: string | null;
     brief: CallBrief;
-    /** The offer it was written under (`getCallBrief`). */
-    offerKey?: string | null;
   },
 ): void {
-  const json = JSON.stringify(
-    input.offerKey ? { ...input.brief, offerKey: input.offerKey } : input.brief,
-  );
+  const json = JSON.stringify(input.brief);
   db.prepare(
     `INSERT INTO call_briefs (prospect_id, play_name, brief_json, brief_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(prospect_id) DO UPDATE SET play_name = excluded.play_name,

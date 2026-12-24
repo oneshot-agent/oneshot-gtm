@@ -40,6 +40,7 @@ import {
   cadencePlansFor as cadCadencePlansFor,
   cadenceOfferKey as cadCadenceOfferKey,
   cadenceOfferKeyOf as cadCadenceOfferKeyOf,
+  offerVersionKey as cadOfferVersionKey,
   cadenceQueueRow as cadCadenceQueueRow,
   cadencesForQueueRows as cadCadencesForQueueRows,
   type CadenceOfferJson,
@@ -182,6 +183,7 @@ import {
   listBridgedCallsToAdvance as callsListBridgedCallsToAdvance,
   updateBridgedCall as callsUpdateBridgedCall,
   getCall as callsGetCall,
+  getCallOffer as callsGetCallOffer,
   getCallBrief as callsGetCallBrief,
   insertCall as callsInsertCall,
   lastCallsFor as callsLastCallsFor,
@@ -679,6 +681,11 @@ export class Ledger {
   /** The key a cadence has while `offer` is its stored offer (ledger-cadence.ts). */
   cadenceOfferKeyOf(offer: Record<string, unknown>): string {
     return cadCadenceOfferKeyOf(this.db, offer);
+  }
+
+  /** @see ledger-cadence.ts#offerVersionKey */
+  offerVersionKey(offer: Record<string, unknown> | null | undefined): string | null {
+    return cadOfferVersionKey(this.db, offer);
   }
 
   /** Keep the offer writer's refusal on an active cadence with no offer, or in place of a weak one (ledger-cadence.ts). */
@@ -2140,6 +2147,11 @@ export class Ledger {
     return callsGetCall(this.db, id);
   }
 
+  /** @see ledger-calls.ts#getCallOffer */
+  getCallOffer(id: number): ReturnType<typeof callsGetCallOffer> {
+    return callsGetCallOffer(this.db, id);
+  }
+
   /** @see ledger-calls.ts#getBridgedCall */
   getBridgedCall(id: number): ReturnType<typeof callsGetBridgedCall> {
     return callsGetBridgedCall(this.db, id);
@@ -3233,6 +3245,8 @@ export class Ledger {
     expectPayloadJson?: string;
     /** Drop the stored draft in the same write (its open version closes as a redraft). */
     discardDraft?: boolean;
+    /** Drop it only when the patch changes the offer a draft restates (`offerVersionKey`). */
+    discardDraftOnOfferChange?: boolean;
     /** The caller's own drain lease: it may write the row it is about to send, only with `expectPayloadJson`. */
     leaseHeldAt?: string;
   }): boolean {

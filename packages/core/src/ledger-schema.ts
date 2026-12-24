@@ -1454,6 +1454,15 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "outbound_sends", "queue_source", "TEXT");
     },
   },
+  {
+    version: 69,
+    name: "call-offer-and-confirmed-notes",
+    up: (db) => {
+      // The offer a call was made with, and what the founder confirmed of it.
+      for (const column of ["offer_key", "offer_json", "objection", "current_process", "next_step"])
+        addColumnIfMissing(db, "calls", column, "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

@@ -400,6 +400,15 @@ function queueSelectList(columns: readonly string[] | undefined): string {
 /** How long a drain claim (`drain_claimed_at`) holds a row before it counts as expired. */
 const DRAIN_LEASE_SECONDS = 900;
 
+/**
+ * What a draft restates of an offer (text, steps, return) as one comparable
+ * SQL string, read from `holder`: JSON with the offer under `$.offer` (a
+ * cadence's `offer_json`, a queue row's payload).
+ */
+export const offerKeySql = (holder: string): string =>
+  `json_array(json_extract(${holder}, '$.offer.offer'), json_extract(${holder}, '$.offer.steps'),
+              json_extract(${holder}, '$.offer.return'))`;
+
 /** The queue revision as a SQL value: right after `stepRevision`, the one a changed row takes. */
 const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
 /**
@@ -2184,6 +2193,12 @@ export class QueueStore {
    * scalar value the caller read (null: absent), checked in the same
    * statement, so a write bound to what the caller reviewed never lands on
    * something that replaced it.
+   *
+   * `discardDraft` drops the stored draft in the same write;
+   * `discardDraftOnOfferChange` only when the patch changes the offer the
+   * draft restates (`offerKeySql`), so an approval stamp keeps it. A row left
+   * approved then has no draft to send as reviewed: the next one is written
+   * from the new offer.
    */
   patchLiveQueuePayload(input: {
     id: number;
@@ -2191,21 +2206,36 @@ export class QueueStore {
     expect?: Array<{ path: string; value: string | null }>;
     expectPayloadJson?: string;
     discardDraft?: boolean;
+    discardDraftOnOfferChange?: boolean;
     leaseHeldAt?: string;
   }): boolean {
     const guards = input.expect ?? [];
     const whole = input.expectPayloadJson !== undefined;
     const lease = whole ? input.leaseHeldAt : undefined;
+    const patch = JSON.stringify(input.patch);
     // A drain adding research to its own row keeps the approval it is sending under.
     // A live drain lease holds the row: the drain sends from the payload it
     // claimed, so a patch now would store one offer while it sends another.
     const cutoff = new Date(Date.now() - DRAIN_LEASE_SECONDS * 1000).toISOString();
     return this.db.transaction(() => {
       this.stepRevision();
+      // Read after the revision write took the lock: the update sees this payload.
+      const discard =
+        input.discardDraft ||
+        (input.discardDraftOnOfferChange === true &&
+          (
+            this.db
+              .query(
+                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed
+                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n
+                           FROM target_queue WHERE id = ? AND json_valid(payload_json))`,
+              )
+              .get(patch, input.id) as { changed: number } | null
+          )?.changed === 1);
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
@@ -2214,7 +2244,7 @@ export class QueueStore {
               AND json_valid(payload_json)${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
-          JSON.stringify(input.patch),
+          patch,
           input.id,
           cutoff,
           ...(lease ? [lease] : []),
@@ -2222,7 +2252,7 @@ export class QueueStore {
           ...guards.flatMap((g) => [g.path, g.value]),
         );
       if (r.changes !== 1) return false;
-      if (input.discardDraft) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
+      if (discard) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
       return true;
     })();
   }

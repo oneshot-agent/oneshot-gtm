@@ -1,8 +1,11 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  CALL_CONFIRMED_NOTES,
   CALL_TECHNIQUES,
   callTechniqueLabel,
+  isCallConversation,
+  type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
   type CallRecordMode,
@@ -32,6 +35,7 @@ import {
   recordingDeletable,
   visibleDraft,
   saveHeld,
+  suggestedNotes,
   suggestedPick,
 } from "../../lib/bridgeCall.ts";
 import { cn, timeAgo } from "../../lib/cn.ts";
@@ -50,6 +54,7 @@ import {
   stepOfLog,
   windowHint,
   type CallTimer,
+  type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
 import { CallScript, CallContext } from "./CallScript.tsx";
@@ -265,6 +270,7 @@ export function DialPanel({
         prospectId: row.prospectId,
         ...(row.playName ? { playName: row.playName } : {}),
         ...(brief.data?.technique ? { scriptTechnique: brief.data.technique } : {}),
+        ...(brief.data?.offerSnapshot ? { offerKey: brief.data.offerSnapshot.key } : {}),
       });
       qc.setQueryData(callKey(c.id), c);
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -356,7 +362,7 @@ export function DialPanel({
     const pick = suggestedPick(call?.suggestion ?? null);
     if (!pick || call?.suggestion?.partial) return;
     suggestedFor.current = suggestionCallId;
-    dispatch({ kind: "suggest", ...pick });
+    dispatch({ kind: "suggest", ...pick, confirmed: suggestedNotes(call?.suggestion ?? null) });
     // Applied once per call, when its suggestion first arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [suggestionCallId]);
@@ -397,6 +403,7 @@ export function DialPanel({
           ...stepOfLog(started, opened),
           clientKey: saveKey,
           scriptTechnique: started?.scriptTechnique ?? brief.data?.technique ?? null,
+          offerKey: brief.data?.offerSnapshot?.key ?? null,
         },
   );
   // A save before that would log a separate tel: call next to a waiting
@@ -748,11 +755,21 @@ export function DialPanel({
           ) : (
             notes
           ))}
-        {suggestion && (state.outcome === suggestion.outcome || noteSuggested) && (
-          <div className="mt-1.5 text-[11.5px] text-ink-spend-2">
-            Suggested from the call. Check it, change anything that's wrong, then save.
-          </div>
+        {!talking && (
+          <ConfirmedNotes
+            state={state}
+            masked={masked}
+            onChange={(field, text) => dispatch({ kind: "confirm", field, text })}
+          />
         )}
+        {suggestion &&
+          (state.outcome === suggestion.outcome ||
+            noteSuggested ||
+            !!state.confirmedFromCall?.length) && (
+            <div className="mt-1.5 text-[11.5px] text-ink-spend-2">
+              Suggested from the call. Check it, change anything that's wrong, then save.
+            </div>
+          )}
         <div className="mt-3 flex items-center justify-between gap-3">
           <span className="font-mono text-[11px] text-ink-faint">
             {starting
@@ -777,6 +794,53 @@ export function DialPanel({
           </Button>
         </div>
       </section>
+    </div>
+  );
+}
+
+/**
+ * What the founder confirms of a conversation: the objection, the current
+ * process and the next step, shown once the outcome says they spoke. One the
+ * transcript filled is marked suggested, and hidden in privacy mode. Nothing
+ * here is kept until Save.
+ */
+export function ConfirmedNotes({
+  state,
+  masked,
+  onChange,
+}: {
+  state: DialState;
+  masked: boolean;
+  onChange: (field: CallConfirmedNote, text: string) => void;
+}) {
+  if (!isCallConversation(state.outcome)) return null;
+  return (
+    <div className="mt-2 grid gap-1.5">
+      {CALL_CONFIRMED_NOTES.map(({ field, label }) => {
+        const fromCall = !!state.confirmedFromCall?.includes(field);
+        return (
+          <label key={field} className="flex items-center gap-2 text-[12px] text-ink-muted">
+            <span className="w-32 shrink-0">
+              {label}
+              {fromCall && (
+                <span className="ml-1 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-spend-2">
+                  suggested
+                </span>
+              )}
+            </span>
+            {fromCall && masked ? (
+              <span className="text-ink-faint">hidden while privacy mode is on</span>
+            ) : (
+              <Input
+                aria-label={label}
+                maxLength={1000}
+                value={state[field] ?? ""}
+                onChange={(e) => onChange(field, e.target.value)}
+              />
+            )}
+          </label>
+        );
+      })}
     </div>
   );
 }
@@ -837,6 +901,18 @@ export function CallHistory({
               )}
               <span className="text-ink-muted"> · by {shownWho}</span>
               {c.note && !masked && <span className="text-ink-muted"> · {c.note}</span>}
+              {!masked && c.offer && (
+                <div className="ml-4 text-ink-muted">Offer · {c.offer.offer}</div>
+              )}
+              {!masked &&
+                CALL_CONFIRMED_NOTES.map(({ field, label }) =>
+                  c[field] ? (
+                    <div key={field} className="ml-4">
+                      <span className="text-ink-muted">{label} · </span>
+                      {c[field]}
+                    </div>
+                  ) : null,
+                )}
               {!masked && !!c.commitments?.length && (
                 <ul className="ml-4 list-disc">
                   {c.commitments.map((text) => (

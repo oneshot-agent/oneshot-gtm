@@ -46,6 +46,11 @@ const MAX_COMMITMENT_CHARS = 300;
 const MAX_PHONE_CHARS = 64;
 /** A save's id from the dashboard. */
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** Longest objection, current process or next step kept on a call. */
+const MAX_CONFIRMED_CHARS = 1000;
+const CONFIRMED_NOTES = ["objection", "currentProcess", "nextStep"] as const;
+/** An offer version key (`CallBrief.offerSnapshot.key`). */
+const OFFER_KEY_RE = /^[0-9a-f]{16}$/;
 
 /** `?role=` and `?size=`; an unknown value is an error, as on the queue list. */
 function metricFilters(url: URL): ProspectMetricFilter | { error: string } {
@@ -84,6 +89,10 @@ async function jsonBody(req: Request): Promise<Record<string, unknown> | Respons
   } catch {
     return jsonResponse({ error: "body must be JSON" }, 400, req);
   }
+}
+
+function isOfferKey(value: unknown): value is string {
+  return typeof value === "string" && OFFER_KEY_RE.test(value);
 }
 
 function prospectIdOf(value: unknown): number | null {
@@ -206,6 +215,23 @@ export async function logCallRoute(
     !isCallTechnique(scriptTechnique)
   )
     return jsonResponse({ error: "unknown scriptTechnique" }, 400, req);
+  const offerKey = body["offerKey"];
+  if (offerKey !== undefined && offerKey !== null && !isOfferKey(offerKey))
+    return jsonResponse({ error: "offerKey must be a brief's offer key" }, 400, req);
+  const confirmed: Partial<Record<(typeof CONFIRMED_NOTES)[number], string>> = {};
+  for (const field of CONFIRMED_NOTES) {
+    const value = body[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string")
+      return jsonResponse({ error: `${field} must be text` }, 400, req);
+    if (value.length > MAX_CONFIRMED_CHARS)
+      return jsonResponse(
+        { error: `${field} must be under ${MAX_CONFIRMED_CHARS} characters` },
+        400,
+        req,
+      );
+    if (value.trim()) confirmed[field] = value.trim();
+  }
   const request: LogCallRequest = {
     outcome: body["outcome"],
     ...(typeof note === "string" ? { note } : {}),
@@ -221,6 +247,8 @@ export async function logCallRoute(
     ...(typeof enrolledAt === "string" ? { enrolledAt } : {}),
     ...(typeof clientKey === "string" ? { clientKey } : {}),
     ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
+    ...(isOfferKey(offerKey) ? { offerKey } : {}),
+    ...confirmed,
   };
   try {
     const member = currentMember(req)?.email ?? null;
@@ -316,12 +344,16 @@ export async function startCallRoute(req: Request): Promise<Response> {
     !isCallTechnique(scriptTechnique)
   )
     return jsonResponse({ error: "unknown scriptTechnique" }, 400, req);
+  const offerKey = body["offerKey"];
+  if (offerKey !== undefined && offerKey !== null && !isOfferKey(offerKey))
+    return jsonResponse({ error: "offerKey must be a brief's offer key" }, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
       playName: typeof playName === "string" ? playName : null,
       member: member.email,
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
+      ...(isOfferKey(offerKey) ? { offerKey } : {}),
     });
     return jsonResponse(call, 200, req);
   } catch (err) {

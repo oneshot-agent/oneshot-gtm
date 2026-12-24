@@ -54,11 +54,11 @@ Once you see what converts best for your audience, pin a winner in **Setup → C
 
 **Research** shows the saved evidence, including human email and LinkedIn replies, the offer and any supporting excerpt from the product brief. A hypothesis is a question to check. **History** shows prior touches, calls, confirmed commitments and available transcripts. Opening a row buys no new research.
 
-Writing a brief uses one paid completion. The next open reuses it while the prompt and relevant evidence stay the same. A due call shares its preview with Cadences. Older briefs keep their original offer check until you choose **Regenerate** for the new format. Wording flags are advisory.
+Writing a brief uses one paid completion. The next open reuses it while the prompt and relevant evidence stay the same. A due call shares its preview with Cadences. A brief is written from the prospect's current offer and keeps a copy of it, so changing the offer writes a new brief on the next open. Older briefs keep their original offer check until you choose **Regenerate** for the new format. Wording flags are advisory.
 
 ## Reviewing a recorded call
 
-After hang-up, review the suggested outcome, editable note and commitments. A tentative invitation still needs confirmation. Choose a timestamp in **Discovery notes** to read the supporting sentence, or search the full transcript. **Copy notes** puts the suggested handoff on your clipboard. Check the details before sharing. Only the note and commitments you save feed later outreach.
+After hang-up, review the suggested outcome, editable note, commitments and [conversation fields](#what-a-call-keeps). A tentative invitation still needs confirmation. Choose a timestamp in **Discovery notes** to read the supporting sentence, or search the full transcript. **Copy notes** puts the suggested handoff on your clipboard. Check the details before sharing. Only what you save feeds later outreach.
 
 Analysis uses one model completion per 16,000-character part, split at sentence boundaries when possible. Each part carries forward the previous summary. The limit is eight completions per analysis. For longer recordings the last pass covers the end. Incomplete analyses are labelled and don't preselect an outcome. The full transcript remains available to review. Manual and unrecorded calls use the same script and outcome controls without transcript analysis.
 
@@ -75,6 +75,14 @@ Analysis uses one model completion per 16,000-character part, split at sentence 
 | Do not contact                                 | Every cadence stops and the person is never contacted again on any channel. |
 
 Replies and the funnel count a call the way they count an email reply. Do not contact is final: a call logged with it cannot be changed to another outcome.
+
+## What a call keeps
+
+**The offer.** Every call keeps the offer it was made with: the text, the steps, the return and the evidence, copied from the brief you called from. A bridged call copies it when it starts, a call you dial yourself when you save it. A prospect with no offer has none on the call. Changing the prospect's offer later never changes a logged call. **History** shows the offer beside each call.
+
+**What you confirmed.** When the outcome says you spoke with the prospect (interested, meeting booked, not now, not interested, do not contact), the panel shows three more fields: **Objection**, **Current process** and **Next step**. After a recorded call they are filled in from the transcript and marked **suggested**. Edit or clear them. Only what the fields hold when you save is kept, up to 1,000 characters each. A call saved with any other outcome keeps none, and changing a call to one of those outcomes removes them. In privacy mode a suggested field is hidden and is not saved.
+
+**What later outreach reads.** Follow-up emails and the next call brief read your saved note, these three fields and your confirmed commitments, from the latest three conversations. They never read the transcript's suggestion. Calls that reached nobody (no answer, voicemail, gatekeeper) are listed apart as attempts, the latest three, with the instruction that no conversation happened and none may be mentioned or implied. A call that reached the wrong person or number is left out.
 
 ## Ringing your phone (bridged calls)
 
@@ -94,7 +102,7 @@ The live bar follows you between pages. It shows who is on a call and whether th
 
 OneShot holds the connection for up to 40 seconds while the dashboard confirms the call. If your phone reaches voicemail, or the prospect has opted out or fallen outside the call window, the prospect is not dialled. If a call's start is uncertain, check its status before trying again.
 
-After hang-up, the dashboard polls OneShot for a speaker-labelled transcript if the call was recorded. Your configured model proposes an outcome, note and commitments. Only what you confirm feeds later follow-ups. The server continues checking if you close the tab. Transcripts still pending six hours after the call started are marked failed.
+After hang-up, the dashboard polls OneShot for a speaker-labelled transcript if the call was recorded. Your configured model proposes an outcome, a note, commitments and the three conversation fields. Only what you confirm feeds later follow-ups. The server continues checking if you close the tab. Transcripts still pending six hours after the call started are marked failed.
 
 ### Cost and limits
 
