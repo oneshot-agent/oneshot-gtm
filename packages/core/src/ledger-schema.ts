@@ -1465,9 +1465,10 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       // Every offer a brief was written from, so a call can name the one its
       // caller read after the brief itself is gone. `ref` hashes the whole
       // snapshot; `offer_key` is the offer's version.
-      // The trigger: confirmed notes belong to a conversation. A writer that
-      // does not know the columns (an older build) cannot leave them behind
-      // a missed-call outcome, to come back on a later correction.
+      // The trigger: confirmed notes belong to a conversation. `setCallOutcome`
+      // clears them in the statement that sets a missed-call outcome. A writer
+      // that does not know the columns (an older build) is refused: it can
+      // neither erase them nor leave them behind that outcome.
       const spoke = CALL_CONVERSATION_OUTCOMES.map((o) => `'${o}'`).join(", ");
       db.exec(`
         CREATE TABLE IF NOT EXISTS call_offers_shown (
@@ -1482,14 +1483,14 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         );
         CREATE INDEX IF NOT EXISTS idx_call_offers_shown_key
           ON call_offers_shown(prospect_id, offer_key, shown_at);
-        CREATE TRIGGER IF NOT EXISTS calls_notes_need_conversation
-          AFTER UPDATE OF outcome ON calls
+        DROP TRIGGER IF EXISTS calls_notes_need_conversation;
+        CREATE TRIGGER IF NOT EXISTS calls_refuse_notes_without_conversation
+          BEFORE UPDATE OF outcome ON calls
           WHEN (NEW.outcome IS NULL OR NEW.outcome NOT IN (${spoke}))
             AND (NEW.objection IS NOT NULL OR NEW.current_process IS NOT NULL
                  OR NEW.next_step IS NOT NULL)
         BEGIN
-          UPDATE calls SET objection = NULL, current_process = NULL, next_step = NULL
-           WHERE id = NEW.id;
+          SELECT RAISE(ABORT, 'this call has confirmed notes: update the server to change it to an outcome where nobody spoke');
         END;
       `);
     },

@@ -223,7 +223,7 @@ describe("migration v69", () => {
     before.insertCall({ prospectId, startedAt: "2026-11-01T10:00:00Z", outcome: "interested" });
     before.close();
     const raw = new Database(dbPath);
-    raw.exec("DROP TRIGGER calls_notes_need_conversation; DROP TABLE call_offers_shown");
+    raw.exec("DROP TRIGGER calls_refuse_notes_without_conversation; DROP TABLE call_offers_shown");
     for (const column of added) raw.exec(`ALTER TABLE calls DROP COLUMN ${column}`);
     raw.exec("PRAGMA user_version = 68");
     raw.close();
@@ -247,7 +247,8 @@ describe("migration v69", () => {
       const named = (name: string) =>
         db.query("SELECT type FROM sqlite_master WHERE name = ?").get(name);
       expect(named("call_offers_shown")).toEqual({ type: "table" });
-      expect(named("calls_notes_need_conversation")).toEqual({ type: "trigger" });
+      expect(named("calls_refuse_notes_without_conversation")).toEqual({ type: "trigger" });
+      expect(named("calls_notes_need_conversation")).toBeNull();
     } finally {
       db.close();
     }
@@ -593,25 +594,29 @@ describe("ledger calls", () => {
     const notes = { objection: "Price", currentProcess: "A spreadsheet", nextStep: "Send terms" };
     const empty = { objection: null, current_process: null, next_step: null };
 
-    it("cannot leave them behind an outcome where nobody spoke, to come back later", () => {
+    const REFUSED =
+      "this call has confirmed notes: update the server to change it to an outcome where nobody spoke";
+
+    it("is refused an outcome where nobody spoke: it neither erases them nor leaves them behind it", () => {
       const db = (ledger as unknown as { db: Database }).db;
       const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
-      const call = ledger.insertCall({
-        prospectId: id,
-        startedAt: "2026-11-01T10:00:00Z",
-        outcome: "interested",
-        ...notes,
-      });
+      const spoke = { prospectId: id, startedAt: "2026-11-01T10:00:00Z", outcome: "interested" };
+      const call = ledger.insertCall({ ...spoke, outcome: "interested", ...notes });
       // An older build corrects the outcome and knows nothing of the three columns.
-      db.prepare("UPDATE calls SET outcome = 'no_answer' WHERE id = ?").run(call);
+      const older = db.prepare("UPDATE calls SET outcome = 'no_answer' WHERE id = ?");
+      expect(() => older.run(call)).toThrow(REFUSED);
+      expect(ledger.getCall(call)).toMatchObject({ outcome: "interested", ...notes });
+      // A call with none is corrected as it always was.
+      const bare = ledger.insertCall({ ...spoke, outcome: "interested" });
+      older.run(bare);
+      expect(ledger.getCall(bare)!.outcome).toBe("no_answer");
+      // This build clears them in the statement that sets the outcome, and passes.
+      expect(ledger.setCallOutcome({ id: call, prospectId: id, outcome: "no_answer" })).toBe(true);
+      expect(ledger.getCall(call)!.outcome).toBe("no_answer");
       expect(storedNotes(db, call)).toEqual(empty);
-      // Corrected back to a conversation with no notes: none return.
-      ledger.setCallOutcome({ id: call, prospectId: id, outcome: "interested" });
-      const view = ledger.getCall(call)!;
-      for (const field of Object.keys(notes)) expect(view).not.toHaveProperty(field);
     });
 
-    it("clears them for exactly the outcomes isCallConversation says nobody spoke", () => {
+    it("is refused for exactly the outcomes isCallConversation says nobody spoke", () => {
       // The trigger's list was written by migration 69 from this constant.
       // Changing it needs a migration that rebuilds the trigger.
       expect(CALL_CONVERSATION_OUTCOMES).toEqual([
@@ -630,11 +635,18 @@ describe("ledger calls", () => {
           outcome: "interested",
           ...notes,
         });
-        db.prepare("UPDATE calls SET outcome = ? WHERE id = ?").run(outcome, call);
-        expect(storedNotes(db, call), String(outcome)).toEqual(
-          isCallConversation(outcome)
-            ? { objection: "Price", current_process: "A spreadsheet", next_step: "Send terms" }
-            : empty,
+        const write = () =>
+          db.prepare("UPDATE calls SET outcome = ? WHERE id = ?").run(outcome, call);
+        if (isCallConversation(outcome)) write();
+        else expect(write, String(outcome)).toThrow(REFUSED);
+        const kept = {
+          objection: "Price",
+          current_process: "A spreadsheet",
+          next_step: "Send terms",
+        };
+        expect(storedNotes(db, call), String(outcome)).toEqual(kept);
+        expect(ledger.getCall(call)!.outcome, String(outcome)).toBe(
+          isCallConversation(outcome) ? outcome : "interested",
         );
       }
     });

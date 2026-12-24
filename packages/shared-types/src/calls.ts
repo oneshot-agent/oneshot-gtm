@@ -28,7 +28,7 @@ export function isCallOutcome(value: unknown): value is CallOutcome {
 
 /**
  * The outcomes where the caller spoke with the prospect. The ledger's
- * `calls_notes_need_conversation` trigger was built from this list: a change
+ * `calls_refuse_notes_without_conversation` trigger was built from this list: a change
  * here needs a migration that rebuilds it.
  */
 export const CALL_CONVERSATION_OUTCOMES = [

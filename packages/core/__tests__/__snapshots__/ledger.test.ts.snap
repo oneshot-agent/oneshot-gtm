@@ -1459,15 +1459,14 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
-      "name": "calls_notes_need_conversation",
-      "sql": "CREATE TRIGGER calls_notes_need_conversation
-          AFTER UPDATE OF outcome ON calls
+      "name": "calls_refuse_notes_without_conversation",
+      "sql": "CREATE TRIGGER calls_refuse_notes_without_conversation
+          BEFORE UPDATE OF outcome ON calls
           WHEN (NEW.outcome IS NULL OR NEW.outcome NOT IN ('interested', 'meeting_booked', 'not_now', 'not_interested', 'do_not_contact'))
             AND (NEW.objection IS NOT NULL OR NEW.current_process IS NOT NULL
                  OR NEW.next_step IS NOT NULL)
         BEGIN
-          UPDATE calls SET objection = NULL, current_process = NULL, next_step = NULL
-           WHERE id = NEW.id;
+          SELECT RAISE(ABORT, 'this call has confirmed notes: update the server to change it to an outcome where nobody spoke');
         END",
       "tbl_name": "calls",
       "type": "trigger",
