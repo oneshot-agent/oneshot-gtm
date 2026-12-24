@@ -40,6 +40,14 @@ export function namedOfferBodyHash(offer: NamedOfferBody): string {
     .slice(0, 16);
 }
 
+/** The stored version of this named offer's current body; null when it was never recorded. Reads only. */
+export function namedOfferVersionOf(db: Database, offer: NamedOffer): number | null {
+  const row = db
+    .query("SELECT version FROM named_offer_versions WHERE offer_id = ? AND body_hash = ?")
+    .get(offer.id, namedOfferBodyHash(offer)) as { version: number } | null;
+  return row?.version ?? null;
+}
+
 /**
  * The version of this named offer's current body, adding the next number when
  * the body is new. A rename alone adds none, and a body put back to an
@@ -49,12 +57,7 @@ export function namedOfferBodyHash(offer: NamedOfferBody): string {
  */
 export function ensureNamedOfferVersion(db: Database, offer: NamedOffer): number {
   const hash = namedOfferBodyHash(offer);
-  const read = (): number | null =>
-    (
-      db
-        .query("SELECT version FROM named_offer_versions WHERE offer_id = ? AND body_hash = ?")
-        .get(offer.id, hash) as { version: number } | null
-    )?.version ?? null;
+  const read = (): number | null => namedOfferVersionOf(db, offer);
   // A second pass only if another body took the number between the read and the write.
   for (let attempt = 0; attempt < 3; attempt++) {
     const known = read();

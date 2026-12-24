@@ -56,11 +56,11 @@ With [named offers or approved terms](./prompt-inputs.md#the-prospect-offer) in 
 - **Ask first** is the named offer's own question, adapted to this firm. After a conversation you logged, it asks what your confirmed objection, current process and next step leave open.
 - **They confirm** is what to say when they have the problem: the work you would do for them, and how success would be agreed before starting.
 - **Not a problem** is a graceful exit when they don't have it or already handle it: it asks what they do today and makes no second pitch.
-- **Price** is what to say if they ask about price: one of your approved terms, quoted as you wrote it. If the model rewords the term, the panel shows your own wording. With no approved terms it defers until the work is scoped, and never names a number.
+- **Price** is what to say if they ask about price: one of your approved terms, exactly as you wrote it. The model only picks which one; with no pick, it is the term the offer names, else your first. With no approved terms it is a fixed line that defers until the work is scoped and names no number.
 
-A price in any spoken line that is not one of your approved terms, as written, is flagged under **Check the wording** (`price-not-approved`).
+A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, seat or user, a percentage off, a discount or a free trial.
 
-The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. Without named offers or approved terms, **Ask first** is the brief's first question and the three paths are absent.
+The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
 
 ### Comparing script techniques
 

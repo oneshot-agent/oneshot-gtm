@@ -642,6 +642,7 @@ function applySetup(body: SetupRequest, member: string | null): void {
 
   const previousAI = aiFingerprint();
   saveServerConfig(merged, member, "setup");
+  if (body.offers !== undefined) recordNamedOfferVersions(merged);
 
   for (const id of remove) {
     try {
@@ -1333,6 +1334,20 @@ export function mergeApprovedTerms(
     (list) => approvedTermsOf({ approvedTerms: list }),
     { entries: NAMED_OFFER_LIMITS.terms, chars: NAMED_OFFER_LIMITS.term },
   );
+}
+
+/**
+ * A saved named offer's body is its next version from the save on, so no
+ * read ever has to record one. Never fails the save: an offer whose version
+ * could not be stored gets it when it is next fitted.
+ */
+function recordNamedOfferVersions(cfg: OneShotConfig): void {
+  try {
+    const ledger = getLedger();
+    for (const offer of namedOffersOf(cfg)) ledger.ensureNamedOfferVersion(offer);
+  } catch {
+    // The config is saved either way.
+  }
 }
 
 const NAMED_OFFER_TEXTS = ["name", "problem", "question", "work", "verify"] as const;

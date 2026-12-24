@@ -166,7 +166,12 @@ export async function regenerateQueueRowOffer(
   });
   if (!set) return "no-offer";
   if (isOfferSkipped(set)) {
-    const patch = offerSkipPatch(storedOffer(row.payload_json), set.skipped);
+    const patch = offerSkipPatch(
+      storedOffer(row.payload_json),
+      set.skipped,
+      undefined,
+      safeParseJsonRecord(row.payload_json)?.["offerSkip"],
+    );
     if (!getLedger().patchLiveQueuePayload({ id: row.id, patch })) return "not-live";
     return { skipped: set.skipped };
   }

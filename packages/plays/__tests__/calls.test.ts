@@ -61,6 +61,7 @@ const {
   callBriefFor,
   parseCallBrief,
   callBriefFlags,
+  saysUnapprovedPrice,
   PRICING_DEFERRAL,
 } = await import("../src/_calls.ts");
 
@@ -2522,12 +2523,18 @@ describe("the call guide on a named offer and approved terms", () => {
       origin: "derived",
     });
     // A reply carrying the guide's lines anyway: none is read.
-    responses.push(brief({ pricing: "It's $500 a month." }), brief({}));
+    const funded = "Yeah, so quick background, we raised a $40M Series B last year.";
+    responses.push(
+      brief({ pricing: "It's $500 a month.", background: funded }),
+      brief({ background: funded }),
+    );
     const plain = await callBriefFor({ prospectId: id, playName: PLAY });
     expect(prompts[0]).toMatch(/^prompt:call-brief\n/);
     expect(prompts[0]).not.toMatch(/NAMED OFFER|OFFER FIT|APPROVED TERMS/);
     for (const key of ["discovery", "ifConfirmed", "exit", "pricing"])
       expect(plain).not.toHaveProperty(key);
+    // No guide, no price check: the brief's flags are what they always were.
+    expect(plain.flags).not.toContain("price-not-approved");
     // With approved terms the same inputs gain one block, and nothing else moves.
     cfg = { ...cfg, approvedTerms: [PILOT] };
     const guided = await callBriefFor({ prospectId: id, playName: PLAY });
@@ -2536,6 +2543,7 @@ describe("the call guide on a named offer and approved terms", () => {
     const block = `\n\nAPPROVED TERMS (the only commercial terms and prices to say, exactly as written):\n- ${PILOT}`;
     expect(userOf(prompts[1]!)).toContain(block);
     expect(userOf(prompts[1]!).replace(block, "")).toBe(userOf(prompts[0]!));
+    expect(guided.flags).toContain("price-not-approved");
   });
 
   it("feeds the named offer as it was fitted, the fit and the terms, and reads the four lines", async () => {
@@ -2547,6 +2555,8 @@ describe("the call guide on a named offer and approved terms", () => {
     cfg = { ...cfg, offers: [{ ...NAMED, question: "who owns renewals?" }] };
     responses.push(brief({ pricing: `Sure, so it's simple. ${PILOT}` }));
     const out = await callBriefFor({ prospectId: id, playName: PLAY });
+    // Read again, served from the stored brief.
+    await callBriefFor({ prospectId: id, playName: PLAY });
     expect(prompts[0]).toContain(
       [
         "NAMED OFFER (the offer this call tests; its problem is a hypothesis until they confirm it):",
@@ -2567,11 +2577,11 @@ describe("the call guide on a named offer and approved terms", () => {
         `- ${PILOT}`,
       ].join("\n"),
     );
-    expect(out).toMatchObject({ ...GUIDE, pricing: `Sure, so it's simple. ${PILOT}` });
-    // The approved term, quoted as written, is not a flagged price.
+    // The pricing line is the term as the founder wrote it, never the model's sentence.
+    expect(out).toMatchObject({ ...GUIDE, pricing: PILOT });
     expect(out.flags).not.toContain("price-not-approved");
-    // The edit was recorded as the offer's next version when the brief was read.
-    expect(ledger.listNamedOfferVersions(NAMED.id).map((v) => v.version)).toEqual([1, 2]);
+    // Reading a brief writes nothing: the edit is a version once it is saved or fitted.
+    expect(ledger.listNamedOfferVersions(NAMED.id).map((v) => v.version)).toEqual([1]);
   });
 
   it("is written again when the terms change or a conversation is confirmed", async () => {
@@ -2612,26 +2622,49 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(actual.loadPrompt("call-brief")).not.toMatch(/ifConfirmed|NAMED OFFER|APPROVED TERMS/);
   });
 
-  it("a pricing question with no approved terms gets the deferral, never a number", async () => {
+  it("a pricing question with no approved terms gets the deferral, whatever the model wrote", async () => {
     callsOn();
     cfg = { ...cfg, offers: [NAMED] };
     const id = enroll();
     fit(id, { terms: undefined });
     responses.push(
-      brief({ pricing: "Usually it's around $500 a month." }),
-      brief({ pricing: "Honestly, let's scope it first and then I'll come back with terms." }),
+      brief({ pricing: "Usually it's about 2k a month." }),
+      brief({ pricing: "Honestly, let's scope it first." }),
       brief({ pricing: "" }),
     );
-    const priced = await callBriefFor({ prospectId: id, playName: PLAY });
-    expect(priced.pricing).toBe(PRICING_DEFERRAL);
-    expect(prompts[0]).not.toContain("APPROVED TERMS");
-    const deferred = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
-    expect(deferred.pricing).toBe(
-      "Honestly, let's scope it first and then I'll come back with terms.",
-    );
-    const silent = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
-    expect(silent.pricing).toBe(PRICING_DEFERRAL);
+    expect(prompts[0] ?? "").not.toContain("APPROVED TERMS");
+    for (const regenerate of [false, true, true]) {
+      const out = await callBriefFor({ prospectId: id, playName: PLAY, regenerate });
+      expect(out.pricing).toBe(PRICING_DEFERRAL);
+      expect(out.flags).not.toContain("price-not-approved");
+    }
     expect(PRICING_DEFERRAL).not.toMatch(/\d/);
+  });
+
+  it("with approved terms the pricing line is one entry as written: the model only picks which", async () => {
+    callsOn();
+    const MONTHLY = "Month to month after the pilot, 1,500 per month.";
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT, MONTHLY] };
+    const id = enroll();
+    fit(id);
+    const picked = async (pricing: string) => {
+      responses.push(brief({ pricing }));
+      const out = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
+      expect(out.flags).not.toContain("price-not-approved");
+      return out.pricing;
+    };
+    // Named exactly, in other case and spacing, or quoted inside a sentence.
+    expect(await picked(MONTHLY)).toBe(MONTHLY);
+    expect(await picked("month to month after the pilot,  1,500 per month")).toBe(MONTHLY);
+    expect(await picked(`Sure, so. ${MONTHLY} That's it.`)).toBe(MONTHLY);
+    // Reworded, invented or missing: the offer's own term, never the model's text.
+    expect(await picked("It's two grand, so $2,000 all in, or 20% off if you sign now.")).toBe(
+      PILOT,
+    );
+    expect(await picked("")).toBe(PILOT);
+    // No term on the offer: the first approved one.
+    fit(id, { terms: undefined, offer: "Renegotiate next quarter's renewals" });
+    expect(await picked("about 2k a month")).toBe(PILOT);
   });
 
   it("a price in a spoken line that is not an approved term raises price-not-approved", async () => {
@@ -2640,33 +2673,89 @@ describe("the call guide on a named offer and approved terms", () => {
     const id = enroll();
     fit(id);
     responses.push(
-      brief({
-        ifConfirmed: "We'd do one batch for $1,500 and agree what counts first.",
-        pricing: `Sure. ${PILOT}`,
-      }),
-      // The term reworded: the founder's own wording is shown instead.
-      brief({ pricing: "It's two grand for a four-week pilot, so $2,000 all in." }),
+      brief({ ifConfirmed: "We'd do one batch at about 2k a month and agree what counts first." }),
+      brief({ offer: `So basically we take one batch. ${PILOT}` }),
     );
     const flagged = await callBriefFor({ prospectId: id, playName: PLAY });
     expect(flagged.flags).toContain("price-not-approved");
-    const reworded = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
-    expect(reworded.pricing).toBe(PILOT);
-    expect(reworded.flags).not.toContain("price-not-approved");
-    // The check itself, with and without the terms.
+    // The approved term as written, in any line, is not a flagged price.
+    const quoted = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
+    expect(quoted.flags).not.toContain("price-not-approved");
+    // The check itself: on with the guide (even with no terms), off without it.
     const spoken = parseCallBrief(brief({}), {
       firstName: "Dana",
       fullName: "Dana Smith",
       founderName: "Sam",
       product: null,
-      offer: `We'd start with ${PILOT}`,
+      offer: null,
       emailed: false,
     });
-    expect(callBriefFlags({ ...spoken, offer: `So basically. ${PILOT}` }, [PILOT])).not.toContain(
-      "price-not-approved",
-    );
-    expect(callBriefFlags({ ...spoken, offer: `So basically. ${PILOT}` })).toContain(
-      "price-not-approved",
-    );
+    const priced = { ...spoken, offer: `So basically. ${PILOT}` };
+    expect(callBriefFlags(priced, [PILOT])).not.toContain("price-not-approved");
+    expect(callBriefFlags(priced, [])).toContain("price-not-approved");
+    expect(callBriefFlags(priced)).not.toContain("price-not-approved");
+  });
+
+  it("hears a price in the ways one is said, and not in a count or a year", () => {
+    const said = [
+      "it's $500",
+      "that's € 40 each",
+      "USD 500 to start",
+      "around 500 dollars",
+      "about 2k a month",
+      "1.5k per seat",
+      "1,500 per month",
+      "40/user",
+      "20% off the first quarter",
+      "10 percent off",
+      "we could do a discount",
+      "there's a free trial",
+    ];
+    for (const line of said) expect(saysUnapprovedPrice(line, []), line).toBe(true);
+    const unsaid = [
+      "you have 40 vendors and 3 sites",
+      "since 2020 you've grown to 1,200 staff",
+      "give me 30 seconds",
+      "10 to 15 minutes, maybe 2 calls a month",
+      "about 20% of renewals slip",
+      "a team of 5 m and a",
+      "24/7 cover",
+    ];
+    for (const line of unsaid) expect(saysUnapprovedPrice(line, []), line).toBe(false);
+    // An approved term is exempt only as written, whole.
+    expect(saysUnapprovedPrice(`Sure. ${PILOT}`, [PILOT])).toBe(false);
+    expect(saysUnapprovedPrice("A four-week pilot at $2,000.", [PILOT])).toBe(true);
+    expect(saysUnapprovedPrice(`${PILOT} Or $1,800 if you sign today.`, [PILOT])).toBe(true);
+  });
+
+  it("a play that makes no offer gets no guide, whatever is configured", async () => {
+    callsOn();
+    const id = enroll();
+    ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test", phone: "+15126531199" });
+    responses.push(BRIEF_JSON, brief({}), brief({}), brief({}));
+    const before = await callBriefFor({ prospectId: id, playName: PLAY });
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT], noOfferPlays: [PLAY] };
+    const off = await callBriefFor({ prospectId: id, playName: PLAY });
+    // The same prompt and the same key as with nothing configured: nothing is rewritten.
+    expect(off.contextKey).toBe(before.contextKey);
+    expect(prompts).toHaveLength(1);
+    expect(off).not.toHaveProperty("pricing");
+    // A shipped no-offer play, and a prospect in no play at all.
+    registerSequence({ playName: "multiplier", steps: effectiveSequence(PLAY)!.steps });
+    const other = ledger.upsertProspect({ name: "Ari Cole", email: "ari@acme.test" });
+    enrollInCadence({ prospectId: other, playName: "multiplier" });
+    for (const input of [
+      { prospectId: other, playName: "multiplier" },
+      { prospectId: ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" }) },
+    ]) {
+      const out = await callBriefFor(input);
+      expect(out).not.toHaveProperty("pricing");
+      expect(out).not.toHaveProperty("discovery");
+    }
+    expect(prompts.slice(1).join("\n")).not.toMatch(/APPROVED TERMS|call-guide/);
+    // The play makes offers again: the guide is back.
+    cfg = { ...cfg, noOfferPlays: [] };
+    expect((await callBriefFor({ prospectId: id, playName: PLAY })).pricing).toBe(PILOT);
   });
 
   it("asks the named offer's own question when the model gives none", async () => {

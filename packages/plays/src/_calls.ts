@@ -55,9 +55,14 @@ import {
   type ProspectRecord,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
-import { firstNameFrom, hardBanFlags, lintEmail, quotesSpan, voiceBlock } from "./_lib.ts";
+import { allowedSpanPattern, firstNameFrom, lintEmail, quotesSpan, voiceBlock } from "./_lib.ts";
 import { callTechniqueBlock, callTechniqueFor } from "./_call-technique.ts";
-import { approvedTerm, namedOfferVersions, offerBlock, offerSetupOf } from "./_prospect-offer.ts";
+import {
+  approvedTerm,
+  offerBlock,
+  offerSetupOf,
+  playMakesSequenceOffer,
+} from "./_prospect-offer.ts";
 import { recentPostsBlock } from "./_recent-posts.ts";
 import type { SequenceOfferValue } from "./_sequence-offer.ts";
 import {
@@ -285,7 +290,7 @@ export function parseCallBrief(
     if (ifConfirmed) brief.ifConfirmed = ifConfirmed;
     const exit = clipLine(parsed["exit"], 320);
     if (exit) brief.exit = exit;
-    brief.pricing = pricingLine(clipLine(parsed["pricing"], 480), guide);
+    brief.pricing = pricingLine(str(parsed["pricing"]), guide);
   }
   return brief;
 }
@@ -294,31 +299,59 @@ export function parseCallBrief(
 export const PRICING_DEFERRAL =
   "I don't want to put a number on it before we've scoped the work together. Let's agree what it covers first, and then I'll come back with terms.";
 
-/** True when the text states a price or a discount outside the approved terms as written. */
-function statesUnapprovedPrice(text: string, approved: readonly string[]): boolean {
-  return hardBanFlags(text, approved).some((f) => f !== "hard-ban:link");
+/**
+ * The line for a price question, never the model's own wording. With
+ * approved terms it is one entry as the founder wrote it: the one the model
+ * returned or quoted, else the offer's own term, else the first. With none
+ * it is `PRICING_DEFERRAL`.
+ */
+function pricingLine(chosen: string, guide: CallGuide): string {
+  if (guide.terms.length === 0) return PRICING_DEFERRAL;
+  return (
+    approvedTerm(chosen, guide.terms) ??
+    guide.terms.find((term) => quotesSpan(chosen, term)) ??
+    guide.offerTerms ??
+    guide.terms[0]!
+  );
 }
 
 /**
- * The line for a price question. With approved terms: the model's line when
- * it quotes one as written and adds no other price, else the offer's own
- * term, else the first, as the founder wrote it. With none: the model's
- * line when it states no price, else `PRICING_DEFERRAL`.
+ * What a spoken line says when it names a price or a commercial term: a
+ * currency sign or code with a number, an amount per month, year, seat or
+ * user, a percentage off, a discount or a free trial. A bare count or a year
+ * is none of these. Repeats are bounded, so no line can make a pattern slow.
  */
-function pricingLine(written: string | null, guide: CallGuide): string {
-  const clean = written !== null && !statesUnapprovedPrice(written, guide.terms);
-  if (guide.terms.length === 0) return clean ? written : PRICING_DEFERRAL;
-  if (clean && guide.terms.some((term) => quotesSpan(written, term))) return written;
-  return guide.offerTerms ?? guide.terms[0]!;
+const SPOKEN_PRICE: readonly RegExp[] = [
+  /\p{Sc}\s?\d/u,
+  /\b(?:usd|eur|gbp|cad|aud)\s?\d/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|dollars?|euros?|pounds?|bucks)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]\s{1,3}(?:per|a|an|each|every)\s{1,3}(?:month|year|seat|user)\b/i,
+  /\b\d[\d,.]{0,12}\s{0,3}(?:per|\/)\s{0,3}(?:month|year|seat|user)\b/i,
+  /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}off\b/i,
+  /\bdiscount\w{0,6}\b|\bfree trial\b/i,
+];
+
+/** True when the text names a price or a commercial term outside the approved terms as written. */
+export function saysUnapprovedPrice(text: string, approvedTerms: readonly string[]): boolean {
+  let rest = text;
+  for (const term of approvedTerms) {
+    const span = allowedSpanPattern(term);
+    if (span) rest = rest.replace(span, " ");
+  }
+  return SPOKEN_PRICE.some((pattern) => pattern.test(rest));
 }
 
 /**
  * Advisory writing flags on a brief: the email lint over its text (slogan
- * lines, stock phrases, punctuation), with the subject checks off, a
- * voicemail past about 20 seconds, and a price in any line that is not one
- * of `approvedTerms` as written. They warn; they never block a call.
+ * lines, stock phrases, punctuation), with the subject checks off, and a
+ * voicemail past about 20 seconds. With the guide on (`approvedTerms` given,
+ * empty for none approved), also a price in any line that is not one of
+ * them as written. They warn; they never block a call.
  */
-export function callBriefFlags(brief: CallBrief, approvedTerms: readonly string[] = []): string[] {
+export function callBriefFlags(
+  brief: CallBrief,
+  approvedTerms: readonly string[] | null = null,
+): string[] {
   const text = callBriefText(brief);
   const flags = lintEmail("call brief", text, 400, undefined, { threadedSubject: true }).filter(
     // Rules about an email's shape or email-only CTAs, not about what is said out loud.
@@ -330,8 +363,7 @@ export function callBriefFlags(brief: CallBrief, approvedTerms: readonly string[
   const words = brief.voicemail.split(/\s+/).filter(Boolean).length;
   if (words > VOICEMAIL_MAX_WORDS) flags.push(`voicemail-long: ${words} words`);
   // A price is said only as an approved term, exactly as the founder wrote it.
-  if (hardBanFlags(text, approvedTerms).includes("hard-ban:price"))
-    flags.push("price-not-approved");
+  if (approvedTerms && saysUnapprovedPrice(text, approvedTerms)) flags.push("price-not-approved");
   return [...new Set(flags)];
 }
 
@@ -422,18 +454,19 @@ interface CallGuide {
  * offer was fitted from, as stored then), OFFER FIT (what the research
  * shows, apart from what is assumed) and APPROVED TERMS, each only when
  * there is something to say. Null when the workspace has no named offers
- * and no approved terms and the offer was fitted from none: the brief is
- * then written exactly as before.
+ * and no approved terms and the offer was fitted from none, and for a play
+ * whose sequence makes no offer (the check that withholds OFFER,
+ * `offerBlock`): the brief is then written exactly as before. Reads only.
  */
 function callGuideOf(
   offer: SequenceOfferValue | null,
   cfg: OneShotConfig,
+  playName: string | null,
 ): { guide: CallGuide; blocks: string[] } | null {
+  if (!playName || !playMakesSequenceOffer(playName, cfg)) return null;
   const setup = offerSetupOf(cfg);
   const named = isNamedOfferRef(offer?.named) ? offer.named : null;
   if (!setup && !named) return null;
-  // Reading the versions records a body edited since as the next one.
-  if (process.env["ONESHOT_GTM_DEMO"] !== "1") namedOfferVersions(setup);
   const terms = approvedTermsOf(cfg);
   const offerTerms = approvedTerm(str(offer?.terms), terms);
   let body: Pick<NamedOffer, "problem" | "question" | "work" | "verify"> | null = null;
@@ -588,7 +621,7 @@ function briefInputs(input: BriefInput) {
   const personLines = personContextLines(prospect);
   const postsBlock = callPostsBlock(prospect);
   const voice = voiceBlock("call");
-  const fitted = callGuideOf(offer, cfg);
+  const fitted = callGuideOf(offer, cfg, playName);
   const prospectKey = prospect.email?.trim().toLowerCase() || `prospect:${prospect.id}`;
   const defaultTechnique = callTechniqueFor(cfg, prospectKey);
   const technique = input.technique ?? defaultTechnique;
@@ -665,7 +698,7 @@ export async function buildCallBrief(
     contextKey,
     // Null says it was written with no offer; a call logged from it keeps none.
     offerSnapshot,
-    flags: callBriefFlags(brief, approvedTermsOf(cfg)),
+    flags: callBriefFlags(brief, guide ? guide.terms : null),
   };
 }
 

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +14,8 @@ const llm = {
   judgeInputs: [] as string[],
   /** Every prompt read: its name and the options it was read with. */
   prompts: [] as Array<[name: string, options: unknown]>,
+  /** The output room each writer call asked for. */
+  maxTokens: [] as Array<number | undefined>,
 };
 const cfg: Record<string, unknown> & { productBrief: string; productOneLiner: string } = {
   founderName: "Founder",
@@ -36,12 +39,16 @@ vi.mock("@oneshot-gtm/intel", async () => {
       llm.prompts.push([name, options]);
       return name;
     },
-    complete: async (input: { messages: Array<{ role: string; content: string }> }) => {
+    complete: async (input: {
+      messages: Array<{ role: string; content: string }>;
+      maxTokens?: number;
+    }) => {
       if (input.messages[0]?.content === "prospect-offer-judge") {
         llm.judgeInputs.push(input.messages.at(-1)?.content ?? "");
         return { content: llm.judge.shift() ?? "{}", provider: "t", model: "t", costUsd: 0.001 };
       }
       llm.inputs.push(input.messages.at(-1)?.content ?? "");
+      llm.maxTokens.push(input.maxTokens);
       return {
         content: llm.replies.shift() ?? "{}",
         provider: "t",
@@ -63,6 +70,7 @@ const {
   offerSetupCurrent,
   offerSetupHash,
   offerSkipIsCurrent,
+  offerSkipPatch,
   offerInputHash,
   rankByScores,
   OFFER_PROMPT_VERSION,
@@ -164,6 +172,7 @@ beforeEach(() => {
   llm.judge = [];
   llm.judgeInputs = [];
   llm.prompts = [];
+  llm.maxTokens = [];
   delete cfg["offers"];
   delete cfg["approvedTerms"];
   delete cfg["offerJudge"];
@@ -239,6 +248,7 @@ describe("with no named offers and no approved terms, nothing changes", () => {
     );
     expect(offerSetupHash(cfg as never)).toBeNull();
     expect(Object.keys(offers[0]!).at(-1)).toBe("derivedAt");
+    expect(llm.maxTokens).toEqual([3000]);
   });
 
   it("keeps the model's order whatever scores a judge returned", async () => {
@@ -352,6 +362,40 @@ describe("an offer fitted from a named offer", () => {
     expect(offers.map((o) => o.named?.id)).toEqual(["stalled-deals"]);
   });
 
+  it("gives every writer round room for five fitted offers", async () => {
+    cfg["offerWriter"] = { rounds: 2 };
+    // A lint repair, then a replacement and a rescue after the judge passes none.
+    llm.replies = [
+      JSON.stringify({ offers: [{ ...fitted, named: "another-offer" }] }),
+      JSON.stringify({ offers: [fitted] }),
+      JSON.stringify({ offers: [second] }),
+      JSON.stringify({ offers: [third] }),
+    ];
+    llm.judge = [scored([["weak", null]]), scored([["weak", null]]), scored([["weak", null]])];
+    await deriveOffers({ target, playName: "new-business" });
+    delete cfg["offerWriter"];
+    expect(llm.maxTokens).toEqual([6000, 6000, 6000, 6000]);
+  });
+
+  describe("on a demo install", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("fitting records no version: it reads the one already stored", async () => {
+      vi.stubEnv("ONESHOT_GTM_DEMO", "1");
+      const unseen = { ...NAMED, id: "never-recorded" };
+      cfg["offers"] = [NAMED, unseen];
+      const before = getLedger().listNamedOfferVersions(NAMED.id).length;
+      llm.replies = [JSON.stringify({ offers: [fitted, { ...second, named: unseen.id }] })];
+      llm.judge = [scored([["relevant", [1, 1, 1, 1, 1]]])];
+      const { offers } = await deriveOffers({ target, playName: "new-business" });
+      expect(getLedger().listNamedOfferVersions(unseen.id)).toEqual([]);
+      expect(getLedger().listNamedOfferVersions(NAMED.id)).toHaveLength(before);
+      // The offer recorded before the demo keeps its version; the other has none to name.
+      expect(offers.map((o) => o.named?.id)).toEqual([NAMED.id]);
+      expect(offers[0]!.named!.version).toBeGreaterThan(0);
+    });
+  });
+
   it("mid-sequence the thread's work comes first: an offer may fit no named offer", async () => {
     const { named: _named, ...unnamed } = fitted;
     llm.replies = [JSON.stringify({ offers: [unnamed] })];
@@ -421,6 +465,47 @@ describe("the fitted offer's lint", () => {
     expect(flags({ hypotheses: ["they lose 30% of deals to timing"] })).toEqual([
       "hypothesis-as-fact:30",
     ]);
+  });
+
+  it("reads a number whole: one inside a longer number is not that number", () => {
+    const dated = `${research}\nfounded in 2020, 1,200 accounts, a 0.25 point rise`;
+    const value = (text: string) => lintOffer({ ...parts, value: text }, dated, "", "", [], setup);
+    expect(value("could reopen 20 deals")).toEqual(["hypothesis-as-fact:20"]);
+    expect(value("could reopen 200 deals")).toEqual(["hypothesis-as-fact:200"]);
+    expect(value("could move the rate 25 points")).toEqual(["hypothesis-as-fact:25"]);
+    expect(value("could reopen some of the 1,200 accounts, as in 2020.")).toEqual([]);
+    expect(
+      lintOffer({ ...parts, verify: "reopened deals within 20 days" }, dated, "", "", [], setup),
+    ).toEqual(["number-not-in-research:20"]);
+  });
+
+  it("a fitted offer may repeat a number its own named offer states", () => {
+    const sized = {
+      ...NAMED,
+      work: "review the last 12 months of stalled deals and reopen up to 50 of them",
+    };
+    const fit = {
+      ...parts,
+      offer: "reopen up to 50 of the deals closed lost in the last 12 months",
+      return: "reopened deals from the last 12 months, counted per booked follow-up",
+      fit: "their firm: the review of the last 12 months stopped with the crm move",
+    };
+    const under = (named: typeof NAMED, over: Record<string, unknown> = {}) =>
+      lintOffer({ ...fit, ...over }, research, "", "", [], { named: [named], terms: TERMS });
+    expect(under(sized)).toEqual([]);
+    // Not from another named offer, not inside a longer number, and not for an unfitted offer.
+    expect(under(NAMED)).toEqual([
+      "number-not-in-research:50",
+      "number-not-in-research:12",
+      "number-not-in-research:12",
+      "number-not-in-research:12",
+    ]);
+    expect(under(sized, { steps: "reads 5 deals a day, checks which accounts changed" })).toEqual([
+      "number-not-in-research:5",
+    ]);
+    expect(lintOffer(fit, research).length).toBe(4);
+    // What is assumed still needs the research, whatever the named offer says.
+    expect(under(sized, { value: "could reopen 50 deals" })).toEqual(["hypothesis-as-fact:50"]);
   });
 
   it("keeps the price, guarantee and number checks on the new fields", () => {
@@ -684,6 +769,40 @@ describe("offerSetupHash: unsent, unedited offers follow the named offers and te
     const under = { ...skip, setupHash: offerSetupHash({ offers: [NAMED] })! };
     expect(offerSkipIsCurrent(under, "h", { offers: [NAMED] })).toBe(true);
     expect(offerSkipIsCurrent(under, "h", {})).toBe(false);
+  });
+
+  it("a skip written after the setup is cleared carries none of the old skip's stamps", () => {
+    const old = {
+      why: "no offer passed the relevance check after 3 rewrites",
+      version: OFFER_PROMPT_VERSION,
+      inputHash: "h",
+      productHash: "p",
+      setupHash: offerSetupHash({ offers: [NAMED] })!,
+      writerHash: "w",
+      skippedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const fresh = { ...old, why: "nothing fits", skippedAt: "2026-12-02T00:00:00.000Z" };
+    const { setupHash: _setup, writerHash: _writer, ...plainSkip } = fresh;
+    const patch = offerSkipPatch(null, plainSkip, {}, old);
+    expect(patch.offerSkip).toEqual({ ...plainSkip, setupHash: null, writerHash: null });
+    // As the ledger applies it: a merge patch, where only a null removes a key.
+    const db = new Database(":memory:");
+    const merged = (p: unknown) =>
+      JSON.parse(
+        (
+          db
+            .query("SELECT json_patch(?, ?) AS j")
+            .get(JSON.stringify({ offerSkip: old }), JSON.stringify(p)) as { j: string }
+        ).j,
+      ) as { offerSkip: typeof old };
+    expect(merged(patch).offerSkip).toEqual(plainSkip);
+    expect(offerSkipIsCurrent(merged(patch).offerSkip, "h", {})).toBe(true);
+    // Without the nulls the old stamp stays, and the writer is asked on every pass.
+    expect(offerSkipIsCurrent(merged({ offerSkip: plainSkip }).offerSkip, "h", {})).toBe(false);
+    db.close();
+    // No skip before, or one with the same keys: the patch is the skip itself.
+    expect(offerSkipPatch(null, plainSkip, {}).offerSkip).toEqual(plainSkip);
+    expect(offerSkipPatch(null, fresh, {}, old).offerSkip).toEqual(fresh);
   });
 
   it("New offers keeps no strong offer written under another setup", () => {

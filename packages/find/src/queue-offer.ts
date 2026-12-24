@@ -243,7 +243,7 @@ function offerPayloadChange(
   if (!set.changed) return null;
   if (isOfferSkipped(set)) {
     // A stale or weak set goes with it: the row is held `no-offer`, not shown one.
-    const patch = offerSkipPatch(payload["offer"], set.skipped);
+    const patch = offerSkipPatch(payload["offer"], set.skipped, undefined, payload["offerSkip"]);
     const fallback: JsonRecord = { ...payload, offerSkip: set.skipped };
     if (patch.offer === null) {
       delete fallback["offer"];

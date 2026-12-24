@@ -198,6 +198,23 @@ describe("commandRejudgeOffers", () => {
     expect(writerMock).not.toHaveBeenCalled();
   });
 
+  it("a new verdict replaces the old one's ranking scores, or drops them when it has none", async () => {
+    const scores = { value: 2, stall: 2, delivery: 2, verify: 2, terms: 2 };
+    const id = enqueue({
+      offer: offer(A, { ...weakFields, scores }),
+      offerCandidates: [offer(A, { ...weakFields, scores }), offer(B, { ...weakFields, scores })],
+    });
+    verdictFor.set(A, verdict("relevant", 0.66, true));
+    verdictFor.set(B, {
+      ...verdict("relevant", 0.7, true),
+      scores: { value: 1, stall: 0, delivery: 1, verify: 1, terms: 1 },
+    });
+    await commandRejudgeOffers({ dryRun: false });
+    const p = payloadOf(id);
+    expect(p.offer).not.toHaveProperty("scores");
+    expect(p.offerCandidates.map((o) => o.scores?.value)).toEqual([undefined, 1]);
+  });
+
   it("switches to the first passing candidate when the active one still fails, and reports it", async () => {
     const id = enqueue(
       {
@@ -518,6 +535,26 @@ describe("commandRewriteWeakOffers", () => {
     expect(p).not.toHaveProperty("offerCandidates");
     expect(p["offerSkip"]).toEqual(skip);
     expect(ledger.getQueueRow(id)!.last_draft_json).toBeNull();
+  });
+
+  it("the skip it writes replaces the row's old one whole, on the real ledger", async () => {
+    // Left by a skip written while the workspace had named offers.
+    const old = {
+      why: "no named offer fits",
+      version: "offer-v9",
+      inputHash: "h0",
+      productHash: "p",
+      setupHash: "1111111111111111",
+      skippedAt: "2026-10-28T00:00:00.000Z",
+    };
+    const id = enqueue({ offer: weak(A), offerCandidates: [weak(A)], offerSkip: old });
+    const skip = { ...old, why: "nothing fits", inputHash: "h1", setupHash: undefined };
+    delete skip.setupHash;
+    writerMock.mockResolvedValue({ skipped: skip });
+    await commandRewriteWeakOffers({ dryRun: false });
+    const p = JSON.parse(ledger.getQueueRow(id)!.payload_json) as Record<string, unknown>;
+    expect(p["offerSkip"]).toEqual(skip);
+    expect(p["offerSkip"]).not.toHaveProperty("setupHash");
   });
 
   it("selects active sequences whose every offer is weak, never one the first email carried", () => {

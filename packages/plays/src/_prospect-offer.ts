@@ -89,6 +89,14 @@ export const OFFER_MAX = {
 /** Most `hypotheses` kept on one offer. */
 const HYPOTHESES_MAX = 4;
 
+/**
+ * Output room for one writer reply. A fitted offer adds up to about 1,800
+ * characters (`value`, `stall`, `verify`, a term and four hypotheses), so
+ * five of them need twice the room: a reply cut short parses to nothing.
+ */
+const WRITER_MAX_TOKENS = 3000;
+const FITTED_WRITER_MAX_TOKENS = 6000;
+
 /** Offers written per prospect, ranked by return; the first is active. */
 export const OFFER_COUNT = 5;
 /** Angles written per active offer: the intro takes one, each follow-up another. */
@@ -393,15 +401,20 @@ export function offerSetupCurrent(stored: { setupHash?: unknown }, cfg: OfferSet
 }
 
 /**
- * Each configured named offer's current version (`ensureNamedOfferVersion`),
- * by id: reading it is what records an edited body as the next version. An
- * id is left out when its version could not be read or stored.
+ * Each configured named offer's current version, by id, for an offer about
+ * to be fitted: a body edited since is recorded as the next version here
+ * (`ensureNamedOfferVersion`). A demo install writes nothing and reads the
+ * version it has. An id is left out when its version is not known.
  */
 export function namedOfferVersions(setup: OfferSetup | null): Map<string, number> {
   const out = new Map<string, number>();
+  const readOnly = process.env["ONESHOT_GTM_DEMO"] === "1";
   for (const offer of setup?.named ?? []) {
     try {
-      out.set(offer.id, getLedger().ensureNamedOfferVersion(offer));
+      const version = readOnly
+        ? getLedger().namedOfferVersionOf(offer)
+        : getLedger().ensureNamedOfferVersion(offer);
+      if (version !== null) out.set(offer.id, version);
     } catch (err) {
       logEvent(
         "error.swallowed",
@@ -909,8 +922,12 @@ export function lintOffer(
   const haystack = normalizeForMatch(research);
   // The fit is the writer's reasoning, shown to the founder only: its
   // numbers must still come from the research.
+  // A fitted offer may also repeat a number its own named offer states.
+  const own = namedOfferText(parts.named, setup);
   for (const n of `${both} ${fit}`.match(/\d[\d,.]*/g) ?? []) {
-    if (!research.includes(n.replace(/[.,]$/, ""))) flags.push(`number-not-in-research:${n}`);
+    const bare = n.replace(/[.,]$/, "");
+    if (!research.includes(bare) && !holdsNumber(own, bare))
+      flags.push(`number-not-in-research:${n}`);
   }
   if (parts.level === "researched") {
     if (parts.evidence.length === 0) flags.push("no-evidence");
@@ -947,6 +964,30 @@ type OfferFitParts = Pick<
 /** The numbers in a text, as `lintOffer` reads them. */
 function numbersIn(text: string): string[] {
   return (text.match(/\d[\d,.]*/g) ?? []).map((n) => n.replace(/[.,]$/, ""));
+}
+
+/**
+ * True when `text` holds the number as a whole: "20" is not in "2020",
+ * "1,200" or "0.20". A scan, not a pattern built from the number.
+ */
+function holdsNumber(text: string, n: string): boolean {
+  if (!n) return false;
+  for (let at = text.indexOf(n); at !== -1; at = text.indexOf(n, at + 1)) {
+    const end = at + n.length;
+    const before = isDigit(text[at - 1]) || (joinsDigits(text[at - 1]) && isDigit(text[at - 2]));
+    const after = isDigit(text[end]) || (joinsDigits(text[end]) && isDigit(text[end + 1]));
+    if (!before && !after) return true;
+  }
+  return false;
+}
+
+const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9";
+const joinsDigits = (c: string | undefined): boolean => c === "," || c === ".";
+
+/** A fitted offer's own named offer, as the text its numbers may come from; empty for none. */
+function namedOfferText(named: OfferFitParts["named"], setup: OfferSetup | null): string {
+  const own = setup?.named.find((o) => o.id === named?.id);
+  return own ? `${own.problem} ${own.work} ${own.verify}` : "";
 }
 
 /** The approved entry a `terms` text names, whitespace, case and a closing period aside; null for none. */
@@ -988,12 +1029,13 @@ function lintOfferFit(
   if (terms && !approvedTerm(terms, setup.terms)) flags.push("terms-not-approved");
   const assumed = [value, stall, ...hypotheses].join(" ");
   for (const n of numbersIn(assumed)) {
-    if (!research.includes(n)) flags.push(`hypothesis-as-fact:${n}`);
+    if (!holdsNumber(research, n)) flags.push(`hypothesis-as-fact:${n}`);
   }
-  // The check may count in the named offer's own terms ("within 30 days").
-  const own = named ? `${named.work} ${named.verify}` : "";
+  // The check may count in the named offer's own words ("within 30 days").
+  const own = namedOfferText(parts.named, setup);
   for (const n of numbersIn(verify)) {
-    if (!research.includes(n) && !own.includes(n)) flags.push(`number-not-in-research:${n}`);
+    if (!holdsNumber(research, n) && !holdsNumber(own, n))
+      flags.push(`number-not-in-research:${n}`);
   }
   for (const [flag, pattern] of BANNED) {
     if (flag !== "price" && flag !== "guarantee") continue;
@@ -1974,6 +2016,7 @@ export async function deriveOffers(
   // Mid-sequence the thread's own work comes first: no named offer has to fit it.
   const setup = base && input.thread?.length ? { ...base, namedOptional: true } : base;
   const fitting = setup ? { setup, versions: namedOfferVersions(setup) } : null;
+  const maxTokens = setup ? FITTED_WRITER_MAX_TOKENS : WRITER_MAX_TOKENS;
   const messages: ChatMessage[] = [
     {
       role: "system",
@@ -1997,7 +2040,7 @@ export async function deriveOffers(
   };
   try {
     for (let round = 0; round < 2; round++) {
-      const res = await complete({ messages, temperature: 0.4, maxTokens: 3000 });
+      const res = await complete({ messages, temperature: 0.4, maxTokens });
       spend(res.costUsd);
       lastReply = res.content;
       const out = lintReply(
@@ -2057,6 +2100,7 @@ export async function deriveOffers(
         lastReply,
         spend,
         fitting,
+        maxTokens,
       };
       const writer = offerWriterOf(cfg);
       const judged = await judgeAndReplace(kept, ctx, writer);
@@ -2206,6 +2250,8 @@ interface OfferRoundContext {
   fallbackRan?: boolean;
   /** With named offers or approved terms: what each reply is read and linted against. */
   fitting: OfferFit | null;
+  /** Output room for each writer reply (`WRITER_MAX_TOKENS`, more for fitted offers). */
+  maxTokens: number;
 }
 
 /**
@@ -2318,7 +2364,10 @@ async function judgeAndReplace(
       },
     );
     try {
-      const { res, model } = await completeRewrite(ctx, { temperature: 0.4, maxTokens: 3000 });
+      const { res, model } = await completeRewrite(ctx, {
+        temperature: 0.4,
+        maxTokens: ctx.maxTokens,
+      });
       ctx.spend(res.costUsd);
       ctx.lastReply = res.content;
       const out = lintReply(
@@ -2434,7 +2483,7 @@ async function rescueWeakSet(
   const failed: Rejected[] = [];
   let errored = false;
   try {
-    const call = await completeRewrite(ctx, { temperature: 0.7, maxTokens: 3000 });
+    const call = await completeRewrite(ctx, { temperature: 0.7, maxTokens: ctx.maxTokens });
     const res = call.res;
     model = call.model;
     spend(res.costUsd);
@@ -2989,7 +3038,8 @@ export function mergeKeptOffers(
  * deleted with it, unless that offer still stands: the founder's own, one
  * the founder approved, or a passing one of today's prompt version (a draft
  * would use it, `offerSetForDraft`). Otherwise a weak or stale set would stay
- * on screen beside a row held `no-offer`.
+ * on screen beside a row held `no-offer`. The skip replaces `previousSkip`
+ * whole: a stamp only the old one carried (`setupHash`, `writerHash`) goes.
  */
 export function offerSkipPatch(
   previous: unknown,
@@ -3001,7 +3051,13 @@ export function offerSkipPatch(
     offers?: unknown;
     approvedTerms?: unknown;
   } = loadConfig(),
-): { offerSkip: OfferSkip; offer?: null; offerCandidates?: null } {
+  /** The skip the row holds now: a key it has and the new one lacks is named with null. */
+  previousSkip: unknown = null,
+): { offerSkip: Record<string, unknown>; offer?: null; offerCandidates?: null } {
+  const offerSkip: Record<string, unknown> = { ...skip };
+  if (previousSkip && typeof previousSkip === "object" && !Array.isArray(previousSkip)) {
+    for (const key of Object.keys(previousSkip)) offerSkip[key] ??= null;
+  }
   const stands =
     isProspectOffer(previous) &&
     ((typeof previous.editedBy === "string" && !!previous.editedBy?.trim()) ||
@@ -3010,7 +3066,7 @@ export function offerSkipPatch(
         offerExclusionsCurrent(previous, cfg) &&
         offerSetupCurrent(previous, cfg) &&
         !offerHoldsSend(previous)));
-  return stands ? { offerSkip: skip } : { offerSkip: skip, offer: null, offerCandidates: null };
+  return stands ? { offerSkip } : { offerSkip, offer: null, offerCandidates: null };
 }
 
 /**

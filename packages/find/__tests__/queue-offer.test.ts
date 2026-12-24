@@ -207,6 +207,23 @@ describe("ensureQueueRowOffer", () => {
     expect(JSON.parse(out.payload_json)).toEqual({ name: "Dana", offerSkip: skip });
   });
 
+  it("a fresh skip replaces the stored one whole: a stamp only the old one had is removed", async () => {
+    const old = { ...skip, setupHash: "1111111111111111", writerHash: "2222222222222222" };
+    ensureOfferSet.mockResolvedValue({ skipped: skip, changed: true });
+    await ensureQueueRowOffer({
+      ...row,
+      payload_json: JSON.stringify({ name: "Dana", offerSkip: old }),
+    });
+    expect(ledger.patchLiveQueuePayload).toHaveBeenCalledWith({
+      id: 7,
+      patch: {
+        offerSkip: { ...skip, setupHash: null, writerHash: null },
+        offer: null,
+        offerCandidates: null,
+      },
+    });
+  });
+
   it("writes nothing when the stored skip still stands", async () => {
     const current = { ...row, payload_json: JSON.stringify({ name: "Dana", offerSkip: skip }) };
     ensureOfferSet.mockResolvedValue({ skipped: skip, changed: false });

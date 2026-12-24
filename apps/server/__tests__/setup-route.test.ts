@@ -35,7 +35,7 @@ vi.mock("@oneshot-gtm/core", async () => {
   };
 });
 
-const { configDir } = await import("@oneshot-gtm/core");
+const { configDir, getLedger } = await import("@oneshot-gtm/core");
 const { setup } = await import("../src/api/setup.ts");
 
 function req(body: unknown): Request {
@@ -596,6 +596,15 @@ describe("POST /api/setup — offerJudge", () => {
     ).toEqual({ status: 200 });
     expect(savedCfg().offers).toEqual([{ ...offer, audience: "finance leaders" }]);
     expect(savedCfg().approvedTerms).toEqual(["A four-week pilot at $2,000."]);
+    // The save records the body as a version: no later read has to.
+    const versions = () => getLedger().listNamedOfferVersions(offer.id);
+    expect(versions().map((v) => [v.version, v.body.audience])).toEqual([[1, "finance leaders"]]);
+    expect(await post({ offers: [{ ...offer, name: "Renamed" }] })).toEqual({ status: 200 });
+    expect(await post({ approvedTerms: ["another term"] })).toEqual({ status: 200 });
+    expect(versions().map((v) => [v.version, v.body.audience])).toEqual([
+      [1, "finance leaders"],
+      [2, undefined],
+    ]);
     current = { ...current, offers: [offer], approvedTerms: ["a term"] };
     saveConfigMock.mockClear();
     expect(await post({ founderName: "Janet" })).toEqual({ status: 200 });

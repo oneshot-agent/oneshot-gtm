@@ -203,6 +203,7 @@ import {
 import {
   ensureNamedOfferVersion as namedEnsureVersion,
   getNamedOfferVersion as namedGetVersion,
+  namedOfferVersionOf as namedVersionOf,
   listNamedOfferVersions as namedListVersions,
 } from "./ledger-named-offers.ts";
 import type { CallRecordView } from "@oneshot-gtm/shared-types";
@@ -2172,6 +2173,11 @@ export class Ledger {
   /** @see ledger-named-offers.ts#ensureNamedOfferVersion */
   ensureNamedOfferVersion(offer: Parameters<typeof namedEnsureVersion>[1]): number {
     return namedEnsureVersion(this.db, offer);
+  }
+
+  /** @see ledger-named-offers.ts#namedOfferVersionOf */
+  namedOfferVersionOf(offer: Parameters<typeof namedVersionOf>[1]): number | null {
+    return namedVersionOf(this.db, offer);
   }
 
   /** @see ledger-named-offers.ts#getNamedOfferVersion */

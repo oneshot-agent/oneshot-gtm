@@ -78,7 +78,7 @@ Write the way a calm, unscripted human actually talks on the phone, not like wri
 - discovery: the one short question to ask before any pitch. With NAMED OFFER, adapt its question to this firm and role in the caller's voice, without changing what it tests; otherwise ask how they handle today the problem the OFFER addresses. When PRIOR CALLS lists a conversation, ask what its latest Objection, Current process and Next step leave open, never what they already answered. One sentence, under 25 words, no pitch inside it.
 - ifConfirmed: what to say when they confirm the problem. The concrete work from NAMED OFFER (or the OFFER) at this firm's size, then how success would be agreed before starting: what is counted and against what, from the verify line. Two sentences at most. An assumption is asked as a question, never stated as a fact about them. No price.
 - exit: what to say when they do not have the problem, or already handle it well. Accept it plainly, ask the one thing worth learning (what they do today, or why it is not a problem for them) and end without a second pitch. One or two sentences.
-- pricing: what to say if they ask about price. With APPROVED TERMS, a short lead-in, then the one entry that fits this offer (the OFFER FIT terms line when there is one), quoted exactly as written. With none, one short line that defers: terms come once the work is scoped together, with no number, range or discount in it.
+- pricing: the one entry of APPROVED TERMS that fits this offer (the OFFER FIT terms line when there is one), copied exactly as written, with nothing before or after it. An empty string when there are no APPROVED TERMS.
 <!-- end -->
 
 Use empty strings for unsupported details. Output shape:
