@@ -1722,7 +1722,10 @@ export async function deriveOffers(
   }
   // In an existing conversation, an unjudged alternative cannot establish
   // continuity. Leave a failed judge retryable rather than caching a skip.
-  if (input.thread?.length) kept = kept.filter((o) => o.relevance === "relevant");
+  if (input.thread?.length && kept.length) {
+    kept = kept.filter((o) => o.relevance === "relevant");
+    if (!kept.length) skipWhy = null;
+  }
   kept = preferProductAnchor(kept, offerAnchorOf(cfg));
   // Hashed after any research the rescue read: the row holds it now.
   const inputHash = offerInputHash(research, cfg);

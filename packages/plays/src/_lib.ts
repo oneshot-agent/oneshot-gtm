@@ -509,7 +509,11 @@ function missingProductLine(body: string, offer: string | null | undefined): boo
     .replace(TITLE_ABBREVIATIONS, (m) => m.replace(/\./g, ""))
     .replace(OTHER_ABBREVIATIONS, (m) => m.replace(/\./g, ""))
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const named = new RegExp(`(?<![\\w.-])${escaped}(?![\\w-]|\\.\\w)`, "i");
+  // Exclude personal names after titles without stripping a brand like Dr Bill.
+  const named = new RegExp(
+    `(?<!\\b(?:Dr|Mr|Ms|Mrs|Mx|Prof)\\.?\\s+)(?<![\\w.-])${escaped}(?![\\w-]|\\.\\w)`,
+    "i",
+  );
   const lines = bodyWithoutSignature(body)
     .split("\n")
     .map((l) => l.trim());
@@ -534,14 +538,10 @@ function missingProductLine(body: string, offer: string | null | undefined): boo
   const paras = offer && problemOpening() ? paragraphs(kept).map(proseSentences) : null;
   const sentences =
     paras && offer
-      ? paras.flat().slice(problemOfferAt(paras, offer) ?? 0)
+      ? paras.flat().slice(problemOfferAt(paras, offer) ?? 1)
       : proseSentences(kept.join(" "));
   // A question asks; it does not say what the product is.
-  return !sentences.some(
-    (s) =>
-      sentenceMark(s.trim()) !== "?" &&
-      named.test(s.replace(/\b(?:Dr|Mr|Ms|Mrs|Prof)\.?\s+\S+/gi, "")),
-  );
+  return !sentences.some((s) => sentenceMark(s.trim()) !== "?" && named.test(s));
 }
 
 /** `text` split into sentences, abbreviations ("Dr. Lee") and initialisms kept inside theirs. */
@@ -595,6 +595,12 @@ function problemOfferAt(paras: readonly string[][], offer: string): number | und
   let best: { at: number; score: number } | undefined;
   for (const at of [0, ...problemOfferSlots(paras)]) {
     const sentence = flat[at] ?? "";
+    // Acknowledging a problem can overlap the offer more than the proposal does.
+    if (
+      at === 0 &&
+      /^(?:i|we) (?:can|could) (?:see|imagine|understand) (?:why|how|that)\b/i.test(sentence)
+    )
+      continue;
     if (!makesOffer(sentence, offer)) continue;
     const score = sharedOfferWords(sentence, offer);
     if (!best || score > best.score) best = { at, score };

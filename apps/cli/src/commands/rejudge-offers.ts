@@ -30,6 +30,7 @@ import {
   playMakesSequenceOffer,
   prospectOfferInput,
   sequenceOfferOf,
+  sequenceThread,
   writeSequenceOffer,
   type OfferJudgement,
   type ProspectOffer,
@@ -804,7 +805,7 @@ async function judgeStaleSequence(
     offerResearchText(input.target, input.dossier),
     input.target,
     cfg,
-    { onCost },
+    { onCost, thread: sequenceThread(item.prospectId, item.playName) },
   );
   if (!verdicts) return { outcome: "error", why: "no judge engine gave a verdict" };
   const judged = item.candidates.map((o, i) => {

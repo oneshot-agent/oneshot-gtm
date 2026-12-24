@@ -113,6 +113,26 @@ describe("no-product-line after a problem line", () => {
     lintEmail("vendor renewals", body, 120, undefined, { offer, followUp: true });
   const inOffer = `Hi Sam,\n\n${problem}\n\nI can get every vendor renewal signed through Acme before it lapses. ${tail}\n\nJ`;
 
+  it("excludes a product mentioned only in the opening problem", () => {
+    ws.opening = "problem";
+    ws.oneLiner = "Acme is an agent that signs vendor renewals";
+    expect(
+      followUp(
+        "I can see why copying vendor renewal dates out of Acme slows things down.\n\nI can chase the signatures and finish the process for you. Would that help?",
+      ),
+    ).toContain("no-product-line");
+  });
+
+  it("recognizes a product whose name starts with an honorific", () => {
+    ws.opening = "offer";
+    ws.oneLiner = "Dr. Bill is billing software";
+    expect(
+      followUp(
+        "I can submit your unpaid claims. Dr Bill submits each claim and tracks its payment.",
+      ),
+    ).not.toContain("no-product-line");
+  });
+
   it("problem: the product can be named in the offer itself", () => {
     ws.opening = "problem";
     ws.oneLiner = "Acme is an agent that signs vendor renewals";

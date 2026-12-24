@@ -495,9 +495,15 @@ describe("deriveOffers", () => {
   });
 
   it("holds a threaded offer without a verdict and allows a later retry", async () => {
-    llm.replies = [JSON.stringify({ offers: [good] })];
+    cfg.offerChecks = [...ALL];
+    const watching = { ...second, offer: "monitor cancellations at the leeds depot" };
+    llm.replies = [
+      JSON.stringify({ offers: [good, watching] }),
+      JSON.stringify({ skip: true, why: "No replacements" }),
+    ];
     const thread = [{ subject: "Leeds", body: "Planning crew schedules" }];
     const result = await deriveOffers({ target, playName: "new-business", thread });
+    expect(llm.inputs[1]).toContain("offer-not-execution");
     expect(result.offers).toEqual([]);
     expect(result.skip).toBeNull();
   });
