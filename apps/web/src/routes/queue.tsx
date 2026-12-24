@@ -41,6 +41,7 @@ import {
   blockingFlags,
   CADENCE_REVIEW_FLAG,
   LIVE_ELSEWHERE_FLAG,
+  isCallConversation,
   isQueueImportInProgress,
   isRunnablePlay,
   type PackApplyResult,
@@ -63,6 +64,7 @@ import {
 import { ProspectMetricSelects } from "../components/ProspectMetricSelects.tsx";
 import { api } from "../api/client.ts";
 import { IS_DEMO } from "../api/demo.ts";
+import { outcomeTitle } from "../lib/dialler.ts";
 import { prefetchQueueRoute } from "../api/queries.ts";
 import { Badge } from "../components/primitives/Badge.tsx";
 import { Button } from "../components/primitives/Button.tsx";
@@ -1817,6 +1819,7 @@ export function QueueRow({
               isSending={row.isSending}
               prospectId={row.prospectId}
               playName={row.playName}
+              firstCall={row.firstCall}
             />
           }
         />
@@ -1860,17 +1863,15 @@ export function RowPayloadJson({ row }: { row: QueueRowView }) {
 }
 
 /** What a sent LinkedIn row shows in place of Withdraw once its invite is no longer pending. */
-/** Calls are on for this workspace, from the nav's own read. */
-function useCallsOn(): boolean {
-  return (
-    useQuery({
-      queryKey: ["nav-summary"],
-      queryFn: () => api.navSummary(),
-      enabled: !IS_DEMO,
-      staleTime: 15_000,
-      retry: false,
-    }).data?.callsEnabled === true
-  );
+/** Whether calls are on for this workspace, from the nav's own read; undefined until it answers. */
+function useCallsOn(): boolean | undefined {
+  return useQuery({
+    queryKey: ["nav-summary"],
+    queryFn: () => api.navSummary(),
+    enabled: !IS_DEMO,
+    staleTime: 15_000,
+    retry: false,
+  }).data?.callsEnabled;
 }
 
 function inviteStateLabel(invite: NonNullable<QueueRowView["linkedinInvite"]>): string {
@@ -1905,6 +1906,7 @@ export function DraftSection({
   offerSkip = null,
   delivery,
   linkedinInvite,
+  firstCall,
 }: {
   id: number;
   channel: QueueRowView["channel"];
@@ -1925,6 +1927,8 @@ export function DraftSection({
   prospectId: number | null;
   /** The row's play: which first call "Open on Calls" opens. */
   playName?: string;
+  /** The first call logged for this row, when there was one. */
+  firstCall?: QueueRowView["firstCall"];
   /**
    * True when the server's `target_queue.send_started_at` marker is set:
    * survives nav-away-and-back AND `bun --watch` reloads, unlike the
@@ -2093,7 +2097,10 @@ export function DraftSection({
   });
   // With calls on, a row with a phone can go on `call`.
   const callsOn = useCallsOn();
-  const reachable = reachableChannels(payload, { calls: callsOn || channel === "call" });
+  const addresses = reachableChannels(payload, { calls: callsOn === true });
+  // A call row always offers a way off the channel: with calls off, or its phone gone.
+  const reachable =
+    channel === "call" && !addresses.includes("call") ? [...addresses, channel] : addresses;
   const channelButtons = (
     <>
       {channel === "linkedin" &&
@@ -2378,15 +2385,19 @@ export function DraftSection({
         note={
           status === "sent"
             ? "The first touch was a call, logged on the Calls page. No email was sent for this row."
-            : status === "approved"
-              ? "Waiting for its first call. Nothing is drafted or sent for this row."
-              : status === "pending"
-                ? "The first touch is a call. Approve the row to put it on the Calls page."
-                : "The first touch of this row is a call."
+            : callsOn === false
+              ? "Calls are off. Switch this row to email, or turn calls on."
+              : status === "approved"
+                ? prospectId == null
+                  ? "Approved for a first call, but not on the Calls page yet."
+                  : "Waiting for its first call. Nothing is drafted or sent for this row."
+                : status === "pending"
+                  ? "The first touch is a call. Approve the row to put it on the Calls page."
+                  : "The first touch of this row is a call."
         }
         actions={
           <>
-            {status === "approved" && prospectId != null && (
+            {status === "approved" && prospectId != null && callsOn !== false && (
               <Link
                 to="/calls"
                 search={{ prospect: prospectId, ...(playName ? { play: playName } : {}) }}
@@ -2395,6 +2406,18 @@ export function DraftSection({
                 Open on Calls
               </Link>
             )}
+            {status === "approved" && prospectId == null && callsOn !== false && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={switchChannel.isPending}
+                onClick={() => switchChannel.mutate("call")}
+                title="List this row on the Calls page"
+                {...readOnly}
+              >
+                List on Calls
+              </Button>
+            )}
             {channelButtons}
           </>
         }
@@ -2402,10 +2425,19 @@ export function DraftSection({
     );
   }
 
+  // Back in review after a first call that reached nobody: the intro is reviewed like any other.
+  const missedCall =
+    status === "pending" &&
+    channel === "email" &&
+    firstCall &&
+    !isCallConversation(firstCall.outcome)
+      ? `Their first call reached nobody (${outcomeTitle(firstCall.outcome).toLowerCase()}). Review the intro email, then approve the row to send it.`
+      : null;
+
   if (!draft) {
     return (
       <LetterEmpty
-        note="No draft yet."
+        note={missedCall ? `No draft yet. ${missedCall}` : "No draft yet."}
         actions={
           <>
             {/* A sent row whose draft was never persisted used to return here

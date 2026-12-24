@@ -118,6 +118,7 @@ const { recordCall } = await import("@oneshot-gtm/plays");
 const {
   approveAllRoute,
   approveQueueRoute,
+  listQueueRoute,
   markSentRoute,
   regenerateDraftRoute,
   sendDraftRoute,
@@ -285,7 +286,7 @@ describe("putting a row on the call channel", () => {
 });
 
 describe("the outcome of a first call", () => {
-  it("no answer: the row returns to email and the ordinary intro goes out, never mentioning the call", async () => {
+  it("no answer: the row returns to review, and the intro then drafted and sent never mentions the call", async () => {
     const { id, prospectId } = await firstCall();
     const res = await log(prospectId, {
       outcome: "no_answer",
@@ -293,10 +294,23 @@ describe("the outcome of a first call", () => {
       note: "rang out twice, tried the front desk",
     });
     expect(res.status).toBe(200);
-    expect(row(id)).toMatchObject({ status: "approved", channel: "email", sent_at: null });
+    expect(((await res.json()) as { call: object }).call).not.toHaveProperty("notice");
+    // Back in the queue as a pending email row: nothing goes out unreviewed.
+    expect(row(id)).toMatchObject({ status: "pending", channel: "email", sent_at: null });
     expect((await calls()).first).toEqual([]);
+    expect(await drain()).toMatchObject({ drained: 0, sent: 0 });
+    expect(h.sent).toEqual([]);
+    const listed = await listQueueRoute(
+      new Request(`http://127.0.0.1:3030/api/queue?status=pending&play=${PLAY}`),
+    );
+    const view = ((await listed.json()) as { rows: Array<Record<string, unknown>> }).rows[0]!;
+    expect(view).toMatchObject({ id, channel: "email", firstCall: { outcome: "no_answer" } });
 
-    expect(await drain()).toMatchObject({ drained: 1, sent: 1, errors: [] });
+    // The founder reads the draft, approves, and the drain sends it.
+    const drafted = await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
+    expect(drafted.status).toBe(200);
+    expect((await approve(id)).status).toBe(200);
+    expect(await drain()).toMatchObject({ sent: 1, errors: [] });
     expect(row(id).status).toBe("sent");
     // What the intro writer read: the same inputs as any cold intro, with
     // nothing about the call, its note or its outcome.
@@ -311,6 +325,46 @@ describe("the outcome of a first call", () => {
     const events = ledger().listSequenceEventsForProspectPlay(prospectId, PLAY);
     expect(events).toMatchObject([{ step_index: 0, channel: "email", status: "sent" }]);
     expect(ledger().listCallsForProspect(prospectId)).toMatchObject([{ outcome: "no_answer" }]);
+  });
+
+  it("a conversation on a later call closes the row before its intro can go out", async () => {
+    const { id, prospectId } = await firstCall();
+    await log(prospectId, { outcome: "voicemail", playName: PLAY });
+    await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
+    await approve(id);
+    // Rung again from the call list, and this time they talk.
+    expect((await log(prospectId, { outcome: "interested" })).status).toBe(200);
+    expect(row(id)).toMatchObject({ status: "sent", channel: "call", last_draft_json: null });
+    expect(await drain()).toMatchObject({ drained: 0, sent: 0 });
+    expect(h.sent).toEqual([]);
+  });
+
+  it("a conversation corrected to a missed call reopens the row; the route passes a notice on when it cannot", async () => {
+    const { id, prospectId } = await firstCall();
+    const first = (await (await log(prospectId, { outcome: "interested" })).json()) as {
+      call: { id: number };
+    };
+    const corrected = await log(prospectId, { outcome: "no_answer", callId: first.call.id });
+    expect(((await corrected.json()) as { call: object }).call).not.toHaveProperty("notice");
+    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
+
+    const kept = await firstCall();
+    const spoke = (await (await log(kept.prospectId, { outcome: "not_now" })).json()) as {
+      call: { id: number };
+    };
+    ledger().recordSequenceEvent({
+      prospectId: kept.prospectId,
+      playName: PLAY,
+      stepIndex: 1,
+      channel: "email",
+      status: "sent",
+    });
+    const refused = await log(kept.prospectId, { outcome: "no_answer", callId: spoke.call.id });
+    expect(refused.status).toBe(200);
+    expect(((await refused.json()) as { call: { notice: string } }).call.notice).toMatch(
+      /no intro email will go out/,
+    );
+    expect(row(kept.id)).toMatchObject({ status: "sent", channel: "call" });
   });
 
   it("interested: the row is sent by the call, and no intro email ever follows", async () => {
@@ -447,7 +501,8 @@ describe("calls.firstTouch as the workspace default", () => {
     // The first call reached nobody: the row is an email row from now on,
     // whatever number is found for it later.
     await log(prospectId, { outcome: "voicemail", playName: PLAY });
-    expect(row(id).channel).toBe("email");
+    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
+    await approve(id);
     h.findPhone.mockResolvedValue({
       phone: "+15126531199",
       lookup: "found",

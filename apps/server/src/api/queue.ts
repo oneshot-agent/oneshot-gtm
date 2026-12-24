@@ -300,6 +300,15 @@ function linkedInInviteState(
   return { state: "pending" };
 }
 
+/** The first call logged for each listed row, in one read. Best-effort, as `linkedInInvitesFor`. */
+function firstCallsFor(views: ReadonlyArray<{ id: number }>) {
+  try {
+    return getLedger().firstCallsForRows(views.map((v) => v.id));
+  } catch {
+    return new Map<number, NonNullable<QueueRowView["firstCall"]>>();
+  }
+}
+
 /**
  * Each listed sent LinkedIn row's invite state (`QueueRowView.linkedinInvite`),
  * from one read of the page's invite events. Best-effort: a ledger that cannot
@@ -1248,6 +1257,12 @@ export function listQueueRoute(req: Request): Response {
   // Rows a move holds until its destination answers: the page offers to ask it.
   const unreported = getLedger().queueIdsWithPendingMoves(views.map((v) => v.id));
   for (const view of views) if (unreported.has(view.id)) view.moveUnreported = true;
+  // A row a first call was logged for says so: why it is back in review, or closed.
+  const firstCalls = firstCallsFor(views);
+  for (const view of views) {
+    const firstCall = firstCalls.get(view.id);
+    if (firstCall) view.firstCall = firstCall;
+  }
   const playCountArgs: Pick<QueueListFilters, "status" | "offerSkip"> = {};
   if (filters.status) playCountArgs.status = filters.status;
   if (filters.offerSkip) playCountArgs.offerSkip = filters.offerSkip;

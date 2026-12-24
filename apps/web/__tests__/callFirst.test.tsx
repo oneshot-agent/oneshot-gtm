@@ -3,11 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import type { CallListResponse, CallListRow, CallOfferView } from "@oneshot-gtm/shared-types";
+import type {
+  CadenceView,
+  CallListResponse,
+  CallListRow,
+  CallOfferView,
+} from "@oneshot-gtm/shared-types";
 import { api } from "../src/api/client.ts";
 import { CallOffer, callOfferKey } from "../src/components/calls/CallOffer.tsx";
 import { briefKey } from "../src/components/calls/DialPanel.tsx";
 import { ProspectOffer } from "../src/components/queue/ProspectOffer.tsx";
+import { SequenceOffer } from "../src/components/queue/SequenceOffer.tsx";
 import { callSectionRequest, callSectionValues, callsSettings } from "../src/lib/callSettings.ts";
 import { CHANNEL_LABELS, reachableChannels } from "../src/lib/channels.ts";
 import { findRow, nextRow, sectionRows } from "../src/lib/dialler.ts";
@@ -153,6 +159,48 @@ describe("the call channel in the queue", () => {
     expect(sent).not.toContain("<select");
   });
 
+  it("with calls off, a call row says so and can still be switched to email", () => {
+    client.setQueryData(["nav-summary"], { callsEnabled: false });
+    const html = letter();
+    expect(html).toContain("Calls are off. Switch this row to email, or turn calls on.");
+    expect(html).not.toContain("Open on Calls");
+    expect(html).toContain('<option value="email">Email</option>');
+    expect(html).toContain('<option value="call" selected="">Call</option>');
+  });
+
+  it("a call row whose phone is gone still shows the channel select", () => {
+    client.setQueryData(["nav-summary"], { callsEnabled: true });
+    const html = letter({ payload: { email: "dana@acme.test" } });
+    expect(html).toContain('<option value="email">Email</option>');
+    expect(html).toContain('<option value="call" selected="">Call</option>');
+  });
+
+  it("an approved call row with no prospect yet is listed by a click, not by reading the page", async () => {
+    const put = vi.spyOn(api, "setQueueChannel").mockResolvedValue({ ok: true, channel: "call" });
+    const html = letter({ prospectId: null });
+    expect(html).toContain("Approved for a first call, but not on the Calls page yet.");
+    expect(html).not.toContain("Open on Calls");
+    buttons.get("List this row on the Calls page")!();
+    await vi.waitFor(() => expect(put).toHaveBeenCalledWith(31, "call"));
+  });
+
+  it("an email row back in review after a missed first call says why", () => {
+    const back = {
+      channel: "email" as const,
+      sender: "api" as const,
+      status: "pending" as const,
+      firstCall: { outcome: "no_answer" as const, at: "2026-12-24T10:00:00.000Z" },
+    };
+    expect(letter(back)).toContain(
+      "No draft yet. Their first call reached nobody (no answer). Review the intro email, then approve the row to send it.",
+    );
+    // An ordinary pending row, and one whose call was a conversation, say nothing of it.
+    expect(letter({ ...back, firstCall: undefined })).not.toContain("first call");
+    expect(
+      letter({ ...back, firstCall: { outcome: "interested", at: back.firstCall.at } }),
+    ).not.toContain("reached nobody");
+  });
+
   it("an email row's picker lists Call once the nav says calls are on", () => {
     const email = { channel: "email" as const, sender: "api" as const };
     expect(letter(email)).not.toContain('value="call"');
@@ -184,6 +232,60 @@ describe("the offer block of a call row on the queue", () => {
     );
     expect(select).toHaveBeenCalledWith(31, { select: 1 });
     expect(redraft).not.toHaveBeenCalled();
+  });
+
+  it("an offer change on the queue drops the dial panel's offer list", async () => {
+    const candidates = ["one", "two"].map((text) => ({ offer: text, steps: "a, b" }));
+    vi.spyOn(api, "setQueueOffer").mockResolvedValue(
+      {} as Awaited<ReturnType<typeof api.setQueueOffer>>,
+    );
+    vi.spyOn(api, "regenerateDraft").mockResolvedValue(
+      {} as Awaited<ReturnType<typeof api.regenerateDraft>>,
+    );
+    const reset = vi.spyOn(client, "resetQueries");
+    render(
+      <ProspectOffer
+        rowId={31}
+        payload={{ offer: candidates[0], offerCandidates: candidates }}
+        editable
+      />,
+    );
+    buttons.get("Use the next offer and rewrite the draft around it")!();
+    await vi.waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ["call-offer"] }));
+  });
+});
+
+describe("the cadence's offer block", () => {
+  it("an offer change there drops the dial panel's offer list too", async () => {
+    vi.spyOn(api, "setCadenceOffer").mockResolvedValue(
+      {} as Awaited<ReturnType<typeof api.setCadenceOffer>>,
+    );
+    vi.spyOn(api, "previewCadenceNext").mockResolvedValue(
+      {} as Awaited<ReturnType<typeof api.previewCadenceNext>>,
+    );
+    const reset = vi.spyOn(client, "resetQueries");
+    const cadence = {
+      prospectId: 4,
+      playName: "show-hn",
+      status: "active",
+      isSending: false,
+      nextStepLabel: "breakup",
+      nextStepChannel: "email",
+      queuePayload: null,
+      offer: {
+        text: "audit your renewals",
+        return: "",
+        weak: false,
+        weakApproved: false,
+        founderEdited: false,
+        candidates: [{ text: "audit your renewals" }, { text: "cut one vendor" }],
+        activeIndex: 0,
+        introCarriedOffer: false,
+      },
+    } as CadenceView;
+    render(<SequenceOffer cadence={cadence} />);
+    buttons.get("Use the next offer and rewrite the draft around it")!();
+    await vi.waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ["call-offer"] }));
   });
 });
 

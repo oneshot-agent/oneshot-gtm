@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import {
   CHANNEL_SPECS,
   channelAddresses,
@@ -46,6 +48,22 @@ function firstCallRow(payload: Record<string, unknown> = {}): { id: number; pros
     prospect: { name: "Dana Smith", email, source: "show-hn" },
   })!;
   return { id, prospectId };
+}
+
+/** A call logged with this outcome and bound to the row, as `recordCall` leaves it. */
+function boundCall(prospectId: number, queueId: number, outcome: "not_now" | "no_answer"): number {
+  const callId = ledger.insertCall({
+    prospectId,
+    playName: "show-hn",
+    startedAt: new Date().toISOString(),
+    durationSec: null,
+    outcome,
+    note: null,
+    phone: PHONE,
+    provider: "tel",
+  });
+  ledger.setCallFirstTouchRow(callId, queueId);
+  return callId;
 }
 
 describe("the call channel", () => {
@@ -200,9 +218,15 @@ describe("a first call in the ledger", () => {
 
   it("a conversation marks the row sent with a step-0 call event and no email record", () => {
     const { id, prospectId } = firstCallRow();
+    // Only a conversation logged on a call bound to the row closes it.
+    const missed = boundCall(prospectId, id, "no_answer");
+    expect(ledger.recordFirstCallReached({ id, callId: missed, metadata: {} })).toBe(false);
+    const callId = boundCall(prospectId, id, "not_now");
     expect(
-      ledger.recordFirstCallReached({ id, member: null, metadata: { outcome: "not_now" } }),
+      ledger.recordFirstCallReached({ id, callId, member: null, metadata: { outcome: "not_now" } }),
     ).toBe(true);
+    expect(ledger.getCall(callId)!.firstTouchQueueId).toBe(id);
+    expect(ledger.firstCallsForRows([id]).get(id)).toMatchObject({ outcome: "not_now" });
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "sent", prospect_id: prospectId });
     const events = ledger.listSequenceEventsForProspectPlay(prospectId, "show-hn");
     expect(events).toHaveLength(1);
@@ -210,6 +234,7 @@ describe("a first call in the ledger", () => {
     expect(JSON.parse(events[0]!.metadata_json!)).toMatchObject({
       label: "first call",
       outcome: "not_now",
+      callId,
       queueId: id,
       manual: true,
     });
@@ -219,8 +244,58 @@ describe("a first call in the ledger", () => {
     expect(ledger.listCadencesForProspect(prospectId)).toEqual([]);
     expect(ledger.firstCallRowsFor(prospectId)).toEqual([]);
     // A second log of the same call writes nothing more.
-    expect(ledger.recordFirstCallReached({ id, member: null, metadata: {} })).toBe(false);
+    expect(ledger.recordFirstCallReached({ id, callId, metadata: {} })).toBe(false);
     expect(ledger.listSequenceEventsForProspectPlay(prospectId, "show-hn")).toHaveLength(1);
+  });
+
+  it("a conversation also closes the row a missed call sent back to email, dropping its draft", () => {
+    const { id, prospectId } = firstCallRow();
+    ledger.setQueueChannel(id, "email");
+    ledger.setQueueStatus({ id, status: "pending" });
+    ledger.setQueueDraft({
+      id,
+      draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
+    });
+    const callId = boundCall(prospectId, id, "not_now");
+    expect(ledger.recordFirstCallReached({ id, callId, metadata: {} })).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "sent",
+      channel: "call",
+      last_draft_json: null,
+    });
+  });
+
+  it("reopens a row its call closed, unless something was built on the conversation", () => {
+    const { id, prospectId } = firstCallRow();
+    const callId = boundCall(prospectId, id, "not_now");
+    ledger.recordFirstCallReached({ id, callId, metadata: {} });
+    // Another call's log never reopens it.
+    expect(ledger.reopenFirstCallRow({ id, callId: callId + 99, email: true })).toBe(false);
+    expect(ledger.reopenFirstCallRow({ id, callId, email: true })).toBe(true);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "pending",
+      channel: "email",
+      sent_at: null,
+      reviewed_at: null,
+    });
+    expect(ledger.listSequenceEventsForProspect(prospectId)).toEqual([]);
+    expect(ledger.prospectHasFirstTouch(prospectId)).toBe(false);
+    // Approved again, it is an ordinary email row for the drain.
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
+
+    const kept = firstCallRow({ email: "kept@acme.test" });
+    const later = boundCall(kept.prospectId, kept.id, "not_now");
+    ledger.recordFirstCallReached({ id: kept.id, callId: later, metadata: {} });
+    ledger.recordSequenceEvent({
+      prospectId: kept.prospectId,
+      playName: "show-hn",
+      stepIndex: 1,
+      channel: "email",
+      status: "sent",
+    });
+    expect(ledger.reopenFirstCallRow({ id: kept.id, callId: later, email: true })).toBe(false);
+    expect(ledger.getQueueRow(kept.id)!.status).toBe("sent");
   });
 
   it("Mark sent never records a call row", () => {
@@ -242,7 +317,94 @@ describe("a first call in the ledger", () => {
     expect(ledger.unsentQueueRowFor(prospectId, "show-hn")!.id).toBe(id);
     expect(ledger.unsentQueueRowFor(prospectId)!.id).toBe(id);
     expect(ledger.unsentQueueRowFor(prospectId, "other-play")).toBeNull();
-    ledger.recordFirstCallReached({ id, member: null, metadata: {} });
+    const callId = boundCall(prospectId, id, "not_now");
+    ledger.recordFirstCallReached({ id, callId, metadata: {} });
     expect(ledger.unsentQueueRowFor(prospectId)).toBeNull();
+  });
+});
+
+// The statements a build from before the call channel runs against this
+// file (packages/core/src/ledger-queue.ts as of its last release). It reads
+// `call` as email, so its drain and its Send take the row for an email row.
+describe("an approved call row an older build reaches for", () => {
+  const legacyDrain = `SELECT * FROM target_queue
+           WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+             AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+           ORDER BY found_at ASC, id ASC
+           LIMIT ?`;
+  const legacyLease = `UPDATE target_queue SET drain_claimed_at = ? WHERE id IN (?, ?)`;
+  const legacyMarker = `UPDATE target_queue SET send_started_at = ?
+             WHERE id = ? AND status = 'approved' AND sent_at IS NULL AND send_started_at IS NULL`;
+  const legacyDraft = `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?`;
+  const legacySavedDraft = `UPDATE target_queue SET last_draft_json = ?, last_drafted_at = ?, revision = (SELECT seq FROM queue_revision WHERE id = 1),
+        status = CASE WHEN status = 'approved' THEN 'pending' ELSE status END,
+        approved_revision = NULL, reviewed_at = CASE WHEN status = 'approved' THEN NULL ELSE reviewed_at END
+      WHERE id = ? AND last_draft_json IS ? AND payload_json = ? AND channel = COALESCE(?, channel)
+      AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL`;
+  const legacySent = `UPDATE target_queue SET status = ?, sent_at = ?, reviewed_at = COALESCE(reviewed_at, ?), decision = COALESCE(decision, 'approve'), decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, ?), decided_by_member = CASE WHEN decision IS NULL THEN COALESCE(decided_by_member, ?) ELSE decided_by_member END, sent_by_member = CASE WHEN sent_at IS NULL THEN ? ELSE sent_by_member END, send_started_at = NULL  WHERE id = ?`;
+  const DRAFT = JSON.stringify({ subject: "s", body: "b", flags: [], sent: true });
+
+  let path: string;
+  let raw: Database;
+  beforeEach(() => {
+    ledger.close();
+    path = join(tmpdir(), `oneshot-gtm-call-first-${Date.now()}-${Math.random()}.sqlite`);
+    ledger = new Ledger(path);
+    raw = new Database(path);
+  });
+  afterEach(() => {
+    raw.close();
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+  });
+
+  it("is never leased, marked sending, drafted or marked sent; the email row beside it is", () => {
+    const { id } = firstCallRow();
+    const email = enqueue({ email: "b@acme.test" });
+    ledger.setQueueStatus({ id: email, status: "approved" });
+    const before = ledger.getQueueRow(id)!;
+
+    // Its drain reads both rows, then leases them: only the email row takes the lease.
+    const read = raw.query(legacyDrain).all("show-hn", "9999", 50) as Array<{ id: number }>;
+    expect(read.map((r) => r.id).toSorted()).toEqual([id, email].toSorted());
+    raw.query(legacyLease).run("2026-12-24T10:00:00.000Z", id, email);
+    expect(ledger.getQueueRow(id)!.drain_claimed_at).toBeNull();
+    expect(ledger.getQueueRow(email)!.drain_claimed_at).toBe("2026-12-24T10:00:00.000Z");
+
+    // The claim its drain and its Send make before anything is drafted or sent.
+    expect(raw.query(legacyMarker).run("2026-12-24T10:00:01.000Z", id).changes).toBe(0);
+    expect(raw.query(legacyMarker).run("2026-12-24T10:00:01.000Z", email).changes).toBe(1);
+    // A draft, a draft saved against its inputs, and the record of a send.
+    raw.query(legacyDraft).run(DRAFT, "now", id);
+    raw.query(legacySavedDraft).run(DRAFT, "now", id, null, before.payload_json, null);
+    raw.query(legacySent).run("sent", "now", "now", "now", "machine", null, null, id);
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "approved",
+      channel: "call",
+      sent_at: null,
+      send_started_at: null,
+      drain_claimed_at: null,
+      last_draft_json: null,
+    });
+    // The page still lists it as a first call.
+    expect(ledger.listFirstCallRows({ limit: 10 }).map((r) => r.queueId)).toEqual([id]);
+  });
+
+  it("still lets the row be rejected, returned to pending or moved off the call channel", () => {
+    const rejected = firstCallRow().id;
+    raw
+      .query(`UPDATE target_queue SET status = 'rejected', reviewed_at = ? WHERE id = ?`)
+      .run("now", rejected);
+    expect(ledger.getQueueRow(rejected)!.status).toBe("rejected");
+    const moved = firstCallRow().id;
+    expect(ledger.setQueueChannel(moved, "email")).toBe("changed");
+    ledger.setQueueStatus({ id: moved, status: "pending" });
+    expect(ledger.getQueueRow(moved)).toMatchObject({ status: "pending", channel: "email" });
+  });
+
+  it("this build's own close of the row by a call goes through", () => {
+    const { id, prospectId } = firstCallRow();
+    const callId = boundCall(prospectId, id, "not_now");
+    expect(ledger.recordFirstCallReached({ id, callId, metadata: {} })).toBe(true);
+    expect(ledger.getQueueRow(id)!.status).toBe("sent");
   });
 });

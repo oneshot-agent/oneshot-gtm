@@ -212,6 +212,8 @@ export function ProspectOffer({
     onSuccess: (result) => {
       // A call brief restates the offer too (the server writes a new one on its next read).
       void qc.invalidateQueries({ queryKey: ["call-brief"] });
+      // The dial panel's offer picker sends an index into this list: it is read again.
+      void qc.resetQueries({ queryKey: ["call-offer"] });
       void qc.invalidateQueries({ queryKey: ["queue"] });
       if (result.redrafted === null)
         toast.success("offer saved · the call brief is written from it");

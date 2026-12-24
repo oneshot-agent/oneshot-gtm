@@ -1088,6 +1088,8 @@ export interface QueueRowView {
    * offer is written; regenerating will not change it.
    */
   offerSkip?: OfferSkipView;
+  /** The latest call that was this row's first touch, when one was logged (the queue list only). */
+  firstCall?: { outcome: CallOutcome | null; at: string };
   /** A sent LinkedIn row's invite as it stands now; absent for a known connection and in older API responses. */
   linkedinInvite?: {
     state: "pending" | "accepted" | "withdrawn" | "ended";

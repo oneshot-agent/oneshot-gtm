@@ -46,6 +46,7 @@ const SEEDED_TABLES = [
   "draft_versions",
   "call_briefs",
   "call_offers_shown",
+  "queue_call_reached",
   "learning_proposals",
   "learning_guidance",
   "learning_state",
@@ -172,6 +173,8 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
     // provider work, and a logged call's retry key, are found only through it.
     // The calls sequence is left alone so a new row never reuses a kept id.
     db.prepare("DELETE FROM calls WHERE client_key LIKE 'demo-seed:%'").run();
+    // A kept call no longer names a queue row: the seed reuses those ids.
+    db.prepare("UPDATE calls SET first_touch_queue_id = NULL").run();
 
     // `title` is its own column and not only a dossier field: the cadence and
     // queue views read `prospects.title`, so omitting it here rendered every

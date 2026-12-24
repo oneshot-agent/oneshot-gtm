@@ -106,6 +106,7 @@ interface CallRow {
   objection?: string | null;
   current_process?: string | null;
   next_step?: string | null;
+  first_touch_queue_id?: number | null;
 }
 
 /**
@@ -285,6 +286,7 @@ function toView(row: CallRow): CallRecordView {
     ...(row.objection ? { objection: row.objection } : {}),
     ...(row.current_process ? { currentProcess: row.current_process } : {}),
     ...(row.next_step ? { nextStep: row.next_step } : {}),
+    ...(row.first_touch_queue_id != null ? { firstTouchQueueId: row.first_touch_queue_id } : {}),
     transcriptStatus:
       status === "pending" || status === "ready" || status === "failed" ? status : "none",
     transcript: parseJson<CallRecordView["transcript"]>(row.transcript_json),
@@ -1394,12 +1396,51 @@ export function listCallCandidates(
   }));
 }
 
-/** An approved queue row waiting for its first call, with the prospect it is linked to (null until linked). */
+/** Bind a call to the queue row it is the first touch of. */
+export function setCallFirstTouchRow(db: Database, callId: number, queueId: number): void {
+  db.prepare("UPDATE calls SET first_touch_queue_id = ? WHERE id = ?").run(queueId, callId);
+}
+
+/** The queue rows this prospect's calls were the first touch of, newest call first. */
+export function firstTouchRowIdsFor(db: Database, prospectId: number): number[] {
+  const rows = db
+    .query(
+      `SELECT first_touch_queue_id AS id FROM calls
+        WHERE prospect_id = ? AND first_touch_queue_id IS NOT NULL
+        GROUP BY first_touch_queue_id ORDER BY MAX(started_at) DESC, MAX(id) DESC`,
+    )
+    .all(prospectId) as Array<{ id: number }>;
+  return rows.map((r) => r.id);
+}
+
+/** The latest call that was each queue row's first touch, for the rows that had one. */
+export function firstCallsForRows(
+  db: Database,
+  queueIds: readonly number[],
+): Map<number, { outcome: CallOutcome | null; at: string }> {
+  const out = new Map<number, { outcome: CallOutcome | null; at: string }>();
+  for (let i = 0; i < queueIds.length; i += 400) {
+    const ids = queueIds.slice(i, i + 400);
+    if (ids.length === 0) continue;
+    const rows = db
+      .query(
+        `SELECT first_touch_queue_id AS id, outcome, started_at FROM calls
+          WHERE first_touch_queue_id IN (${ids.map(() => "?").join(",")})
+          ORDER BY started_at ASC, id ASC`,
+      )
+      .all(...ids) as Array<{ id: number; outcome: string | null; started_at: string }>;
+    for (const r of rows)
+      out.set(r.id, { outcome: (r.outcome as CallOutcome | null) ?? null, at: r.started_at });
+  }
+  return out;
+}
+
+/** An approved queue row waiting for its first call, with the prospect it is linked to. */
 export interface FirstCallRow {
   queueId: number;
   playName: string;
   payloadJson: string;
-  prospectId: number | null;
+  prospectId: number;
   name: string | null;
   title: string | null;
   company: string | null;
@@ -1408,9 +1449,10 @@ export interface FirstCallRow {
 }
 
 /**
- * Approved, unsent rows on the `call` channel: the Calls page's first calls.
- * Highest queue priority first, then the oldest approval. The caller applies
- * the call gates, the company list and the phone check.
+ * Approved, unsent rows on the `call` channel that have their prospect: the
+ * Calls page's first calls. Highest queue priority first, then the oldest
+ * approval. The caller applies the call gates, the company list and the
+ * phone check.
  */
 export function listFirstCallRows(db: Database, opts: { limit: number }): FirstCallRow[] {
   return db
@@ -1418,7 +1460,7 @@ export function listFirstCallRows(db: Database, opts: { limit: number }): FirstC
       `SELECT q.id AS queueId, q.play_name AS playName, q.payload_json AS payloadJson,
               p.id AS prospectId, p.name, p.title, p.company, p.email,
               NULLIF(trim(COALESCE(p.phone, '')), '') AS prospectPhone
-         FROM target_queue q LEFT JOIN prospects p ON p.id = q.prospect_id
+         FROM target_queue q JOIN prospects p ON p.id = q.prospect_id
         WHERE q.status = 'approved' AND q.sent_at IS NULL AND q.channel = 'call'
         ORDER BY COALESCE(CASE WHEN json_valid(q.priority_json)
                                THEN json_extract(q.priority_json, '$.total') END, -1) DESC,

@@ -163,7 +163,7 @@ export function CallsSection({
         />
         <p className="m-0 mt-1 text-[12px] leading-5 text-ink-muted">
           The approved row waits on the Calls page for its first call instead of sending the intro
-          email. If nobody answers, the email goes out as usual.
+          email. If nobody answers, the row comes back to the queue for the intro email.
         </p>
       </div>
       <div>

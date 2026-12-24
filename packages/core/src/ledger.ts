@@ -4,6 +4,7 @@ import {
   linkFirstCallProspect,
   recordFirstCallReached,
   recordManualQueueSend,
+  reopenFirstCallRow,
   type ManualQueueSend,
 } from "./ledger-manual.ts";
 import { extractBusinessAddress } from "./mail-address.ts";
@@ -198,6 +199,9 @@ import {
   listCallCandidates as callsListCallCandidates,
   listCallsForProspect as callsListCallsForProspect,
   listFirstCallRows as callsListFirstCallRows,
+  firstCallsForRows as callsFirstCallsForRows,
+  firstTouchRowIdsFor as callsFirstTouchRowIdsFor,
+  setCallFirstTouchRow as callsSetCallFirstTouchRow,
   listLiveCalls as callsListLiveCalls,
   phoneForCall as callsPhoneForCall,
   wrongNumbersFor as callsWrongNumbersFor,
@@ -427,6 +431,31 @@ export class Ledger {
   /** @see ledger-manual.ts#recordFirstCallReached */
   recordFirstCallReached(input: Parameters<typeof recordFirstCallReached>[2]): boolean {
     return recordFirstCallReached(this.db, this, input);
+  }
+
+  /** @see ledger-manual.ts#reopenFirstCallRow */
+  reopenFirstCallRow(input: Parameters<typeof reopenFirstCallRow>[2]): boolean {
+    return reopenFirstCallRow(this.db, this, input);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.reopenCallSentRow */
+  reopenCallSentRow(id: number, channel: "email" | "call"): boolean {
+    return this.queue.reopenCallSentRow(id, channel);
+  }
+
+  /** @see ledger-calls.ts#setCallFirstTouchRow */
+  setCallFirstTouchRow(callId: number, queueId: number): void {
+    callsSetCallFirstTouchRow(this.db, callId, queueId);
+  }
+
+  /** @see ledger-calls.ts#firstTouchRowIdsFor */
+  firstTouchRowIdsFor(prospectId: number): number[] {
+    return callsFirstTouchRowIdsFor(this.db, prospectId);
+  }
+
+  /** @see ledger-calls.ts#firstCallsForRows */
+  firstCallsForRows(queueIds: readonly number[]): ReturnType<typeof callsFirstCallsForRows> {
+    return callsFirstCallsForRows(this.db, queueIds);
   }
 
   private db: Database;

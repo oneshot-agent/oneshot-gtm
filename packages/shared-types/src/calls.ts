@@ -280,6 +280,8 @@ export interface CallRecordView {
    * the call's own has ended. `elsewhere`: the person is in another active one.
    */
   holdNotSet?: { elsewhere: boolean };
+  /** A save's answer only: what the save could not do, in words for the caller (a closed queue row it cannot reopen). */
+  notice?: string;
   /** A bridged call's recording: from the prospect's answer, or from the member's Record press. */
   recordedFrom?: "answer" | "consent";
   /** A recording the prospect declined: still being deleted, or deleted. */
@@ -298,6 +300,8 @@ export interface CallRecordView {
   objection?: string;
   currentProcess?: string;
   nextStep?: string;
+  /** The queue row this call was the first touch of, when it was one. */
+  firstTouchQueueId?: number;
   transcriptStatus: "none" | "pending" | "ready" | "failed";
   transcript: { speaker: "founder" | "prospect"; text: string; startSec: number }[] | null;
   /** Phase 2: the model's proposal from the transcript; the founder confirms it. */

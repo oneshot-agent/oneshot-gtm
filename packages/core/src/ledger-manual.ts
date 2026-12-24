@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { isCallConversation } from "@oneshot-gtm/shared-types";
 import type { Ledger } from "./ledger.ts";
 import { channelOf, firstTouchSender } from "./channels.ts";
 import type { ProspectRecord, QueueRow } from "./types.ts";
@@ -101,20 +102,44 @@ export function linkFirstCallProspect(
     .immediate();
 }
 
+/** The step-0 `call` events a call wrote for a row's play. */
+function firstCallEvents(ledger: Ledger, row: QueueRow, callId: number) {
+  if (row.prospect_id == null) return { own: [], all: [] };
+  const all = ledger.listSequenceEventsForProspectPlay(row.prospect_id, row.play_name);
+  const own = all.filter((e) => {
+    if (e.step_index !== 0 || e.channel !== "call") return false;
+    try {
+      return (JSON.parse(e.metadata_json ?? "{}") as { callId?: unknown }).callId === callId;
+    } catch {
+      return false;
+    }
+  });
+  return { own, all };
+}
+
 /**
- * A first call that reached the person: the row is sent, with a step-0
- * `call` event, so no intro email follows it. No draft and no cadence.
- * False when the row is not waiting for its first call.
+ * A call that reached the person settles the row it was the first touch of:
+ * the row is sent, on the call channel, with a step-0 `call` event, so no
+ * intro email follows. No draft and no cadence. The row may have gone back
+ * to email after an earlier, missed call; any unsent row is taken. False when
+ * it is not unsent and linked, or a send or a drain holds it (it is being
+ * emailed). The call must already be bound to the row with its outcome saved.
  */
 export function recordFirstCallReached(
   db: Database,
   ledger: Ledger,
-  input: { id: number; member?: string | null; metadata: Record<string, unknown> },
+  input: { id: number; callId: number; member?: string | null; metadata: Record<string, unknown> },
 ): boolean {
   return db
     .transaction(() => {
       const row = ledger.getQueueRow(input.id);
-      if (!awaitsFirstCall(row) || row.prospect_id == null) return false;
+      const unsent =
+        !!row && (row.status === "pending" || row.status === "approved") && row.sent_at == null;
+      if (!row || !unsent || row.prospect_id == null) return false;
+      const call = ledger.getCall(input.callId);
+      const reached = isCallConversation(call?.outcome) && call?.outcome !== "do_not_contact";
+      if (!reached || call?.firstTouchQueueId !== row.id) return false;
+      if (ledger.setQueueChannel(row.id, "call") !== "changed") return false;
       if (!ledger.hasSentSequenceEvent(row.prospect_id, row.play_name, 0)) {
         ledger.recordSequenceEvent({
           prospectId: row.prospect_id,
@@ -122,15 +147,50 @@ export function recordFirstCallReached(
           stepIndex: 0,
           channel: "call",
           status: "sent",
-          metadata: { label: "first call", ...input.metadata, queueId: row.id, manual: true },
+          metadata: {
+            label: "first call",
+            ...input.metadata,
+            callId: input.callId,
+            queueId: row.id,
+            manual: true,
+          },
         });
       }
+      // The mark the ledger asks for before a call row may become sent (migration 70).
+      db.prepare("INSERT OR IGNORE INTO queue_call_reached(queue_id) VALUES (?)").run(row.id);
       ledger.setQueueStatus({
         id: row.id,
         status: "sent",
         decidedBy: "human",
         member: input.member,
       });
+      return true;
+    })
+    .immediate();
+}
+
+/**
+ * Undo `recordFirstCallReached` for a call corrected to one that reached
+ * nobody: its step-0 event goes and the row is pending again, on email when
+ * `email` (else still a call row). Only when nothing was built on the
+ * conversation: no cadence for the play and no other step. False otherwise.
+ */
+export function reopenFirstCallRow(
+  db: Database,
+  ledger: Ledger,
+  input: { id: number; callId: number; email: boolean },
+): boolean {
+  return db
+    .transaction(() => {
+      const row = ledger.getQueueRow(input.id);
+      if (!row || row.status !== "sent" || row.channel !== "call" || row.prospect_id == null)
+        return false;
+      const { own, all } = firstCallEvents(ledger, row, input.callId);
+      if (own.length === 0 || own.length !== all.length) return false;
+      if (ledger.getCadence(row.prospect_id, row.play_name)) return false;
+      if (!ledger.reopenCallSentRow(row.id, input.email ? "email" : "call")) return false;
+      db.prepare("DELETE FROM queue_call_reached WHERE queue_id = ?").run(row.id);
+      for (const e of own) db.prepare("DELETE FROM sequence_events WHERE id = ?").run(e.id);
       return true;
     })
     .immediate();
