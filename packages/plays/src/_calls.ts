@@ -889,24 +889,24 @@ export function recordCall(
 }
 
 /**
- * When the not-now hold a call's log left ends: on its own cadence, else the
- * latest on the prospect's; null for a call not logged not now, or no hold.
+ * The cadence a call's hold is on: its own play's; for a call with none, the
+ * prospect's cadence held not-now the longest. Null when there is neither.
  */
+function callCadence(call: Pick<CallRecordView, "prospectId" | "playName">) {
+  const cadences = getLedger().listCadencesForProspect(call.prospectId);
+  const own = call.playName ? cadences.find((c) => c.play_name === call.playName) : null;
+  if (own) return own;
+  const held = cadences.filter((c) => c.hold_reason === "not-now" && c.held_until);
+  return held.toSorted((a, b) => a.held_until!.localeCompare(b.held_until!)).at(-1) ?? null;
+}
+
+/** When the not-now hold on a call's cadence (`callCadence`) ends; null for a call not logged not now, or no hold. */
 function callHoldUntil(
   call: Pick<CallRecordView, "prospectId" | "playName" | "outcome">,
 ): string | null {
   if (call.outcome !== "not_now") return null;
-  const held = getLedger()
-    .listCadencesForProspect(call.prospectId)
-    .filter((c) => c.hold_reason === "not-now" && c.held_until);
-  const own = held.find((c) => c.play_name === call.playName);
-  const until =
-    own?.held_until ??
-    held
-      .map((c) => c.held_until!)
-      .toSorted()
-      .at(-1);
-  return until ?? null;
+  const cadence = callCadence(call);
+  return cadence?.hold_reason === "not-now" ? (cadence.held_until ?? null) : null;
 }
 
 /** The call with `holdUntil`, as a single read and a save's answer carry it. */
@@ -1170,8 +1170,15 @@ function applyCallOutcome(
   if (outcome === "wrong_number" && !sameOutcome)
     ledger.clearProspectPhone(prospectId, dialled, country);
   if (hold) {
+    // A correction that says what hold it read moves that cadence's alone:
+    // the one compared above and answered with. A first log, or a call with
+    // no cadence to name, holds every active one.
+    const only =
+      req.callId != null && existing?.outcome != null && req.read?.holdUntil !== undefined
+        ? callCadence(existing)?.play_name
+        : undefined;
     for (const c of ledger.listCadencesForProspect(prospectId)) {
-      if (c.status !== "active") continue;
+      if (c.status !== "active" || (only && c.play_name !== only)) continue;
       ledger.holdCadence({ prospectId, playName: c.play_name, until: hold, reason: "not-now" });
     }
   }

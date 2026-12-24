@@ -467,6 +467,8 @@ export function DialPanel({
       // The panel stays open on that call, showing what is stored: the next save corrects it.
       qc.setQueryData(callKey(already.id), already);
       setPinnedId(already.id);
+      // The stored promises replace the list this panel was editing, as the notes do.
+      setRemoved(null);
       dispatch({
         kind: "loaded",
         callId: already.id,
@@ -497,6 +499,7 @@ export function DialPanel({
       if (changed) void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void live.refetch().then(({ data: c }) => {
         if (!c || !changed) return;
+        setRemoved(null);
         dispatch({
           kind: "loaded",
           callId: c.id,

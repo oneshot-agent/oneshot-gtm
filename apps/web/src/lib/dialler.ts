@@ -318,10 +318,10 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
   // A refused save puts the stored outcome back too: the member picks again
   // with the stored notes in view.
   const restore = action.outcome != null && (action.replace || !state.outcomePicked);
-  // A date picked here stays with the hold read before it, as a picked outcome does.
+  // A date or an outcome picked here stays with the hold read before it.
+  const picked = state.holdPicked || state.outcomePicked;
   const holdRead =
-    action.holdUntil === undefined ||
-    (state.holdPicked && !action.replace && before?.holdUntil !== undefined)
+    action.holdUntil === undefined || (picked && !action.replace && before?.holdUntil !== undefined)
       ? before?.holdUntil
       : action.holdUntil;
   return {

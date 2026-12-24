@@ -2066,6 +2066,38 @@ describe("confirmed call notes", () => {
       expect(recordCall(id, { outcome: "voicemail" })).not.toHaveProperty("holdUntil");
     });
 
+    it("a new date on a logged call moves the hold of the call's own cadence alone, once it says what it read", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string }).held_until;
+      // The first log holds every active cadence the person is in.
+      const call = recordCall(id, { outcome: "not_now", playName: PLAY, holdUntil: day(10) });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(10), iso(10)]);
+      const save = { outcome: "not_now" as const, callId: call.id };
+      // A correction that read the call's hold moves that one: the answer and the check name it.
+      const moved = recordCall(id, { ...save, holdUntil: day(40), read: { holdUntil: iso(10) } });
+      expect(moved.holdUntil).toBe(iso(40));
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(40), iso(10)]);
+      // An older-shape correction, with nothing read, holds every one as before.
+      recordCall(id, { ...save, holdUntil: day(50) });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(50), iso(50)]);
+
+      // A call with no cadence of its own answers with the longest not-now hold
+      // the person has, and a correction moves that cadence.
+      const bare = recordCall(id, { outcome: "not_now", holdUntil: day(55) });
+      expect(bare.playName).toBeNull();
+      expect(bare.holdUntil).toBe(iso(55));
+      recordCall(id, { ...save, holdUntil: day(60), read: { holdUntil: iso(55) } });
+      const read = { holdUntil: iso(60) };
+      const edit = { outcome: "not_now" as const, callId: bare.id, holdUntil: day(70), read };
+      expect(recordCall(id, edit).holdUntil).toBe(iso(70));
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(70), iso(55)]);
+    });
+
     it("is refused when the outcome it replaces is not the one it read", () => {
       const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
       const call = logged(id);

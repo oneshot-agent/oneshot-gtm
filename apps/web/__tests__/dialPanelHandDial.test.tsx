@@ -591,6 +591,46 @@ it("a logged recorded call lists its stored promises, and sends them only when o
   );
 });
 
+it("a refused or already-logged save drops the promises removed here for the stored ones", async () => {
+  const promised = (commitments: string[]): CallRecordView => ({
+    ...LOGGED,
+    transcriptStatus: "ready",
+    suggestion: { outcome: "not_now", note: "", commitments },
+    commitments,
+  });
+  const remove = (host: HTMLElement, text: string) =>
+    act(async () =>
+      host.querySelector<HTMLButtonElement>(`[aria-label="Remove: ${text}"]`)!.click(),
+    );
+  const message = "this call was changed elsewhere; reload it and save again";
+  // Refused as changed elsewhere: the list stored now shows whole, and another correction saves.
+  const calls = [promised(["Send the terms", "Call back Friday"])];
+  await onPage({ open: 1, call: 7, calls }, async ({ host, logCall, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    await remove(host, "Call back Friday");
+    calls[0] = promised(["Send the terms", "Intro to finance"]);
+    logCall.mockRejectedValueOnce(new ApiError(message, { error: message, code: "call_changed" }));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(host.textContent).toContain("Intro to finance"));
+    await act(async () => type(field("Next step")!, "Call in March"));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
+    expect(logCall.mock.calls[1]![1]).toMatchObject({ nextStep: "Call in March" });
+    expect(logCall.mock.calls[1]![1]).not.toHaveProperty("commitments");
+  });
+  // Answered with a call stored otherwise: the same.
+  const stored = promised(["Send the terms", "Intro to finance"]);
+  const before = [promised(["Send the terms", "Call back Friday"])];
+  await onPage({ open: 1, call: 7, calls: before }, async ({ host, logCall, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    await remove(host, "Call back Friday");
+    before[0] = stored;
+    logCall.mockResolvedValueOnce({ call: { ...stored, outcome: "interested" } });
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(host.textContent).toContain("Intro to finance"));
+  });
+});
+
 it("a recording discarded elsewhere takes its suggested text out of an open panel", async () => {
   const ended: CallRecordView = {
     ...LOGGED,

@@ -642,6 +642,14 @@ describe("confirmed notes after a call", () => {
     });
     expect(holdKept(replaced, 7)).toBe(true);
     expect(logCallRequest(replaced, { callId: 7 })).not.toHaveProperty("holdUntil");
+    // An outcome picked here holds it too: a pick that leaves the hold alone keeps what was read.
+    const repicked = dialReducer(dialReducer(opened, { kind: "pick", outcome: "interested" }), {
+      kind: "pick",
+      outcome: "not_now",
+    });
+    const after = load(repicked, { outcome: "not_now", holdUntil: "2026-12-20T00:00:00.000Z" });
+    expect(after.read?.holdUntil).toBe(held);
+    expect(logCallRequest(after, { callId: 7 })).toMatchObject({ read: { holdUntil: held } });
     // A read that carries no hold (the history's row) leaves the one read before.
     expect(load(opened, { outcome: "not_now" }).read?.holdUntil).toBe(held);
     // Promises go with the list they were edited from, when the panel has one.
