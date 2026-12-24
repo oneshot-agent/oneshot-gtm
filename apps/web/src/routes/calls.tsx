@@ -181,7 +181,7 @@ export function CallsView({
     row: CallListRow,
     phone: string | null,
     scriptTechnique?: CallTechnique | null,
-    offer?: DialledOffer | null,
+    offer?: DialledOffer,
   ) => {
     saveKeys.current.delete(rowId(row));
     setStarted((s) => ({

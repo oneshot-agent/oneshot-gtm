@@ -207,6 +207,14 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       { nextStep: "x".repeat(1001) },
       { suggestedNotes: "objection" },
       { suggestedNotes: ["objection", "note"] },
+      { noOffer: "yes" },
+      { noOffer: true, offerKey: "0123456789abcdef" },
+      { noOffer: true, offerRef: "0123456789abcdef" },
+      { noteSuggested: "yes" },
+      { read: ["objection"] },
+      { read: { outcome: "maybe" } },
+      { read: { objection: 7 } },
+      { read: { note: "x" } },
     ])
       expect((await log(id, { outcome: "interested", ...bad })).status).toBe(400);
     expect(ledger.listCallsForProspect(id)).toEqual([]);
@@ -303,6 +311,41 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
     expect(again.body.call).toMatchObject({ nextStep: "Call again in March" });
     expect(again.body.call).not.toHaveProperty("objection");
     expect(again.body.call).not.toHaveProperty("currentProcess");
+  });
+
+  it("keeps no offer when the brief read had none, and refuses a save over a changed call", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: "p",
+      nextDueAt: "2026-11-20T10:00:00Z",
+      offer: storedOffer("Cut one vendor"),
+    });
+    const first = await log(id, { outcome: "interested", playName: "p", noOffer: true });
+    expect(first.status).toBe(200);
+    expect(first.body.call).not.toHaveProperty("offer");
+    const callId = first.body.call.id as number;
+    await log(id, { outcome: "interested", callId, objection: "Timing" });
+    // A panel that read the call before that change.
+    const stale = await log(id, {
+      outcome: "interested",
+      callId,
+      objection: "Price",
+      read: { outcome: "interested", objection: null },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body).toEqual({
+      error: "this call was changed elsewhere; reload it and save again",
+      code: "call_changed",
+    });
+    expect(ledger.getCall(callId)!.objection).toBe("Timing");
+    const reread = await log(id, {
+      outcome: "interested",
+      callId,
+      objection: "Price",
+      read: { outcome: "interested", objection: "Timing" },
+    });
+    expect(reread.body.call.objection).toBe("Price");
   });
 
   it("does not write a suggested note once the call's recording was deleted", async () => {

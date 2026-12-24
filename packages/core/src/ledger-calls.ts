@@ -549,6 +549,8 @@ export function setCallOutcome(
      * deleted transcript is written after it.
      */
     suggestedNotes?: readonly CallConfirmedNote[];
+    /** `note` started from that suggestion too: fenced the same way. */
+    noteSuggested?: boolean;
   },
 ): boolean {
   const spoke = isCallConversation(input.outcome) ? 1 : 0;
@@ -567,7 +569,9 @@ export function setCallOutcome(
   return (
     db
       .prepare(
-        `UPDATE calls SET outcome = ?, reply_intent = ?, note = COALESCE(?, note),
+        `UPDATE calls SET outcome = ?, reply_intent = ?,
+                note = CASE WHEN ? = 1 AND discard_recording <> 0 THEN note
+                            ELSE COALESCE(?, note) END,
                 duration_sec = COALESCE(?, duration_sec), play_name = COALESCE(play_name, ?),
                 commitments_json = CASE WHEN discard_recording <> 0 THEN NULL
                                         ELSE COALESCE(?, commitments_json) END,
@@ -579,6 +583,7 @@ export function setCallOutcome(
       .run(
         input.outcome,
         callReplyIntent(input.outcome),
+        input.noteSuggested ? 1 : 0,
         input.note ?? null,
         input.durationSec ?? null,
         input.playName ?? null,

@@ -277,7 +277,13 @@ describe("bridged-call routes", () => {
         .status,
     ).toBe(400);
     // The brief's offer is named by 16-hex ids only.
-    for (const bad of [{ offerKey: "nope" }, { offerRef: "nope" }, { offerRef: 7 }])
+    for (const bad of [
+      { offerKey: "nope" },
+      { offerRef: "nope" },
+      { offerRef: 7 },
+      { noOffer: 1 },
+      { noOffer: true, offerKey: "0123456789abcdef" },
+    ])
       expect(
         (
           await routes.startCallRoute(

@@ -1329,9 +1329,26 @@ describe("the offer a call keeps", () => {
     };
     expect(stored.brief.offerSnapshot).toEqual(snapshot("Audit your renewals"));
     expect(stored).not.toHaveProperty("offerKey");
-    // Someone with no offer: nothing to carry.
+    // Someone with no offer: the brief says so, where an older brief says nothing.
     const bare = ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" });
-    expect(await callBriefFor({ prospectId: bare })).not.toHaveProperty("offerSnapshot");
+    expect((await callBriefFor({ prospectId: bare })).offerSnapshot).toBeNull();
+  });
+
+  it("a call made from a brief written with no offer keeps none, whatever is added since", async () => {
+    callsOn();
+    const id = enroll();
+    responses.push(BRIEF_JSON);
+    const read = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(read.offerSnapshot).toBeNull();
+    // An offer is written for them while the call is on.
+    offer(id, "Audit your renewals");
+    const call = recordCall(id, { outcome: "voicemail", playName: PLAY, noOffer: true });
+    expect(call).not.toHaveProperty("offer");
+    expect(ledger.getCallOffer(call.id)).toBeNull();
+    // A log that names no brief at all (an older dashboard, a brief stored
+    // before briefs said this) still takes the offer in force, unmarked.
+    const unnamed = recordCall(id, { outcome: "voicemail", playName: PLAY });
+    expect(ledger.getCallOffer(unnamed.id)).toEqual(snapshot("Audit your renewals"));
   });
 
   it("a logged call takes the offer of the brief the dashboard showed, else the current one", async () => {
@@ -1647,6 +1664,141 @@ describe("confirmed call notes", () => {
     expect(saved).toMatchObject({ outcome: "not_now", nextStep: "Typed by the member" });
     expect(saved).not.toHaveProperty("objection");
     expect(saved).not.toHaveProperty("currentProcess");
+  });
+
+  it("drops a note the transcript wrote when it arrives after the recording was deleted", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const bridged = (ref: string) =>
+      ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-17T10:00:00Z",
+        provider: "oneshot",
+        callRef: ref,
+        status: "ended",
+        note: "Typed while they talked",
+      });
+    const save = { outcome: "not_now" as const, note: "Summary read off the transcript" };
+    const deleted = bridged("CA1");
+    ledger.markRecordingDiscard(deleted);
+    expect(recordCall(id, { ...save, callId: deleted, noteSuggested: true }).note).toBe(
+      "Typed while they talked",
+    );
+    // The member's own note is still saved, and a suggested one while the recording stands.
+    expect(recordCall(id, { ...save, callId: deleted, note: "Mine" }).note).toBe("Mine");
+    const kept = bridged("CA2");
+    expect(recordCall(id, { ...save, callId: kept, noteSuggested: true }).note).toBe(save.note);
+  });
+
+  describe("a save over a call changed since it was read", () => {
+    const logged = (id: number) =>
+      recordCall(id, { outcome: "interested", objection: "Price", nextStep: "Send terms" });
+    const refused = (id: number, req: Parameters<typeof recordCall>[1]) => {
+      try {
+        recordCall(id, req);
+      } catch (err) {
+        return err as { message: string; status: number; code?: string };
+      }
+      return null;
+    };
+
+    it("is refused whole when a note it changes was changed elsewhere", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      // Another panel rewrote the objection after this one read "Price".
+      recordCall(id, { outcome: "interested", callId: call.id, objection: "Timing" });
+      const stale = {
+        outcome: "meeting_booked" as const,
+        callId: call.id,
+        note: "From the stale panel",
+        objection: "Price, mostly",
+        currentProcess: "A spreadsheet",
+        read: { outcome: "interested" as const, objection: "Price", currentProcess: null },
+      };
+      expect(refused(id, stale)).toMatchObject({
+        status: 409,
+        code: "call_changed",
+        message: "this call was changed elsewhere; reload it and save again",
+      });
+      // Nothing of it landed: not the outcome, the note or the field that did not conflict.
+      const after = ledger.getCall(call.id)!;
+      expect(after).toMatchObject({ outcome: "interested", objection: "Timing", note: null });
+      expect(after).not.toHaveProperty("currentProcess");
+      // Read again, the same save goes through.
+      const reread = { ...stale, read: { ...stale.read, objection: "Timing" } };
+      expect(recordCall(id, reread)).toMatchObject({
+        outcome: "meeting_booked",
+        objection: "Price, mostly",
+        currentProcess: "A spreadsheet",
+        nextStep: "Send terms",
+      });
+    });
+
+    it("passes a retry of a save that landed, a note it does not change, and a save that read nothing", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      const save = {
+        outcome: "not_now" as const,
+        callId: call.id,
+        objection: null,
+        nextStep: "Call in March",
+        read: { outcome: "interested" as const, objection: "Price", nextStep: "Send terms" },
+      };
+      expect(recordCall(id, save)).toMatchObject({ outcome: "not_now", nextStep: "Call in March" });
+      // The answer was lost and the dashboard sends it again: it finds its own values.
+      expect(refused(id, save)).toBeNull();
+      // The objection changed elsewhere, but this save only touches the next step.
+      recordCall(id, { outcome: "not_now", callId: call.id, objection: "Budget" });
+      const other = {
+        outcome: "not_now" as const,
+        callId: call.id,
+        nextStep: "Call in April",
+        read: { outcome: "not_now" as const, nextStep: "Call in March" },
+      };
+      expect(recordCall(id, other)).toMatchObject({
+        objection: "Budget",
+        nextStep: "Call in April",
+      });
+      // No `read` (an older dashboard): written as before.
+      expect(
+        recordCall(id, { outcome: "not_now", callId: call.id, objection: "Old" }).objection,
+      ).toBe("Old");
+    });
+
+    it("is refused when the outcome it replaces is not the one it read", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      recordCall(id, { outcome: "not_interested", callId: call.id });
+      // A panel still showing "interested" saves a note: it would put the old outcome back.
+      const stale = {
+        outcome: "interested" as const,
+        callId: call.id,
+        read: { outcome: "interested" as const },
+      };
+      expect(refused(id, stale)).toMatchObject({ status: 409, code: "call_changed" });
+      expect(ledger.getCall(call.id)!.outcome).toBe("not_interested");
+      // Picking the stored outcome is no conflict.
+      expect(refused(id, { ...stale, outcome: "not_interested" })).toBeNull();
+    });
+
+    it("is refused when it would clear, by its outcome, a note changed since it was read", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      recordCall(id, { outcome: "interested", callId: call.id, nextStep: "Call Friday" });
+      // Corrected to a voicemail from a panel that read the older next step.
+      const read = { outcome: "interested" as const, objection: "Price", currentProcess: null };
+      const stale = { outcome: "voicemail" as const, callId: call.id };
+      expect(refused(id, { ...stale, read: { ...read, nextStep: "Send terms" } })).toMatchObject({
+        status: 409,
+        code: "call_changed",
+      });
+      expect(ledger.getCall(call.id)).toMatchObject({
+        outcome: "interested",
+        nextStep: "Call Friday",
+      });
+      const cleared = recordCall(id, { ...stale, read: { ...read, nextStep: "Call Friday" } });
+      expect(cleared.outcome).toBe("voicemail");
+      expect(cleared).not.toHaveProperty("nextStep");
+    });
   });
 
   it("keeps none for a call where nobody was reached", () => {

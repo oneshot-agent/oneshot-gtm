@@ -4,8 +4,10 @@
  */
 import { createHash } from "node:crypto";
 import {
+  CALL_CHANGED_CODE,
   CALL_CONFIRMED_NOTES,
   CALL_OUTCOMES,
+  isCallConversation,
   isCallTechnique,
   type CallBrief,
   type CallConfirmedNote,
@@ -13,6 +15,7 @@ import {
   type CallListRow,
   type CallOfferSnapshot,
   type CallOutcome,
+  type CallReadState,
   type CallRecordView,
   type CallTechnique,
   type CompanySize,
@@ -511,7 +514,8 @@ export async function buildCallBrief(
     ...(techniqueOverride ? { techniqueOverride: true } : {}),
     context,
     contextKey,
-    ...(offerSnapshot ? { offerSnapshot } : {}),
+    // Null says it was written with no offer; a call logged from it keeps none.
+    offerSnapshot,
     flags: callBriefFlags(brief),
   };
 }
@@ -552,14 +556,17 @@ function briefPlay(prospectId: number, playName: string | null | undefined): str
  * offers (`recordOfferShown`), then in a stored brief (the cadence's
  * preview, the on-demand one). Only then `offerKey`, in the same two places.
  * Otherwise the prospect's current offer, marked `unverified` when the
- * caller named another one; null when they have none.
+ * caller named another one; null when they have none, or `noOffer`.
  */
 export function callOfferFor(input: {
   prospectId: number;
   playName?: string | null;
   offerRef?: string | null;
   offerKey?: string | null;
+  /** The brief read was written with no offer: an offer added since is not this call's. */
+  noOffer?: boolean;
 }): CallOfferSnapshot | null {
+  if (input.noOffer) return null;
   const ledger = getLedger();
   const { offerRef, offerKey } = input;
   const named = !!(offerRef || offerKey);
@@ -811,6 +818,8 @@ export class CallLogError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 404 | 409,
+    /** A machine-readable reason the route passes on, when the dashboard acts on it. */
+    readonly code?: string,
   ) {
     super(message);
     this.name = "CallLogError";
@@ -874,6 +883,37 @@ export function recordCall(
 /** The founder's confirmed notes as a save carries them: trimmed, null to clear, absent to keep. */
 type ConfirmedNotes = Partial<Record<CallConfirmedNote, string | null>>;
 
+/**
+ * Whether a save would write over something stored since the dashboard read
+ * the call: for the outcome and each note it writes with a value read, the
+ * stored one is neither that value nor the one written (a retry of a save
+ * that landed finds its own values, and passes). An outcome where nobody
+ * spoke writes all three notes empty.
+ */
+function changedSinceRead(
+  stored: CallRecordView,
+  read: CallReadState,
+  sent: { outcome: CallOutcome } & ConfirmedNotes,
+): boolean {
+  if (
+    read.outcome !== undefined &&
+    stored.outcome !== read.outcome &&
+    stored.outcome !== sent.outcome
+  )
+    return true;
+  const clears = !isCallConversation(sent.outcome);
+  return CALL_CONFIRMED_NOTES.some(({ field }) => {
+    const now = stored[field]?.trim() || null;
+    const written = clears ? null : sent[field];
+    return (
+      written !== undefined &&
+      read[field] !== undefined &&
+      now !== (read[field]?.trim() || null) &&
+      now !== written
+    );
+  });
+}
+
 /** `recordCall`'s writes, run inside its transaction. */
 function applyCallOutcome(
   prospectId: number,
@@ -905,6 +945,12 @@ function applyCallOutcome(
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
+  if (existing && req.read && changedSinceRead(existing, req.read, { outcome, ...confirmed }))
+    throw new CallLogError(
+      "this call was changed elsewhere; reload it and save again",
+      409,
+      CALL_CHANGED_CODE,
+    );
   // An existing call's own cadence, when it recorded one: never another
   // cadence whose next step happens to be a call, and only the step it was
   // made for: the one its row was opened on, when the request names it.
@@ -939,6 +985,7 @@ function applyCallOutcome(
         scriptTechnique,
         ...confirmed,
         ...(req.suggestedNotes ? { suggestedNotes: req.suggestedNotes } : {}),
+        ...(req.noteSuggested ? { noteSuggested: true } : {}),
       })
     )
       throw new CallLogError("call not found", 404);
@@ -964,6 +1011,7 @@ function applyCallOutcome(
         playName,
         offerRef: req.offerRef,
         offerKey: req.offerKey,
+        noOffer: req.noOffer === true,
       }),
       ...confirmed,
     });

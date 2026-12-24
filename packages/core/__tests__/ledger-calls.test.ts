@@ -581,6 +581,12 @@ describe("ledger calls", () => {
     const after = ledger.getCall(call)!;
     expect(after).not.toHaveProperty("objection");
     expect(after).not.toHaveProperty("nextStep");
+    // The free note is fenced the same way when it started from the suggestion.
+    const noted = { id: call, prospectId: id, outcome: "interested" as const };
+    ledger.setCallOutcome({ ...noted, note: "Read off the transcript", noteSuggested: true });
+    expect(ledger.getCall(call)!.note).toBeNull();
+    ledger.setCallOutcome({ ...noted, note: "Typed by the member" });
+    expect(ledger.getCall(call)!.note).toBe("Typed by the member");
   });
 
   describe("a writer that does not know the confirmed notes", () => {

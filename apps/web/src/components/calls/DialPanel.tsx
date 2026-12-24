@@ -1,6 +1,7 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  CALL_CHANGED_CODE,
   CALL_CONFIRMED_NOTES,
   CALL_TECHNIQUES,
   callTechniqueLabel,
@@ -17,7 +18,7 @@ import {
 import { Loader2, Phone, PhoneOff, RotateCw, X } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api } from "../../api/client.ts";
+import { api, ApiError } from "../../api/client.ts";
 import { IS_DEMO } from "../../api/demo.ts";
 import {
   bridgePollMs,
@@ -36,7 +37,7 @@ import {
   recordingDeletable,
   visibleDraft,
   saveHeld,
-  savedNotes,
+  storedNotes,
   suggestedNotes,
   suggestedPick,
 } from "../../lib/bridgeCall.ts";
@@ -163,13 +164,13 @@ export function DialPanel({
   onStart: (
     phone: string | null,
     scriptTechnique?: CallTechnique | null,
-    offer?: DialledOffer | null,
+    offer?: DialledOffer,
   ) => void;
   /**
    * The first brief settled on screen for a call dialled with none read yet
    * (`started.offer` absent): its offer, for the call started at `at`.
    */
-  onOfferRead: (at: number, offer: DialledOffer | null) => void;
+  onOfferRead: (at: number, offer: DialledOffer) => void;
   /**
    * A call was logged for this row: the timer (`startedAt` then) and the
    * save id it was submitted with are spent, so a later log reuses neither.
@@ -217,15 +218,19 @@ export function DialPanel({
     onError: (err) => toast.error(`couldn't write the brief · ${err.message}`),
   });
   const pendingTechnique = regenerate.isPending ? regenerate.variables?.technique : undefined;
-  // Dialled from the list, or before the brief loaded: no offer was read at
-  // the dial. The first brief to settle here is the one the caller reads.
+  // The brief on screen, as the Script tab renders it: none while one loads
+  // or is being rewritten. A cached one still refetching is on screen.
+  const shownBrief =
+    brief.isLoading || regenerate.isPending || brief.error ? undefined : brief.data;
+  // Dialled from the list: the panel did not see the press. The call takes
+  // the brief on screen now, else the first to appear.
   const unread = started != null && started.offer === undefined ? started.at : null;
-  const settled = !brief.isFetching && !regenerate.isPending ? dialledOffer(brief.data) : undefined;
+  const onScreen = dialledOffer(shownBrief);
   useEffect(() => {
-    if (unread != null && settled !== undefined) onOfferRead(unread, settled);
-    // The page keeps the first one only; its callback changes every render.
+    if (unread != null && onScreen !== undefined) onOfferRead(unread, onScreen);
+    // Once per call: the page keeps the first one, so a later brief is not offered.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unread, settled?.ref, settled === undefined]);
+  }, [unread, onScreen === undefined]);
   const history = useQuery({
     queryKey: ["prospect-calls", row.prospectId],
     queryFn: () => api.prospectCalls(row.prospectId),
@@ -276,7 +281,7 @@ export function DialPanel({
       setPinnedId(null);
       dispatch({ kind: "reset", holdUntil: defaultHoldUntil() });
     }
-    onStart(phone, brief.data?.technique ?? null, dialledOffer(brief.data));
+    onStart(phone, brief.data?.technique ?? null, dialledOffer(shownBrief));
   };
   const callLive = isLive(call);
   // The server's connect time, the same clock the live bar shows; the
@@ -295,9 +300,7 @@ export function DialPanel({
         prospectId: row.prospectId,
         ...(row.playName ? { playName: row.playName } : {}),
         ...(brief.data?.technique ? { scriptTechnique: brief.data.technique } : {}),
-        ...(brief.data?.offerSnapshot
-          ? { offerKey: brief.data.offerSnapshot.key, offerRef: brief.data.offerSnapshot.ref }
-          : {}),
+        ...offerOfLog(null, shownBrief),
       });
       qc.setQueryData(callKey(c.id), c);
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -354,7 +357,7 @@ export function DialPanel({
       // A poll that read the transcript before the delete must not write it back.
       await qc.cancelQueries({ queryKey: callKey(c.id), exact: true });
       qc.setQueryData(callKey(c.id), c);
-      if (c.id === call?.id) dispatch({ kind: "forget-call", saved: savedNotes(c) });
+      if (c.id === call?.id) dispatch({ kind: "forget-call" });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void qc.invalidateQueries({ queryKey: liveCallsKey });
       await qc.cancelQueries({ queryKey: ["call-brief", row.prospectId] });
@@ -368,17 +371,17 @@ export function DialPanel({
     if (call?.status === "ended" || call?.status === "failed")
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
   }, [call?.status, qc, row.prospectId]);
-  // A panel opened on a call logged before shows the notes it has saved, so
-  // a Save shows what it keeps. Before the suggestion: saved words win.
-  const savedFor = useRef<number | null>(null);
-  const savedCallId = call?.outcome != null ? call.id : null;
+  // The panel reads the call it logs against: its outcome and saved notes
+  // show, and a save says what it read. Before the suggestion: saved words
+  // win. Read again whenever what is stored changes.
+  const callRead = call
+    ? { callId: call.id, outcome: call.outcome, notes: storedNotes(call) }
+    : null;
+  const callReadKey = callRead ? JSON.stringify(callRead) : null;
   useEffect(() => {
-    if (savedCallId == null || savedFor.current === savedCallId) return;
-    savedFor.current = savedCallId;
-    dispatch({ kind: "saved", confirmed: savedNotes(call) });
-    // Applied once per call, when it is first read as logged.
+    if (callRead) dispatch({ kind: "loaded", ...callRead });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedCallId]);
+  }, [callReadKey]);
   const suggestedFor = useRef<number | null>(null);
   const suggestion = suggestedPick(call?.suggestion ?? null);
   // The suggested promises the member removed before saving, for this call only.
@@ -407,7 +410,19 @@ export function DialPanel({
 
   const save = useMutation({
     mutationFn: ({ req }: { req: LogCallRequest; timer: number | null }) =>
-      saveCall(api.logCall, row, req, next, onOpen, isOpen),
+      saveCall(
+        async (prospectId, body) => {
+          const saved = await api.logCall(prospectId, body);
+          // An existing call as it now stands: a panel still open reads it, not what it read before.
+          if (body.callId != null) qc.setQueryData(callKey(saved.call.id), saved.call);
+          return saved;
+        },
+        row,
+        req,
+        next,
+        onOpen,
+        isOpen,
+      ),
     onSuccess: (_data, { req, timer }) => {
       onLogged(row, timer, req.clientKey ?? "");
       void qc.invalidateQueries({ queryKey: ["calls"] });
@@ -419,7 +434,25 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: liveCallsKey });
       toast.success(`logged · ${outcomeTitle(req.outcome)}`);
     },
-    onError: (err) => toast.error(`couldn't log the call · ${err.message}`),
+    onError: (err, { req }) => {
+      toast.error(`couldn't log the call · ${err.message}`);
+      if (req.callId == null) return;
+      // The save may have landed with its answer lost: read the call again.
+      // Refused as changed elsewhere: what is stored now replaces what this
+      // panel was about to write over it.
+      const changed = err instanceof ApiError && err.body["code"] === CALL_CHANGED_CODE;
+      if (changed) void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
+      void live.refetch().then(({ data: c }) => {
+        if (!c || !changed) return;
+        dispatch({
+          kind: "loaded",
+          callId: c.id,
+          outcome: c.outcome,
+          notes: storedNotes(c),
+          replace: true,
+        });
+      });
+    },
   });
   const bridgedOpts = call
     ? { durationSec: call.durationSec, playName: row.playName, phone: ringPhone, callId: call.id }
@@ -441,7 +474,7 @@ export function DialPanel({
           ...stepOfLog(started, opened),
           clientKey: saveKey,
           scriptTechnique: started?.scriptTechnique ?? brief.data?.technique ?? null,
-          ...offerOfLog(started, brief.data),
+          ...offerOfLog(started, shownBrief),
         },
   );
   // A save before that would log a separate tel: call next to a waiting

@@ -33,6 +33,7 @@ import {
   isRoleGroup,
   isSizeBucket,
   type CallConfirmedNote,
+  type CallReadState,
   type LogCallRequest,
   type ProspectMetricFilter,
 } from "@oneshot-gtm/shared-types";
@@ -99,6 +100,34 @@ function isOfferKey(value: unknown): value is string {
 
 function isConfirmedNote(value: unknown): value is CallConfirmedNote {
   return CONFIRMED_NOTES.some((field) => field === value);
+}
+
+/** `noOffer`: the brief read was written with no offer. A flag, never beside a named offer. */
+function noOfferOf(body: Record<string, unknown>): boolean | { error: string } {
+  const value = body["noOffer"];
+  if (value === undefined || value === null || value === false) return false;
+  if (value !== true) return { error: "noOffer must be true or false" };
+  return body["offerRef"] != null || body["offerKey"] != null
+    ? { error: "noOffer cannot be sent with offerRef or offerKey" }
+    : true;
+}
+
+/** `read`: the outcome and notes the dashboard had read of the call (`CallReadState`). */
+function readStateOf(value: unknown): CallReadState | null | { error: string } {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return { error: "read must be an object" };
+  const read: CallReadState = {};
+  for (const [key, was] of Object.entries(value)) {
+    if (key === "outcome") {
+      if (was !== null && !isCallOutcome(was)) return { error: "read.outcome is not an outcome" };
+      read.outcome = was;
+    } else if (isConfirmedNote(key)) {
+      if (was !== null && (typeof was !== "string" || was.length > MAX_CONFIRMED_CHARS))
+        return { error: `read.${key} must be text or null` };
+      read[key] = was;
+    } else return { error: "read names something a call does not keep" };
+  }
+  return read;
 }
 
 function prospectIdOf(value: unknown): number | null {
@@ -242,6 +271,13 @@ export async function logCallRoute(
       );
     confirmed[field] = value?.trim() || null;
   }
+  const noOffer = noOfferOf(body);
+  if (typeof noOffer === "object") return jsonResponse(noOffer, 400, req);
+  const read = readStateOf(body["read"]);
+  if (read && "error" in read) return jsonResponse(read, 400, req);
+  const noteSuggested = body["noteSuggested"];
+  if (noteSuggested != null && typeof noteSuggested !== "boolean")
+    return jsonResponse({ error: "noteSuggested must be true or false" }, 400, req);
   const suggestedNotes = body["suggestedNotes"];
   if (
     suggestedNotes !== undefined &&
@@ -270,6 +306,9 @@ export async function logCallRoute(
     ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
     ...(isOfferKey(offerKey) ? { offerKey } : {}),
     ...(isOfferKey(offerRef) ? { offerRef } : {}),
+    ...(noOffer ? { noOffer: true as const } : {}),
+    ...(noteSuggested === true ? { noteSuggested: true as const } : {}),
+    ...(read ? { read } : {}),
     ...confirmed,
     ...(Array.isArray(suggestedNotes) && suggestedNotes.length > 0
       ? { suggestedNotes: [...new Set(suggestedNotes as CallConfirmedNote[])] }
@@ -280,7 +319,12 @@ export async function logCallRoute(
     const call = recordCall(prospectId, request, new Date(), member);
     return jsonResponse({ call }, 200, req);
   } catch (err) {
-    if (err instanceof CallLogError) return jsonResponse({ error: err.message }, err.status, req);
+    if (err instanceof CallLogError)
+      return jsonResponse(
+        { error: err.message, ...(err.code ? { code: err.code } : {}) },
+        err.status,
+        req,
+      );
     return jsonResponse({ error: (err as Error).message ?? "logging the call failed" }, 500, req);
   }
 }
@@ -375,6 +419,8 @@ export async function startCallRoute(req: Request): Promise<Response> {
   const offerRef = body["offerRef"];
   if (offerRef !== undefined && offerRef !== null && !isOfferKey(offerRef))
     return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
+  const noOffer = noOfferOf(body);
+  if (typeof noOffer === "object") return jsonResponse(noOffer, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
@@ -383,6 +429,7 @@ export async function startCallRoute(req: Request): Promise<Response> {
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
       ...(isOfferKey(offerKey) ? { offerKey } : {}),
       ...(isOfferKey(offerRef) ? { offerRef } : {}),
+      ...(noOffer ? { noOffer: true } : {}),
     });
     return jsonResponse(call, 200, req);
   } catch (err) {

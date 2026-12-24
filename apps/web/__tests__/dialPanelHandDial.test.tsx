@@ -10,7 +10,7 @@ import type {
   CallListRow,
   CallRecordView,
 } from "@oneshot-gtm/shared-types";
-import { api } from "../src/api/client.ts";
+import { api, ApiError } from "../src/api/client.ts";
 import { briefKey } from "../src/components/calls/DialPanel.tsx";
 import { CallsView } from "../src/routes/calls.tsx";
 
@@ -85,7 +85,15 @@ function Page({ open, call }: { open?: number; call?: number }) {
 
 /** Mount the page with the API mocked; `run` drives it, then everything is torn down. */
 async function onPage(
-  props: { open?: number; call?: number; calls?: CallRecordView[] },
+  props: {
+    open?: number;
+    call?: number;
+    calls?: CallRecordView[];
+    /** A brief already cached when the page mounts. */
+    cached?: CallBrief;
+    /** The brief request; answers with the brief they read when not given. */
+    fetchBrief?: () => Promise<{ brief: CallBrief }>;
+  },
   run: (page: {
     host: HTMLElement;
     client: QueryClient;
@@ -95,7 +103,9 @@ async function onPage(
   }) => Promise<void>,
 ) {
   const calls = props.calls ?? [];
-  vi.spyOn(api, "callBrief").mockResolvedValue({ brief: READ });
+  vi.spyOn(api, "callBrief").mockImplementation(
+    props.fetchBrief ?? (async () => ({ brief: READ })),
+  );
   vi.spyOn(api, "prospectCalls").mockResolvedValue({ calls });
   vi.spyOn(api, "call").mockImplementation(async (id) => calls.find((c) => c.id === id)!);
   vi.spyOn(api, "me").mockResolvedValue({ email: "jo@example.com", name: "Jo", role: "member" });
@@ -111,6 +121,7 @@ async function onPage(
   document.body.append(host);
   const root = createRoot(host);
   const client = new QueryClient();
+  if (props.cached) client.setQueryData(briefKey(row), props.cached);
   try {
     await act(async () =>
       root.render(
@@ -179,7 +190,7 @@ it("a hand-dialled call takes its confirmed notes while it is on, and logs the o
   });
 });
 
-it("a call dialled from the list logs the offer of the first brief read after the dial", async () => {
+it("a call dialled from the list with no brief on screen logs the offer of the first one to appear", async () => {
   await onPage({}, async ({ host, client, logCall, button }) => {
     // No panel is open, so no brief is on screen when the list's Call is pressed.
     expect(host.textContent).not.toContain("the brief they read");
@@ -201,28 +212,72 @@ it("a call dialled from the list logs the offer of the first brief read after th
   });
 });
 
-it("a panel opened on a logged call shows its saved notes, and a save changes only what was edited", async () => {
-  const logged: CallRecordView = {
-    id: 7,
-    prospectId: 1,
-    playName: "post-funding",
-    member: "jo@example.com",
-    startedAt: "2026-11-18T16:00:00Z",
-    durationSec: 120,
-    outcome: "not_now",
-    note: null,
-    provider: "oneshot",
-    status: "ended",
-    transcriptStatus: "none",
-    transcript: null,
-    suggestion: null,
-    objection: "Budget is frozen",
-    currentProcess: "A shared spreadsheet",
-  };
-  await onPage({ open: 1, call: 7, calls: [logged] }, async ({ logCall, button, field }) => {
-    await act(async () => button("Interested").click());
-    // What the call has is on screen, so the member sees what a save keeps.
+it("a call dialled from the list takes the brief on screen then, though it is still refetching", async () => {
+  let arrive!: (answer: { brief: CallBrief }) => void;
+  const refetch = new Promise<{ brief: CallBrief }>((resolve) => (arrive = resolve));
+  await onPage(
+    { open: 1, cached: READ, fetchBrief: () => refetch },
+    async ({ host, logCall, button }) => {
+      // The cached brief is what the caller reads as they dial; its refetch is still out.
+      expect(host.textContent).toContain("the brief they read");
+      await dial(telLinks(host)[0]!);
+      await act(async () => arrive({ brief: REWRITTEN }));
+      await vi.waitFor(() => expect(host.textContent).toContain("a brief written later"));
+      await act(async () => button("Left voicemail").click());
+      await act(async () => button("Save").click());
+      await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+      expect(logCall.mock.calls[0]![1]).toMatchObject({
+        offerRef: READ.offerSnapshot!.ref,
+        offerKey: READ.offerSnapshot!.key,
+      });
+    },
+  );
+});
+
+it("a call dialled from a brief written with no offer says so, though one is added before Save", async () => {
+  const none: CallBrief = { ...READ, opener: "Hi Dana, no offer yet.", offerSnapshot: null };
+  await onPage(
+    { open: 1, fetchBrief: async () => ({ brief: none }) },
+    async ({ host, client, logCall, button }) => {
+      await vi.waitFor(() => expect(host.textContent).toContain("no offer yet"));
+      await dial(telLinks(host).at(-1)!);
+      await act(async () => client.setQueryData(briefKey(row), REWRITTEN));
+      await vi.waitFor(() => expect(host.textContent).toContain("a brief written later"));
+      await act(async () => button("Left voicemail").click());
+      await act(async () => button("Save").click());
+      await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+      const sent = logCall.mock.calls[0]![1];
+      expect(sent).toMatchObject({ outcome: "voicemail", noOffer: true });
+      expect(sent).not.toHaveProperty("offerRef");
+      expect(sent).not.toHaveProperty("offerKey");
+    },
+  );
+});
+
+/** A bridged call logged before: not now, with two of the three notes saved. */
+const LOGGED: CallRecordView = {
+  id: 7,
+  prospectId: 1,
+  playName: "post-funding",
+  member: "jo@example.com",
+  startedAt: "2026-11-18T16:00:00Z",
+  durationSec: 120,
+  outcome: "not_now",
+  note: null,
+  provider: "oneshot",
+  status: "ended",
+  transcriptStatus: "none",
+  transcript: null,
+  suggestion: null,
+  objection: "Budget is frozen",
+  currentProcess: "A shared spreadsheet",
+};
+
+it("a panel opened on a logged call shows its outcome and saved notes, and a save sends only what was changed", async () => {
+  await onPage({ open: 1, call: 7, calls: [LOGGED] }, async ({ logCall, button, field }) => {
+    // No outcome picked here: the call's own is, so its notes are on screen.
     await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(button("Not now").getAttribute("aria-pressed")).toBe("true");
     expect(field("Current process")!.value).toBe("A shared spreadsheet");
     expect(field("Next step")!.value).toBe("");
     await act(async () => type(field("Current process")!, ""));
@@ -230,13 +285,39 @@ it("a panel opened on a logged call shows its saved notes, and a save changes on
     await act(async () => button("Save").click());
     await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
     const sent = logCall.mock.calls[0]![1];
-    // Kept as shown, cleared because the member emptied it, and never touched.
+    // Only the emptied note goes, with what was read of it. The untouched
+    // objection, the empty next step and the hold date stay as the call has them.
     expect(sent).toMatchObject({
-      outcome: "interested",
+      outcome: "not_now",
       callId: 7,
-      objection: "Budget is frozen",
       currentProcess: null,
+      read: { outcome: "not_now", currentProcess: "A shared spreadsheet" },
     });
-    expect(sent).not.toHaveProperty("nextStep");
+    for (const kept of ["objection", "nextStep", "holdUntil"])
+      expect(sent).not.toHaveProperty(kept);
+  });
+});
+
+it("a save refused because the call changed elsewhere shows what is stored now", async () => {
+  const calls = [LOGGED];
+  await onPage({ open: 1, call: 7, calls }, async ({ host, logCall, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    await act(async () => type(field("Objection")!, "Budget, I think"));
+    // Another tab saved a different objection after this panel read the call.
+    calls[0] = { ...LOGGED, objection: "No budget owner" };
+    const message = "this call was changed elsewhere; reload it and save again";
+    logCall.mockRejectedValueOnce(new ApiError(message, { error: message, code: "call_changed" }));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("No budget owner"));
+    expect(logCall.mock.calls[0]![1]).toMatchObject({
+      objection: "Budget, I think",
+      read: { objection: "Budget is frozen" },
+    });
+    // The panel is still open on the call, and the next save writes over nothing.
+    expect(host.textContent).toContain("saved");
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(2));
+    expect(logCall.mock.calls[1]![1]).not.toHaveProperty("objection");
+    expect(logCall.mock.calls[1]![1]).toMatchObject({ read: { outcome: "not_now" } });
   });
 });

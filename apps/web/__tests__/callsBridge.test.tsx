@@ -40,7 +40,7 @@ import {
   keptCommitments,
   resumableCall,
   saveHeld,
-  savedNotes,
+  storedNotes,
   suggestedNotes,
   suggestedPick,
   TRANSCRIPT_POLL_MS,
@@ -54,6 +54,7 @@ import {
   offerOfLog,
   rowId,
   timersWithOfferRead,
+  type DialAction,
   type DialState,
 } from "../src/lib/dialler.ts";
 import {
@@ -455,6 +456,20 @@ describe("confirmed notes after a call", () => {
       ...suggestedPick(withFindings)!,
       confirmed: suggestedNotes(withFindings),
     });
+  /** The panel reads call 7 (or `over.callId`): nothing stored unless `over` says so. */
+  const load = (
+    state: DialState,
+    over: Partial<Omit<Extract<DialAction, { kind: "loaded" }>, "notes">> & {
+      notes?: Partial<Record<"objection" | "currentProcess" | "nextStep", string | null>>;
+    },
+  ) =>
+    dialReducer(state, {
+      kind: "loaded",
+      callId: 7,
+      outcome: null,
+      ...over,
+      notes: { objection: null, currentProcess: null, nextStep: null, ...over.notes },
+    });
 
   it("reads the objection, current process and next step off the transcript's findings", () => {
     expect(suggestedNotes(withFindings)).toEqual(notes);
@@ -497,9 +512,11 @@ describe("confirmed notes after a call", () => {
       nextStep: "Call Friday",
     });
     // What the call had saved before the deletion shows again in its place.
-    const restored = dialReducer(own, { kind: "forget-call", saved: { objection: "Price" } });
-    expect(restored).toMatchObject({ objection: "Price", confirmedSaved: ["objection"] });
-    expect(restored.currentProcess).toBeUndefined();
+    const overSaved = suggest(load(blank, { notes: { nextStep: "Send terms" } }));
+    expect(overSaved).toMatchObject({ objection: notes.objection, nextStep: "Send terms" });
+    const afterDelete = dialReducer(overSaved, { kind: "forget-call" });
+    expect(afterDelete).toMatchObject({ nextStep: "Send terms", confirmedSaved: ["nextStep"] });
+    expect(afterDelete.objection).toBeUndefined();
     expect(dialReducer(own, { kind: "reset", holdUntil: "x" })).toEqual({
       outcome: null,
       note: "",
@@ -534,46 +551,165 @@ describe("confirmed notes after a call", () => {
     expect(logCallRequest(spaced, { callId: 7 })).not.toHaveProperty("objection");
   });
 
-  it("shows the notes a logged call has saved, and a save with no edit keeps them", () => {
-    const logged = call({ status: "ended", outcome: "not_now", ...notes, nextStep: undefined });
-    expect(savedNotes(logged)).toEqual({
-      objection: notes.objection,
-      currentProcess: notes.currentProcess,
-    });
-    expect(savedNotes(null)).toEqual({});
-    // A field the member already typed in keeps their words.
+  it("a suggestion that arrives late does not refill a field the member emptied", () => {
     const typed = dialReducer(
       { ...blank, outcome: "not_now" },
-      { kind: "confirm", field: "objection", text: "Mine" },
+      { kind: "confirm", field: "nextStep", text: "Call in March" },
     );
-    const shown = dialReducer(typed, { kind: "saved", confirmed: savedNotes(logged) });
-    expect(shown).toMatchObject({ objection: "Mine", currentProcess: notes.currentProcess });
-    expect(shown.confirmedSaved).toEqual(["currentProcess"]);
-    expect(logCallRequest(shown, { callId: 7 })).toMatchObject({
-      objection: "Mine",
-      currentProcess: notes.currentProcess,
+    const emptied = dialReducer(typed, { kind: "confirm", field: "nextStep", text: "" });
+    const late = suggest(emptied);
+    // The cleared field stays cleared, and the save still clears it; untouched ones are filled.
+    expect(late).toMatchObject({ nextStep: "", objection: notes.objection });
+    expect(late.confirmedEmptied).toEqual(["nextStep"]);
+    expect(late.confirmedFromCall).toEqual(["objection", "currentProcess"]);
+    expect(logCallRequest(late, { callId: 7 })).toMatchObject({ nextStep: null });
+  });
+
+  it("shows a logged call's outcome and saved notes, and sends back only what was changed", () => {
+    const logged = call({ status: "ended", outcome: "not_now", ...notes, nextStep: undefined });
+    expect(storedNotes(logged)).toEqual({ ...notes, nextStep: null });
+    const opened = load(blank, { outcome: "not_now", notes: storedNotes(logged) });
+    // The outcome is the call's, so the notes are on screen without a pick.
+    expect(opened).toMatchObject({ outcome: "not_now", ...notes, nextStep: undefined });
+    expect(opened.confirmedSaved).toEqual(["objection", "currentProcess"]);
+    const form = (state: DialState, masked = false) =>
+      render(<ConfirmedNotes state={state} masked={masked} onChange={() => {}} />);
+    expect(form(opened)).toContain(`value="${notes.objection}"`);
+    expect(form(opened).match(/saved/g)).toHaveLength(2);
+    // Saved with no edit: nothing the call has is sent back, not even its hold date.
+    expect(logCallRequest(opened, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      read: { outcome: "not_now" },
     });
-    // The form marks it saved; privacy mode hides it and the save leaves it out.
-    const form = (masked: boolean) =>
-      render(<ConfirmedNotes state={shown} masked={masked} onChange={() => {}} />);
-    expect(form(false)).toContain(`value="${notes.currentProcess}"`);
-    expect(form(false).match(/saved/g)).toHaveLength(1);
-    expect(form(true)).not.toContain(notes.currentProcess);
-    expect(form(true)).toContain('value="Mine"');
-    const hidden = logCallRequest(visibleDraft(shown, true), { callId: 7 })!;
-    expect(hidden).toMatchObject({ objection: "Mine" });
-    expect(hidden).not.toHaveProperty("currentProcess");
-    // Edited, it is the member's own: shown in privacy mode like anything typed.
-    const edited = dialReducer(shown, {
+    // One note edited: that one goes, with what was read of it; the other stays out.
+    const edited = dialReducer(opened, {
       kind: "confirm",
-      field: "currentProcess",
-      text: "A weekly export",
+      field: "objection",
+      text: "Budget is frozen until March",
     });
-    expect(edited.confirmedSaved).toEqual([]);
-    // The suggestion never replaces what the call has saved.
-    expect(suggest(shown)).toMatchObject({
+    expect(edited.confirmedSaved).toEqual(["currentProcess"]);
+    expect(logCallRequest(edited, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      objection: "Budget is frozen until March",
+      read: { outcome: "not_now", objection: notes.objection },
+    });
+    // A field with nothing stored says so; an emptied one clears what it read.
+    const more = dialReducer(
+      dialReducer(edited, { kind: "confirm", field: "nextStep", text: "Call in March" }),
+      { kind: "confirm", field: "currentProcess", text: "" },
+    );
+    expect(logCallRequest(more, { callId: 7 })).toMatchObject({
+      nextStep: "Call in March",
+      currentProcess: null,
+      read: { nextStep: null, currentProcess: notes.currentProcess },
+    });
+    // Privacy mode hides a saved note; one the member edited is theirs and shows.
+    expect(form(edited, true)).not.toContain(notes.currentProcess);
+    expect(form(edited, true)).toContain('value="Budget is frozen until March"');
+    // A date the member sets, or an outcome they pick, is sent.
+    const dated = dialReducer(opened, { kind: "hold", holdUntil: "2027-01-10" });
+    expect(logCallRequest(dated, { callId: 7 })).toMatchObject({ holdUntil: "2027-01-10" });
+    const repicked = dialReducer(opened, { kind: "pick", outcome: "not_now" });
+    expect(logCallRequest(repicked, { callId: 7 })).toMatchObject({ holdUntil: "2026-11-25" });
+    // Corrected to an outcome where nobody spoke: the notes go, so it says what it read of all three.
+    const missed = dialReducer(opened, { kind: "pick", outcome: "voicemail" });
+    expect(logCallRequest(missed, { callId: 7 })).toEqual({
+      outcome: "voicemail",
+      callId: 7,
+      read: { outcome: "not_now", ...notes, nextStep: null },
+    });
+    // A new call reads nothing, so says nothing of what it read.
+    expect(logCallRequest(edited, {})).not.toHaveProperty("read");
+  });
+
+  it("never replaces an outcome or a note the member set here, and saved words beat the suggestion", () => {
+    const typed = dialReducer(dialReducer(blank, { kind: "pick", outcome: "meeting_booked" }), {
+      kind: "confirm",
+      field: "objection",
+      text: "Mine",
+    });
+    const opened = load(typed, { outcome: "not_now", notes: { ...notes, nextStep: null } });
+    expect(opened).toMatchObject({
+      outcome: "meeting_booked",
       objection: "Mine",
       currentProcess: notes.currentProcess,
+    });
+    // The save says what was stored when the member's own words went over it.
+    expect(logCallRequest(opened, { callId: 7 })!.read).toEqual({
+      outcome: "not_now",
+      objection: notes.objection,
+    });
+    // The suggestion fills only what is still empty.
+    expect(suggest(opened)).toMatchObject({
+      outcome: "meeting_booked",
+      objection: "Mine",
+      currentProcess: notes.currentProcess,
+      nextStep: notes.nextStep,
+      confirmedFromCall: ["nextStep"],
+    });
+    // The suggested outcome on an unlogged call stays; the call's own, once logged, replaces it.
+    const suggested = suggest(load(blank, {}));
+    expect(suggested.outcome).toBe("interested");
+    expect(load(suggested, { outcome: "not_interested" }).outcome).toBe("not_interested");
+  });
+
+  it("a note changed elsewhere: unedited ones follow it, an edited one is refused and then replaced", () => {
+    const opened = load(blank, { outcome: "interested", notes: { ...notes, nextStep: null } });
+    const edited = dialReducer(opened, { kind: "confirm", field: "objection", text: "Mine" });
+    // Another tab rewrites the objection and the current process, and changes the outcome.
+    const elsewhere = {
+      outcome: "not_now" as const,
+      notes: { objection: "Theirs", currentProcess: "A CRM" },
+    };
+    const synced = load(edited, elsewhere);
+    // The unedited note and the unpicked outcome show what is stored now.
+    expect(synced).toMatchObject({
+      outcome: "not_now",
+      currentProcess: "A CRM",
+      objection: "Mine",
+    });
+    // The edited one still says what it read, so the server refuses the save.
+    expect(logCallRequest(synced, { callId: 7 })).toMatchObject({
+      objection: "Mine",
+      read: { outcome: "not_now", objection: notes.objection },
+    });
+    // After the refusal the stored note replaces the edit, and the next save reads it.
+    const reloaded = load(synced, { ...elsewhere, replace: true });
+    expect(reloaded).toMatchObject({
+      objection: "Theirs",
+      confirmedSaved: ["currentProcess", "objection"],
+    });
+    expect(logCallRequest(reloaded, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      read: { outcome: "not_now" },
+    });
+    // A picked outcome survives the reload, and then says what is stored now.
+    const picked = dialReducer(edited, { kind: "pick", outcome: "meeting_booked" });
+    expect(logCallRequest(load(picked, elsewhere), { callId: 7 })!.read!.outcome).toBe(
+      "interested",
+    );
+    const after = load(picked, { ...elsewhere, replace: true });
+    expect(after.outcome).toBe("meeting_booked");
+    expect(logCallRequest(after, { callId: 7 })!.read!.outcome).toBe("not_now");
+    // This panel's own save read back (its answer was lost, or it stayed open): what it
+    // holds is what is stored, so it is saved, and a later edit reads from there.
+    const landed = load(edited, { outcome: "interested", notes: { ...notes, objection: "Mine" } });
+    expect(landed.confirmedSaved).toContain("objection");
+    expect(logCallRequest(landed, { callId: 7 })).not.toHaveProperty("objection");
+    const again = dialReducer(landed, { kind: "confirm", field: "objection", text: "Mine, still" });
+    expect(logCallRequest(again, { callId: 7 })!.read).toEqual({
+      outcome: "interested",
+      objection: "Mine",
+    });
+    // Another call in the same panel starts from its own read.
+    const other = load(edited, { callId: 8, notes: { objection: "Other" } });
+    expect(other).toMatchObject({ objection: "Mine", currentProcess: undefined });
+    expect(logCallRequest(other, { callId: 8 })!.read).toEqual({
+      outcome: null,
+      objection: "Other",
     });
   });
 
@@ -584,9 +720,16 @@ describe("confirmed notes after a call", () => {
       callId: 7,
       note: "Wants the pilot terms.",
       ...notes,
-      // Each started from the transcript: the server drops them if the recording is gone.
+      // Each started from the transcript, the note too: the server drops them if the recording is gone.
+      noteSuggested: true,
       suggestedNotes: ["objection", "currentProcess", "nextStep"],
     });
+    // The member's own note says nothing of the kind.
+    const ownNote = dialReducer(dialReducer(seeded, { kind: "note", note: "" }), {
+      kind: "note",
+      note: "Mine",
+    });
+    expect(logCallRequest(ownNote, { callId: 7 })).not.toHaveProperty("noteSuggested");
     const trimmed = dialReducer(
       dialReducer(seeded, { kind: "confirm", field: "objection", text: "  Timing  " }),
       { kind: "confirm", field: "currentProcess", text: "  " },
@@ -613,6 +756,7 @@ describe("confirmed notes after a call", () => {
     expect(logCallRequest(missed, {})).toEqual({
       outcome: "no_answer",
       note: "Wants the pilot terms.",
+      noteSuggested: true,
     });
     // Privacy mode hid the suggested fields: unchecked, so unsent; the member's own goes.
     const own = dialReducer(
@@ -651,13 +795,18 @@ describe("confirmed notes after a call", () => {
       ref: read.offerSnapshot.ref,
       key: read.offerSnapshot.key,
     });
-    expect(dialledOffer({})).toBeNull();
+    // Written with no offer, stored before briefs said so, and no brief at all.
+    expect(dialledOffer({ offerSnapshot: null })).toBeNull();
+    expect(dialledOffer({})).toBe("unrecorded");
     expect(dialledOffer(undefined)).toBeUndefined();
     const named = { offerRef: read.offerSnapshot.ref, offerKey: read.offerSnapshot.key };
     // The brief was rewritten (an offer edit, Regenerate) while they talked.
     expect(offerOfLog({ offer: dialledOffer(read) }, later)).toEqual(named);
-    // The brief read at the dial had no offer: none is named, whatever shows now.
-    expect(offerOfLog({ offer: null }, later)).toEqual({});
+    // The brief read at the dial had no offer: the log says so, whatever shows now.
+    expect(offerOfLog({ offer: null }, later)).toEqual({ noOffer: true });
+    expect(offerOfLog(null, { offerSnapshot: null })).toEqual({ noOffer: true });
+    // An older brief says nothing of its offer: nothing is named, nor a later brief's taken.
+    expect(offerOfLog({ offer: "unrecorded" }, later)).toEqual({});
     // Dialled before any brief loaded, or logged with no Call press: the one shown.
     expect(offerOfLog({}, read)).toEqual(named);
     expect(offerOfLog(null, read)).toEqual(named);

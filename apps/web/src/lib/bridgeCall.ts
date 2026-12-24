@@ -292,16 +292,15 @@ export function suggestedNotes(
   return out;
 }
 
-/** The confirmed notes a call has saved: what a panel opened on it shows, and a Save with no edit keeps. */
-export function savedNotes(
-  call: Pick<CallRecordView, CallConfirmedNote> | null | undefined,
-): Partial<Record<CallConfirmedNote, string>> {
-  const out: Partial<Record<CallConfirmedNote, string>> = {};
-  for (const { field } of CALL_CONFIRMED_NOTES) {
-    const text = call?.[field]?.trim();
-    if (text) out[field] = text;
-  }
-  return out;
+/** The confirmed notes a call has stored, null for each it has none of: what a panel opened on it reads. */
+export function storedNotes(
+  call: Pick<CallRecordView, CallConfirmedNote>,
+): Record<CallConfirmedNote, string | null> {
+  return {
+    objection: call.objection?.trim() || null,
+    currentProcess: call.currentProcess?.trim() || null,
+    nextStep: call.nextStep?.trim() || null,
+  };
 }
 
 /** What the suggestion puts in the panel: its outcome and note, untouched until the member changes them. */
