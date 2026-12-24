@@ -499,13 +499,7 @@ function sentenceMark(text: string): string | null {
 
 const INITIALISM = /\b(?:\p{Lu}\.){2,}(?!\s+\p{Lu})/gu;
 
-/**
- * True when a follow-up never says, in a sentence of its own, which product is
- * offering: a reader who skimmed the first email cannot place "through Acme"
- * inside the offer. With an offer, the first sentence is the offer and the
- * name must come after it; without one, anywhere counts. Unknown name (no
- * one-liner, or one that opens without a name) passes.
- */
+/** Require the product in a statement, including the offer itself. */
 function missingProductLine(body: string, offer: string | null | undefined): boolean {
   const name = productNameOf(loadConfig());
   if (name == null) return false;
@@ -536,15 +530,18 @@ function missingProductLine(body: string, offer: string | null | undefined): boo
   while (end >= start && signsOff(end)) end--;
   if (start < 0 || end < start) return true;
   const kept = lines.slice(start, end + 1);
-  let sentences = proseSentences(kept.join(" "));
-  if (offer) {
-    // A problem line may open the email: the name must also come after it.
-    const paras = problemOpening() ? paragraphs(kept).map(proseSentences) : null;
-    const at = paras ? problemOfferAt(paras, offer) : undefined;
-    sentences = at ? paras!.flat().slice(at + 1) : sentences.slice(1);
-  }
+  // Count the offer itself, but not a problem statement before it.
+  const paras = offer && problemOpening() ? paragraphs(kept).map(proseSentences) : null;
+  const sentences =
+    paras && offer
+      ? paras.flat().slice(problemOfferAt(paras, offer) ?? 0)
+      : proseSentences(kept.join(" "));
   // A question asks; it does not say what the product is.
-  return !sentences.some((s) => sentenceMark(s.trim()) !== "?" && named.test(s));
+  return !sentences.some(
+    (s) =>
+      sentenceMark(s.trim()) !== "?" &&
+      named.test(s.replace(/\b(?:Dr|Mr|Ms|Mrs|Prof)\.?\s+\S+/gi, "")),
+  );
 }
 
 /** `text` split into sentences, abbreviations ("Dr. Lee") and initialisms kept inside theirs. */
@@ -1593,7 +1590,7 @@ const WRITING_REPAIRS: Record<string, string> = {
   "opens-without-offer":
     "Open with the OFFER: the first sentence after the greeting offers to do it for them, in plain words. Move anything else after it.",
   "no-product-line":
-    "After the offer, add one sentence of its own that names the product and says what it is and does, in plain words from PRODUCT, for a reader who never read the first email. Naming it inside the offer is not enough. Keep the offer opening and the word budget.",
+    "Use a statement that names the product and describes its contribution. This can be the offer itself. Avoid a generic product description. Keep the offer opening and the word budget.",
   "slogan-line":
     "Delete the general saying, or rewrite it as a plain statement about this reader's work. Every sentence is about them, their firm, or what you will do.",
 };

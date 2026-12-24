@@ -261,6 +261,7 @@ describe("a sequence that started before prospect offers", () => {
     expect(writer).toContain("opened a second depot in Leeds");
     expect(writer).toContain("THREAD SO FAR:");
     expect(writer).toContain(INTRO_BODY);
+    expect(llm.inputs.get("prospect-offer-judge")![0]).toContain(INTRO_BODY);
     // Stored on the cadence, the offer and its candidates; the row is untouched.
     const stored = cadenceOffer(id)!;
     expect(stored["offer"]).toMatchObject({ offer: good.offer, relevance: "relevant" });

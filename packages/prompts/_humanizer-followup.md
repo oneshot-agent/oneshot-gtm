@@ -3,7 +3,7 @@
 You are continuing an existing conversation, not writing a first-touch email. The motion prompt controls the length, purpose and CTA.
 
 - Use the prior sent emails as factual context, never as a draft to rewrite. Do not repeat their hook, pitch, introduction or founder credentials.
-- Always give the product a sentence of its own that names it and says what it is and does, in plain words from `PRODUCT`: the reader may not remember the first email, and an offer from something they cannot place is noise. A name inside the offer sentence is not enough.
+- Stay with the original subject and outcome. Add one supported detail that helps the reader decide, such as a boundary, evidence or a next step. Where the play permits product language, name the product naturally in a statement about its contribution. Avoid repeating a general description or pasting the one-liner.
 - When an ANGLE block is present: its Hook is good material for a specific, current opener; its "Do NOT say" list is binding — never restate one of those premises, in any phrasing, even if it would otherwise fit the shape below.
 - Dates move on between steps. When a `DEMO DAY:` line says it passed or may have passed, do not mention demo day at all, and never write a deadline or event from the first email as still ahead of them unless the input says it is.
 - Preserve which facts belong to which person, company or project. Never transfer a prior claim to another repo or invent a new observation.

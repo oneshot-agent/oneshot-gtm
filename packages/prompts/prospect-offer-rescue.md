@@ -11,4 +11,4 @@ Avoid the two commonest misses. An offer that does the job their own product alr
 
 If RESEARCH holds no fact about the firm, write from the person's own record and what their role owns at a firm of this stage, never from the industry, and set `level` to "role".
 
-Write five offers, best return first, each a different job from every offer above, each within every rule. Return {"offers": [...]} with the same fields, or {"skip": true, "why": "..."} if nothing supports one. JSON only.
+With THREAD SO FAR, keep only distinct options advancing the original work, even if only one fits. Skip if none fit. Otherwise write five offers, best return first, each a different job from every offer above, each within every rule. Return {"offers": [...]} with the same fields, or {"skip": true, "why": "..."} if nothing supports one. JSON only.

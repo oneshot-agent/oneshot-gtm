@@ -697,7 +697,7 @@ describe("lintEmail — no-product-line", () => {
     }
   });
 
-  it("wants the name in a sentence of its own after the offer", () => {
+  it("requires a statement about the product when the offer is a question", () => {
     product.oneLiner = "Acme brings back patients whose treatment was never booked.";
     const offer = "run your open treatment plans to booked visits";
     try {
@@ -754,11 +754,11 @@ describe("lintEmail — no-product-line", () => {
         check(
           'I can send the reminder "Your visit is due." through Acme.ai for your team. Want me to?',
         ),
-      ).toContain("no-product-line");
+      ).not.toContain("no-product-line");
       // An initialism does not end the offer sentence.
       expect(
         check("I can run open treatment plans for your U.S. clinics through Acme.ai this month."),
-      ).toContain("no-product-line");
+      ).not.toContain("no-product-line");
       // A company line after a declarative close is the sign-off too.
       expect(
         check("I can run your open treatment plans to booked visits.\n\nSam Lee\nAcme.ai Inc."),

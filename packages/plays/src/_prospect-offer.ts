@@ -66,7 +66,7 @@ type AppConfig = ReturnType<typeof loadConfig>;
 type JsonRecord = Record<string, unknown>;
 
 /** Bump when the prompt or the lint changes: unedited offers re-derive. */
-export const OFFER_PROMPT_VERSION = "offer-v9";
+export const OFFER_PROMPT_VERSION = "offer-v10";
 
 export const OFFER_MAX = {
   offer: 140,
@@ -1173,7 +1173,9 @@ function judgeState(
   exclusions: readonly string[],
   anchor: OfferAnchor,
   rules: readonly string[],
+  thread?: readonly OfferThreadEmail[],
 ): string {
+  const prior = threadBlock(thread);
   return [
     `COMPANY: ${who.company}`,
     `TITLE: ${who.title}`,
@@ -1181,6 +1183,7 @@ function judgeState(
     ...offerRulesBlock(rules),
     ...anchorBlock(anchor),
     `RESEARCH:\n${clip(research, JUDGE_RESEARCH_MAX) || "(none)"}`,
+    ...(prior ? [prior] : []),
     `OFFERS:\n${offers.map((o, i) => `${i + 1}.\n${describeOffer(o)}`).join("\n\n")}`,
   ].join("\n\n");
 }
@@ -1208,7 +1211,9 @@ async function judgeWithDecisions(
         `Judge offer ${i + 1} in the state on its own: is it a real goal for this firm and this person? ` +
         `A market the firm sells into is not a need of the firm. How they were found is not what they own: an offer ` +
         `about a third party's project they only follow, or one restating what the product does, is weak. ` +
-        `A goal RESEARCH or the offer's own evidence shows already reached is irrelevant.` +
+        `A goal RESEARCH or the offer's own evidence shows already reached is irrelevant. ` +
+        `If THREAD SO FAR is supplied, mark a different job irrelevant even for the same person. ` +
+        `Require the original work or a step toward that outcome. Prior email is context only, never evidence.` +
         (rules.length > 0
           ? ` An offer that breaks one of the founder's OFFER RULES is weak, or irrelevant where that rule says so.`
           : "") +
@@ -1352,7 +1357,11 @@ export async function judgeOffers(
   research: string,
   row: object,
   cfg: AppConfig,
-  opts: { fetchImpl?: typeof fetch; onCost?: (usd: number) => void } = {},
+  opts: {
+    thread?: readonly OfferThreadEmail[];
+    fetchImpl?: typeof fetch;
+    onCost?: (usd: number) => void;
+  } = {},
 ): Promise<Array<OfferJudgement | null> | null> {
   const verdicts = await judgeOffersByEngine(offers, research, row, cfg, opts);
   const checks = offerChecksOf(cfg);
@@ -1385,7 +1394,11 @@ async function judgeOffersByEngine(
   research: string,
   row: object,
   cfg: AppConfig,
-  opts: { fetchImpl?: typeof fetch; onCost?: (usd: number) => void },
+  opts: {
+    thread?: readonly OfferThreadEmail[];
+    fetchImpl?: typeof fetch;
+    onCost?: (usd: number) => void;
+  },
 ): Promise<Array<OfferJudgement | null> | null> {
   if (offers.length === 0) return [];
   const t = row as JsonRecord;
@@ -1399,6 +1412,7 @@ async function judgeOffersByEngine(
     exclusions,
     anchor,
     rules,
+    opts.thread,
   );
   if (cfg.offerJudge?.engine === "decisions") {
     const model = cfg.offerJudge.model?.trim();
@@ -1642,7 +1656,9 @@ export async function deriveOffers(
           role: "user",
           content:
             `These offers cannot be used: ${out.failed.join("; ")}.${offerRepairHints(out.failed)} ` +
-            `Return all five again, best return ` +
+            (input.thread?.length
+              ? `Return only options continuing the original work, best return `
+              : `Return all five again, best return `) +
             `first, each within every rule, or {"skip": true, "why": "..."} if nothing supports ` +
             `one. JSON only.`,
         },
@@ -1704,6 +1720,9 @@ export async function deriveOffers(
       "warn",
     );
   }
+  // In an existing conversation, an unjudged alternative cannot establish
+  // continuity. Leave a failed judge retryable rather than caching a skip.
+  if (input.thread?.length) kept = kept.filter((o) => o.relevance === "relevant");
   kept = preferProductAnchor(kept, offerAnchorOf(cfg));
   // Hashed after any research the rescue read: the row holds it now.
   const inputHash = offerInputHash(research, cfg);
@@ -1857,6 +1876,7 @@ async function judgeAndReplace(
 ): Promise<{ offers: DraftOffer[]; rejected: Rejected[]; replaced: boolean; errored: boolean }> {
   const { input, cfg, research } = ctx;
   const judgeOpts = {
+    ...(input.thread?.length ? { thread: input.thread } : {}),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     onCost: ctx.spend,
   };
@@ -1896,8 +1916,10 @@ async function judgeAndReplace(
         role: "user",
         content:
           `A relevance check dropped these offers: ${dropped.join("; ")}. ` +
-          `Write exactly ${missing} new ${missing === 1 ? "offer" : "offers"}, best return first, ` +
-          `each a different job from ${keptList ? `the ones kept:\n${keptList}\n` : "the dropped ones, "}` +
+          (input.thread?.length
+            ? `Write up to ${missing} distinct options continuing the original work, `
+            : `Write exactly ${missing} new ${missing === 1 ? "offer" : "offers"}, best return first, ` +
+              `each a different job from ${keptList ? `the ones kept:\n${keptList}\n` : "the dropped ones, "}`) +
           `each resting on an anchor (their product or their firm) and a fact in RESEARCH, ` +
           `never on an industry word alone, each a goal with a counted return this ` +
           `person owns, and within every rule, OFFER RULES included. ` +
@@ -2048,6 +2070,7 @@ async function rescueWeakSet(
     const fresh = out.kept.slice(0, OFFER_COUNT);
     if (fresh.length > 0) {
       const judgeOpts = {
+        ...(input.thread?.length ? { thread: input.thread } : {}),
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         onCost: spend,
       };

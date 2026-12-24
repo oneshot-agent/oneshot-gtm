@@ -113,11 +113,11 @@ describe("no-product-line after a problem line", () => {
     lintEmail("vendor renewals", body, 120, undefined, { offer, followUp: true });
   const inOffer = `Hi Sam,\n\n${problem}\n\nI can get every vendor renewal signed through Acme before it lapses. ${tail}\n\nJ`;
 
-  it("problem: naming the product inside the offer after a problem line is not its own line", () => {
+  it("problem: the product can be named in the offer itself", () => {
     ws.opening = "problem";
     ws.oneLiner = "Acme is an agent that signs vendor renewals";
     expect(followUp(inOffer)).not.toContain("opens-without-offer");
-    expect(followUp(inOffer)).toContain("no-product-line");
+    expect(followUp(inOffer)).not.toContain("no-product-line");
     const named = inOffer.replace(
       tail,
       `Acme is an agent that chases renewals to signature. ${tail}`,
@@ -125,11 +125,11 @@ describe("no-product-line after a problem line", () => {
     expect(followUp(named)).not.toContain("no-product-line");
   });
 
-  it("problem: a lead-in that loosely reads as an offer does not make the real offer count", () => {
+  it("problem: a lead-in does not mask a product reference", () => {
     ws.opening = "problem";
     ws.oneLiner = "Acme is an agent that signs vendor renewals";
     const loose = `Hi Sam,\n\nI could be wrong, but renewals may be taking your team too long. I can get every vendor renewal signed through Acme. Worth a look?\n\nJ`;
-    expect(followUp(loose)).toContain("no-product-line");
+    expect(followUp(loose)).not.toContain("no-product-line");
   });
 
   it("problem: a product sentence after an offer-first opening still counts", () => {

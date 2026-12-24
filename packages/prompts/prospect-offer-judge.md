@@ -11,6 +11,7 @@ Return JSON only:
 - NEVER OFFER (optional): kinds of goal the founder never takes on for a prospect.
 - OFFER RULES (optional): the founder's own rules for what counts as an offer.
 - ANCHOR (optional): which anchor the founder prefers an offer to rest on when the research allows a choice.
+- THREAD SO FAR (optional): previous outbound emails. Use only for topic continuity, never as evidence. Mark an offer irrelevant if it changes the work raised in the first email, even when the new job fits this person. A narrower step toward the original outcome qualifies.
 - RESEARCH: everything known about them and their firm.
 - OFFERS: numbered. Each has the offer, what it returns, `fit`: the writer's claim about which anchor it rests on (their product, or their firm) and the fact behind it, and, when given, `evidence`: the quotes from RESEARCH the writer rests it on.
 
