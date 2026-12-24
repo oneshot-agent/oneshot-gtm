@@ -1170,11 +1170,12 @@ function applyCallOutcome(
   if (outcome === "wrong_number" && !sameOutcome)
     ledger.clearProspectPhone(prospectId, dialled, country);
   if (hold) {
-    // A correction that says what hold it read moves that cadence's alone:
-    // the one compared above and answered with. A first log, or a call with
-    // no cadence to name, holds every active one.
+    // A new date on a call already logged not now, from a save that says what
+    // hold it read, moves that cadence's alone: the one compared above and
+    // answered with. A new not-now decision (a first log, or another outcome
+    // corrected to it) holds every active cadence, as does a call with none to name.
     const only =
-      req.callId != null && existing?.outcome != null && req.read?.holdUntil !== undefined
+      req.callId != null && existing?.outcome === "not_now" && req.read?.holdUntil !== undefined
         ? callCadence(existing)?.play_name
         : undefined;
     for (const c of ledger.listCadencesForProspect(prospectId)) {

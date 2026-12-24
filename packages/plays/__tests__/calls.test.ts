@@ -2098,6 +2098,31 @@ describe("confirmed call notes", () => {
       expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(70), iso(55)]);
     });
 
+    it("an outcome corrected to not now holds every active cadence, as a first log does", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string | null }).held_until;
+      const missed = recordCall(id, { outcome: "voicemail", playName: PLAY });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([null, null]);
+      // A new decision about the person, whatever the save read of the hold.
+      const corrected = recordCall(id, {
+        outcome: "not_now",
+        callId: missed.id,
+        holdUntil: day(20),
+        read: { outcome: "voicemail", holdUntil: null },
+      });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(20), iso(20)]);
+      // The answer names the call's own cadence's hold; a later date on it moves that one alone.
+      expect(corrected.holdUntil).toBe(iso(20));
+      const save = { outcome: "not_now" as const, callId: missed.id };
+      recordCall(id, { ...save, holdUntil: day(30), read: { holdUntil: iso(20) } });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(30), iso(20)]);
+    });
+
     it("is refused when the outcome it replaces is not the one it read", () => {
       const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
       const call = logged(id);
