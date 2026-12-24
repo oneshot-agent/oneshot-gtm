@@ -6,10 +6,29 @@ import { Database } from "bun:sqlite";
 import { adoptLedgerBunRelease, Ledger } from "../src/ledger.ts";
 import { LEDGER_SCHEMA_VERSION } from "../src/ledger-schema.ts";
 import { callsOf, DEFAULT_CALL_HOLD_DAYS } from "../src/config.ts";
-import { callReplyIntent } from "../src/ledger-calls.ts";
+import {
+  CALL_CONVERSATION_OUTCOMES,
+  CALL_OUTCOMES,
+  isCallConversation,
+} from "@oneshot-gtm/shared-types";
+import { callReplyIntent, offerSnapshotRef } from "../src/ledger-calls.ts";
 import { isProspectOptedOut } from "../src/contact-optout.ts";
 
 const phone = (n: number) => `+1512653${String(1000 + n)}`;
+/** The three confirmed-note columns of a call, as stored. */
+const storedNotes = (db: Database, callId: number) =>
+  db.query("SELECT objection, current_process, next_step FROM calls WHERE id = ?").get(callId);
+/** An offer as a brief keeps it (`CallOfferSnapshot`), with its ref. */
+const shownOffer = (offer: string, evidence: string[]) => {
+  const snapshot = {
+    key: "0123456789abcdef",
+    offer,
+    steps: "pull the list, call each owner",
+    return: "deals back in the pipeline",
+    evidence,
+  };
+  return { ...snapshot, ref: offerSnapshotRef(snapshot) };
+};
 const score = (total: number) => ({
   version: "heuristic-v2" as const,
   total,
@@ -204,6 +223,7 @@ describe("migration v69", () => {
     before.insertCall({ prospectId, startedAt: "2026-11-01T10:00:00Z", outcome: "interested" });
     before.close();
     const raw = new Database(dbPath);
+    raw.exec("DROP TRIGGER calls_notes_need_conversation; DROP TABLE call_offers_shown");
     for (const column of added) raw.exec(`ALTER TABLE calls DROP COLUMN ${column}`);
     raw.exec("PRAGMA user_version = 68");
     raw.close();
@@ -224,6 +244,10 @@ describe("migration v69", () => {
         (c) => c.name,
       );
       expect(cols).toEqual(expect.arrayContaining(added));
+      const named = (name: string) =>
+        db.query("SELECT type FROM sqlite_master WHERE name = ?").get(name);
+      expect(named("call_offers_shown")).toEqual({ type: "table" });
+      expect(named("calls_notes_need_conversation")).toEqual({ type: "trigger" });
     } finally {
       db.close();
     }
@@ -366,13 +390,7 @@ describe("ledger calls", () => {
 
   it("keeps the offer a call was made with, whole, and shows its key and text", () => {
     const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
-    const offer = {
-      key: "0123456789abcdef",
-      offer: "Reopen stalled deals",
-      steps: "pull the list, call each owner",
-      return: "deals back in the pipeline",
-      evidence: ["12 deals went quiet in Q3"],
-    };
+    const offer = shownOffer("Reopen stalled deals", ["12 deals went quiet in Q3"]);
     const made = ledger.insertCall({ prospectId: id, startedAt: "2026-11-01T10:00:00Z", offer });
     expect(ledger.getCall(made)!.offer).toEqual({ key: offer.key, offer: offer.offer });
     expect(ledger.getCallOffer(made)).toEqual(offer);
@@ -382,6 +400,66 @@ describe("ledger calls", () => {
     const none = ledger.insertCall({ prospectId: id, startedAt: "2026-11-02T10:00:00Z" });
     expect(ledger.getCall(none)).not.toHaveProperty("offer");
     expect(ledger.getCallOffer(none)).toBeNull();
+    // An offer that was only the one in force at logging says so, in the view too.
+    const guessed = ledger.insertCall({
+      prospectId: id,
+      startedAt: "2026-11-03T10:00:00Z",
+      offer: { ...offer, unverified: true },
+    });
+    expect(ledger.getCallOffer(guessed)).toEqual({ ...offer, unverified: true });
+    expect(ledger.getCall(guessed)!.offer).toEqual({
+      key: offer.key,
+      offer: offer.offer,
+      unverified: true,
+    });
+  });
+
+  it("keeps each offer a brief showed, found by its ref, else the latest under its key", () => {
+    const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
+    const other = ledger.upsertProspect({ name: "C", email: "c@a.test" });
+    const first = shownOffer("Reopen stalled deals", ["12 deals went quiet in Q3"]);
+    // The same offer, read with other evidence: its own ref under the same key.
+    const second = shownOffer("Reopen stalled deals", ["9 deals went quiet in Q4"]);
+    expect(second.key).toBe(first.key);
+    expect(second.ref).not.toBe(first.ref);
+    const show = (offer: typeof first, day: number, prospectId = id) =>
+      ledger.recordOfferShown({
+        prospectId,
+        playName: "p",
+        offer,
+        shownAt: new Date(Date.UTC(2026, 10, day)).toISOString(),
+      });
+    show(first, 1);
+    show(second, 2);
+    expect(ledger.offerShown({ prospectId: id, ref: first.ref })).toEqual(first);
+    expect(ledger.offerShown({ prospectId: id, ref: second.ref, key: first.key })).toEqual(second);
+    expect(ledger.offerShown({ prospectId: id, key: first.key })).toEqual(second);
+    // An unknown ref falls back to the key; shown again, the first is the latest.
+    show(first, 3);
+    expect(ledger.offerShown({ prospectId: id, ref: "f".repeat(16), key: first.key })).toEqual(
+      first,
+    );
+    expect(ledger.offerShown({ prospectId: id, ref: "f".repeat(16) })).toBeNull();
+    expect(ledger.offerShown({ prospectId: id })).toBeNull();
+    // Another prospect's is never read.
+    expect(ledger.offerShown({ prospectId: other, ref: first.ref, key: first.key })).toBeNull();
+  });
+
+  it("keeps the latest 20 offers shown per prospect", () => {
+    const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
+    const other = ledger.upsertProspect({ name: "C", email: "c@a.test" });
+    const offers = Array.from({ length: 22 }, (_, i) => shownOffer(`Offer ${i}`, []));
+    ledger.recordOfferShown({ prospectId: other, playName: null, offer: offers[0]! });
+    for (const [i, offer] of offers.entries())
+      ledger.recordOfferShown({
+        prospectId: id,
+        playName: "p",
+        offer,
+        shownAt: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(),
+      });
+    const kept = offers.map((o) => ledger.offerShown({ prospectId: id, ref: o.ref }) != null);
+    expect(kept).toEqual([false, false, ...Array.from({ length: 20 }, () => true)]);
+    expect(ledger.offerShown({ prospectId: other, ref: offers[0]!.ref })).toEqual(offers[0]);
   });
 
   it("keeps confirmed notes only with an outcome where they spoke", () => {
@@ -401,6 +479,19 @@ describe("ledger calls", () => {
     // Absent keeps what is stored; a value replaces its own field.
     ledger.setCallOutcome({ id: spoke, prospectId: id, outcome: "interested", nextStep: "Call" });
     expect(ledger.getCall(spoke)).toMatchObject({ ...notes, nextStep: "Call" });
+    // Null, or a blank, clears its own field and leaves the others.
+    ledger.setCallOutcome({
+      id: spoke,
+      prospectId: id,
+      outcome: "interested",
+      objection: null,
+      currentProcess: "  ",
+    });
+    const emptied = ledger.getCall(spoke)!;
+    expect(emptied).toMatchObject({ nextStep: "Call" });
+    expect(emptied).not.toHaveProperty("objection");
+    expect(emptied).not.toHaveProperty("currentProcess");
+    ledger.setCallOutcome({ id: spoke, prospectId: id, outcome: "interested", ...notes });
     // Nobody was reached after all: the notes go.
     ledger.setCallOutcome({ id: spoke, prospectId: id, outcome: "no_answer", objection: "x" });
     const cleared = ledger.getCall(spoke)!;
@@ -436,6 +527,111 @@ describe("ledger calls", () => {
     const view = ledger.getCall(call)!;
     expect(view.suggestion?.findings).toHaveLength(1);
     expect(view).not.toHaveProperty("objection");
+  });
+
+  it("writes no suggested note once the recording is discarded, and still the member's own", () => {
+    const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
+    const bridged = () =>
+      ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-01T10:00:00Z",
+        provider: "oneshot",
+        callRef: `CA${Math.random()}`,
+        status: "ended",
+      });
+    const save = (callId: number, nextStep: string | null = "Their own words") =>
+      ledger.setCallOutcome({
+        id: callId,
+        prospectId: id,
+        outcome: "interested",
+        objection: "Read off the transcript",
+        currentProcess: "Also from the transcript, edited",
+        nextStep,
+        suggestedNotes: ["objection", "currentProcess"],
+      });
+    // A recording still kept: the suggested fields are the member's to confirm.
+    const kept = bridged();
+    save(kept);
+    expect(ledger.getCall(kept)).toMatchObject({ objection: "Read off the transcript" });
+    // Deleted before the save arrives: only the field the member typed lands.
+    const call = bridged();
+    ledger.markRecordingDiscard(call);
+    save(call);
+    const view = ledger.getCall(call)!;
+    expect(view).toMatchObject({ outcome: "interested", nextStep: "Their own words" });
+    expect(view).not.toHaveProperty("objection");
+    expect(view).not.toHaveProperty("currentProcess");
+    // What was confirmed before the deletion stays: a fenced field counts as absent.
+    ledger.markRecordingDiscard(kept);
+    ledger.setCallOutcome({
+      id: kept,
+      prospectId: id,
+      outcome: "interested",
+      objection: "Another read of the transcript",
+      currentProcess: null,
+      suggestedNotes: ["objection", "currentProcess"],
+    });
+    expect(ledger.getCall(kept)).toMatchObject({
+      objection: "Read off the transcript",
+      currentProcess: "Also from the transcript, edited",
+    });
+    // Deletion finished: the same.
+    ledger.finishRecordingDiscard(call);
+    save(call, null);
+    const after = ledger.getCall(call)!;
+    expect(after).not.toHaveProperty("objection");
+    expect(after).not.toHaveProperty("nextStep");
+  });
+
+  describe("a writer that does not know the confirmed notes", () => {
+    const notes = { objection: "Price", currentProcess: "A spreadsheet", nextStep: "Send terms" };
+    const empty = { objection: null, current_process: null, next_step: null };
+
+    it("cannot leave them behind an outcome where nobody spoke, to come back later", () => {
+      const db = (ledger as unknown as { db: Database }).db;
+      const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
+      const call = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-01T10:00:00Z",
+        outcome: "interested",
+        ...notes,
+      });
+      // An older build corrects the outcome and knows nothing of the three columns.
+      db.prepare("UPDATE calls SET outcome = 'no_answer' WHERE id = ?").run(call);
+      expect(storedNotes(db, call)).toEqual(empty);
+      // Corrected back to a conversation with no notes: none return.
+      ledger.setCallOutcome({ id: call, prospectId: id, outcome: "interested" });
+      const view = ledger.getCall(call)!;
+      for (const field of Object.keys(notes)) expect(view).not.toHaveProperty(field);
+    });
+
+    it("clears them for exactly the outcomes isCallConversation says nobody spoke", () => {
+      // The trigger's list was written by migration 69 from this constant.
+      // Changing it needs a migration that rebuilds the trigger.
+      expect(CALL_CONVERSATION_OUTCOMES).toEqual([
+        "interested",
+        "meeting_booked",
+        "not_now",
+        "not_interested",
+        "do_not_contact",
+      ]);
+      const db = (ledger as unknown as { db: Database }).db;
+      const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
+      for (const outcome of [...CALL_OUTCOMES.map((o) => o.outcome), null]) {
+        const call = ledger.insertCall({
+          prospectId: id,
+          startedAt: "2026-11-01T10:00:00Z",
+          outcome: "interested",
+          ...notes,
+        });
+        db.prepare("UPDATE calls SET outcome = ? WHERE id = ?").run(outcome, call);
+        expect(storedNotes(db, call), String(outcome)).toEqual(
+          isCallConversation(outcome)
+            ? { objection: "Price", current_process: "A spreadsheet", next_step: "Send terms" }
+            : empty,
+        );
+      }
+    });
   });
 
   describe("listCallCandidates", () => {

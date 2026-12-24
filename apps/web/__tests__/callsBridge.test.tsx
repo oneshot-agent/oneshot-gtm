@@ -45,7 +45,14 @@ import {
   TRANSCRIPT_POLL_MS,
   transcriptTurns,
 } from "../src/lib/bridgeCall.ts";
-import { bridgedStep, dialReducer, logCallRequest, type DialState } from "../src/lib/dialler.ts";
+import {
+  bridgedStep,
+  dialledOffer,
+  dialReducer,
+  logCallRequest,
+  offerOfLog,
+  type DialState,
+} from "../src/lib/dialler.ts";
 import {
   phoneInputError,
   pollVerification,
@@ -371,23 +378,34 @@ describe("bridged call logic", () => {
 
   it("logs against the bridged call with its id and the kept promises", () => {
     const state: DialState = { outcome: "interested", note: "", holdUntil: "2026-11-25" };
+    // A conversation always names its three confirmed notes; none were typed here.
+    const notes = { objection: null, currentProcess: null, nextStep: null };
     expect(
       logCallRequest(state, { callId: 7, durationSec: 184, playName: "post-funding" }),
-    ).toEqual({ outcome: "interested", callId: 7, durationSec: 184, playName: "post-funding" });
+    ).toEqual({
+      outcome: "interested",
+      callId: 7,
+      durationSec: 184,
+      playName: "post-funding",
+      ...notes,
+    });
     expect(logCallRequest(state, { callId: 7, commitments: ["Send the terms"] })).toEqual({
       outcome: "interested",
       callId: 7,
       commitments: ["Send the terms"],
+      ...notes,
     });
     // All removed: an empty list still goes, so the server keeps none.
     expect(logCallRequest(state, { callId: 7, commitments: [] })).toEqual({
       outcome: "interested",
       callId: 7,
       commitments: [],
+      ...notes,
     });
     expect(logCallRequest(state, { callId: 7, commitments: null })).toEqual({
       outcome: "interested",
       callId: 7,
+      ...notes,
     });
   });
 
@@ -416,6 +434,11 @@ describe("bridged call logic", () => {
     const cleared = dialReducer(edited, { kind: "note", note: "" });
     expect(dialReducer(cleared, { kind: "note", note: "mine" }).noteFromCall).toBe(false);
   });
+});
+
+/** A brief as far as its offer goes (`CallBrief.offerSnapshot`). */
+const briefWithOffer = (ref: string, key: string) => ({
+  offerSnapshot: { ref, key, offer: "o", steps: "s", evidence: [] },
 });
 
 describe("confirmed notes after a call", () => {
@@ -491,13 +514,30 @@ describe("confirmed notes after a call", () => {
       callId: 7,
       note: "Wants the pilot terms.",
       ...notes,
+      // Each started from the transcript: the server drops them if the recording is gone.
+      suggestedNotes: ["objection", "currentProcess", "nextStep"],
     });
     const trimmed = dialReducer(
       dialReducer(seeded, { kind: "confirm", field: "objection", text: "  Timing  " }),
       { kind: "confirm", field: "currentProcess", text: "  " },
     );
-    expect(logCallRequest(trimmed, {})).toMatchObject({ objection: "Timing" });
-    expect(logCallRequest(trimmed, {})).not.toHaveProperty("currentProcess");
+    // Edited, the objection still started from the suggestion. The emptied
+    // field goes as null, so a saved one is cleared, and is no suggestion.
+    expect(logCallRequest(trimmed, {})).toMatchObject({
+      objection: "Timing",
+      currentProcess: null,
+      suggestedNotes: ["objection", "nextStep"],
+    });
+    // Emptied, then typed again: the member's own words.
+    const retyped = dialReducer(trimmed, {
+      kind: "confirm",
+      field: "currentProcess",
+      text: "A weekly export",
+    });
+    expect(logCallRequest(retyped, {})).toMatchObject({
+      currentProcess: "A weekly export",
+      suggestedNotes: ["objection", "nextStep"],
+    });
     // The member picks No answer over the suggestion: nothing of a conversation goes.
     const missed = dialReducer(seeded, { kind: "pick", outcome: "no_answer" });
     expect(logCallRequest(missed, {})).toEqual({
@@ -509,17 +549,49 @@ describe("confirmed notes after a call", () => {
       { ...blank, outcome: "interested" },
       { kind: "confirm", field: "objection", text: "Mine" },
     );
+    // Left out, not null: a hidden field never clears what the call already has.
     const hidden = visibleDraft(suggest(own), true);
     expect(logCallRequest(hidden, {})).toEqual({ outcome: "interested", objection: "Mine" });
+    // The member's own field, emptied in privacy mode, is still cleared.
+    const emptied = dialReducer(suggest(own), { kind: "confirm", field: "objection", text: "" });
+    expect(logCallRequest(visibleDraft(emptied, true), {})).toEqual({
+      outcome: "interested",
+      objection: null,
+    });
   });
 
   it("names the brief's offer on a new call's log", () => {
     const state: DialState = { ...blank, outcome: "voicemail" };
-    expect(logCallRequest(state, { offerKey: "0123456789abcdef" })).toEqual({
+    expect(
+      logCallRequest(state, { offerKey: "0123456789abcdef", offerRef: "fedcba9876543210" }),
+    ).toEqual({
       outcome: "voicemail",
       offerKey: "0123456789abcdef",
+      offerRef: "fedcba9876543210",
     });
-    expect(logCallRequest(state, { offerKey: null })).toEqual({ outcome: "voicemail" });
+    expect(logCallRequest(state, { offerKey: null, offerRef: null })).toEqual({
+      outcome: "voicemail",
+    });
+  });
+
+  it("a hand-dialled call names the offer read at the dial, not the brief on screen at Save", () => {
+    const read = briefWithOffer("a".repeat(16), "b".repeat(16));
+    const later = briefWithOffer("c".repeat(16), "d".repeat(16));
+    expect(dialledOffer(read)).toEqual({
+      ref: read.offerSnapshot.ref,
+      key: read.offerSnapshot.key,
+    });
+    expect(dialledOffer({})).toBeNull();
+    expect(dialledOffer(undefined)).toBeUndefined();
+    const named = { offerRef: read.offerSnapshot.ref, offerKey: read.offerSnapshot.key };
+    // The brief was rewritten (an offer edit, Regenerate) while they talked.
+    expect(offerOfLog({ offer: dialledOffer(read) }, later)).toEqual(named);
+    // The brief read at the dial had no offer: none is named, whatever shows now.
+    expect(offerOfLog({ offer: null }, later)).toEqual({});
+    // Dialled before any brief loaded, or logged with no Call press: the one shown.
+    expect(offerOfLog({}, read)).toEqual(named);
+    expect(offerOfLog(null, read)).toEqual(named);
+    expect(offerOfLog(null, undefined)).toEqual({});
   });
 
   it("shows the three fields once they spoke, the transcript's marked as suggested", () => {
@@ -563,6 +635,21 @@ describe("confirmed notes after a call", () => {
       );
     const html = history();
     expect(html).toContain("Offer · Audit your renewals");
+    // A call whose brief could not be matched says its offer is only the one then in force.
+    const guessed = { ...logged, offer: { ...logged.offer!, unverified: true as const } };
+    const unmatched = render(
+      <CallHistory
+        calls={[guessed]}
+        isLoading={false}
+        error={null}
+        onRetry={() => {}}
+        masked={false}
+      />,
+    );
+    expect(unmatched).toContain(
+      "Offer when logged (not matched to the brief read) · Audit your renewals",
+    );
+    expect(unmatched).not.toContain("Offer · Audit");
     expect(html).toContain("Budget is frozen");
     expect(html).toContain("Call again in March");
     expect(html).not.toContain("Current process");

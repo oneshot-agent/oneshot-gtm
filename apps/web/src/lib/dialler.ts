@@ -3,9 +3,11 @@ import {
   CALL_OUTCOMES,
   isCallConversation,
   matchesProspectMetrics,
+  type CallBrief,
   type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
+  type CallOfferSnapshot,
   type CallOutcome,
   type CallTechnique,
   type LogCallRequest,
@@ -194,7 +196,10 @@ export interface DialState {
   objection?: string;
   currentProcess?: string;
   nextStep?: string;
-  /** The ones filled from the call's transcript: shown as suggested until emptied. */
+  /**
+   * The ones filled from the call's transcript: shown as suggested, and named
+   * to the server as such (`LogCallRequest.suggestedNotes`), until emptied.
+   */
   confirmedFromCall?: CallConfirmedNote[];
 }
 
@@ -253,7 +258,7 @@ export function dialReducer(state: DialState, action: DialAction): DialState {
       ...state,
       [action.field]: action.text,
       // As the note: text the transcript wrote stays marked until the field is emptied.
-      ...(action.text || !state.confirmedFromCall
+      ...(action.text.trim() || !state.confirmedFromCall
         ? {}
         : { confirmedFromCall: state.confirmedFromCall.filter((f) => f !== action.field) }),
     };
@@ -322,7 +327,11 @@ export function dialKeyAction(
   return hit ? { kind: "pick", outcome: hit.outcome } : null;
 }
 
-/** The body Save posts: the note and confirmed notes trimmed, the hold date only for Not now. */
+/**
+ * The body Save posts: the note trimmed, the hold date only for Not now. A
+ * conversation sends all three confirmed notes, a blank one as null, so the
+ * server clears what the member emptied.
+ */
 export function logCallRequest(
   state: DialState,
   opts: {
@@ -338,19 +347,25 @@ export function logCallRequest(
     enrolledAt?: string | null;
     clientKey?: string;
     scriptTechnique?: CallTechnique | null;
-    /** The key of the offer on the brief shown (a new call; a bridged one took it at start). */
+    /** The offer on the brief read when the call was dialled (a new call; a bridged one took it at start). */
     offerKey?: string | null;
+    offerRef?: string | null;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
   const note = state.note.trim();
   // Confirmed notes are about a conversation: a missed call sends none.
-  const confirmed = isCallConversation(state.outcome)
+  const spoke = isCallConversation(state.outcome);
+  const fromCall = spoke ? (state.confirmedFromCall ?? []) : [];
+  const confirmed = spoke
     ? CALL_CONFIRMED_NOTES.flatMap(({ field }) => {
-        const text = state[field]?.trim();
-        return text ? [[field, text] as const] : [];
+        const text = state[field]?.trim() || null;
+        // Suggested but blank: privacy mode hid it (`visibleDraft`). Left
+        // out, so the server keeps what it has instead of clearing it.
+        return !text && fromCall.includes(field) ? [] : [[field, text] as const];
       })
     : [];
+  const suggested = fromCall.filter((field) => state[field]?.trim());
   return {
     outcome: state.outcome,
     ...(opts.callId != null ? { callId: opts.callId } : {}),
@@ -364,7 +379,9 @@ export function logCallRequest(
     ...(opts.clientKey ? { clientKey: opts.clientKey } : {}),
     ...(opts.scriptTechnique ? { scriptTechnique: opts.scriptTechnique } : {}),
     ...(opts.offerKey ? { offerKey: opts.offerKey } : {}),
+    ...(opts.offerRef ? { offerRef: opts.offerRef } : {}),
     ...Object.fromEntries(confirmed),
+    ...(suggested.length > 0 ? { suggestedNotes: suggested } : {}),
     ...(state.outcome === "not_now" && state.holdUntil ? { holdUntil: state.holdUntil } : {}),
   };
 }
@@ -399,6 +416,37 @@ export interface CallTimer {
   currentStep?: number | null;
   enrolledAt?: string | null;
   scriptTechnique?: CallTechnique | null;
+  /**
+   * The offer on the brief read when Call was pressed: null when that brief
+   * had none, absent when no brief was loaded yet.
+   */
+  offer?: DialledOffer | null;
+}
+
+/** A brief's offer as a call's log names it (`CallOfferSnapshot.ref`, `.key`). */
+export type DialledOffer = Pick<CallOfferSnapshot, "ref" | "key">;
+
+/** The offer on a brief as loaded: null for a brief with none, absent while no brief is loaded. */
+export function dialledOffer(
+  brief: Pick<CallBrief, "offerSnapshot"> | null | undefined,
+): DialledOffer | null | undefined {
+  if (!brief) return undefined;
+  return brief.offerSnapshot
+    ? { ref: brief.offerSnapshot.ref, key: brief.offerSnapshot.key }
+    : null;
+}
+
+/**
+ * The offer a hand-dialled call's log names: the one on the brief when Call
+ * was pressed, whatever brief is on screen at Save. Only a call dialled
+ * before any brief loaded (or logged with no Call press) names the one shown.
+ */
+export function offerOfLog(
+  timer: Pick<CallTimer, "offer"> | null | undefined,
+  shown: Pick<CallBrief, "offerSnapshot"> | null | undefined,
+): { offerRef?: string; offerKey?: string } {
+  const offer = timer?.offer !== undefined ? timer.offer : dialledOffer(shown);
+  return offer ? { offerRef: offer.ref, offerKey: offer.key } : {};
 }
 
 /**

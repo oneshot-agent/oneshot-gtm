@@ -184,6 +184,8 @@ import {
   updateBridgedCall as callsUpdateBridgedCall,
   getCall as callsGetCall,
   getCallOffer as callsGetCallOffer,
+  offerShown as callsOfferShown,
+  recordOfferShown as callsRecordOfferShown,
   getCallBrief as callsGetCallBrief,
   insertCall as callsInsertCall,
   lastCallsFor as callsLastCallsFor,
@@ -2150,6 +2152,16 @@ export class Ledger {
   /** @see ledger-calls.ts#getCallOffer */
   getCallOffer(id: number): ReturnType<typeof callsGetCallOffer> {
     return callsGetCallOffer(this.db, id);
+  }
+
+  /** @see ledger-calls.ts#recordOfferShown */
+  recordOfferShown(input: Parameters<typeof callsRecordOfferShown>[1]): void {
+    callsRecordOfferShown(this.db, input);
+  }
+
+  /** @see ledger-calls.ts#offerShown */
+  offerShown(input: Parameters<typeof callsOfferShown>[1]): ReturnType<typeof callsOfferShown> {
+    return callsOfferShown(this.db, input);
   }
 
   /** @see ledger-calls.ts#getBridgedCall */

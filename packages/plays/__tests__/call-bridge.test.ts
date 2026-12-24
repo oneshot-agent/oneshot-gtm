@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../core/src/ledger.ts";
+import { offerSnapshotRef } from "../../core/src/ledger-calls.ts";
 import {
   CallBridgeError,
   callsOf,
@@ -344,14 +345,18 @@ describe("startBridgedCall", () => {
       nextDueAt: IN_WINDOW.toISOString(),
       offer: storedOffer("Audit your renewals"),
     });
-    const first = {
-      key: ledger.offerVersionKey(storedOffer("Audit your renewals").offer)!,
-      offer: "Audit your renewals",
-      steps: "a list in a week",
-      evidence: ["40 vendors"],
+    const snapshot = (evidence: string[]) => {
+      const kept = {
+        key: ledger.offerVersionKey(storedOffer("Audit your renewals").offer)!,
+        offer: "Audit your renewals",
+        steps: "a list in a week",
+        evidence,
+      };
+      return { ...kept, ref: offerSnapshotRef(kept) };
     };
+    const first = snapshot(["40 vendors"]);
     const bridge = fakeBridge();
-    const start = (offerKey?: string) =>
+    const start = (offerKey?: string, offerRef?: string) =>
       startBridgedCall({
         prospectId: id,
         playName: "renewals",
@@ -359,6 +364,7 @@ describe("startBridgedCall", () => {
         now: IN_WINDOW,
         bridge,
         ...(offerKey ? { offerKey } : {}),
+        ...(offerRef ? { offerRef } : {}),
       });
     const call = await start();
     expect(call.offer).toEqual({ key: first.key, offer: first.offer });
@@ -391,7 +397,17 @@ describe("startBridgedCall", () => {
     ledger.saveCallBrief({ prospectId: id, playName: "renewals", brief });
     expect(ledger.getCallOffer((await start(first.key)).id)).toEqual(first);
     endLiveCalls();
-    expect((await start("f".repeat(16))).offer?.offer).toBe("Cut one vendor");
+    // An earlier brief of that offer, read with other evidence: its ref picks it.
+    const earlier = snapshot(["31 vendors"]);
+    ledger.recordOfferShown({ prospectId: id, playName: "renewals", offer: earlier });
+    expect(ledger.getCallOffer((await start(first.key, earlier.ref)).id)).toEqual(earlier);
+    endLiveCalls();
+    // A brief nothing kept: the offer now in force, marked as only that.
+    expect((await start("f".repeat(16))).offer).toEqual({
+      key: ledger.offerVersionKey(storedOffer("Cut one vendor").offer)!,
+      offer: "Cut one vendor",
+      unverified: true,
+    });
   });
 
   it("does not record when record is off, and writes nothing when the provider refuses", async () => {

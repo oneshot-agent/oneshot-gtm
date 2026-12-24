@@ -27,10 +27,12 @@ import {
   verifyMemberPhone,
 } from "@oneshot-gtm/plays";
 import {
+  CALL_CONFIRMED_NOTES,
   isCallOutcome,
   isCallTechnique,
   isRoleGroup,
   isSizeBucket,
+  type CallConfirmedNote,
   type LogCallRequest,
   type ProspectMetricFilter,
 } from "@oneshot-gtm/shared-types";
@@ -48,8 +50,8 @@ const MAX_PHONE_CHARS = 64;
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
 /** Longest objection, current process or next step kept on a call. */
 const MAX_CONFIRMED_CHARS = 1000;
-const CONFIRMED_NOTES = ["objection", "currentProcess", "nextStep"] as const;
-/** An offer version key (`CallBrief.offerSnapshot.key`). */
+const CONFIRMED_NOTES = CALL_CONFIRMED_NOTES.map((n) => n.field);
+/** An offer version key or snapshot ref (`CallBrief.offerSnapshot.key`, `.ref`). */
 const OFFER_KEY_RE = /^[0-9a-f]{16}$/;
 
 /** `?role=` and `?size=`; an unknown value is an error, as on the queue list. */
@@ -93,6 +95,10 @@ async function jsonBody(req: Request): Promise<Record<string, unknown> | Respons
 
 function isOfferKey(value: unknown): value is string {
   return typeof value === "string" && OFFER_KEY_RE.test(value);
+}
+
+function isConfirmedNote(value: unknown): value is CallConfirmedNote {
+  return CONFIRMED_NOTES.some((field) => field === value);
 }
 
 function prospectIdOf(value: unknown): number | null {
@@ -218,20 +224,35 @@ export async function logCallRoute(
   const offerKey = body["offerKey"];
   if (offerKey !== undefined && offerKey !== null && !isOfferKey(offerKey))
     return jsonResponse({ error: "offerKey must be a brief's offer key" }, 400, req);
-  const confirmed: Partial<Record<(typeof CONFIRMED_NOTES)[number], string>> = {};
+  const offerRef = body["offerRef"];
+  if (offerRef !== undefined && offerRef !== null && !isOfferKey(offerRef))
+    return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
+  // Absent keeps what the call has; null or blank clears it; text sets it.
+  const confirmed: Partial<Record<CallConfirmedNote, string | null>> = {};
   for (const field of CONFIRMED_NOTES) {
     const value = body[field];
-    if (value === undefined || value === null) continue;
-    if (typeof value !== "string")
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== "string")
       return jsonResponse({ error: `${field} must be text` }, 400, req);
-    if (value.length > MAX_CONFIRMED_CHARS)
+    if (value !== null && value.length > MAX_CONFIRMED_CHARS)
       return jsonResponse(
         { error: `${field} must be under ${MAX_CONFIRMED_CHARS} characters` },
         400,
         req,
       );
-    if (value.trim()) confirmed[field] = value.trim();
+    confirmed[field] = value?.trim() || null;
   }
+  const suggestedNotes = body["suggestedNotes"];
+  if (
+    suggestedNotes !== undefined &&
+    suggestedNotes !== null &&
+    !(Array.isArray(suggestedNotes) && suggestedNotes.every(isConfirmedNote))
+  )
+    return jsonResponse(
+      { error: `suggestedNotes must be a list of ${CONFIRMED_NOTES.join(", ")}` },
+      400,
+      req,
+    );
   const request: LogCallRequest = {
     outcome: body["outcome"],
     ...(typeof note === "string" ? { note } : {}),
@@ -248,7 +269,11 @@ export async function logCallRoute(
     ...(typeof clientKey === "string" ? { clientKey } : {}),
     ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
     ...(isOfferKey(offerKey) ? { offerKey } : {}),
+    ...(isOfferKey(offerRef) ? { offerRef } : {}),
     ...confirmed,
+    ...(Array.isArray(suggestedNotes) && suggestedNotes.length > 0
+      ? { suggestedNotes: [...new Set(suggestedNotes as CallConfirmedNote[])] }
+      : {}),
   };
   try {
     const member = currentMember(req)?.email ?? null;
@@ -347,6 +372,9 @@ export async function startCallRoute(req: Request): Promise<Response> {
   const offerKey = body["offerKey"];
   if (offerKey !== undefined && offerKey !== null && !isOfferKey(offerKey))
     return jsonResponse({ error: "offerKey must be a brief's offer key" }, 400, req);
+  const offerRef = body["offerRef"];
+  if (offerRef !== undefined && offerRef !== null && !isOfferKey(offerRef))
+    return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
@@ -354,6 +382,7 @@ export async function startCallRoute(req: Request): Promise<Response> {
       member: member.email,
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
       ...(isOfferKey(offerKey) ? { offerKey } : {}),
+      ...(isOfferKey(offerRef) ? { offerRef } : {}),
     });
     return jsonResponse(call, 200, req);
   } catch (err) {

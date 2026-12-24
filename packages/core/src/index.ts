@@ -104,6 +104,7 @@ export {
   BRIDGE_CALL_STATUSES,
   CALL_REPLY_OUTCOMES,
   callReplyIntent,
+  offerSnapshotRef,
   pickCallPhone,
   type BridgeCallStatus,
   type BridgedCall,

@@ -26,13 +26,20 @@ export function isCallOutcome(value: unknown): value is CallOutcome {
   return CALL_OUTCOMES.some((o) => o.outcome === value);
 }
 
-const CONVERSATION_OUTCOMES: ReadonlySet<CallOutcome> = new Set([
+/**
+ * The outcomes where the caller spoke with the prospect. The ledger's
+ * `calls_notes_need_conversation` trigger was built from this list: a change
+ * here needs a migration that rebuilds it.
+ */
+export const CALL_CONVERSATION_OUTCOMES = [
   "interested",
   "meeting_booked",
   "not_now",
   "not_interested",
   "do_not_contact",
-]);
+] as const satisfies readonly CallOutcome[];
+
+const CONVERSATION_OUTCOMES: ReadonlySet<CallOutcome> = new Set(CALL_CONVERSATION_OUTCOMES);
 
 /** The caller spoke with the prospect. Any other outcome is an attempt, or reached someone else. */
 export function isCallConversation(outcome: CallOutcome | null | undefined): boolean {
@@ -51,10 +58,17 @@ export type CallConfirmedNote = (typeof CALL_CONFIRMED_NOTES)[number]["field"];
 export interface CallOfferSnapshot {
   /** The offer's version key: the same for the same offer, steps and return. */
   key: string;
+  /** This snapshot's own id: the key plus the evidence, so one offer read with other evidence differs. */
+  ref: string;
   offer: string;
   steps: string;
   return?: string;
   evidence: string[];
+  /**
+   * On a call only: the brief the caller named was not found, so this is the
+   * offer in force when the call was logged, not proven to be the one read.
+   */
+  unverified?: true;
 }
 
 /**
@@ -240,7 +254,7 @@ export interface CallRecordView {
   /** The script technique shown on the brief when the call was placed/logged. */
   scriptTechnique?: CallTechnique | null;
   /** The offer the call was made with, as it read then: a later offer change leaves it. */
-  offer?: Pick<CallOfferSnapshot, "key" | "offer">;
+  offer?: Pick<CallOfferSnapshot, "key" | "offer" | "unverified">;
   /** What the founder confirmed when logging a conversation. Never the transcript's suggestion. */
   objection?: string;
   currentProcess?: string;
@@ -286,10 +300,21 @@ export interface LogCallRequest {
   scriptTechnique?: CallTechnique;
   /** The key of the brief's offer the dashboard showed (`CallBrief.offerSnapshot.key`), for a new call. */
   offerKey?: string;
-  /** Confirmed by the founder, for an outcome where they spoke with the prospect. */
-  objection?: string;
-  currentProcess?: string;
-  nextStep?: string;
+  /** That brief's own snapshot (`CallBrief.offerSnapshot.ref`), as read when the call was dialled. */
+  offerRef?: string;
+  /**
+   * Confirmed by the founder, for an outcome where they spoke with the
+   * prospect. Absent keeps what the call has, null or blank clears it, text
+   * replaces it.
+   */
+  objection?: string | null;
+  currentProcess?: string | null;
+  nextStep?: string | null;
+  /**
+   * Which of those three started from the transcript's suggestion, edited or
+   * not. Once the recording is deleted the server does not write them.
+   */
+  suggestedNotes?: CallConfirmedNote[];
 }
 
 /**
@@ -361,6 +386,8 @@ export interface StartCallRequest {
   scriptTechnique?: CallTechnique;
   /** The key of that brief's offer (`CallBrief.offerSnapshot.key`). */
   offerKey?: string;
+  /** That brief's own snapshot (`CallBrief.offerSnapshot.ref`). */
+  offerRef?: string;
 }
 
 /** Funnel metrics for one call script technique (or all calls / legacy unrecorded calls). */

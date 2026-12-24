@@ -15,6 +15,7 @@ import {
   isCallConversation,
   isCallTechnique,
   type CallBrief,
+  type CallConfirmedNote,
   type CallOfferSnapshot,
   type CallOutcome,
   type CallRecordView,
@@ -107,12 +108,25 @@ interface CallRow {
   next_step?: string | null;
 }
 
-/** The offer a call row keeps: null when it has none, or one that does not read. */
-function offerOf(row: Pick<CallRow, "offer_key" | "offer_json">): CallOfferSnapshot | null {
-  const stored = parseJson<Partial<CallOfferSnapshot>>(row.offer_json ?? null);
-  if (!row.offer_key || typeof stored?.offer !== "string") return null;
-  return {
-    key: row.offer_key,
+/**
+ * An offer snapshot's own id: its key plus everything it holds, so two briefs
+ * written from one offer with different evidence are told apart.
+ */
+export function offerSnapshotRef(offer: Omit<CallOfferSnapshot, "ref" | "unverified">): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([offer.key, offer.offer, offer.steps, offer.return ?? "", offer.evidence]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/** A stored offer snapshot under its key: null when there is none, or it does not read. */
+function offerFrom(key: string | null | undefined, json: string | null): CallOfferSnapshot | null {
+  const stored = parseJson<Partial<CallOfferSnapshot>>(json);
+  if (!key || typeof stored?.offer !== "string") return null;
+  const offer = {
+    key,
     offer: stored.offer,
     steps: typeof stored.steps === "string" ? stored.steps : "",
     ...(typeof stored.return === "string" ? { return: stored.return } : {}),
@@ -120,6 +134,81 @@ function offerOf(row: Pick<CallRow, "offer_key" | "offer_json">): CallOfferSnaps
       ? stored.evidence.filter((e): e is string => typeof e === "string")
       : [],
   };
+  return {
+    ...offer,
+    ref: typeof stored.ref === "string" ? stored.ref : offerSnapshotRef(offer),
+    ...(stored.unverified === true ? { unverified: true as const } : {}),
+  };
+}
+
+/** The offer a call row keeps: null when it has none, or one that does not read. */
+function offerOf(row: Pick<CallRow, "offer_key" | "offer_json">): CallOfferSnapshot | null {
+  return offerFrom(row.offer_key, row.offer_json ?? null);
+}
+
+/** How many shown offers a prospect keeps (`recordOfferShown`). */
+const OFFERS_SHOWN_KEPT = 20;
+
+/**
+ * Keep the offer a brief was written from, so a call can name the one its
+ * caller read even after that brief is rewritten or dropped. One row per
+ * prospect, play and snapshot; the latest `OFFERS_SHOWN_KEPT` per prospect stay.
+ */
+export function recordOfferShown(
+  db: Database,
+  input: {
+    prospectId: number;
+    playName: string | null;
+    offer: CallOfferSnapshot;
+    shownAt?: string;
+  },
+): void {
+  const { key, ref, offer, steps, evidence } = input.offer;
+  const snapshot = {
+    ref,
+    offer,
+    steps,
+    ...(input.offer.return ? { return: input.offer.return } : {}),
+    evidence,
+  };
+  db.prepare(
+    `INSERT INTO call_offers_shown (prospect_id, play_name, ref, offer_key, snapshot_json, shown_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(prospect_id, play_name, ref) DO UPDATE SET shown_at = excluded.shown_at`,
+  ).run(
+    input.prospectId,
+    input.playName ?? "",
+    ref,
+    key,
+    JSON.stringify(snapshot),
+    input.shownAt ?? new Date().toISOString(),
+  );
+  db.prepare(
+    `DELETE FROM call_offers_shown WHERE prospect_id = ? AND rowid NOT IN (
+       SELECT rowid FROM call_offers_shown WHERE prospect_id = ?
+        ORDER BY shown_at DESC, rowid DESC LIMIT ?)`,
+  ).run(input.prospectId, input.prospectId, OFFERS_SHOWN_KEPT);
+}
+
+/**
+ * An offer a brief showed for this prospect: the snapshot `ref` names, else
+ * the latest one shown under the version `key`. Null when neither is kept.
+ */
+export function offerShown(
+  db: Database,
+  input: { prospectId: number; ref?: string | null; key?: string | null },
+): CallOfferSnapshot | null {
+  const latest = (column: "ref" | "offer_key", value: string | null | undefined) => {
+    if (!value) return null;
+    const row = db
+      .query(
+        `SELECT offer_key, snapshot_json FROM call_offers_shown
+          WHERE prospect_id = ? AND ${column} = ? ORDER BY shown_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(input.prospectId, value) as { offer_key: string; snapshot_json: string } | null;
+    return row ? offerFrom(row.offer_key, row.snapshot_json) : null;
+  };
+  return latest("ref", input.ref) ?? latest("offer_key", input.key);
 }
 
 /** A bridged call's live states (`CallRecordView.status`). */
@@ -182,7 +271,15 @@ function toView(row: CallRow): CallRecordView {
         ? { discard: "done" as const }
         : {}),
     ...(isCallTechnique(row.script_technique) ? { scriptTechnique: row.script_technique } : {}),
-    ...(offer ? { offer: { key: offer.key, offer: offer.offer } } : {}),
+    ...(offer
+      ? {
+          offer: {
+            key: offer.key,
+            offer: offer.offer,
+            ...(offer.unverified ? { unverified: true as const } : {}),
+          },
+        }
+      : {}),
     ...(row.objection ? { objection: row.objection } : {}),
     ...(row.current_process ? { currentProcess: row.current_process } : {}),
     ...(row.next_step ? { nextStep: row.next_step } : {}),
@@ -410,6 +507,13 @@ export function updateCallStepEvent(
   return event.play_name;
 }
 
+/** The confirmed notes and the `calls` column each is kept in. */
+const CONFIRMED_NOTE_COLUMNS = [
+  { field: "objection", column: "objection" },
+  { field: "currentProcess", column: "current_process" },
+  { field: "nextStep", column: "next_step" },
+] as const satisfies ReadonlyArray<{ field: CallConfirmedNote; column: string }>;
+
 /**
  * Log the outcome on a call already written (a bridged call). False when no
  * such call is the prospect's, or when it was logged `do_not_contact`: the
@@ -430,15 +534,34 @@ export function setCallOutcome(
     /** Preserves an existing technique recorded at call start; fills it when absent. */
     scriptTechnique?: CallTechnique | null;
     /**
-     * What the founder confirmed; absent keeps what is stored. An outcome
-     * where nobody spoke with the prospect (`isCallConversation`) clears them.
+     * What the founder confirmed. Each one: absent keeps what is stored,
+     * null (or blank) clears it, text replaces it. An outcome where nobody
+     * spoke with the prospect (`isCallConversation`) clears all three.
      */
     objection?: string | null;
     currentProcess?: string | null;
     nextStep?: string | null;
+    /**
+     * The ones whose text started from the transcript's suggestion. Once the
+     * recording is discarded they count as absent: nothing read from a
+     * deleted transcript is written after it.
+     */
+    suggestedNotes?: readonly CallConfirmedNote[];
   },
 ): boolean {
   const spoke = isCallConversation(input.outcome) ? 1 : 0;
+  // Per note: spoke, absent, suggested, text.
+  const notes = CONFIRMED_NOTE_COLUMNS.map(({ field, column }) => ({
+    sql: `${column} = CASE WHEN ? = 0 THEN NULL
+                           WHEN ? = 1 OR (? = 1 AND discard_recording <> 0) THEN ${column}
+                           ELSE ? END`,
+    args: [
+      spoke,
+      input[field] === undefined ? 1 : 0,
+      input.suggestedNotes?.includes(field) ? 1 : 0,
+      input[field]?.trim() || null,
+    ],
+  }));
   return (
     db
       .prepare(
@@ -447,9 +570,7 @@ export function setCallOutcome(
                 commitments_json = CASE WHEN discard_recording <> 0 THEN NULL
                                         ELSE COALESCE(?, commitments_json) END,
                 script_technique = COALESCE(script_technique, ?),
-                objection = CASE WHEN ? THEN COALESCE(?, objection) END,
-                current_process = CASE WHEN ? THEN COALESCE(?, current_process) END,
-                next_step = CASE WHEN ? THEN COALESCE(?, next_step) END
+                ${notes.map((n) => n.sql).join(",\n                ")}
          WHERE id = ? AND prospect_id = ?
            AND (COALESCE(outcome, '') <> 'do_not_contact' OR ? = 'do_not_contact')`,
       )
@@ -461,12 +582,7 @@ export function setCallOutcome(
         input.playName ?? null,
         input.commitments ? JSON.stringify(input.commitments) : null,
         input.scriptTechnique ?? null,
-        spoke,
-        input.objection || null,
-        spoke,
-        input.currentProcess || null,
-        spoke,
-        input.nextStep || null,
+        ...notes.flatMap((n) => n.args),
         input.id,
         input.prospectId,
         input.outcome,

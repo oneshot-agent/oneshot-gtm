@@ -502,14 +502,17 @@ describe("dial keys and Save & next", () => {
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/prospects/1/call");
     expect(init?.method).toBe("POST");
+    // A conversation names all three confirmed notes: an empty one clears what was saved.
+    const blankNotes = { objection: null, currentProcess: null, nextStep: null };
     expect(JSON.parse(String(init?.body))).toEqual({
       outcome: "not_now",
       playName: "post-funding",
       holdUntil: "2026-12-01",
+      ...blankNotes,
     });
     expect(
       logCallRequest({ outcome: "interested", note: "", holdUntil: "2026-12-01" }, {}),
-    ).toEqual({ outcome: "interested" });
+    ).toEqual({ outcome: "interested", ...blankNotes });
   });
 });
 

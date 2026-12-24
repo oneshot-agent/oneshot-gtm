@@ -28,6 +28,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_call_offers_shown_key",
+      "sql": "CREATE INDEX idx_call_offers_shown_key
+          ON call_offers_shown(prospect_id, offer_key, shown_at)",
+      "tbl_name": "call_offers_shown",
+      "type": "index",
+    },
+    {
       "name": "idx_calls_bridge_start",
       "sql": "CREATE UNIQUE INDEX idx_calls_bridge_start ON calls(bridge_start_key)
           WHERE bridge_start_key IS NOT NULL",
@@ -613,6 +620,21 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           FOREIGN KEY(prospect_id) REFERENCES prospects(id)
         )",
       "tbl_name": "call_briefs",
+      "type": "table",
+    },
+    {
+      "name": "call_offers_shown",
+      "sql": "CREATE TABLE call_offers_shown (
+          prospect_id    INTEGER NOT NULL,
+          play_name      TEXT NOT NULL,
+          ref            TEXT NOT NULL,
+          offer_key      TEXT NOT NULL,
+          snapshot_json  TEXT NOT NULL,
+          shown_at       TEXT NOT NULL,
+          PRIMARY KEY (prospect_id, play_name, ref),
+          FOREIGN KEY(prospect_id) REFERENCES prospects(id)
+        )",
+      "tbl_name": "call_offers_shown",
       "type": "table",
     },
     {
@@ -1435,6 +1457,20 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       )",
       "tbl_name": "x_harvested_tweets",
       "type": "table",
+    },
+    {
+      "name": "calls_notes_need_conversation",
+      "sql": "CREATE TRIGGER calls_notes_need_conversation
+          AFTER UPDATE OF outcome ON calls
+          WHEN (NEW.outcome IS NULL OR NEW.outcome NOT IN ('interested', 'meeting_booked', 'not_now', 'not_interested', 'do_not_contact'))
+            AND (NEW.objection IS NOT NULL OR NEW.current_process IS NOT NULL
+                 OR NEW.next_step IS NOT NULL)
+        BEGIN
+          UPDATE calls SET objection = NULL, current_process = NULL, next_step = NULL
+           WHERE id = NEW.id;
+        END",
+      "tbl_name": "calls",
+      "type": "trigger",
     },
     {
       "name": "linkedin_dispatch_legacy_insert",

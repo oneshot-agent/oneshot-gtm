@@ -4,9 +4,11 @@
  */
 import { createHash } from "node:crypto";
 import {
+  CALL_CONFIRMED_NOTES,
   CALL_OUTCOMES,
   isCallTechnique,
   type CallBrief,
+  type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
   type CallOfferSnapshot,
@@ -31,6 +33,7 @@ import {
   loadConfig,
   logEvent,
   normalizePhone,
+  offerSnapshotRef,
   phoneLocalTime,
   pickCallPhone,
   productBriefText,
@@ -106,7 +109,7 @@ function legacyOfferKey(offer: SequenceOfferValue | null): string | null {
 export function offerSnapshotOf(offer: SequenceOfferValue | null): CallOfferSnapshot | null {
   const key = getLedger().offerVersionKey(offer);
   if (!offer || !key) return null;
-  return {
+  const snapshot = {
     key,
     offer: offer.offer,
     steps: offer.steps ?? "",
@@ -116,6 +119,25 @@ export function offerSnapshotOf(offer: SequenceOfferValue | null): CallOfferSnap
       ? offer.evidence.filter((e) => typeof e === "string")
       : [],
   };
+  return { ...snapshot, ref: offerSnapshotRef(snapshot) };
+}
+
+/**
+ * Whether a brief stored before fingerprints (`legacyOfferKey`) still
+ * stands: its offer is unchanged and no call was logged. It cannot tell
+ * what a call said, so the first logged call has the next open rewrite it.
+ */
+function legacyBriefStands(
+  prospectId: number,
+  storedKey: string | null | undefined,
+  offer: SequenceOfferValue | null,
+): boolean {
+  return (
+    (storedKey ?? null) === legacyOfferKey(offer) &&
+    !getLedger()
+      .listCallsForProspect(prospectId)
+      .some((c) => c.outcome != null)
+  );
 }
 
 /** The brief as one block of text: the stored preview's body, and what the lint reads. */
@@ -476,6 +498,13 @@ export async function buildCallBrief(
     emailed: prior.length > 0,
   });
   const offerSnapshot = offerSnapshotOf(offer);
+  // Kept apart from the brief: a call names this offer after the brief is rewritten.
+  if (offerSnapshot)
+    getLedger().recordOfferShown({
+      prospectId: prospect.id,
+      playName: input.playName,
+      offer: offerSnapshot,
+    });
   return {
     ...brief,
     technique,
@@ -518,31 +547,46 @@ function briefPlay(prospectId: number, playName: string | null | undefined): str
 }
 
 /**
- * The offer a call is made with. `offerKey` names the brief the caller read:
- * a stored brief (the cadence's preview, else the on-demand one) written
- * from that offer gives its snapshot. Otherwise the prospect's offer as it
- * stands now; null when they have none.
+ * The offer a call is made with. `offerRef` and `offerKey` name the brief
+ * the caller read. Tried in order: the shown offer `offerRef` names
+ * (`recordOfferShown`); the latest shown under `offerKey`; a stored brief
+ * (the cadence's preview, else the on-demand one) written from either.
+ * Otherwise the prospect's current offer, marked `unverified` when the
+ * caller named another one; null when they have none.
  */
 export function callOfferFor(input: {
   prospectId: number;
   playName?: string | null;
+  offerRef?: string | null;
   offerKey?: string | null;
 }): CallOfferSnapshot | null {
   const ledger = getLedger();
-  if (input.offerKey) {
+  const { offerRef, offerKey } = input;
+  const named = !!(offerRef || offerKey);
+  if (named) {
+    const kept = ledger.offerShown({ prospectId: input.prospectId, ref: offerRef, key: offerKey });
+    if (kept) return kept;
     const draft = input.playName
       ? (ledger.getCadenceDraft({ prospectId: input.prospectId, playName: input.playName })
           ?.payload as StepPayload | undefined)
       : undefined;
-    const shown = [
+    const briefs = [
       draft?.kind === "call" ? draft.brief?.offerSnapshot : undefined,
       ledger.getCallBrief(input.prospectId)?.brief.offerSnapshot,
-    ].find((o) => o?.key === input.offerKey);
-    if (shown) return shown;
+    ];
+    const stored =
+      (offerRef && briefs.find((o) => o?.ref === offerRef)) ||
+      (offerKey && briefs.find((o) => o?.key === offerKey));
+    if (stored) return stored;
   }
   const prospect = ledger.getProspectById(input.prospectId);
   const playName = briefPlay(input.prospectId, input.playName);
-  return prospect && playName ? offerSnapshotOf(sequenceOffer(prospect, playName)) : null;
+  const current = prospect && playName ? offerSnapshotOf(sequenceOffer(prospect, playName)) : null;
+  if (!current || !named) return current;
+  // Nothing kept matches what the caller named. The same offer still in
+  // force is that offer; anything else is only what stood at logging.
+  const same = offerRef ? current.ref === offerRef : current.key === offerKey;
+  return same ? current : { ...current, unverified: true };
 }
 
 /** The call step's builder: the brief, the number and their local time now. */
@@ -571,7 +615,8 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
  * The brief the dial panel shows. For a cadence whose next step is a call,
  * its stored preview (written through the preview path when there is none,
  * when requested or when its inputs change). Legacy previews without a
- * fingerprint use their original offer check until explicitly regenerated.
+ * fingerprint use their original offer check until a call is logged or
+ * they are explicitly regenerated (`legacyBriefStands`).
  */
 export async function callBriefFor(input: {
   prospectId: number;
@@ -612,7 +657,7 @@ export async function callBriefFor(input: {
             ...(inheritedOverride ? { techniqueOverride: true } : {}),
           }).contextKey
         : !input.technique &&
-          (stored.offerKey ?? null) === legacyOfferKey(sequenceOffer(prospect, step)))
+          legacyBriefStands(prospect.id, stored.offerKey, sequenceOffer(prospect, step)))
     )
       return stored.brief;
     // The demo serves what was saved, stale or not, and never writes a new one.
@@ -666,7 +711,7 @@ export async function callBriefFor(input: {
       (!input.technique || cached.brief.technique === input.technique) &&
       (cached.brief.contextKey
         ? cached.brief.contextKey === prepared.contextKey
-        : !input.technique && cached.offerKey === legacyOfferKey(offer))
+        : !input.technique && legacyBriefStands(prospect.id, cached.offerKey, offer))
     )
       return cached.brief;
   }
@@ -775,7 +820,8 @@ export class CallLogError extends Error {
  * save whose `clientKey` was written already is a log on that call. A new
  * call also keeps the offer it was made with (`callOfferFor`); a call
  * already written keeps the one it has. The objection, current process and
- * next step are the founder's own words, saved with the outcome.
+ * next step are the founder's own words, saved with the outcome: each one
+ * absent keeps what the call has, null or blank clears it, text sets it.
  */
 export function recordCall(
   prospectId: number,
@@ -790,11 +836,11 @@ export function recordCall(
   if (!ledger.getProspectById(prospectId)) throw new CallLogError("prospect not found", 404);
   const cfg = loadConfig();
   const note = req.note?.trim() || null;
-  const confirmed = {
-    objection: req.objection?.trim() || null,
-    currentProcess: req.currentProcess?.trim() || null,
-    nextStep: req.nextStep?.trim() || null,
-  };
+  const confirmed: ConfirmedNotes = {};
+  for (const { field } of CALL_CONFIRMED_NOTES) {
+    const value = req[field];
+    if (value !== undefined) confirmed[field] = value?.trim() || null;
+  }
   const durationSec =
     typeof req.durationSec === "number" && Number.isFinite(req.durationSec) && req.durationSec >= 0
       ? Math.round(req.durationSec)
@@ -819,6 +865,9 @@ export function recordCall(
   return ledger.getCall(callId)!;
 }
 
+/** The founder's confirmed notes as a save carries them: trimmed, null to clear, absent to keep. */
+type ConfirmedNotes = Partial<Record<CallConfirmedNote, string | null>>;
+
 /** `recordCall`'s writes, run inside its transaction. */
 function applyCallOutcome(
   prospectId: number,
@@ -826,8 +875,7 @@ function applyCallOutcome(
   ctx: {
     outcome: CallOutcome;
     note: string | null;
-    /** The founder's confirmed notes, trimmed; null for each one not sent. */
-    confirmed: { objection: string | null; currentProcess: string | null; nextStep: string | null };
+    confirmed: ConfirmedNotes;
     durationSec: number | null;
     /** `req.phone` as E.164; null when it was not sent. */
     phone: string | null;
@@ -884,6 +932,7 @@ function applyCallOutcome(
         ...(req.commitments ? { commitments: req.commitments } : {}),
         scriptTechnique,
         ...confirmed,
+        ...(req.suggestedNotes ? { suggestedNotes: req.suggestedNotes } : {}),
       })
     )
       throw new CallLogError("call not found", 404);
@@ -904,7 +953,12 @@ function applyCallOutcome(
       commitments: req.commitments ?? null,
       clientKey: req.clientKey ?? null,
       scriptTechnique,
-      offer: callOfferFor({ prospectId, playName, offerKey: req.offerKey }),
+      offer: callOfferFor({
+        prospectId,
+        playName,
+        offerRef: req.offerRef,
+        offerKey: req.offerKey,
+      }),
       ...confirmed,
     });
   }

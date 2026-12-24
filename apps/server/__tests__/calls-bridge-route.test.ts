@@ -276,6 +276,15 @@ describe("bridged-call routes", () => {
       (await routes.startCallRoute(req("/x", { method: "POST", body: { prospectId: "x" } })))
         .status,
     ).toBe(400);
+    // The brief's offer is named by 16-hex ids only.
+    for (const bad of [{ offerKey: "nope" }, { offerRef: "nope" }, { offerRef: 7 }])
+      expect(
+        (
+          await routes.startCallRoute(
+            req("/x", { method: "POST", body: { prospectId: id, ...bad } }),
+          )
+        ).status,
+      ).toBe(400);
   });
 
   it("log a bridged call's confirmed promises, and delete its recording on its own", async () => {

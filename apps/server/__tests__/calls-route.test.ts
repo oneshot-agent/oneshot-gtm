@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../../packages/core/src/ledger.ts";
+import { offerSnapshotRef } from "../../../packages/core/src/ledger-calls.ts";
 
 // The dialler's routes on a real in-memory ledger, the Setup merge of
 // `calls`, and the cadence routes on a call step. Nothing paid: a brief is
@@ -199,9 +200,13 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
     for (const bad of [
       { offerKey: "not-a-key" },
       { offerKey: 7 },
+      { offerRef: "0123456789ABCDEF" },
+      { offerRef: 7 },
       { objection: 7 },
       { currentProcess: ["x"] },
       { nextStep: "x".repeat(1001) },
+      { suggestedNotes: "objection" },
+      { suggestedNotes: ["objection", "note"] },
     ])
       expect((await log(id, { outcome: "interested", ...bad })).status).toBe(400);
     expect(ledger.listCallsForProspect(id)).toEqual([]);
@@ -217,10 +222,11 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       offer: storedOffer("Cut one vendor"),
     });
     // The brief on screen was written from an earlier offer.
-    const shown = {
+    const kept = {
       key: keyOf("Audit your renewals"),
       ...storedOffer("Audit your renewals").offer,
     };
+    const shown = { ...kept, ref: offerSnapshotRef(kept) };
     ledger.saveCallBrief({
       prospectId: id,
       playName: "p",
@@ -230,14 +236,25 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
     const matching = await log(id, { ...body, offerKey: shown.key });
     expect(matching.body.call.offer).toEqual({ key: shown.key, offer: "Audit your renewals" });
     const current = { key: keyOf("Cut one vendor"), offer: "Cut one vendor" };
-    expect((await log(id, { ...body, offerKey: "f".repeat(16) })).body.call.offer).toEqual(current);
+    // A brief nothing kept: the current offer, said to be only that.
+    expect(
+      (await log(id, { ...body, offerRef: "e".repeat(16), offerKey: "f".repeat(16) })).body.call
+        .offer,
+    ).toEqual({ ...current, unverified: true });
     expect((await log(id, body)).body.call.offer).toEqual(current);
+    // The ref names one brief among those shown, whatever the key says.
+    const earlier = { ...kept, evidence: ["31 vendors"] };
+    const earlierShown = { ...earlier, ref: offerSnapshotRef(earlier) };
+    ledger.recordOfferShown({ prospectId: id, playName: "p", offer: earlierShown });
+    const byRef = await log(id, { ...body, offerRef: earlierShown.ref, offerKey: shown.key });
+    expect(ledger.getCallOffer(byRef.body.call.id)).toEqual(earlierShown);
     // A later switch leaves every logged call as it was.
     ledger.setCadenceOffer({ prospectId: id, playName: "p", offer: storedOffer("Third").offer });
     const list = await (
       await prospectCallsRoute(new Request("http://localhost/x"), { id: String(id) })
     ).json();
     expect(list.calls.map((c: { offer: { offer: string } }) => c.offer.offer)).toEqual([
+      "Audit your renewals",
       "Cut one vendor",
       "Cut one vendor",
       "Audit your renewals",
@@ -265,6 +282,49 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
     // A missed call carries none, whatever the request says.
     const missed = await log(id, { outcome: "voicemail", objection: "Too busy" });
     expect(missed.body.call).not.toHaveProperty("objection");
+  });
+
+  it("a later save clears a note sent null or blank, and keeps one it leaves out", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    const first = await log(id, {
+      outcome: "not_now",
+      objection: "Budget is frozen",
+      currentProcess: "A shared spreadsheet",
+      nextStep: "Call again in March",
+    });
+    const callId = first.body.call.id as number;
+    const again = await log(id, {
+      outcome: "not_now",
+      callId,
+      objection: null,
+      currentProcess: "  ",
+    });
+    expect(again.status).toBe(200);
+    expect(again.body.call).toMatchObject({ nextStep: "Call again in March" });
+    expect(again.body.call).not.toHaveProperty("objection");
+    expect(again.body.call).not.toHaveProperty("currentProcess");
+  });
+
+  it("does not write a suggested note once the call's recording was deleted", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    const callId = ledger.insertCall({
+      prospectId: id,
+      startedAt: "2026-11-18T10:00:00Z",
+      provider: "oneshot",
+      callRef: "CA1",
+      status: "ended",
+    });
+    ledger.markRecordingDiscard(callId);
+    const { status, body } = await log(id, {
+      outcome: "interested",
+      callId,
+      objection: "Read off the transcript",
+      nextStep: "Typed by the member",
+      suggestedNotes: ["objection", "objection"],
+    });
+    expect(status).toBe(200);
+    expect(body.call).toMatchObject({ nextStep: "Typed by the member" });
+    expect(body.call).not.toHaveProperty("objection");
   });
 });
 

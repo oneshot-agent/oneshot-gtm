@@ -42,6 +42,7 @@ import { cn, timeAgo } from "../../lib/cn.ts";
 import {
   canDial,
   defaultHoldUntil,
+  dialledOffer,
   dialKeyAction,
   dialReducer,
   formatDuration,
@@ -51,9 +52,11 @@ import {
   localTimeNow,
   outcomeTitle,
   bridgedStep,
+  offerOfLog,
   stepOfLog,
   windowHint,
   type CallTimer,
+  type DialledOffer,
   type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
@@ -153,7 +156,12 @@ export function DialPanel({
   started: CallTimer | null;
   /** This row's next save id, held by the page: a retry, even from a remounted panel, sends the same. */
   saveKey: string;
-  onStart: (phone: string | null, scriptTechnique?: CallTechnique | null) => void;
+  /** `offer`: the one on the brief read as Call was pressed (`CallTimer.offer`). */
+  onStart: (
+    phone: string | null,
+    scriptTechnique?: CallTechnique | null,
+    offer?: DialledOffer | null,
+  ) => void;
   /**
    * A call was logged for this row: the timer (`startedAt` then) and the
    * save id it was submitted with are spent, so a later log reuses neither.
@@ -251,7 +259,7 @@ export function DialPanel({
       setPinnedId(null);
       dispatch({ kind: "reset", holdUntil: defaultHoldUntil() });
     }
-    onStart(phone, brief.data?.technique ?? null);
+    onStart(phone, brief.data?.technique ?? null, dialledOffer(brief.data));
   };
   const callLive = isLive(call);
   // The server's connect time, the same clock the live bar shows; the
@@ -270,7 +278,9 @@ export function DialPanel({
         prospectId: row.prospectId,
         ...(row.playName ? { playName: row.playName } : {}),
         ...(brief.data?.technique ? { scriptTechnique: brief.data.technique } : {}),
-        ...(brief.data?.offerSnapshot ? { offerKey: brief.data.offerSnapshot.key } : {}),
+        ...(brief.data?.offerSnapshot
+          ? { offerKey: brief.data.offerSnapshot.key, offerRef: brief.data.offerSnapshot.ref }
+          : {}),
       });
       qc.setQueryData(callKey(c.id), c);
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -403,7 +413,7 @@ export function DialPanel({
           ...stepOfLog(started, opened),
           clientKey: saveKey,
           scriptTechnique: started?.scriptTechnique ?? brief.data?.technique ?? null,
-          offerKey: brief.data?.offerSnapshot?.key ?? null,
+          ...offerOfLog(started, brief.data),
         },
   );
   // A save before that would log a separate tel: call next to a waiting
@@ -755,7 +765,8 @@ export function DialPanel({
           ) : (
             notes
           ))}
-        {!talking && (
+        {/* Open during a call dialled by hand: its log is the only save. A bridged call waits for the hang-up. */}
+        {!callLive && (
           <ConfirmedNotes
             state={state}
             masked={masked}
@@ -845,6 +856,9 @@ export function ConfirmedNotes({
   );
 }
 
+/** A call whose brief could not be matched: the offer is the one in force when it was logged. */
+const UNVERIFIED_OFFER_LABEL = "Offer when logged (not matched to the brief read)";
+
 /** What privacy mode hides: the brief restates research and the offer. */
 function PrivacyHidden() {
   return <div className="text-[12px] text-ink-faint">Hidden while privacy mode is on.</div>;
@@ -902,7 +916,9 @@ export function CallHistory({
               <span className="text-ink-muted"> · by {shownWho}</span>
               {c.note && !masked && <span className="text-ink-muted"> · {c.note}</span>}
               {!masked && c.offer && (
-                <div className="ml-4 text-ink-muted">Offer · {c.offer.offer}</div>
+                <div className="ml-4 text-ink-muted">
+                  {c.offer.unverified ? UNVERIFIED_OFFER_LABEL : "Offer"} · {c.offer.offer}
+                </div>
               )}
               {!masked &&
                 CALL_CONFIRMED_NOTES.map(({ field, label }) =>
