@@ -2779,8 +2779,12 @@ export async function markSentRoute(
         body,
         // The row's offer and the draft's angle, as a sent email records them.
         ...reviewedIntroMetadata(row.play_name, payload, draft),
-        // Sent before the row's offer changed: the offer the draft itself names, if any.
-        ...(draft.offerChanged ? formerOffer(draft) : {}),
+        // The offer the draft itself names, if any: as stamped when the row's offer changed since.
+        ...(draft.offerChanged
+          ? formerOffer(draft)
+          : typeof draft.offerKey === "string" && draft.offerKey
+            ? { offerKey: draft.offerKey }
+            : {}),
         ...(thread
           ? { postUrl: thread.postUrl, threadId: thread.threadId, platform: thread.platform }
           : {}),

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { getLedger } from "@oneshot-gtm/core";
-import { persistDraftsToQueue } from "../src/api/run.ts";
+import { persistDraftsToQueue, queueRevisionsFor } from "../src/api/run.ts";
 
 // A /run preview replaces an approved row's draft; the drain's live-refusal
 // marker must survive it, or each preview would hand the row another redraft.
@@ -78,4 +78,39 @@ it("the marker comes from the draft being replaced, not an earlier read of the r
   >;
   expect(saved["body"]).toBe("new body");
   expect("drainHeld" in saved).toBe(false);
+});
+
+it("a /run draft finished after its row's offer was edited is not stored; with no edit it is", () => {
+  const ledger = getLedger();
+  const queued = (key: string) =>
+    ledger.enqueueTarget({
+      playName: "stack-consolidation",
+      payload: { name: "Sam", email: `${key}@acme.example`, offer: { offer: "old", steps: "a" } },
+      dedupeKey: key,
+      source: "test",
+    })!;
+  const [edited, kept] = [queued("edited"), queued("kept")];
+  const body = { dryRun: true, targets: [{}, {}], dedupeKeys: ["edited", "kept"] };
+  // Read when drafting starts; the offer of one row is edited before its draft comes back.
+  const revisions = queueRevisionsFor("stack-consolidation", body);
+  const edit = { id: edited, patch: { offer: { offer: "new" } } };
+  expect(ledger.patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(true);
+  const draft = { subject: "hi", body: "from the old offer", flags: [], receiptIds: [] };
+  persistDraftsToQueue({
+    playName: "stack-consolidation",
+    drafted: [
+      { ...draft, sent: false },
+      { ...draft, sent: false },
+    ],
+    dryRun: true,
+    indexToDedupeKey: new Map([
+      [0, "edited"],
+      [1, "kept"],
+    ]),
+    revisions,
+  });
+  expect(ledger.getQueueRow(edited)!.last_draft_json).toBeNull();
+  expect(JSON.parse(ledger.getQueueRow(kept)!.last_draft_json!)).toMatchObject({
+    body: "from the old offer",
+  });
 });
