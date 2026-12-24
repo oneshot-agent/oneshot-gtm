@@ -315,6 +315,8 @@ export interface LogCallRequest {
   offerRef?: string;
   /** The brief read was written with no offer: the call keeps none. Never with `offerRef` or `offerKey`. */
   noOffer?: true;
+  /** The brief read kept no record of its offer: the current one is recorded, marked unverified. Sent alone. */
+  offerUnrecorded?: true;
   /** `note` started from the transcript's suggestion: not written once the recording is deleted. */
   noteSuggested?: true;
   /**
@@ -412,6 +414,8 @@ export interface StartCallRequest {
   offerRef?: string;
   /** That brief was written with no offer: the call keeps none. Never with `offerRef` or `offerKey`. */
   noOffer?: true;
+  /** That brief kept no record of its offer: the current one is recorded, marked unverified. Sent alone. */
+  offerUnrecorded?: true;
 }
 
 /** Funnel metrics for one call script technique (or all calls / legacy unrecorded calls). */

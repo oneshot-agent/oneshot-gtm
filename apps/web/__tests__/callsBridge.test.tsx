@@ -686,6 +686,13 @@ describe("confirmed notes after a call", () => {
       callId: 7,
       read: { outcome: "not_now" },
     });
+    // The forced reload puts back every stored note, one edited here with nothing new stored too.
+    const both = dialReducer(synced, { kind: "confirm", field: "nextStep", text: "Mine as well" });
+    const restored = load(both, { ...elsewhere, replace: true });
+    expect(restored.nextStep).toBeUndefined();
+    expect(logCallRequest(restored, { callId: 7 })).not.toHaveProperty("nextStep");
+    // An ordinary refresh keeps it.
+    expect(load(both, elsewhere).nextStep).toBe("Mine as well");
     // A picked outcome survives the reload, and then says what is stored now.
     const picked = dialReducer(edited, { kind: "pick", outcome: "meeting_booked" });
     expect(logCallRequest(load(picked, elsewhere), { callId: 7 })!.read!.outcome).toBe(
@@ -703,6 +710,20 @@ describe("confirmed notes after a call", () => {
     expect(logCallRequest(again, { callId: 7 })!.read).toEqual({
       outcome: "interested",
       objection: "Mine",
+    });
+    // An outcome picked that clears the notes: a refresh after the pick does not move
+    // what the save says it read, so notes written elsewhere since are not cleared unseen.
+    const clearing = dialReducer(opened, { kind: "pick", outcome: "voicemail" });
+    const refreshed = load(clearing, { outcome: "interested", notes: elsewhere.notes });
+    expect(refreshed).toMatchObject({ objection: notes.objection });
+    expect(logCallRequest(refreshed, { callId: 7 })!.read).toEqual({
+      outcome: "interested",
+      ...notes,
+      nextStep: null,
+    });
+    // Before any pick, the same refresh moves both.
+    expect(logCallRequest(load(opened, elsewhere), { callId: 7 })!.read).toEqual({
+      outcome: "not_now",
     });
     // Another call in the same panel starts from its own read.
     const other = load(edited, { callId: 8, notes: { objection: "Other" } });
@@ -805,8 +826,13 @@ describe("confirmed notes after a call", () => {
     // The brief read at the dial had no offer: the log says so, whatever shows now.
     expect(offerOfLog({ offer: null }, later)).toEqual({ noOffer: true });
     expect(offerOfLog(null, { offerSnapshot: null })).toEqual({ noOffer: true });
-    // An older brief says nothing of its offer: nothing is named, nor a later brief's taken.
-    expect(offerOfLog({ offer: "unrecorded" }, later)).toEqual({});
+    // An older brief keeps no record of its offer: the log says so, and a later brief's is not taken.
+    expect(offerOfLog({ offer: "unrecorded" }, later)).toEqual({ offerUnrecorded: true });
+    expect(offerOfLog(null, {})).toEqual({ offerUnrecorded: true });
+    expect(logCallRequest({ ...blank, outcome: "voicemail" }, { offerUnrecorded: true })).toEqual({
+      outcome: "voicemail",
+      offerUnrecorded: true,
+    });
     // Dialled before any brief loaded, or logged with no Call press: the one shown.
     expect(offerOfLog({}, read)).toEqual(named);
     expect(offerOfLog(null, read)).toEqual(named);

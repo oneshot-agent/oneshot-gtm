@@ -49,6 +49,7 @@ import {
   dialKeyAction,
   dialReducer,
   formatDuration,
+  holdKept,
   logCallRequest,
   OUTCOME_KEYS,
   beginCall,
@@ -810,9 +811,12 @@ export function DialPanel({
             <Input
               type="date"
               className="w-auto"
-              value={state.holdUntil}
+              value={holdKept(state, call?.id) ? "" : state.holdUntil}
               onChange={(e) => dispatch({ kind: "hold", holdUntil: e.target.value })}
             />
+            {holdKept(state, call?.id) && (
+              <span>The hold date already set is kept unless you pick a new one.</span>
+            )}
           </label>
         )}
         {!talking && !masked && !noteSuggested && suggestion?.note && (

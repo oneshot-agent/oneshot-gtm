@@ -1077,9 +1077,54 @@ describe("review fixes", () => {
       new Date(logged.getTime() + DAY),
     );
     expect(heldUntil()).toBe(first);
+    // The same save sent again is not a correction: a date on it moves nothing.
     const later = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
-    recordCall(id, { outcome: "not_now", clientKey: "k-notnow-0001", holdUntil: later });
+    const replayed = recordCall(id, {
+      outcome: "not_now",
+      clientKey: "k-notnow-0001",
+      holdUntil: later,
+    });
+    expect(heldUntil()).toBe(first);
+    // A correction, by the call's id, moves it.
+    recordCall(id, { outcome: "not_now", callId: replayed.id, holdUntil: later });
     expect(heldUntil().slice(0, 10)).toBe(later);
+    expect(ledger.listCallsForProspect(id)).toHaveLength(1);
+  });
+
+  it("a create sent again after a correction does not put its notes or hold back", () => {
+    callsOn();
+    const id = enroll();
+    const heldUntil = () => (cadence(id) as unknown as { held_until: string }).held_until;
+    const create = {
+      outcome: "not_now" as const,
+      clientKey: "k-create-0001",
+      note: "First note",
+      objection: "Price",
+      nextStep: "Send terms",
+      holdUntil: new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10),
+    };
+    const call = recordCall(id, create);
+    // Its answer was lost. Meanwhile the call is corrected from its history.
+    const corrected = new Date(Date.now() + 40 * DAY).toISOString().slice(0, 10);
+    recordCall(id, {
+      outcome: "not_now",
+      callId: call.id,
+      note: "Corrected note",
+      objection: "Timing",
+      nextStep: null,
+      holdUntil: corrected,
+    });
+    const again = recordCall(id, create);
+    expect(again.id).toBe(call.id);
+    expect(again).toMatchObject({
+      outcome: "not_now",
+      note: "Corrected note",
+      objection: "Timing",
+    });
+    expect(again).not.toHaveProperty("nextStep");
+    expect(heldUntil().slice(0, 10)).toBe(corrected);
+    // The outcome of a replay still lands, as it always did.
+    expect(recordCall(id, { ...create, outcome: "interested" }).outcome).toBe("interested");
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
   });
 
@@ -1345,10 +1390,16 @@ describe("the offer a call keeps", () => {
     const call = recordCall(id, { outcome: "voicemail", playName: PLAY, noOffer: true });
     expect(call).not.toHaveProperty("offer");
     expect(ledger.getCallOffer(call.id)).toBeNull();
-    // A log that names no brief at all (an older dashboard, a brief stored
-    // before briefs said this) still takes the offer in force, unmarked.
+    // A log that names no brief at all (an older dashboard, no brief loaded)
+    // still takes the offer in force, unmarked.
     const unnamed = recordCall(id, { outcome: "voicemail", playName: PLAY });
     expect(ledger.getCallOffer(unnamed.id)).toEqual(snapshot("Audit your renewals"));
+    // The brief read kept no record of its offer: the one in force, marked as only that.
+    const older = recordCall(id, { outcome: "voicemail", playName: PLAY, offerUnrecorded: true });
+    expect(ledger.getCallOffer(older.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
   });
 
   it("a logged call takes the offer of the brief the dashboard showed, else the current one", async () => {
@@ -1762,6 +1813,43 @@ describe("confirmed call notes", () => {
       expect(
         recordCall(id, { outcome: "not_now", callId: call.id, objection: "Old" }).objection,
       ).toBe("Old");
+    });
+
+    it("checks only what it will write: not a suggested note after the recording was deleted", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const bridged = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-17T10:00:00Z",
+        provider: "oneshot",
+        callRef: "CA1",
+        status: "ended",
+      });
+      recordCall(id, { outcome: "interested", callId: bridged, objection: "Timing" });
+      ledger.markRecordingDiscard(bridged);
+      // A panel that read no objection holds a suggested one, and the member's own next step.
+      const stale = {
+        outcome: "interested" as const,
+        callId: bridged,
+        objection: "Read off the transcript",
+        nextStep: "Send terms",
+        suggestedNotes: ["objection" as const],
+        read: { outcome: null, objection: null, nextStep: null },
+      };
+      // The objection will not be written, so its change elsewhere refuses nothing.
+      expect(
+        recordCall(id, { ...stale, read: { ...stale.read, outcome: "interested" } }),
+      ).toMatchObject({
+        objection: "Timing",
+        nextStep: "Send terms",
+      });
+      // Cleared by an outcome where nobody spoke, it is written, and so checked.
+      expect(
+        refused(id, {
+          ...stale,
+          outcome: "voicemail",
+          read: { ...stale.read, outcome: "interested" },
+        }),
+      ).toMatchObject({ status: 409, code: "call_changed" });
     });
 
     it("is refused when the outcome it replaces is not the one it read", () => {

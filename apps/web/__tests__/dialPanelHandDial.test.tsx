@@ -254,6 +254,25 @@ it("a call dialled from a brief written with no offer says so, though one is add
   );
 });
 
+it("a call dialled from an older brief with no record of its offer says so", async () => {
+  const { offerSnapshot: _none, ...older } = READ;
+  await onPage(
+    { open: 1, fetchBrief: async () => ({ brief: older }) },
+    async ({ host, client, logCall, button }) => {
+      await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
+      await dial(telLinks(host).at(-1)!);
+      await act(async () => client.setQueryData(briefKey(row), REWRITTEN));
+      await vi.waitFor(() => expect(host.textContent).toContain("a brief written later"));
+      await act(async () => button("Left voicemail").click());
+      await act(async () => button("Save").click());
+      await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+      const sent = logCall.mock.calls[0]![1];
+      expect(sent).toMatchObject({ outcome: "voicemail", offerUnrecorded: true });
+      expect(sent).not.toHaveProperty("offerRef");
+    },
+  );
+});
+
 /** A bridged call logged before: not now, with two of the three notes saved. */
 const LOGGED: CallRecordView = {
   id: 7,
@@ -274,10 +293,13 @@ const LOGGED: CallRecordView = {
 };
 
 it("a panel opened on a logged call shows its outcome and saved notes, and a save sends only what was changed", async () => {
-  await onPage({ open: 1, call: 7, calls: [LOGGED] }, async ({ logCall, button, field }) => {
+  await onPage({ open: 1, call: 7, calls: [LOGGED] }, async ({ host, logCall, button, field }) => {
     // No outcome picked here: the call's own is, so its notes are on screen.
     await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
     expect(button("Not now").getAttribute("aria-pressed")).toBe("true");
+    // The panel does not know the hold date: it shows none, and says the one set is kept.
+    expect(host.querySelector<HTMLInputElement>('input[type="date"]')!.value).toBe("");
+    expect(host.textContent).toContain("The hold date already set is kept");
     expect(field("Current process")!.value).toBe("A shared spreadsheet");
     expect(field("Next step")!.value).toBe("");
     await act(async () => type(field("Current process")!, ""));

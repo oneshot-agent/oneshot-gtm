@@ -275,14 +275,18 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
     const stored = action.notes[field]?.trim() || null;
     const was = before?.notes[field];
     notes[field] = stored;
-    if (was !== undefined && stored === was) continue;
-    const mine = state[field] !== undefined && !saved.has(field);
-    // Changed here to something else than what is stored now: theirs to
-    // keep, with what was read, so the save is refused. Changed to the
-    // very same (this panel's own save, read back) falls through as saved.
-    if (mine && (state[field]?.trim() || null) !== stored && !action.replace) {
-      if (was !== undefined) notes[field] = was;
-      continue;
+    if (!action.replace) {
+      if (was !== undefined && stored === was) continue;
+      const mine = state[field] !== undefined && !saved.has(field);
+      // Changed here to something else than what is stored now: theirs to
+      // keep, with what was read, so the save is refused. Changed to the
+      // very same (this panel's own save, read back) falls through as saved.
+      // A picked outcome holds every note at what was read when it was picked.
+      const held = mine || (state.outcomePicked && was !== undefined);
+      if (held && (state[field]?.trim() || null) !== stored) {
+        if (was !== undefined) notes[field] = was;
+        continue;
+      }
     }
     next[field] = stored ?? undefined;
     if (stored) saved.add(field);
@@ -431,6 +435,17 @@ export function dialKeyAction(
   return hit ? { kind: "pick", outcome: hit.outcome } : null;
 }
 
+/** The call was read as "not now" and neither that nor its date was set here: Save keeps its hold date. */
+export function holdKept(state: DialState, callId: number | null | undefined): boolean {
+  return (
+    callId != null &&
+    state.read?.callId === callId &&
+    state.read.outcome === "not_now" &&
+    !state.outcomePicked &&
+    !state.holdPicked
+  );
+}
+
 /**
  * The body Save posts: the note trimmed, the hold date only for Not now. Of
  * a conversation's confirmed notes, only what the member changed here: text
@@ -458,6 +473,8 @@ export function logCallRequest(
     offerRef?: string | null;
     /** That brief was written with no offer. */
     noOffer?: boolean;
+    /** That brief kept no record of its offer. */
+    offerUnrecorded?: boolean;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
@@ -478,8 +495,7 @@ export function logCallRequest(
   }
   const suggested = fromCall.filter((field) => state[field]?.trim());
   const was = opts.callId != null && state.read?.callId === opts.callId ? state.read : null;
-  // A hold the call already has keeps its date unless the member set one here.
-  const heldAsRead = was?.outcome === "not_now" && !state.outcomePicked && !state.holdPicked;
+  const heldAsRead = holdKept(state, opts.callId);
   return {
     outcome: state.outcome,
     ...(opts.callId != null ? { callId: opts.callId } : {}),
@@ -495,6 +511,7 @@ export function logCallRequest(
     ...(opts.offerKey ? { offerKey: opts.offerKey } : {}),
     ...(opts.offerRef ? { offerRef: opts.offerRef } : {}),
     ...(opts.noOffer ? { noOffer: true as const } : {}),
+    ...(opts.offerUnrecorded ? { offerUnrecorded: true as const } : {}),
     ...(note && state.noteFromCall ? { noteSuggested: true as const } : {}),
     ...Object.fromEntries(confirmed),
     ...(suggested.length > 0 ? { suggestedNotes: suggested } : {}),
@@ -591,16 +608,17 @@ export function timersWithOfferRead(
  * The offer a call's log names: the one on the brief read at the dial (or
  * first read after it), whatever brief is on screen at Save; the one shown
  * only for a log with no Call press. A brief written with no offer says so
- * (`noOffer`); an unrecorded or missing brief names nothing, and the server
- * takes the prospect's current offer.
+ * (`noOffer`), as does one with no record of its offer (`offerUnrecorded`);
+ * with no brief nothing is named.
  */
 export function offerOfLog(
   timer: Pick<CallTimer, "offer"> | null | undefined,
   shown: Pick<CallBrief, "offerSnapshot"> | null | undefined,
-): { offerRef?: string; offerKey?: string; noOffer?: true } {
+): { offerRef?: string; offerKey?: string; noOffer?: true; offerUnrecorded?: true } {
   const offer = timer?.offer !== undefined ? timer.offer : dialledOffer(shown);
   if (offer === null) return { noOffer: true };
-  return offer && offer !== "unrecorded" ? { offerRef: offer.ref, offerKey: offer.key } : {};
+  if (offer === "unrecorded") return { offerUnrecorded: true };
+  return offer ? { offerRef: offer.ref, offerKey: offer.key } : {};
 }
 
 /**

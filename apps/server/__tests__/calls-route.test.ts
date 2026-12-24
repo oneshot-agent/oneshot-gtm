@@ -210,6 +210,9 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       { noOffer: "yes" },
       { noOffer: true, offerKey: "0123456789abcdef" },
       { noOffer: true, offerRef: "0123456789abcdef" },
+      { offerUnrecorded: "yes" },
+      { offerUnrecorded: true, offerKey: "0123456789abcdef" },
+      { offerUnrecorded: true, noOffer: true },
       { noteSuggested: "yes" },
       { read: ["objection"] },
       { read: { outcome: "maybe" } },
@@ -324,6 +327,8 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
     const first = await log(id, { outcome: "interested", playName: "p", noOffer: true });
     expect(first.status).toBe(200);
     expect(first.body.call).not.toHaveProperty("offer");
+    const older = await log(id, { outcome: "no_answer", playName: "p", offerUnrecorded: true });
+    expect(older.body.call.offer).toMatchObject({ offer: "Cut one vendor", unverified: true });
     const callId = first.body.call.id as number;
     await log(id, { outcome: "interested", callId, objection: "Timing" });
     // A panel that read the call before that change.

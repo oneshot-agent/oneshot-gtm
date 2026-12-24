@@ -283,6 +283,8 @@ describe("bridged-call routes", () => {
       { offerRef: 7 },
       { noOffer: 1 },
       { noOffer: true, offerKey: "0123456789abcdef" },
+      { offerUnrecorded: true, noOffer: true },
+      { offerUnrecorded: true, offerRef: "0123456789abcdef" },
     ])
       expect(
         (

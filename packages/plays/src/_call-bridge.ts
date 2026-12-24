@@ -386,6 +386,8 @@ export async function startBridgedCall(input: {
   offerRef?: string | null;
   /** That brief was written with no offer: the call keeps none. */
   noOffer?: boolean;
+  /** That brief kept no record of its offer (`callOfferFor`). */
+  offerUnrecorded?: boolean;
   now?: Date;
   bridge?: CallBridge | null;
 }): Promise<CallRecordView> {
@@ -532,6 +534,7 @@ async function placeBridgedCall(
     offerKey?: string | null;
     offerRef?: string | null;
     noOffer?: boolean;
+    offerUnrecorded?: boolean;
   },
   ctx: {
     calls: ReturnType<typeof callsOf>;
@@ -581,6 +584,7 @@ async function placeBridgedCall(
       offerRef: input.offerRef,
       offerKey: input.offerKey,
       noOffer: input.noOffer === true,
+      offerUnrecorded: input.offerUnrecorded === true,
     }),
   };
   let callId: string;

@@ -102,14 +102,26 @@ function isConfirmedNote(value: unknown): value is CallConfirmedNote {
   return CONFIRMED_NOTES.some((field) => field === value);
 }
 
-/** `noOffer`: the brief read was written with no offer. A flag, never beside a named offer. */
-function noOfferOf(body: Record<string, unknown>): boolean | { error: string } {
-  const value = body["noOffer"];
-  if (value === undefined || value === null || value === false) return false;
-  if (value !== true) return { error: "noOffer must be true or false" };
-  return body["offerRef"] != null || body["offerKey"] != null
-    ? { error: "noOffer cannot be sent with offerRef or offerKey" }
-    : true;
+/**
+ * `noOffer` and `offerUnrecorded`: what the brief read says of its offer
+ * when it names none. Each a flag, sent alone: never both, never beside
+ * `offerRef` or `offerKey`.
+ */
+function offerFlagsOf(
+  body: Record<string, unknown>,
+): { noOffer?: true; offerUnrecorded?: true } | { error: string } {
+  const flags: { noOffer?: true; offerUnrecorded?: true } = {};
+  for (const flag of ["noOffer", "offerUnrecorded"] as const) {
+    const value = body[flag];
+    if (value === undefined || value === null || value === false) continue;
+    if (value !== true) return { error: `${flag} must be true or false` };
+    flags[flag] = true;
+  }
+  const said = Object.keys(flags);
+  const named = body["offerRef"] != null || body["offerKey"] != null;
+  return said.length > 1 || (said.length === 1 && named)
+    ? { error: "noOffer, offerUnrecorded and a named offer cannot be sent together" }
+    : flags;
 }
 
 /** `read`: the outcome and notes the dashboard had read of the call (`CallReadState`). */
@@ -271,8 +283,8 @@ export async function logCallRoute(
       );
     confirmed[field] = value?.trim() || null;
   }
-  const noOffer = noOfferOf(body);
-  if (typeof noOffer === "object") return jsonResponse(noOffer, 400, req);
+  const offerFlags = offerFlagsOf(body);
+  if ("error" in offerFlags) return jsonResponse(offerFlags, 400, req);
   const read = readStateOf(body["read"]);
   if (read && "error" in read) return jsonResponse(read, 400, req);
   const noteSuggested = body["noteSuggested"];
@@ -306,7 +318,7 @@ export async function logCallRoute(
     ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
     ...(isOfferKey(offerKey) ? { offerKey } : {}),
     ...(isOfferKey(offerRef) ? { offerRef } : {}),
-    ...(noOffer ? { noOffer: true as const } : {}),
+    ...offerFlags,
     ...(noteSuggested === true ? { noteSuggested: true as const } : {}),
     ...(read ? { read } : {}),
     ...confirmed,
@@ -419,8 +431,8 @@ export async function startCallRoute(req: Request): Promise<Response> {
   const offerRef = body["offerRef"];
   if (offerRef !== undefined && offerRef !== null && !isOfferKey(offerRef))
     return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
-  const noOffer = noOfferOf(body);
-  if (typeof noOffer === "object") return jsonResponse(noOffer, 400, req);
+  const offerFlags = offerFlagsOf(body);
+  if ("error" in offerFlags) return jsonResponse(offerFlags, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
@@ -429,7 +441,7 @@ export async function startCallRoute(req: Request): Promise<Response> {
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
       ...(isOfferKey(offerKey) ? { offerKey } : {}),
       ...(isOfferKey(offerRef) ? { offerRef } : {}),
-      ...(noOffer ? { noOffer: true } : {}),
+      ...offerFlags,
     });
     return jsonResponse(call, 200, req);
   } catch (err) {

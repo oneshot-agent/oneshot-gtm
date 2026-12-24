@@ -414,6 +414,17 @@ describe("startBridgedCall", () => {
     expect(none).not.toHaveProperty("offer");
     expect(ledger.getCallOffer(none.id)).toBeNull();
     endLiveCalls();
+    // The brief read kept no record of its offer: the one in force, marked as only that.
+    const older = await startBridgedCall({
+      prospectId: id,
+      playName: "renewals",
+      member: null,
+      now: IN_WINDOW,
+      bridge,
+      offerUnrecorded: true,
+    });
+    expect(older.offer).toMatchObject({ offer: "Cut one vendor", unverified: true });
+    endLiveCalls();
     // A brief nothing kept: the offer now in force, marked as only that.
     expect((await start("f".repeat(16))).offer).toEqual({
       key: ledger.offerVersionKey(storedOffer("Cut one vendor").offer)!,

@@ -565,11 +565,13 @@ export function callOfferFor(input: {
   offerKey?: string | null;
   /** The brief read was written with no offer: an offer added since is not this call's. */
   noOffer?: boolean;
+  /** The brief read kept no record of its offer: the current one is not known to be it. */
+  offerUnrecorded?: boolean;
 }): CallOfferSnapshot | null {
   if (input.noOffer) return null;
   const ledger = getLedger();
   const { offerRef, offerKey } = input;
-  const named = !!(offerRef || offerKey);
+  const named = !!(offerRef || offerKey || input.offerUnrecorded);
   if (named) {
     const { prospectId } = input;
     const draft = input.playName
@@ -598,7 +600,7 @@ export function callOfferFor(input: {
   if (!current || !named) return current;
   // Nothing kept matches what the caller named. The same offer still in
   // force is that offer; anything else is only what stood at logging.
-  const same = offerRef ? current.ref === offerRef : current.key === offerKey;
+  const same = offerRef ? current.ref === offerRef : !!offerKey && current.key === offerKey;
   return same ? current : { ...current, unverified: true };
 }
 
@@ -894,6 +896,7 @@ function changedSinceRead(
   stored: CallRecordView,
   read: CallReadState,
   sent: { outcome: CallOutcome } & ConfirmedNotes,
+  suggested: readonly CallConfirmedNote[] = [],
 ): boolean {
   if (
     read.outcome !== undefined &&
@@ -904,7 +907,9 @@ function changedSinceRead(
   const clears = !isCallConversation(sent.outcome);
   return CALL_CONFIRMED_NOTES.some(({ field }) => {
     const now = stored[field]?.trim() || null;
-    const written = clears ? null : sent[field];
+    // As `setCallOutcome` writes: a suggested note is left alone once the recording is discarded.
+    const fenced = stored.discard != null && suggested.includes(field);
+    const written = clears ? null : fenced ? undefined : sent[field];
     return (
       written !== undefined &&
       read[field] !== undefined &&
@@ -936,6 +941,9 @@ function applyCallOutcome(
     req.callId == null && req.clientKey ? ledger.callByClientKey(req.clientKey) : null;
   if (replayed && replayed.prospectId !== prospectId)
     throw new CallLogError("that save belongs to another prospect's call", 409);
+  // A create that landed, sent again (its answer was lost): the outcome as
+  // before, but not its notes or hold over what a correction set since.
+  const landed = replayed?.outcome != null;
   const existingId = req.callId ?? replayed?.id ?? null;
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
@@ -945,7 +953,11 @@ function applyCallOutcome(
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
-  if (existing && req.read && changedSinceRead(existing, req.read, { outcome, ...confirmed }))
+  if (
+    existing &&
+    req.read &&
+    changedSinceRead(existing, req.read, { outcome, ...confirmed }, req.suggestedNotes)
+  )
     throw new CallLogError(
       "this call was changed elsewhere; reload it and save again",
       409,
@@ -978,12 +990,12 @@ function applyCallOutcome(
         id: existingId,
         prospectId,
         outcome,
-        note,
+        note: landed ? null : note,
         durationSec,
         playName,
         ...(req.commitments ? { commitments: req.commitments } : {}),
         scriptTechnique,
-        ...confirmed,
+        ...(landed ? {} : confirmed),
         ...(req.suggestedNotes ? { suggestedNotes: req.suggestedNotes } : {}),
         ...(req.noteSuggested ? { noteSuggested: true } : {}),
       })
@@ -1012,6 +1024,7 @@ function applyCallOutcome(
         offerRef: req.offerRef,
         offerKey: req.offerKey,
         noOffer: req.noOffer === true,
+        offerUnrecorded: req.offerUnrecorded === true,
       }),
       ...confirmed,
     });
@@ -1032,7 +1045,11 @@ function applyCallOutcome(
   if (outcome === "wrong_number") ledger.clearProspectPhone(prospectId, dialled, country);
   // A repeat of a not_now (a retried save) with no date keeps the deadline
   // the first set: the default counts from when it was logged, not retried.
-  if (outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)) {
+  if (
+    outcome === "not_now" &&
+    !landed &&
+    !(existing?.outcome === "not_now" && req.holdUntil === undefined)
+  ) {
     const until = holdUntilIso(req.holdUntil, now);
     for (const c of ledger.listCadencesForProspect(prospectId)) {
       if (c.status !== "active") continue;
