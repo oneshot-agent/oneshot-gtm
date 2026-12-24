@@ -2098,6 +2098,55 @@ describe("confirmed call notes", () => {
       expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(70), iso(55)]);
     });
 
+    it("a new date on a call whose own cadence has ended is set nowhere, and the answer says so", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string | null }).held_until;
+      const call = recordCall(id, { outcome: "not_now", playName: PLAY, holdUntil: day(10) });
+      const save = { outcome: "not_now" as const, callId: call.id };
+      const moved = recordCall(id, { ...save, holdUntil: day(20), read: { holdUntil: iso(10) } });
+      expect(moved).not.toHaveProperty("holdNotSet");
+      // The call's cadence ends; the person is still in another one.
+      ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "completed" });
+      const read = { holdUntil: recordCall(id, save).holdUntil ?? null };
+      const unset = recordCall(id, { ...save, holdUntil: day(40), read });
+      expect(unset.holdNotSet).toEqual({ elsewhere: true });
+      expect(held(OTHER_PLAY)).toBe(iso(10));
+      expect(held(PLAY)).not.toBe(iso(40));
+      // With no other active cadence it says that too.
+      ledger.setCadenceStatus({ prospectId: id, playName: OTHER_PLAY, status: "completed" });
+      expect(recordCall(id, { ...save, holdUntil: day(50), read }).holdNotSet).toEqual({
+        elsewhere: false,
+      });
+    });
+
+    it("a call with no cadence of its own holds an active one, never one that has ended", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string | null }).held_until;
+      const bare = recordCall(id, { outcome: "not_now", holdUntil: day(10) });
+      expect(bare.playName).toBeNull();
+      // The other cadence is held longer, then ends: it is no longer the one a correction moves.
+      const longer = { prospectId: id, playName: OTHER_PLAY, until: iso(50), reason: "not-now" };
+      ledger.holdCadence(longer);
+      const save = { outcome: "not_now" as const, callId: bare.id };
+      expect(recordCall(id, save).holdUntil).toBe(iso(50));
+      ledger.setCadenceStatus({ prospectId: id, playName: OTHER_PLAY, status: "completed" });
+      expect(recordCall(id, save).holdUntil).toBe(iso(10));
+      const moved = recordCall(id, { ...save, holdUntil: day(30), read: { holdUntil: iso(10) } });
+      expect(moved).toMatchObject({ holdUntil: iso(30) });
+      expect(moved).not.toHaveProperty("holdNotSet");
+      expect(held(PLAY)).toBe(iso(30));
+    });
+
     it("an outcome corrected to not now holds every active cadence, as a first log does", () => {
       callsOn();
       const id = enroll();

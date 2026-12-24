@@ -542,6 +542,34 @@ it("a not-now save answered with a call held to another date stays open and says
   });
 });
 
+it("a new date answered as set nowhere keeps the panel open and says why", async () => {
+  const held = { ...LOGGED, holdUntil: "2026-12-01T00:00:00.000Z" };
+  await onPage({ open: 1, call: 7, calls: [held] }, async ({ host, logCall, button, field }) => {
+    const said = vi.spyOn(toast, "message");
+    const success = vi.spyOn(toast, "success");
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    const date = host.querySelector<HTMLInputElement>('input[type="date"]')!;
+    await act(async () => type(date, "2027-01-10"));
+    // The call's own sequence ended meanwhile; the person is in another one.
+    logCall.mockResolvedValueOnce({ call: { ...LOGGED, holdNotSet: { elsewhere: true } } });
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(said).toHaveBeenCalledTimes(1));
+    expect(logCall.mock.calls[0]![1]).toMatchObject({
+      holdUntil: "2027-01-10",
+      read: { holdUntil: "2026-12-01T00:00:00.000Z" },
+    });
+    expect(said.mock.calls[0]![0]).toBe(
+      "the hold date was not set · this call's sequence has ended",
+    );
+    expect(said.mock.calls[0]![1]).toMatchObject({
+      description: expect.stringContaining("another active sequence"),
+    });
+    expect(success).not.toHaveBeenCalled();
+    // Still open on the call.
+    expect(field("Objection")?.value).toBe("Budget is frozen");
+  });
+});
+
 it("a logged recorded call lists its stored promises, and sends them only when one is removed here", async () => {
   const recorded: CallRecordView = {
     ...LOGGED,

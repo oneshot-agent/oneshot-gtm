@@ -315,7 +315,7 @@ export function storedNotes(
  * server leaves alone once the recording is discarded is not compared.
  */
 export function savedAsSent(req: LogCallRequest, call: CallRecordView): boolean {
-  if (call.outcome !== req.outcome) return false;
+  if (call.outcome !== req.outcome || call.holdNotSet) return false;
   // A blank note keeps the stored one: only text is a note to find saved.
   const note = req.note?.trim() || null;
   const fenced = call.discard != null && req.noteSuggested === true;

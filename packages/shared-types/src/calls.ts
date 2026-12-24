@@ -251,6 +251,11 @@ export interface CallRecordView {
    * moves earlier, so it may be later than the date the log asked for.
    */
   holdUntil?: string;
+  /**
+   * A save's answer only: the date it sent was set on no sequence, because
+   * the call's own has ended. `elsewhere`: the person is in another active one.
+   */
+  holdNotSet?: { elsewhere: boolean };
   /** A bridged call's recording: from the prospect's answer, or from the member's Record press. */
   recordedFrom?: "answer" | "consent";
   /** A recording the prospect declined: still being deleted, or deleted. */

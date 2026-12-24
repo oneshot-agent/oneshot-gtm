@@ -870,7 +870,7 @@ export function recordCall(
   if (req.phone?.trim() && !phone) throw new CallLogError("phone is not a number to dial", 400);
   // One transaction: the call row, its touch and what the outcome does to
   // the cadences land together, or none of them does.
-  const { callId, stepPlay, replay } = ledger.inTransaction(() =>
+  const { callId, stepPlay, replay, holdNotSet } = ledger.inTransaction(() =>
     applyCallOutcome(prospectId, req, {
       outcome,
       note,
@@ -885,18 +885,21 @@ export function recordCall(
   );
   if (!replay)
     logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
-  return withCallHold(ledger.getCall(callId)!);
+  const call = withCallHold(ledger.getCall(callId)!);
+  return holdNotSet ? { ...call, holdNotSet } : call;
 }
 
 /**
  * The cadence a call's hold is on: its own play's; for a call with none, the
- * prospect's cadence held not-now the longest. Null when there is neither.
+ * prospect's active cadence held not-now the longest. Null when there is neither.
  */
 function callCadence(call: Pick<CallRecordView, "prospectId" | "playName">) {
   const cadences = getLedger().listCadencesForProspect(call.prospectId);
   const own = call.playName ? cadences.find((c) => c.play_name === call.playName) : null;
   if (own) return own;
-  const held = cadences.filter((c) => c.hold_reason === "not-now" && c.held_until);
+  const held = cadences.filter(
+    (c) => c.status === "active" && c.hold_reason === "not-now" && c.held_until,
+  );
   return held.toSorted((a, b) => a.held_until!.localeCompare(b.held_until!)).at(-1) ?? null;
 }
 
@@ -1019,7 +1022,12 @@ function applyCallOutcome(
     member: string | null;
     role: "owner" | "member";
   },
-): { callId: number; stepPlay: string | null; replay?: true } {
+): {
+  callId: number;
+  stepPlay: string | null;
+  replay?: true;
+  holdNotSet?: NonNullable<CallRecordView["holdNotSet"]>;
+} {
   const ledger = getLedger();
   const { outcome, note, confirmed, durationSec, cfg, now, member } = ctx;
   const replayed =
@@ -1178,10 +1186,14 @@ function applyCallOutcome(
       req.callId != null && existing?.outcome === "not_now" && req.read?.holdUntil !== undefined
         ? callCadence(existing)?.play_name
         : undefined;
-    for (const c of ledger.listCadencesForProspect(prospectId)) {
-      if (c.status !== "active" || (only && c.play_name !== only)) continue;
+    const active = ledger.listCadencesForProspect(prospectId).filter((c) => c.status === "active");
+    for (const c of active) {
+      if (only && c.play_name !== only) continue;
       ledger.holdCadence({ prospectId, playName: c.play_name, until: hold, reason: "not-now" });
     }
+    // That cadence has ended: the date was set nowhere, and the answer says so.
+    if (only && !active.some((c) => c.play_name === only))
+      return { callId, stepPlay, holdNotSet: { elsewhere: active.length > 0 } };
   }
   if (sameOutcome) return { callId, stepPlay };
   const replyLike =

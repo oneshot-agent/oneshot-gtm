@@ -478,6 +478,13 @@ export function DialPanel({
         holdUntil: already.holdUntil ?? null,
         replace: true,
       });
+      if (already.holdNotSet) {
+        return void toast.message("the hold date was not set · this call's sequence has ended", {
+          description: already.holdNotSet.elsewhere
+            ? "They are in another active sequence: hold that one from its own call or page."
+            : "They are in no active sequence, so nothing is waiting on a date.",
+        });
+      }
       const logged = already.outcome ? outcomeTitle(already.outcome) : "no outcome";
       const held = already.holdUntil?.slice(0, 10);
       const hold =

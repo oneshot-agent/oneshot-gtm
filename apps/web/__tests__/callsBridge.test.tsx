@@ -670,6 +670,8 @@ describe("confirmed notes after a call", () => {
     expect(savedAsSent(req, { ...stored, holdUntil: "2027-01-05T00:00:00.000Z" })).toBe(false);
     // No cadence took a hold: nothing to compare.
     expect(savedAsSent(req, stored)).toBe(true);
+    // The answer says the date was set nowhere: not what was sent.
+    expect(savedAsSent(req, { ...stored, holdNotSet: { elsewhere: true } })).toBe(false);
     // A date not in the future is replaced by the server's default: not compared.
     const past = { ...req, holdUntil: "2026-11-01" };
     expect(savedAsSent(past, { ...stored, holdUntil: "2026-11-25T16:05:00.000Z" })).toBe(true);
