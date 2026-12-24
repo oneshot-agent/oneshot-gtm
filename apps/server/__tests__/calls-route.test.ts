@@ -304,11 +304,22 @@ describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () =
       nextStep: "Call again in March",
     });
     const callId = first.body.call.id as number;
-    const again = await log(id, {
+    const clear = { outcome: "not_now", callId, objection: null, currentProcess: "  " };
+    // A page that never read those notes is told to reload, and nothing is cleared.
+    const unread = await log(id, clear);
+    expect(unread.status).toBe(409);
+    expect(unread.body).toEqual({
+      error: "this call has saved notes this page has not loaded; reload the page and save again",
+      code: "call_read_required",
+    });
+    expect((await log(id, { outcome: "no_answer", callId })).body.code).toBe("call_read_required");
+    expect(ledger.getCall(callId)).toMatchObject({
       outcome: "not_now",
-      callId,
-      objection: null,
-      currentProcess: "  ",
+      objection: "Budget is frozen",
+    });
+    const again = await log(id, {
+      ...clear,
+      read: { objection: "Budget is frozen", currentProcess: "A shared spreadsheet" },
     });
     expect(again.status).toBe(200);
     expect(again.body.call).toMatchObject({ nextStep: "Call again in March" });

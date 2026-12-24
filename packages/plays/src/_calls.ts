@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import {
   CALL_CHANGED_CODE,
   CALL_CONFIRMED_NOTES,
+  CALL_READ_REQUIRED_CODE,
   CALL_OUTCOMES,
   isCallConversation,
   isCallTechnique,
@@ -887,37 +888,39 @@ export function recordCall(
 type ConfirmedNotes = Partial<Record<CallConfirmedNote, string | null>>;
 
 /**
- * Whether a save would write over something stored since the dashboard read
- * the call: for the outcome and each note it writes with a value read, the
- * stored one is neither that value nor the one written (a retry of a save
- * that landed finds its own values, and passes). An outcome where nobody
- * spoke writes all three notes empty.
+ * Why a save over a stored call is refused, if it is. Changed: the outcome
+ * or a note it writes was read as one value and is stored as another (a
+ * retry of a save that landed finds its own values, and passes). Read
+ * required: a correction (`byId`) of a logged call would clear or replace a
+ * saved note it sent no `read` for, so a caller that never loaded the notes
+ * cannot erase them. An outcome where nobody spoke writes all three empty.
  */
-function changedSinceRead(
+function saveRefusal(
   stored: CallRecordView,
-  read: CallReadState,
+  read: CallReadState | undefined,
   sent: { outcome: CallOutcome } & ConfirmedNotes,
-  suggested: readonly CallConfirmedNote[] = [],
-): boolean {
+  suggested: readonly CallConfirmedNote[],
+  byId: boolean,
+): typeof CALL_CHANGED_CODE | typeof CALL_READ_REQUIRED_CODE | null {
   if (
-    read.outcome !== undefined &&
+    read?.outcome !== undefined &&
     stored.outcome !== read.outcome &&
     stored.outcome !== sent.outcome
   )
-    return true;
+    return CALL_CHANGED_CODE;
   const clears = !isCallConversation(sent.outcome);
-  return CALL_CONFIRMED_NOTES.some(({ field }) => {
+  for (const { field } of CALL_CONFIRMED_NOTES) {
     const now = stored[field]?.trim() || null;
     // As `setCallOutcome` writes: a suggested note is left alone once the recording is discarded.
     const fenced = stored.discard != null && suggested.includes(field);
     const written = clears ? null : fenced ? undefined : sent[field];
-    return (
-      written !== undefined &&
-      read[field] !== undefined &&
-      now !== (read[field]?.trim() || null) &&
-      now !== written
-    );
-  });
+    if (written === undefined || now === written) continue;
+    const was = read?.[field];
+    if (was === undefined) {
+      if (byId && stored.outcome != null && now) return CALL_READ_REQUIRED_CODE;
+    } else if (now !== (was?.trim() || null)) return CALL_CHANGED_CODE;
+  }
+  return null;
 }
 
 /** `recordCall`'s writes, run inside its transaction. */
@@ -955,15 +958,22 @@ function applyCallOutcome(
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
-  if (
-    existing &&
-    req.read &&
-    changedSinceRead(existing, req.read, { outcome, ...confirmed }, req.suggestedNotes)
-  )
+  const refusal = existing
+    ? saveRefusal(
+        existing,
+        req.read,
+        { outcome, ...confirmed },
+        req.suggestedNotes ?? [],
+        req.callId != null,
+      )
+    : null;
+  if (refusal)
     throw new CallLogError(
-      "this call was changed elsewhere; reload it and save again",
+      refusal === CALL_CHANGED_CODE
+        ? "this call was changed elsewhere; reload it and save again"
+        : "this call has saved notes this page has not loaded; reload the page and save again",
       409,
-      CALL_CHANGED_CODE,
+      refusal,
     );
   // An existing call's own cadence, when it recorded one: never another
   // cadence whose next step happens to be a call, and only the step it was

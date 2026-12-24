@@ -363,15 +363,17 @@ it("a refused save that would have cleared the notes puts the stored outcome bac
   });
 });
 
-it("a save refused because the call changed elsewhere shows what is stored now", async () => {
+it.each([
+  ["call_changed", "this call was changed elsewhere; reload it and save again"],
+  ["call_read_required", "this call has saved notes this page has not loaded; reload the page"],
+])("a save refused as %s shows what is stored now", async (code, message) => {
   const calls = [LOGGED];
   await onPage({ open: 1, call: 7, calls }, async ({ host, logCall, button, field }) => {
     await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
     await act(async () => type(field("Objection")!, "Budget, I think"));
     // Another tab saved a different objection after this panel read the call.
     calls[0] = { ...LOGGED, objection: "No budget owner" };
-    const message = "this call was changed elsewhere; reload it and save again";
-    logCall.mockRejectedValueOnce(new ApiError(message, { error: message, code: "call_changed" }));
+    logCall.mockRejectedValueOnce(new ApiError(message, { error: message, code }));
     await act(async () => button("Save").click());
     await vi.waitFor(() => expect(field("Objection")?.value).toBe("No budget owner"));
     expect(logCall.mock.calls[0]![1]).toMatchObject({

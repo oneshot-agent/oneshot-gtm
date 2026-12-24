@@ -282,6 +282,8 @@ export type CallReadState = { outcome?: CallOutcome | null } & Partial<
 
 /** The `code` of the 409 that answers a save over a call changed since it was read. */
 export const CALL_CHANGED_CODE = "call_changed";
+/** The `code` of the 409 for a correction that would clear or replace a saved note it sent no `read` for. */
+export const CALL_READ_REQUIRED_CODE = "call_read_required";
 
 /** POST /api/prospects/:id/call */
 export interface LogCallRequest {
@@ -323,7 +325,8 @@ export interface LogCallRequest {
    * An existing call: what the dashboard had read of it, for the outcome
    * and each confirmed note this save changes. A value stored since that is
    * neither the one read nor the one sent refuses the save (409,
-   * `CALL_CHANGED_CODE`). Absent: no check.
+   * `CALL_CHANGED_CODE`). A logged call's saved note is cleared or replaced
+   * only with its `read` (`CALL_READ_REQUIRED_CODE`).
    */
   read?: CallReadState;
   /**

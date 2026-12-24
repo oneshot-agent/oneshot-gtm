@@ -1114,6 +1114,7 @@ describe("review fixes", () => {
       objection: "Timing",
       nextStep: null,
       holdUntil: corrected,
+      read: { objection: "Price", nextStep: "Send terms" },
     });
     const again = recordCall(id, create);
     expect(again.id).toBe(call.id);
@@ -1750,12 +1751,18 @@ describe("confirmed call notes", () => {
       callId: call.id,
       objection: null,
       currentProcess: "   ",
+      read: { objection: "Price", currentProcess: "A spreadsheet" },
     });
     expect(saved).toMatchObject({ nextStep: "Send two examples" });
     expect(saved).not.toHaveProperty("objection");
     expect(saved).not.toHaveProperty("currentProcess");
     // Text replaces what is there.
-    const replaced = recordCall(id, { outcome: "interested", callId: call.id, nextStep: "Call" });
+    const replaced = recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      nextStep: "Call",
+      read: { nextStep: "Send two examples" },
+    });
     expect(replaced.nextStep).toBe("Call");
   });
 
@@ -1822,7 +1829,12 @@ describe("confirmed call notes", () => {
       const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
       const call = logged(id);
       // Another panel rewrote the objection after this one read "Price".
-      recordCall(id, { outcome: "interested", callId: call.id, objection: "Timing" });
+      recordCall(id, {
+        outcome: "interested",
+        callId: call.id,
+        objection: "Timing",
+        read: { objection: "Price" },
+      });
       const stale = {
         outcome: "meeting_booked" as const,
         callId: call.id,
@@ -1875,9 +1887,10 @@ describe("confirmed call notes", () => {
         objection: "Budget",
         nextStep: "Call in April",
       });
-      // No `read` (an older dashboard): written as before.
+      // No `read` (an older dashboard), on a note the call has none of: written as before.
       expect(
-        recordCall(id, { outcome: "not_now", callId: call.id, objection: "Old" }).objection,
+        recordCall(id, { outcome: "not_now", callId: call.id, currentProcess: "Old" })
+          .currentProcess,
       ).toBe("Old");
     });
 
@@ -1918,6 +1931,45 @@ describe("confirmed call notes", () => {
       ).toMatchObject({ status: 409, code: "call_changed" });
     });
 
+    it("is refused when it would clear or replace a saved note it sent no read for", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      const required = {
+        status: 409,
+        code: "call_read_required",
+        message:
+          "this call has saved notes this page has not loaded; reload the page and save again",
+      };
+      // An older page that never loaded the notes corrects the outcome to one that clears them.
+      expect(refused(id, { outcome: "no_answer", callId: call.id })).toMatchObject(required);
+      // It replaces one, or nulls one: the same.
+      const edit = { outcome: "interested" as const, callId: call.id };
+      expect(refused(id, { ...edit, objection: "Budget" })).toMatchObject(required);
+      expect(refused(id, { ...edit, nextStep: null })).toMatchObject(required);
+      // Two notes touched, only one of them read.
+      const both = { ...edit, objection: "Budget", nextStep: null };
+      expect(refused(id, { ...both, read: { objection: "Price" } })).toMatchObject(required);
+      expect(ledger.getCall(call.id)).toMatchObject({
+        outcome: "interested",
+        objection: "Price",
+        nextStep: "Send terms",
+      });
+      // What touches no saved note needs none: another outcome where they spoke,
+      // a note the call has none of, the value it already has.
+      expect(refused(id, { outcome: "meeting_booked", callId: call.id })).toBeNull();
+      const untouched = { outcome: "meeting_booked" as const, callId: call.id };
+      expect(refused(id, { ...untouched, currentProcess: "A CRM", objection: "Price" })).toBeNull();
+      // Read in full, the edit goes through.
+      const read = { objection: "Price", nextStep: "Send terms" };
+      expect(recordCall(id, { ...both, outcome: "meeting_booked", read })).toMatchObject({
+        objection: "Budget",
+        currentProcess: "A CRM",
+      });
+      // A call with no saved notes is corrected as before, with no read at all.
+      const bare = recordCall(id, { outcome: "interested", note: "Only a note" });
+      expect(recordCall(id, { outcome: "no_answer", callId: bare.id }).outcome).toBe("no_answer");
+    });
+
     it("is refused when the outcome it replaces is not the one it read", () => {
       const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
       const call = logged(id);
@@ -1937,7 +1989,12 @@ describe("confirmed call notes", () => {
     it("is refused when it would clear, by its outcome, a note changed since it was read", () => {
       const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
       const call = logged(id);
-      recordCall(id, { outcome: "interested", callId: call.id, nextStep: "Call Friday" });
+      recordCall(id, {
+        outcome: "interested",
+        callId: call.id,
+        nextStep: "Call Friday",
+        read: { nextStep: "Send terms" },
+      });
       // Corrected to a voicemail from a panel that read the older next step.
       const read = { outcome: "interested" as const, objection: "Price", currentProcess: null };
       const stale = { outcome: "voicemail" as const, callId: call.id };
@@ -1961,7 +2018,11 @@ describe("confirmed call notes", () => {
     expect(missed).not.toHaveProperty("objection");
     const spoke = recordCall(id, { outcome: "interested", nextStep: "Send two examples" });
     // Corrected to a voicemail: what was confirmed of a conversation goes.
-    const corrected = recordCall(id, { outcome: "voicemail", callId: spoke.id });
+    const corrected = recordCall(id, {
+      outcome: "voicemail",
+      callId: spoke.id,
+      read: { nextStep: "Send two examples" },
+    });
     expect(corrected).not.toHaveProperty("nextStep");
   });
 });

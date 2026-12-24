@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import {
   CALL_CHANGED_CODE,
   CALL_CONFIRMED_NOTES,
+  CALL_READ_REQUIRED_CODE,
   CALL_TECHNIQUES,
   callTechniqueLabel,
   isCallConversation,
@@ -441,7 +442,8 @@ export function DialPanel({
       // The save may have landed with its answer lost: read the call again.
       // Refused as changed elsewhere: what is stored now replaces what this
       // panel was about to write over it.
-      const changed = err instanceof ApiError && err.body["code"] === CALL_CHANGED_CODE;
+      const code = err instanceof ApiError ? err.body["code"] : null;
+      const changed = code === CALL_CHANGED_CODE || code === CALL_READ_REQUIRED_CODE;
       if (changed) void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void live.refetch().then(({ data: c }) => {
         if (!c || !changed) return;
