@@ -338,9 +338,8 @@ export interface LogCallRequest {
    * and each confirmed note this save changes. A value stored since that is
    * neither the one read nor the one sent refuses the save (409,
    * `CALL_CHANGED_CODE`). A logged call's saved note is cleared or replaced
-   * only with its `read` (`CALL_READ_REQUIRED_CODE`). `read.note` puts the
-   * free-text `note` under the same check, as `read.commitments` and
-   * `read.holdUntil` do theirs; without one, what is sent is written.
+   * only with its `read` (`CALL_READ_REQUIRED_CODE`). `read.note`,
+   * `.commitments` and `.holdUntil` put those under the first check too.
    */
   read?: CallReadState;
   /**

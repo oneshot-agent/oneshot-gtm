@@ -904,7 +904,7 @@ function callHoldUntil(
     own?.held_until ??
     held
       .map((c) => c.held_until!)
-      .sort()
+      .toSorted()
       .at(-1);
   return until ?? null;
 }
