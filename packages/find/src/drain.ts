@@ -78,6 +78,8 @@ export interface DrainOpts {
 /** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
+  /** An X DM: the offer version its writer was given (`draftXDm`). */
+  offerKey?: string;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
@@ -460,6 +462,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                 ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
                 ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
                 ...(draft.askKey ? { askKey: draft.askKey } : {}),
+                ...(draft.offerKey ? { offerKey: draft.offerKey } : {}),
                 ...(draft.evidenceClause !== undefined
                   ? { evidenceClause: draft.evidenceClause }
                   : {}),

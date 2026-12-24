@@ -1529,7 +1529,7 @@ export interface LastDraft {
    * drafts carried one). Send asks to confirm; regenerate to clear it.
    */
   stale?: boolean;
-  /** The offer version the draft was written from (`offerVersionKey`), when its writer recorded it; none does yet. */
+  /** The offer version the draft was written from (`offerVersionKey`), when its writer recorded it: an X DM's does. */
   offerKey?: string;
   /**
    * A hand-sent row only: the row's offer changed after this draft was

@@ -1731,6 +1731,8 @@ export class QueueStore {
       formatKey?: string | null;
       /** The `influencer` play only: which configured ask the draft makes. */
       askKey?: string | null;
+      /** The offer version the draft was written from (`LastDraft.offerKey`), when its writer recorded it. */
+      offerKey?: string;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };

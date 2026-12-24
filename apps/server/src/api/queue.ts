@@ -2657,6 +2657,7 @@ async function regenerateDraftInner(
     ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
     // The ask it makes, so reply rates split by ask.
     ...(draft.askKey ? { askKey: draft.askKey } : {}),
+    ...(draft.offerKey ? { offerKey: draft.offerKey } : {}),
     ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
     ...(draft.writer ? { writer: draft.writer } : {}),
     ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),

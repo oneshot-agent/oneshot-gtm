@@ -577,8 +577,8 @@ describe("queueOfferRoute: the stored draft", () => {
     });
     expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["sent"]);
 
-    // A draft that names none (every draft written today): the change is
-    // stamped without a key, and Mark sent records no offer for it.
+    // A draft that names none (written before drafts named one): the change
+    // is stamped without a key, and Mark sent records no offer for it.
     const unbound = onX("kim_oh", "approved");
     expect((await change(unbound, { select: 1 })).status).toBe(200);
     expect(JSON.parse(draftOf(unbound)!).offerChanged).toEqual({});
