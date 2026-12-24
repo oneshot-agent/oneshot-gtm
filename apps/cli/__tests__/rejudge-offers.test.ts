@@ -775,7 +775,17 @@ describe("commandRejudgeSequences", () => {
     verdictFor.set(A, verdict("relevant", 0.8, true));
     verdictFor.set(B, verdict("irrelevant", 0.9, false));
     verdictFor.set(C, verdict("relevant", 0.7, true));
+    const metadata = { subject: "Scheduling", body: "Fill an open slot" };
+    ledger.recordSequenceEvent({
+      prospectId: keep,
+      playName: PLAY,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      metadata,
+    });
     const s = await commandRejudgeSequences({ dryRun: false });
+    expect(judgeMock.mock.calls.map((call) => call[4]?.thread)).toContainEqual([metadata]);
     expect(s).toMatchObject({
       passing: [`sequence ${keep}/${PLAY}`],
       switched: [`sequence ${swap}/${PLAY}`],

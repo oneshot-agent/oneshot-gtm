@@ -458,6 +458,12 @@ describe("deriveOffers", () => {
       { subject: "crews in leeds", body: "Your crews in Leeds run 412 jobs a week by hand." },
       { subject: "Re: crews in leeds", body: "Still worth a look?" },
     ];
+    llm.judge = [
+      judgeReply([
+        ["relevant", "same crews"],
+        ["relevant", "same scheduling job"],
+      ]),
+    ];
     const quoting = { ...good, evidence: ["Your crews in Leeds run 412 jobs a week by hand."] };
     llm.replies = [
       JSON.stringify({ offers: [quoting, second] }),
@@ -471,6 +477,35 @@ describe("deriveOffers", () => {
     expect(llm.inputs[1]).toContain("offer 1:");
     expect(offers.map((o) => o.offer).toSorted()).toEqual([good.offer, second.offer].toSorted());
     expect(offers.flatMap((o) => o.evidence)).not.toContain(quoting.evidence[0]);
+  });
+
+  it("keeps the original job through replacement and rescue even when another job fits the firm", async () => {
+    cfg.offerWriter = { rounds: 2 };
+    const thread = [{ subject: "Scheduling", body: "Fill cancelled slots at the depot" }];
+    llm.replies = [fifth, fourth, second].map((o) => JSON.stringify({ offers: [o] }));
+    llm.judge = ["irrelevant", "irrelevant", "relevant"].map((label) =>
+      judgeReply([[label, "topic check"]]),
+    );
+    const out = await deriveOffers({ target, playName: "new-business", thread });
+    expect(out.offers.map((o) => o.offer)).toEqual([second.offer]);
+    expect(llm.judgeInputs).toHaveLength(3);
+    for (const state of llm.judgeInputs) expect(state).toContain(thread[0]!.body);
+    expect(llm.inputs[1]).toContain("continuing the original work");
+    expect(llm.inputs[2]).toContain("original work");
+  });
+
+  it("holds a threaded offer without a verdict and allows a later retry", async () => {
+    cfg.offerChecks = [...ALL];
+    const watching = { ...second, offer: "monitor cancellations at the leeds depot" };
+    llm.replies = [
+      JSON.stringify({ offers: [good, watching] }),
+      JSON.stringify({ skip: true, why: "No replacements" }),
+    ];
+    const thread = [{ subject: "Leeds", body: "Planning crew schedules" }];
+    const result = await deriveOffers({ target, playName: "new-business", thread });
+    expect(llm.inputs[1]).toContain("offer-not-execution");
+    expect(result.offers).toEqual([]);
+    expect(result.skip).toBeNull();
   });
 
   it("adds no THREAD SO FAR block for an intro", async () => {
@@ -1106,7 +1141,7 @@ describe("offer fit", () => {
   });
 
   it("bumps the prompt version so unedited offers re-derive", () => {
-    expect(OFFER_PROMPT_VERSION).toBe("offer-v9");
+    expect(OFFER_PROMPT_VERSION).toBe("offer-v10");
   });
 });
 
@@ -1167,12 +1202,17 @@ describe("judgeOffers", () => {
       research,
       target,
       { ...cfg, offerJudge: { engine: "decisions", model: "test/decisions-model" } } as never,
-      { fetchImpl: fetchImpl as never },
+      {
+        fetchImpl: fetchImpl as never,
+        thread: [{ subject: "Earlier", body: "Plan the depot opening" }],
+      },
     );
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/api/alpha/decisions");
     const body = JSON.parse(String(init.body));
+    expect(body.state).toContain("Plan the depot opening");
+    expect(body.questions.offer_1.instructions).toContain("different job irrelevant");
     expect(body.model).toBe("test/decisions-model");
     expect(Object.keys(body.questions)).toEqual(["offer_1", "offer_2"]);
     expect(body.questions.offer_2.type).toBe("choice");
