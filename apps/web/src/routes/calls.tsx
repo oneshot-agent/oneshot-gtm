@@ -35,6 +35,7 @@ import {
   sameRow,
   sectionRows,
   timersAfterLog,
+  timersWithOfferRead,
   windowHint,
   type CallTimer,
   type DialledOffer,
@@ -384,6 +385,9 @@ export function CallsView({
               started={started[rowId(row)] ?? null}
               saveKey={saveKeyOf(saveKeys.current, row)}
               onStart={(phone, scriptTechnique, offer) => start(row, phone, scriptTechnique, offer)}
+              onOfferRead={(at, offer) =>
+                setStarted((s) => timersWithOfferRead(s, { row, at, offer }))
+              }
               onLogged={(logged, at, key) => {
                 setStarted((s) => timersAfterLog(s, { row: logged, at }));
                 if (saveKeys.current.get(rowId(logged)) === key)

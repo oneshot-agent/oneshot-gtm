@@ -1434,6 +1434,44 @@ describe("the offer a call keeps", () => {
     expect(ledger.getCallOffer(latest.id)).toEqual(second);
   });
 
+  it("looks for the exact brief everywhere before settling for another brief of the same offer", () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    // The brief the caller read is still stored, but its shown-offer row is
+    // gone (pruned); a later brief of the same offer, other evidence, is kept.
+    const read = snapshot("Audit your renewals", ["12 vendors lapsed last year"]);
+    const later = snapshot("Audit your renewals");
+    expect(later.key).toBe(read.key);
+    ledger.saveCallBrief({
+      prospectId: id,
+      playName: PLAY,
+      brief: { ...JSON.parse(BRIEF_JSON), offerSnapshot: read },
+    });
+    ledger.recordOfferShown({ prospectId: id, playName: PLAY, offer: later });
+    const named = { outcome: "voicemail" as const, playName: PLAY, offerKey: read.key };
+    const call = recordCall(id, { ...named, offerRef: read.ref });
+    expect(ledger.getCallOffer(call.id)).toEqual(read);
+    // The same from a due call step's stored preview.
+    atCallStep(id);
+    const preview = snapshot("Audit your renewals", ["7 vendors auto-renewed"]);
+    const payload = {
+      kind: "call",
+      toPhone: "+15126531187",
+      brief: { ...JSON.parse(BRIEF_JSON), offerSnapshot: preview },
+    };
+    ledger.setCadenceDraft({
+      prospectId: id,
+      playName: PLAY,
+      draft: { subject: "Call brief", body: "b", flags: [], payload },
+    });
+    const due = recordCall(id, { ...named, currentStep: null, offerRef: preview.ref });
+    expect(ledger.getCallOffer(due.id)).toEqual(preview);
+    // A ref found nowhere falls back to the key: the shown rows first.
+    const byKey = recordCall(id, { ...named, currentStep: null, offerRef: "f".repeat(16) });
+    expect(ledger.getCallOffer(byKey.id)).toEqual(later);
+  });
+
   it("a save retry keeps the offer the call already has", () => {
     callsOn();
     const id = enroll();

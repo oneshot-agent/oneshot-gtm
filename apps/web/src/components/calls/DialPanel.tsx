@@ -28,6 +28,7 @@ import {
   CONSENT_LINE,
   firstName,
   discardToast,
+  hiddenNotes,
   isLive,
   isOwnCall,
   keptCommitments,
@@ -35,6 +36,7 @@ import {
   recordingDeletable,
   visibleDraft,
   saveHeld,
+  savedNotes,
   suggestedNotes,
   suggestedPick,
 } from "../../lib/bridgeCall.ts";
@@ -137,6 +139,7 @@ export function DialPanel({
   started,
   saveKey,
   onStart,
+  onOfferRead,
   onLogged,
   onOpen,
   isOpen,
@@ -162,6 +165,11 @@ export function DialPanel({
     scriptTechnique?: CallTechnique | null,
     offer?: DialledOffer | null,
   ) => void;
+  /**
+   * The first brief settled on screen for a call dialled with none read yet
+   * (`started.offer` absent): its offer, for the call started at `at`.
+   */
+  onOfferRead: (at: number, offer: DialledOffer | null) => void;
   /**
    * A call was logged for this row: the timer (`startedAt` then) and the
    * save id it was submitted with are spent, so a later log reuses neither.
@@ -209,6 +217,15 @@ export function DialPanel({
     onError: (err) => toast.error(`couldn't write the brief · ${err.message}`),
   });
   const pendingTechnique = regenerate.isPending ? regenerate.variables?.technique : undefined;
+  // Dialled from the list, or before the brief loaded: no offer was read at
+  // the dial. The first brief to settle here is the one the caller reads.
+  const unread = started != null && started.offer === undefined ? started.at : null;
+  const settled = !brief.isFetching && !regenerate.isPending ? dialledOffer(brief.data) : undefined;
+  useEffect(() => {
+    if (unread != null && settled !== undefined) onOfferRead(unread, settled);
+    // The page keeps the first one only; its callback changes every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unread, settled?.ref, settled === undefined]);
   const history = useQuery({
     queryKey: ["prospect-calls", row.prospectId],
     queryFn: () => api.prospectCalls(row.prospectId),
@@ -337,7 +354,7 @@ export function DialPanel({
       // A poll that read the transcript before the delete must not write it back.
       await qc.cancelQueries({ queryKey: callKey(c.id), exact: true });
       qc.setQueryData(callKey(c.id), c);
-      if (c.id === call?.id) dispatch({ kind: "forget-call" });
+      if (c.id === call?.id) dispatch({ kind: "forget-call", saved: savedNotes(c) });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void qc.invalidateQueries({ queryKey: liveCallsKey });
       await qc.cancelQueries({ queryKey: ["call-brief", row.prospectId] });
@@ -351,6 +368,17 @@ export function DialPanel({
     if (call?.status === "ended" || call?.status === "failed")
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
   }, [call?.status, qc, row.prospectId]);
+  // A panel opened on a call logged before shows the notes it has saved, so
+  // a Save shows what it keeps. Before the suggestion: saved words win.
+  const savedFor = useRef<number | null>(null);
+  const savedCallId = call?.outcome != null ? call.id : null;
+  useEffect(() => {
+    if (savedCallId == null || savedFor.current === savedCallId) return;
+    savedFor.current = savedCallId;
+    dispatch({ kind: "saved", confirmed: savedNotes(call) });
+    // Applied once per call, when it is first read as logged.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedCallId]);
   const suggestedFor = useRef<number | null>(null);
   const suggestion = suggestedPick(call?.suggestion ?? null);
   // The suggested promises the member removed before saving, for this call only.
@@ -812,8 +840,8 @@ export function DialPanel({
 /**
  * What the founder confirms of a conversation: the objection, the current
  * process and the next step, shown once the outcome says they spoke. One the
- * transcript filled is marked suggested, and hidden in privacy mode. Nothing
- * here is kept until Save.
+ * transcript filled is marked suggested, one the call already has is marked
+ * saved; both are hidden in privacy mode. Nothing here is kept until Save.
  */
 export function ConfirmedNotes({
   state,
@@ -825,21 +853,26 @@ export function ConfirmedNotes({
   onChange: (field: CallConfirmedNote, text: string) => void;
 }) {
   if (!isCallConversation(state.outcome)) return null;
+  const hidden = hiddenNotes(state, masked);
   return (
     <div className="mt-2 grid gap-1.5">
       {CALL_CONFIRMED_NOTES.map(({ field, label }) => {
-        const fromCall = !!state.confirmedFromCall?.includes(field);
+        const tag = state.confirmedFromCall?.includes(field)
+          ? "suggested"
+          : state.confirmedSaved?.includes(field)
+            ? "saved"
+            : null;
         return (
           <label key={field} className="flex items-center gap-2 text-[12px] text-ink-muted">
             <span className="w-32 shrink-0">
               {label}
-              {fromCall && (
+              {tag && (
                 <span className="ml-1 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-spend-2">
-                  suggested
+                  {tag}
                 </span>
               )}
             </span>
-            {fromCall && masked ? (
+            {hidden.includes(field) ? (
               <span className="text-ink-faint">hidden while privacy mode is on</span>
             ) : (
               <Input

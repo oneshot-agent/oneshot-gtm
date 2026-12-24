@@ -40,6 +40,7 @@ import {
   keptCommitments,
   resumableCall,
   saveHeld,
+  savedNotes,
   suggestedNotes,
   suggestedPick,
   TRANSCRIPT_POLL_MS,
@@ -51,6 +52,8 @@ import {
   dialReducer,
   logCallRequest,
   offerOfLog,
+  rowId,
+  timersWithOfferRead,
   type DialState,
 } from "../src/lib/dialler.ts";
 import {
@@ -378,34 +381,23 @@ describe("bridged call logic", () => {
 
   it("logs against the bridged call with its id and the kept promises", () => {
     const state: DialState = { outcome: "interested", note: "", holdUntil: "2026-11-25" };
-    // A conversation always names its three confirmed notes; none were typed here.
-    const notes = { objection: null, currentProcess: null, nextStep: null };
     expect(
       logCallRequest(state, { callId: 7, durationSec: 184, playName: "post-funding" }),
-    ).toEqual({
-      outcome: "interested",
-      callId: 7,
-      durationSec: 184,
-      playName: "post-funding",
-      ...notes,
-    });
+    ).toEqual({ outcome: "interested", callId: 7, durationSec: 184, playName: "post-funding" });
     expect(logCallRequest(state, { callId: 7, commitments: ["Send the terms"] })).toEqual({
       outcome: "interested",
       callId: 7,
       commitments: ["Send the terms"],
-      ...notes,
     });
     // All removed: an empty list still goes, so the server keeps none.
     expect(logCallRequest(state, { callId: 7, commitments: [] })).toEqual({
       outcome: "interested",
       callId: 7,
       commitments: [],
-      ...notes,
     });
     expect(logCallRequest(state, { callId: 7, commitments: null })).toEqual({
       outcome: "interested",
       callId: 7,
-      ...notes,
     });
   });
 
@@ -494,16 +486,94 @@ describe("confirmed notes after a call", () => {
     const emptied = dialReducer(edited, { kind: "confirm", field: "nextStep", text: "" });
     expect(emptied.confirmedFromCall).toEqual(["objection", "currentProcess"]);
     const own = dialReducer(emptied, { kind: "confirm", field: "nextStep", text: "Call Friday" });
-    expect(dialReducer(own, { kind: "forget-call" })).toMatchObject({
-      objection: "",
-      currentProcess: "",
+    // The suggested fields go back to untouched, not to blank: nothing of them is sent.
+    const forgotten = dialReducer(own, { kind: "forget-call" });
+    expect(forgotten).toMatchObject({ nextStep: "Call Friday", confirmedFromCall: [] });
+    expect(forgotten.objection).toBeUndefined();
+    expect(forgotten.currentProcess).toBeUndefined();
+    expect(logCallRequest(forgotten, { callId: 7 })).toEqual({
+      outcome: "interested",
+      callId: 7,
       nextStep: "Call Friday",
-      confirmedFromCall: [],
     });
+    // What the call had saved before the deletion shows again in its place.
+    const restored = dialReducer(own, { kind: "forget-call", saved: { objection: "Price" } });
+    expect(restored).toMatchObject({ objection: "Price", confirmedSaved: ["objection"] });
+    expect(restored.currentProcess).toBeUndefined();
     expect(dialReducer(own, { kind: "reset", holdUntil: "x" })).toEqual({
       outcome: null,
       note: "",
       holdUntil: "x",
+    });
+  });
+
+  it("leaves a note the panel never held out of the save, and clears only one the member emptied", () => {
+    const picked: DialState = { ...blank, outcome: "not_now" };
+    // A panel opened on a call, nothing typed: the stored notes are not named.
+    expect(logCallRequest(picked, { callId: 7 })).toEqual({
+      outcome: "not_now",
+      callId: 7,
+      holdUntil: "2026-11-25",
+    });
+    // One field edited: the other two stay out, so the server keeps them.
+    const one = dialReducer(picked, { kind: "confirm", field: "nextStep", text: "Call in March" });
+    const sent = logCallRequest(one, { callId: 7 })!;
+    expect(sent).toMatchObject({ nextStep: "Call in March" });
+    expect(sent).not.toHaveProperty("objection");
+    expect(sent).not.toHaveProperty("currentProcess");
+    // Emptied after it held text here: that one is cleared.
+    const cleared = dialReducer(one, { kind: "confirm", field: "nextStep", text: "" });
+    expect(cleared.confirmedEmptied).toEqual(["nextStep"]);
+    expect(logCallRequest(cleared, { callId: 7 })).toMatchObject({ nextStep: null });
+    // Typed again: sent as text, no longer a clear.
+    const again = dialReducer(cleared, { kind: "confirm", field: "nextStep", text: "Friday" });
+    expect(again.confirmedEmptied).toEqual([]);
+    expect(logCallRequest(again, { callId: 7 })).toMatchObject({ nextStep: "Friday" });
+    // A stray space in a field that never held text is not a clear.
+    const spaced = dialReducer(picked, { kind: "confirm", field: "objection", text: " " });
+    expect(logCallRequest(spaced, { callId: 7 })).not.toHaveProperty("objection");
+  });
+
+  it("shows the notes a logged call has saved, and a save with no edit keeps them", () => {
+    const logged = call({ status: "ended", outcome: "not_now", ...notes, nextStep: undefined });
+    expect(savedNotes(logged)).toEqual({
+      objection: notes.objection,
+      currentProcess: notes.currentProcess,
+    });
+    expect(savedNotes(null)).toEqual({});
+    // A field the member already typed in keeps their words.
+    const typed = dialReducer(
+      { ...blank, outcome: "not_now" },
+      { kind: "confirm", field: "objection", text: "Mine" },
+    );
+    const shown = dialReducer(typed, { kind: "saved", confirmed: savedNotes(logged) });
+    expect(shown).toMatchObject({ objection: "Mine", currentProcess: notes.currentProcess });
+    expect(shown.confirmedSaved).toEqual(["currentProcess"]);
+    expect(logCallRequest(shown, { callId: 7 })).toMatchObject({
+      objection: "Mine",
+      currentProcess: notes.currentProcess,
+    });
+    // The form marks it saved; privacy mode hides it and the save leaves it out.
+    const form = (masked: boolean) =>
+      render(<ConfirmedNotes state={shown} masked={masked} onChange={() => {}} />);
+    expect(form(false)).toContain(`value="${notes.currentProcess}"`);
+    expect(form(false).match(/saved/g)).toHaveLength(1);
+    expect(form(true)).not.toContain(notes.currentProcess);
+    expect(form(true)).toContain('value="Mine"');
+    const hidden = logCallRequest(visibleDraft(shown, true), { callId: 7 })!;
+    expect(hidden).toMatchObject({ objection: "Mine" });
+    expect(hidden).not.toHaveProperty("currentProcess");
+    // Edited, it is the member's own: shown in privacy mode like anything typed.
+    const edited = dialReducer(shown, {
+      kind: "confirm",
+      field: "currentProcess",
+      text: "A weekly export",
+    });
+    expect(edited.confirmedSaved).toEqual([]);
+    // The suggestion never replaces what the call has saved.
+    expect(suggest(shown)).toMatchObject({
+      objection: "Mine",
+      currentProcess: notes.currentProcess,
     });
   });
 
@@ -592,6 +662,26 @@ describe("confirmed notes after a call", () => {
     expect(offerOfLog({}, read)).toEqual(named);
     expect(offerOfLog(null, read)).toEqual(named);
     expect(offerOfLog(null, undefined)).toEqual({});
+  });
+
+  it("a call dialled with no brief on screen takes the first one read, once", () => {
+    const row = { prospectId: 1, playName: "post-funding" };
+    const timer = { prospectId: 1, at: 100, phone: "+15125551234" };
+    const first = dialledOffer(briefWithOffer("a".repeat(16), "b".repeat(16)))!;
+    const later = dialledOffer(briefWithOffer("c".repeat(16), "d".repeat(16)))!;
+    const dialled = { [rowId(row)]: timer };
+    const read = timersWithOfferRead(dialled, { row, at: 100, offer: first });
+    expect(read[rowId(row)]).toEqual({ ...timer, offer: first });
+    // A brief that loads later never replaces it, nor one captured at the dial.
+    expect(timersWithOfferRead(read, { row, at: 100, offer: later })).toBe(read);
+    // The first brief had no offer: that is what was read, and it stays so.
+    const none = timersWithOfferRead(dialled, { row, at: 100, offer: null });
+    expect(none[rowId(row)]!.offer).toBeNull();
+    expect(timersWithOfferRead(none, { row, at: 100, offer: later })).toBe(none);
+    // A brief read for an earlier call on the row, or for another row, is not this call's.
+    expect(timersWithOfferRead(dialled, { row, at: 99, offer: first })).toBe(dialled);
+    const other = { prospectId: 2, playName: null };
+    expect(timersWithOfferRead(dialled, { row: other, at: 100, offer: first })).toBe(dialled);
   });
 
   it("shows the three fields once they spoke, the transcript's marked as suggested", () => {

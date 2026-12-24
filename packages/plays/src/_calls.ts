@@ -548,9 +548,9 @@ function briefPlay(prospectId: number, playName: string | null | undefined): str
 
 /**
  * The offer a call is made with. `offerRef` and `offerKey` name the brief
- * the caller read. Tried in order: the shown offer `offerRef` names
- * (`recordOfferShown`); the latest shown under `offerKey`; a stored brief
- * (the cadence's preview, else the on-demand one) written from either.
+ * the caller read. The exact snapshot first: `offerRef` among the shown
+ * offers (`recordOfferShown`), then in a stored brief (the cadence's
+ * preview, the on-demand one). Only then `offerKey`, in the same two places.
  * Otherwise the prospect's current offer, marked `unverified` when the
  * caller named another one; null when they have none.
  */
@@ -564,20 +564,26 @@ export function callOfferFor(input: {
   const { offerRef, offerKey } = input;
   const named = !!(offerRef || offerKey);
   if (named) {
-    const kept = ledger.offerShown({ prospectId: input.prospectId, ref: offerRef, key: offerKey });
-    if (kept) return kept;
+    const { prospectId } = input;
     const draft = input.playName
-      ? (ledger.getCadenceDraft({ prospectId: input.prospectId, playName: input.playName })
-          ?.payload as StepPayload | undefined)
+      ? (ledger.getCadenceDraft({ prospectId, playName: input.playName })?.payload as
+          | StepPayload
+          | undefined)
       : undefined;
     const briefs = [
       draft?.kind === "call" ? draft.brief?.offerSnapshot : undefined,
-      ledger.getCallBrief(input.prospectId)?.brief.offerSnapshot,
+      ledger.getCallBrief(prospectId)?.brief.offerSnapshot,
     ];
-    const stored =
-      (offerRef && briefs.find((o) => o?.ref === offerRef)) ||
-      (offerKey && briefs.find((o) => o?.key === offerKey));
-    if (stored) return stored;
+    // A key matches every brief of one offer, whatever its evidence: it is
+    // tried only once the ref has been looked for everywhere.
+    const read =
+      (offerRef &&
+        (ledger.offerShown({ prospectId, ref: offerRef }) ??
+          briefs.find((o) => o?.ref === offerRef))) ||
+      (offerKey &&
+        (ledger.offerShown({ prospectId, key: offerKey }) ??
+          briefs.find((o) => o?.key === offerKey)));
+    if (read) return read;
   }
   const prospect = ledger.getProspectById(input.prospectId);
   const playName = briefPlay(input.prospectId, input.playName);

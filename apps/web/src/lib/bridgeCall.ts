@@ -228,11 +228,24 @@ export function discardToast(c: Pick<CallRecordView, "discard">): string {
     : "deletion requested; the provider's copy is removed in the background";
 }
 
-/** The draft Save sends: what the transcript wrote and privacy mode hides is left out, as nobody checked it. */
+/** The confirmed notes privacy mode hides: the transcript's, and the call's saved ones not edited here. */
+export function hiddenNotes(
+  state: { confirmedFromCall?: CallConfirmedNote[]; confirmedSaved?: CallConfirmedNote[] },
+  masked: boolean,
+): CallConfirmedNote[] {
+  return masked ? [...(state.confirmedFromCall ?? []), ...(state.confirmedSaved ?? [])] : [];
+}
+
+/** The draft Save sends: what privacy mode hides is left out, as nobody checked it. */
 export function visibleDraft<
-  T extends { note: string; noteFromCall?: boolean; confirmedFromCall?: CallConfirmedNote[] },
+  T extends {
+    note: string;
+    noteFromCall?: boolean;
+    confirmedFromCall?: CallConfirmedNote[];
+    confirmedSaved?: CallConfirmedNote[];
+  },
 >(state: T, masked: boolean): T {
-  const hidden = masked ? (state.confirmedFromCall ?? []) : [];
+  const hidden = hiddenNotes(state, masked);
   if (!(masked && state.noteFromCall) && hidden.length === 0) return state;
   return {
     ...state,
@@ -274,6 +287,18 @@ export function suggestedNotes(
   const out: Partial<Record<CallConfirmedNote, string>> = {};
   for (const { field, finding } of CALL_CONFIRMED_NOTES) {
     const text = suggestion?.findings?.find((f) => f.label === finding)?.text.trim();
+    if (text) out[field] = text;
+  }
+  return out;
+}
+
+/** The confirmed notes a call has saved: what a panel opened on it shows, and a Save with no edit keeps. */
+export function savedNotes(
+  call: Pick<CallRecordView, CallConfirmedNote> | null | undefined,
+): Partial<Record<CallConfirmedNote, string>> {
+  const out: Partial<Record<CallConfirmedNote, string>> = {};
+  for (const { field } of CALL_CONFIRMED_NOTES) {
+    const text = call?.[field]?.trim();
     if (text) out[field] = text;
   }
   return out;

@@ -1,16 +1,21 @@
 // @vitest-environment happy-dom
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import type { CallBrief, CallListResponse, CallListRow } from "@oneshot-gtm/shared-types";
+import type {
+  CallBrief,
+  CallListResponse,
+  CallListRow,
+  CallRecordView,
+} from "@oneshot-gtm/shared-types";
 import { api } from "../src/api/client.ts";
 import { briefKey } from "../src/components/calls/DialPanel.tsx";
 import { CallsView } from "../src/routes/calls.tsx";
 
-// A call dialled by hand (a tel: link) in a real DOM: Call, an outcome, the
-// confirmed notes and Save, with the brief rewritten while the call is on.
+// The dial panel in a real DOM: a call dialled by hand (a tel: link) with the
+// brief rewritten while it is on, and a panel opened on a call logged before.
 
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
@@ -65,9 +70,34 @@ const type = (input: HTMLInputElement, text: string) => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
-it("a hand-dialled call takes its confirmed notes while it is on, and logs the offer read at the dial", async () => {
+/** The Calls page as the router drives it: opening a row selects it. */
+function Page({ open, call }: { open?: number; call?: number }) {
+  const [selected, setSelected] = useState(open);
+  return (
+    <CallsView
+      data={data}
+      selected={selected}
+      {...(call ? { selectedCall: call } : {})}
+      onOpen={(r) => setSelected(r?.prospectId)}
+    />
+  );
+}
+
+/** Mount the page with the API mocked; `run` drives it, then everything is torn down. */
+async function onPage(
+  props: { open?: number; call?: number; calls?: CallRecordView[] },
+  run: (page: {
+    host: HTMLElement;
+    client: QueryClient;
+    logCall: ReturnType<typeof vi.spyOn<typeof api, "logCall">>;
+    button: (label: string) => HTMLButtonElement;
+    field: (label: string) => HTMLInputElement | null;
+  }) => Promise<void>,
+) {
+  const calls = props.calls ?? [];
   vi.spyOn(api, "callBrief").mockResolvedValue({ brief: READ });
-  vi.spyOn(api, "prospectCalls").mockResolvedValue({ calls: [] });
+  vi.spyOn(api, "prospectCalls").mockResolvedValue({ calls });
+  vi.spyOn(api, "call").mockImplementation(async (id) => calls.find((c) => c.id === id)!);
   vi.spyOn(api, "me").mockResolvedValue({ email: "jo@example.com", name: "Jo", role: "member" });
   vi.spyOn(api, "callsMe").mockResolvedValue({
     bridgeReady: false,
@@ -81,23 +111,48 @@ it("a hand-dialled call takes its confirmed notes while it is on, and logs the o
   document.body.append(host);
   const root = createRoot(host);
   const client = new QueryClient();
-  const button = (label: string) =>
-    [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(label))!;
-  const field = (label: string) =>
-    host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
   try {
     await act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <CallsView data={data} selected={1} onOpen={() => {}} />
+          <Page
+            {...(props.open ? { open: props.open } : {})}
+            {...(props.call ? { call: props.call } : {})}
+          />
         </QueryClientProvider>,
       ),
     );
+    await run({
+      host,
+      client,
+      logCall,
+      button: (label) =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(label))!,
+      field: (label) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`),
+    });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    client.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
+}
+
+/** Press a tel: link without the browser following it. */
+const dial = async (link: HTMLAnchorElement) => {
+  link.addEventListener("click", (e) => e.preventDefault());
+  await act(async () => link.click());
+};
+const telLinks = (host: HTMLElement) => [
+  ...host.querySelectorAll<HTMLAnchorElement>('a[href^="tel:"]'),
+];
+
+it("a hand-dialled call takes its confirmed notes while it is on, and logs the offer read at the dial", async () => {
+  await onPage({ open: 1 }, async ({ host, client, logCall, button, field }) => {
     await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
     // The panel's Call is the last tel: link; the list's own come first.
-    const call = [...host.querySelectorAll<HTMLAnchorElement>('a[href^="tel:"]')].at(-1)!;
-    call.addEventListener("click", (e) => e.preventDefault());
-    await act(async () => call.click());
+    await dial(telLinks(host).at(-1)!);
     expect(host.querySelector('[aria-label="call time"]')).not.toBeNull();
     await act(async () => button("Interested").click());
     // Still on the call, and nothing logged yet: the three fields are open.
@@ -117,14 +172,71 @@ it("a hand-dialled call takes its confirmed notes while it is on, and logs the o
       offerRef: READ.offerSnapshot!.ref,
       offerKey: READ.offerSnapshot!.key,
       objection: "Too pricey this year",
-      currentProcess: null,
-      nextStep: null,
     });
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-    client.clear();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  }
+    // The two fields never typed in are not named, so nothing stored is cleared.
+    expect(logCall.mock.calls[0]![1]).not.toHaveProperty("currentProcess");
+    expect(logCall.mock.calls[0]![1]).not.toHaveProperty("nextStep");
+  });
+});
+
+it("a call dialled from the list logs the offer of the first brief read after the dial", async () => {
+  await onPage({}, async ({ host, client, logCall, button }) => {
+    // No panel is open, so no brief is on screen when the list's Call is pressed.
+    expect(host.textContent).not.toContain("the brief they read");
+    await dial(telLinks(host)[0]!);
+    await vi.waitFor(() => expect(host.textContent).toContain("the brief they read"));
+    expect(host.querySelector('[aria-label="call time"]')).not.toBeNull();
+    // Rewritten while they talk: the first one read stays the call's.
+    await act(async () => client.setQueryData(briefKey(row), REWRITTEN));
+    await vi.waitFor(() => expect(host.textContent).toContain("a brief written later"));
+    await act(async () => button("Left voicemail").click());
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+    expect(logCall.mock.calls[0]![1]).toMatchObject({
+      outcome: "voicemail",
+      phone: "+15125551234",
+      offerRef: READ.offerSnapshot!.ref,
+      offerKey: READ.offerSnapshot!.key,
+    });
+  });
+});
+
+it("a panel opened on a logged call shows its saved notes, and a save changes only what was edited", async () => {
+  const logged: CallRecordView = {
+    id: 7,
+    prospectId: 1,
+    playName: "post-funding",
+    member: "jo@example.com",
+    startedAt: "2026-11-18T16:00:00Z",
+    durationSec: 120,
+    outcome: "not_now",
+    note: null,
+    provider: "oneshot",
+    status: "ended",
+    transcriptStatus: "none",
+    transcript: null,
+    suggestion: null,
+    objection: "Budget is frozen",
+    currentProcess: "A shared spreadsheet",
+  };
+  await onPage({ open: 1, call: 7, calls: [logged] }, async ({ logCall, button, field }) => {
+    await act(async () => button("Interested").click());
+    // What the call has is on screen, so the member sees what a save keeps.
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    expect(field("Current process")!.value).toBe("A shared spreadsheet");
+    expect(field("Next step")!.value).toBe("");
+    await act(async () => type(field("Current process")!, ""));
+    await vi.waitFor(() => expect(button("Save").disabled).toBe(false));
+    await act(async () => button("Save").click());
+    await vi.waitFor(() => expect(logCall).toHaveBeenCalledTimes(1));
+    const sent = logCall.mock.calls[0]![1];
+    // Kept as shown, cleared because the member emptied it, and never touched.
+    expect(sent).toMatchObject({
+      outcome: "interested",
+      callId: 7,
+      objection: "Budget is frozen",
+      currentProcess: null,
+    });
+    expect(sent).not.toHaveProperty("nextStep");
+  });
 });

@@ -192,10 +192,18 @@ export interface DialState {
   holdUntil: string;
   /** The note was filled from the call's transcript; edits keep it so. */
   noteFromCall?: boolean;
-  /** What the founder confirms of a conversation; saved only with an outcome where they spoke. */
+  /**
+   * What the founder confirms of a conversation; saved only with an outcome
+   * where they spoke. Undefined is untouched: Save leaves it out, so the
+   * call keeps what it has.
+   */
   objection?: string;
   currentProcess?: string;
   nextStep?: string;
+  /** The ones that held text in this panel and were emptied by the member: Save clears them. */
+  confirmedEmptied?: CallConfirmedNote[];
+  /** The ones showing what the call already has saved, not edited here: hidden in privacy mode. */
+  confirmedSaved?: CallConfirmedNote[];
   /**
    * The ones filled from the call's transcript: shown as suggested, and named
    * to the server as such (`LogCallRequest.suggestedNotes`), until emptied.
@@ -218,10 +226,16 @@ export type DialAction =
       note: string;
       confirmed?: Partial<Record<CallConfirmedNote, string>>;
     }
+  /** The notes already saved on the call the panel opened on: each fills only an untouched field. */
+  | { kind: "saved"; confirmed: Partial<Record<CallConfirmedNote, string>> }
   /** A new call started: a blank draft for it. */
   | { kind: "reset"; holdUntil: string }
-  /** The prospect declined recording: drop a note the transcript wrote. */
-  | { kind: "forget-call" };
+  /**
+   * The prospect declined recording: drop what the transcript wrote. Each
+   * suggested field goes back to what the call has saved (`saved`), else to
+   * untouched, so the next Save leaves the stored note alone.
+   */
+  | { kind: "forget-call"; saved?: Partial<Record<CallConfirmedNote, string>> };
 
 export function dialReducer(state: DialState, action: DialAction): DialState {
   if (action.kind === "pick") return { ...state, outcome: action.outcome };
@@ -240,6 +254,20 @@ export function dialReducer(state: DialState, action: DialAction): DialState {
       ...(filled.length > 0
         ? { confirmedFromCall: [...(state.confirmedFromCall ?? []), ...filled] }
         : {}),
+      ...(filled.length > 0 && state.confirmedEmptied
+        ? { confirmedEmptied: state.confirmedEmptied.filter((f) => !filled.includes(f)) }
+        : {}),
+    };
+  }
+  if (action.kind === "saved") {
+    const fields = CALL_CONFIRMED_NOTES.map((n) => n.field).filter(
+      (f) => state[f] === undefined && !!action.confirmed[f]?.trim(),
+    );
+    if (fields.length === 0) return state;
+    return {
+      ...state,
+      ...Object.fromEntries(fields.map((f) => [f, action.confirmed[f]!.trim()])),
+      confirmedSaved: [...(state.confirmedSaved ?? []), ...fields],
     };
   }
   if (action.kind === "reset") return { outcome: null, note: "", holdUntil: action.holdUntil };
@@ -249,19 +277,34 @@ export function dialReducer(state: DialState, action: DialAction): DialState {
     return {
       ...state,
       ...(state.noteFromCall ? { note: "", noteFromCall: false } : {}),
-      ...Object.fromEntries(fromCall.map((f) => [f, ""])),
+      ...Object.fromEntries(fromCall.map((f) => [f, action.saved?.[f]?.trim() || undefined])),
       confirmedFromCall: [],
+      confirmedSaved: [
+        ...(state.confirmedSaved ?? []),
+        ...fromCall.filter((f) => action.saved?.[f]?.trim()),
+      ],
     };
   }
-  if (action.kind === "confirm")
+  if (action.kind === "confirm") {
+    const { field, text } = action;
+    const blank = !text.trim();
+    const without = (list: CallConfirmedNote[]) => list.filter((f) => f !== field);
+    const emptied = state.confirmedEmptied ?? [];
+    // Emptied only if it held text here: a field never filled stays untouched.
+    const nowEmptied = blank && (emptied.includes(field) || !!state[field]?.trim());
     return {
       ...state,
-      [action.field]: action.text,
+      [field]: text,
       // As the note: text the transcript wrote stays marked until the field is emptied.
-      ...(action.text.trim() || !state.confirmedFromCall
-        ? {}
-        : { confirmedFromCall: state.confirmedFromCall.filter((f) => f !== action.field) }),
+      ...(blank && state.confirmedFromCall
+        ? { confirmedFromCall: without(state.confirmedFromCall) }
+        : {}),
+      ...(state.confirmedSaved ? { confirmedSaved: without(state.confirmedSaved) } : {}),
+      ...(nowEmptied !== emptied.includes(field)
+        ? { confirmedEmptied: nowEmptied ? [...emptied, field] : without(emptied) }
+        : {}),
     };
+  }
   if (action.kind === "note")
     return { ...state, note: action.note, noteFromCall: !!state.noteFromCall && !!action.note };
   return { ...state, holdUntil: action.holdUntil };
@@ -328,9 +371,10 @@ export function dialKeyAction(
 }
 
 /**
- * The body Save posts: the note trimmed, the hold date only for Not now. A
- * conversation sends all three confirmed notes, a blank one as null, so the
- * server clears what the member emptied.
+ * The body Save posts: the note trimmed, the hold date only for Not now. Of
+ * a conversation's confirmed notes: text is sent, one the member emptied
+ * goes as null (the server clears it), and one never filled in this panel
+ * is left out, so the server keeps what the call has.
  */
 export function logCallRequest(
   state: DialState,
@@ -357,14 +401,15 @@ export function logCallRequest(
   // Confirmed notes are about a conversation: a missed call sends none.
   const spoke = isCallConversation(state.outcome);
   const fromCall = spoke ? (state.confirmedFromCall ?? []) : [];
-  const confirmed = spoke
-    ? CALL_CONFIRMED_NOTES.flatMap(({ field }) => {
-        const text = state[field]?.trim() || null;
-        // Suggested but blank: privacy mode hid it (`visibleDraft`). Left
-        // out, so the server keeps what it has instead of clearing it.
-        return !text && fromCall.includes(field) ? [] : [[field, text] as const];
-      })
-    : [];
+  const emptied = state.confirmedEmptied ?? [];
+  const confirmed: Array<[CallConfirmedNote, string | null]> = [];
+  for (const { field } of spoke ? CALL_CONFIRMED_NOTES : []) {
+    const text = state[field]?.trim();
+    // Blank without being emptied: never filled, or hidden by privacy mode
+    // (`visibleDraft`). Left out, so nothing stored is cleared.
+    if (text) confirmed.push([field, text]);
+    else if (emptied.includes(field)) confirmed.push([field, null]);
+  }
   const suggested = fromCall.filter((field) => state[field]?.trim());
   return {
     outcome: state.outcome,
@@ -418,7 +463,8 @@ export interface CallTimer {
   scriptTechnique?: CallTechnique | null;
   /**
    * The offer on the brief read when Call was pressed: null when that brief
-   * had none, absent when no brief was loaded yet.
+   * had none. Absent while no brief has been read for this call: the first
+   * one to load fills it (`timersWithOfferRead`).
    */
   offer?: DialledOffer | null;
 }
@@ -437,9 +483,27 @@ export function dialledOffer(
 }
 
 /**
- * The offer a hand-dialled call's log names: the one on the brief when Call
- * was pressed, whatever brief is on screen at Save. Only a call dialled
- * before any brief loaded (or logged with no Call press) names the one shown.
+ * A call dialled with no brief on screen (the list's Call, or the panel's
+ * before its brief loaded) takes the offer of the first brief read after
+ * the dial, once: a later brief never replaces it, nor one captured at the
+ * dial. `at` names the call, so a brief read for an earlier one is ignored.
+ */
+export function timersWithOfferRead(
+  timers: Readonly<Record<string, CallTimer>>,
+  read: { row: RowKey; at: number; offer: DialledOffer | null },
+): Record<string, CallTimer> {
+  const id = rowId(read.row);
+  const timer = timers[id];
+  if (!timer || timer.at !== read.at || timer.offer !== undefined)
+    return timers as Record<string, CallTimer>;
+  return { ...timers, [id]: { ...timer, offer: read.offer } };
+}
+
+/**
+ * The offer a hand-dialled call's log names: the one on the brief read at
+ * the dial (or first read after it), whatever brief is on screen at Save.
+ * Only a log with no Call press, or before any brief loaded, names the one
+ * shown.
  */
 export function offerOfLog(
   timer: Pick<CallTimer, "offer"> | null | undefined,

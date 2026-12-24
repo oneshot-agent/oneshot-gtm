@@ -193,6 +193,8 @@ export function recordOfferShown(
 /**
  * An offer a brief showed for this prospect: the snapshot `ref` names, else
  * the latest one shown under the version `key`. Null when neither is kept.
+ * A caller with other places to look for the ref asks for each on its own:
+ * a key also matches the same offer read with other evidence.
  */
 export function offerShown(
   db: Database,
