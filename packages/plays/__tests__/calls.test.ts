@@ -1063,7 +1063,7 @@ describe("review fixes", () => {
     expect(prompts).toHaveLength(2);
   });
 
-  it("a retried not_now keeps its hold deadline; a new date moves it", () => {
+  it("a retried not_now keeps its hold deadline; a new date moves it only as a correction", () => {
     callsOn();
     const id = enroll();
     atCallStep(id);
