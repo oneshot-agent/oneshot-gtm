@@ -44,11 +44,15 @@ function loadHumanizer(): string {
   return humanizerCache;
 }
 
-export function loadPrompt(name: string, options: { humanizer?: "followup" } = {}): string {
+export function loadPrompt(
+  name: string,
+  options: { humanizer?: "followup"; sections?: readonly string[] } = {},
+): string {
   if (!/^[A-Za-z0-9_-]+$/.test(name)) {
     throw new Error(`invalid prompt name: ${JSON.stringify(name)}`);
   }
-  const cacheKey = `${name}:${options.humanizer ?? "default"}`;
+  const sections = [...(options.sections ?? [])].toSorted();
+  const cacheKey = `${name}:${options.humanizer ?? "default"}:${sections.join(",")}`;
   const cached = promptCache.get(cacheKey);
   if (cached != null) return cached;
   const raw = readPromptFile(name);
@@ -62,11 +66,33 @@ export function loadPrompt(name: string, options: { humanizer?: "followup" } = {
   const humanizer = options.humanizer === "followup" ? loadPrompt("_humanizer-followup") : null;
   // Outreach prompts opt into the offer-first rules the same way; the rules
   // apply only when the input carries an OFFER line.
-  const final = raw
+  const final = keepSections(raw, sections)
     .replace(HUMANIZER_REF_RE, () => humanizer ?? loadHumanizer())
     .replace(OFFER_FIRST_REF_RE, () => loadPrompt("_offer-first").trimEnd());
   promptCache.set(cacheKey, final);
   return final;
+}
+
+const SECTION_START = /^<!-- when:([a-z0-9-]+) -->$/;
+const SECTION_END = "<!-- end -->";
+
+/**
+ * A prompt's optional sections: the lines between `<!-- when:NAME -->` and
+ * `<!-- end -->` are kept only when NAME is asked for, and the two marker
+ * lines never are. A prompt read without `sections` is its text with every
+ * such block taken out.
+ */
+function keepSections(text: string, sections: readonly string[]): string {
+  if (!text.includes("<!-- when:")) return text;
+  const out: string[] = [];
+  let open: string | null = null;
+  for (const line of text.split("\n")) {
+    const start = SECTION_START.exec(line);
+    if (start) open = start[1]!;
+    else if (line === SECTION_END) open = null;
+    else if (open === null || sections.includes(open)) out.push(line);
+  }
+  return out.join("\n");
 }
 
 /** Test-only: clears the memoized humanizer + prompt reads. Not used in production. */

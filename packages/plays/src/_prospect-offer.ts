@@ -8,8 +8,11 @@
  * `pilotOffer` (the general terms: a pilot, a trial, a partnership). The kinds
  * of goal a founder never offers come from `offerExclusions`: the writer is
  * told them and the judge rates such an offer `irrelevant`. `offerAnchor`
- * says which anchor to prefer where the research allows a choice. Nothing
- * here names a product or assumes what kind of offer a founder makes.
+ * says which anchor to prefer where the research allows a choice. With
+ * named `offers` or `approvedTerms` set (`offerSetupOf`), each offer is
+ * fitted from one named offer, keeps what is assumed apart from what the
+ * research shows, and the passing ones are ordered by the judge's scores.
+ * Nothing here names a product or assumes what kind of offer a founder makes.
  *
  * Before the first send it is stored on the queue row (`payload.offer`, with
  * the ranked `offerCandidates`). The send hands it to the sequence it starts
@@ -24,14 +27,18 @@
  */
 import { createHash } from "node:crypto";
 import {
+  approvedTermsOf,
   currentFollowUpOfferPlays,
   currentNoOfferPlays,
   followUpOfferPlaysOf,
+  getLedger,
   isPersonResearchDossier,
   loadConfig,
   noOfferPlaysOf,
   logEvent,
   messageOpeningOf,
+  namedOfferBody,
+  namedOffersOf,
   offerAnchorOf,
   offerChecksOf,
   offerExclusionsOf,
@@ -50,7 +57,7 @@ import {
   tryParseJsonObject,
   type DecisionsChoiceQuestion,
 } from "@oneshot-gtm/intel";
-import { nearDuplicateOffer } from "@oneshot-gtm/shared-types";
+import { nearDuplicateOffer, type NamedOffer, type NamedOfferRef } from "@oneshot-gtm/shared-types";
 import {
   ANGLE_SEPARATOR,
   angleTextKey,
@@ -75,7 +82,12 @@ export const OFFER_MAX = {
   return: 120,
   fit: 160,
   angle: 300,
+  /** `value`, `stall`, `verify` and each of `hypotheses`. */
+  claim: 200,
 } as const;
+
+/** Most `hypotheses` kept on one offer. */
+const HYPOTHESES_MAX = 4;
 
 /** Offers written per prospect, ranked by return; the first is active. */
 export const OFFER_COUNT = 5;
@@ -121,6 +133,20 @@ export interface ProspectOffer {
   relevanceWhy?: string;
   /** `<engine>:<model>` that judged it. */
   relevanceClassifier?: string;
+  /** The named offer version it was fitted from, when the workspace has named offers. */
+  named?: NamedOfferRef;
+  /** What the buyer could recover: a hypothesis, never shown to the prospect as fact. */
+  value?: string;
+  /** Why the work may have stalled at this firm: a hypothesis. */
+  stall?: string;
+  /** How the buyer would verify success. */
+  verify?: string;
+  /** The approved term it would run under, as the founder wrote it; absent for none. */
+  terms?: string;
+  /** What is assumed and still to be tested. `evidence` holds the verified facts. */
+  hypotheses?: string[];
+  /** The judge's ranking scores (`OFFER_SCORE_KEYS`, 0–2 each), with named offers or approved terms. */
+  scores?: OfferScores;
   /**
    * The model that wrote it (`complete()`'s answer): the workspace's
    * `llmModel`, or `offerWriter.fallbackModel` for an offer from a rewrite
@@ -156,6 +182,12 @@ export interface ProspectOffer {
    * sequence keeps such an offer as current (`offerConfigIsCurrent`).
    */
   judgedVersion?: string;
+  /**
+   * Hash of the named offers and approved terms it was written under
+   * (`offerSetupHash`). Absent when the workspace had neither, which is how
+   * every offer from before the field reads.
+   */
+  setupHash?: string;
   /** Set when the founder wrote or edited it. Never re-derived. */
   editedBy?: string;
   /**
@@ -193,6 +225,8 @@ export interface OfferSkip {
   exclusionsHash?: string;
   /** Hash of the `offerRules` and `offerChecks` it ran under (`offerRulesHash`); absent is kept. */
   rulesHash?: string;
+  /** Hash of the named offers and approved terms it ran under (`offerSetupHash`); absent reads as none. */
+  setupHash?: string;
   /**
    * On a skip because no offer passed (`noStrongOfferWhy`): the writer
    * settings its rounds ran under (`offerWriterHash`). New rounds or a
@@ -260,14 +294,20 @@ function skipWriterIsCurrent(skip: OfferSkip, cfg: { offerWriter?: unknown }): b
 export function offerSkipIsCurrent(
   stored: unknown,
   inputHash: string,
-  cfg: { offerWriter?: unknown; offerExclusions?: unknown },
+  cfg: {
+    offerWriter?: unknown;
+    offerExclusions?: unknown;
+    offers?: unknown;
+    approvedTerms?: unknown;
+  },
 ): stored is OfferSkip {
   return (
     isOfferSkip(stored) &&
     stored.version === OFFER_PROMPT_VERSION &&
     stored.inputHash === inputHash &&
     skipWriterIsCurrent(stored, cfg) &&
-    offerExclusionsCurrent(stored, cfg)
+    offerExclusionsCurrent(stored, cfg) &&
+    offerSetupCurrent(stored, cfg)
   );
 }
 
@@ -308,6 +348,69 @@ export function offerExclusionsCurrent(
     typeof stored.exclusionsHash === "string" ? stored.exclusionsHash : offerExclusionsHash({});
   if (made !== offerExclusionsHash(cfg)) return false;
   return typeof stored.rulesHash !== "string" || stored.rulesHash === offerRulesHash(cfg);
+}
+
+/** The workspace's named offers and approved terms, as the writer, the judge and the lint read them. */
+export interface OfferSetup {
+  named: NamedOffer[];
+  terms: string[];
+  /** Set for offers written mid-sequence: they continue the thread, fitted or not. */
+  namedOptional?: boolean;
+}
+
+type OfferSetupConfig = { offers?: unknown; approvedTerms?: unknown };
+
+/** The workspace's named offers and approved terms; null when it has neither. */
+export function offerSetupOf(cfg: OfferSetupConfig): OfferSetup | null {
+  const named = namedOffersOf(cfg);
+  const terms = approvedTermsOf(cfg);
+  return named.length > 0 || terms.length > 0 ? { named, terms } : null;
+}
+
+/**
+ * Hash of the named offers (id and body; a name is a label) and approved
+ * terms an offer is written under. Null when the workspace has neither, so
+ * such an offer carries no stamp and is stored as it always was.
+ */
+export function offerSetupHash(cfg: OfferSetupConfig): string | null {
+  const setup = offerSetupOf(cfg);
+  if (!setup) return null;
+  const named = setup.named.map((o) => [o.id, namedOfferBody(o)]);
+  return createHash("sha256")
+    .update(JSON.stringify([named, setup.terms]))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/**
+ * True when an offer or skip was written under today's named offers and
+ * approved terms. One with no stamp was written under none. Checked for
+ * queue rows only: a sequence keeps the offer it is carrying.
+ */
+export function offerSetupCurrent(stored: { setupHash?: unknown }, cfg: OfferSetupConfig): boolean {
+  const made = typeof stored.setupHash === "string" ? stored.setupHash : null;
+  return made === offerSetupHash(cfg);
+}
+
+/**
+ * Each configured named offer's current version (`ensureNamedOfferVersion`),
+ * by id: reading it is what records an edited body as the next version. An
+ * id is left out when its version could not be read or stored.
+ */
+export function namedOfferVersions(setup: OfferSetup | null): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const offer of setup?.named ?? []) {
+    try {
+      out.set(offer.id, getLedger().ensureNamedOfferVersion(offer));
+    } catch (err) {
+      logEvent(
+        "error.swallowed",
+        { kind: "named-offer-version", message_120: ((err as Error).message ?? "").slice(0, 120) },
+        "warn",
+      );
+    }
+  }
+  return out;
 }
 
 /** The writer's skip a queue payload carries, when it has one. */
@@ -497,21 +600,23 @@ function offerWeakApproved(offer: Pick<ProspectOffer, "weakApprovedAt">): boolea
 }
 
 /**
- * True when the stored offer still answers to today's inputs and today's
- * `offerExclusions`, or the founder wrote it. `cfg` defaults to the config
+ * True when the stored offer still answers to today's inputs, today's
+ * `offerExclusions` and today's named offers and approved terms, or the
+ * founder wrote it. `cfg` defaults to the config
  * file as it is now.
  */
 export function offerIsCurrent(
   stored: unknown,
   inputHash: string,
-  cfg: { offerExclusions?: unknown } = loadConfig(),
+  cfg: { offerExclusions?: unknown; offers?: unknown; approvedTerms?: unknown } = loadConfig(),
 ): stored is ProspectOffer {
   if (!isProspectOffer(stored)) return false;
   if (typeof stored.editedBy === "string" && !!stored.editedBy?.trim()) return true;
   return (
     stored.version === OFFER_PROMPT_VERSION &&
     stored.inputHash === inputHash &&
-    offerExclusionsCurrent(stored, cfg)
+    offerExclusionsCurrent(stored, cfg) &&
+    offerSetupCurrent(stored, cfg)
   );
 }
 
@@ -774,7 +879,7 @@ export function lintOffer(
     level: ProspectOffer["level"];
     return?: string;
     fit?: string;
-  },
+  } & OfferFitParts,
   research: string,
   /** The product's description (one-liner and brief). */
   product = "",
@@ -782,6 +887,8 @@ export function lintOffer(
   oneLiner = "",
   /** The pattern checks the workspace runs (`offerChecksOf`); none by default. */
   checks: readonly OfferCheck[] = [],
+  /** The workspace's named offers and approved terms (`offerSetupOf`); none by default. */
+  setup: OfferSetup | null = null,
 ): string[] {
   const flags: string[] = [];
   const offer = parts.offer.trim();
@@ -798,6 +905,7 @@ export function lintOffer(
   if (parts.level === "researched" && !ret) flags.push("no-return");
   const both = `${offer} ${steps} ${ret}`;
   for (const [flag, pattern] of BANNED) if (pattern.test(both)) flags.push(flag);
+  if (setup) flags.push(...lintOfferFit(parts, research, setup, flags));
   const haystack = normalizeForMatch(research);
   // The fit is the writer's reasoning, shown to the founder only: its
   // numbers must still come from the research.
@@ -830,7 +938,77 @@ export function lintOffer(
   return flags;
 }
 
+/** What an offer fitted under named offers or approved terms adds to the writer's fields. */
+type OfferFitParts = Pick<
+  Partial<ProspectOffer>,
+  "named" | "value" | "stall" | "verify" | "terms" | "hypotheses"
+>;
+
+/** The numbers in a text, as `lintOffer` reads them. */
+function numbersIn(text: string): string[] {
+  return (text.match(/\d[\d,.]*/g) ?? []).map((n) => n.replace(/[.,]$/, ""));
+}
+
+/** The approved entry a `terms` text names, whitespace, case and a closing period aside; null for none. */
+export function approvedTerm(terms: string, approved: readonly string[]): string | null {
+  const key = (t: string): string => normalizeForMatch(t).replace(/[.]+$/, "");
+  const wanted = key(terms);
+  return approved.find((entry) => key(entry) === wanted) ?? null;
+}
+
+/**
+ * Flags for what a fitted offer adds (`OfferFitParts`). `terms` must be an
+ * approved entry, the only place a price may stand. What is assumed
+ * (`value`, `stall`, `hypotheses`) carries no number the research lacks: a
+ * figure there reads as a fact. `seen` are the flags already raised.
+ */
+function lintOfferFit(
+  parts: OfferFitParts,
+  research: string,
+  setup: OfferSetup,
+  seen: readonly string[],
+): string[] {
+  const flags: string[] = [];
+  const named = setup.named.find((o) => o.id === parts.named?.id);
+  if (setup.named.length > 0 && !named && !setup.namedOptional) flags.push("no-named-offer");
+  const value = (parts.value ?? "").trim();
+  const stall = (parts.stall ?? "").trim();
+  const verify = (parts.verify ?? "").trim();
+  const hypotheses = (parts.hypotheses ?? []).map((h) => h.trim()).filter(Boolean);
+  for (const [name, text] of [
+    ["value", value],
+    ["stall", stall],
+    ["verify", verify],
+    ...hypotheses.map((h): [string, string] => ["hypothesis", h]),
+  ] as Array<[string, string]>) {
+    if (text.length > OFFER_MAX.claim && !flags.includes(`${name}-too-long`))
+      flags.push(`${name}-too-long`);
+  }
+  const terms = (parts.terms ?? "").trim();
+  if (terms && !approvedTerm(terms, setup.terms)) flags.push("terms-not-approved");
+  const assumed = [value, stall, ...hypotheses].join(" ");
+  for (const n of numbersIn(assumed)) {
+    if (!research.includes(n)) flags.push(`hypothesis-as-fact:${n}`);
+  }
+  // The check may count in the named offer's own terms ("within 30 days").
+  const own = named ? `${named.work} ${named.verify}` : "";
+  for (const n of numbersIn(verify)) {
+    if (!research.includes(n) && !own.includes(n)) flags.push(`number-not-in-research:${n}`);
+  }
+  for (const [flag, pattern] of BANNED) {
+    if (flag !== "price" && flag !== "guarantee") continue;
+    if (pattern.test(`${assumed} ${verify}`) && !seen.includes(flag)) flags.push(flag);
+  }
+  return flags;
+}
+
 interface RawOffer {
+  named?: unknown;
+  value?: unknown;
+  stall?: unknown;
+  verify?: unknown;
+  terms?: unknown;
+  hypotheses?: unknown;
   offer?: unknown;
   steps?: unknown;
   evidence?: unknown;
@@ -842,7 +1020,43 @@ interface RawOffer {
   skip?: unknown;
 }
 
-function readRaw(raw: RawOffer): Omit<ProspectOffer, "version" | "inputHash" | "derivedAt"> | null {
+/** The workspace's setup and each named offer's current version, for reading and linting a reply. */
+interface OfferFit {
+  setup: OfferSetup;
+  versions: ReadonlyMap<string, number>;
+}
+
+/** One line of a reply: whitespace flattened, no closing period; empty for anything but text. */
+function replyLine(v: unknown): string {
+  return typeof v === "string" ? v.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
+}
+
+/** What a fitted offer adds, read from the writer's reply; each field only when it says something. */
+function readFit(raw: RawOffer, fit: OfferFit): OfferFitParts {
+  const id = typeof raw.named === "string" ? raw.named.trim() : "";
+  const version = fit.versions.get(id);
+  const [value, stall, verify] = [raw.value, raw.stall, raw.verify].map(replyLine);
+  // An approved entry is kept as the founder wrote it; anything else is left for the lint.
+  const said = typeof raw.terms === "string" ? raw.terms.replace(/\s+/g, " ").trim() : "";
+  const terms = approvedTerm(said, fit.setup.terms) ?? said;
+  const hypotheses = (Array.isArray(raw.hypotheses) ? raw.hypotheses : [])
+    .map(replyLine)
+    .filter(Boolean)
+    .slice(0, HYPOTHESES_MAX);
+  return {
+    ...(version !== undefined ? { named: { id, version } } : {}),
+    ...(value ? { value } : {}),
+    ...(stall ? { stall } : {}),
+    ...(verify ? { verify } : {}),
+    ...(terms ? { terms } : {}),
+    ...(hypotheses.length > 0 ? { hypotheses } : {}),
+  };
+}
+
+function readRaw(
+  raw: RawOffer,
+  fitting: OfferFit | null = null,
+): Omit<ProspectOffer, "version" | "inputHash" | "derivedAt"> | null {
   if (raw.skip === true) return null;
   const offer = typeof raw.offer === "string" ? raw.offer.trim().replace(/[.]+$/, "") : "";
   const steps = typeof raw.steps === "string" ? raw.steps.trim().replace(/[.]+$/, "") : "";
@@ -866,6 +1080,7 @@ function readRaw(raw: RawOffer): Omit<ProspectOffer, "version" | "inputHash" | "
     ...(ret ? { return: ret } : {}),
     ...(fit ? { fit } : {}),
     ...(anchor ? { anchor } : {}),
+    ...(fitting ? readFit(raw, fitting) : {}),
   };
 }
 
@@ -1017,6 +1232,7 @@ function offerUserMessage(input: DeriveOfferInput, cfg: AppConfig, research: str
     ...neverOfferBlock(offerExclusionsOf(cfg)),
     ...offerRulesBlock(offerRulesOf(cfg)),
     ...anchorBlock(offerAnchorOf(cfg)),
+    ...offerSetupBlocks(offerSetupOf(cfg)),
     `PLAY: ${input.playName}`,
     `PROSPECT: ${firstString(t, ["name", "founderName", "guestName", "hostName"])}`,
     `TITLE: ${firstString(t, TITLE_KEYS)}`,
@@ -1032,6 +1248,27 @@ function offerUserMessage(input: DeriveOfferInput, cfg: AppConfig, research: str
 /** The OFFER RULES section the writer and the judge read; none without rules. */
 function offerRulesBlock(rules: readonly string[]): string[] {
   return rules.length > 0 ? [`OFFER RULES:\n${rules.map((r) => `- ${r}`).join("\n")}`] : [];
+}
+
+/** The NAMED OFFERS and APPROVED TERMS sections the writer and the judge read; none without a setup. */
+function offerSetupBlocks(setup: OfferSetup | null): string[] {
+  if (!setup) return [];
+  const named = setup.named.map((o) =>
+    [
+      `- id: ${o.id}`,
+      `  problem: ${o.problem}`,
+      `  question: ${o.question}`,
+      `  work: ${o.work}`,
+      `  verify: ${o.verify}`,
+      ...(o.audience ? [`  audience: ${o.audience}`] : []),
+    ].join("\n"),
+  );
+  return [
+    ...(named.length > 0 ? [`NAMED OFFERS:\n${named.join("\n")}`] : []),
+    ...(setup.terms.length > 0
+      ? [`APPROVED TERMS:\n${setup.terms.map((t) => `- ${t}`).join("\n")}`]
+      : []),
+  ];
 }
 
 /** The NEVER OFFER section the writer and the judge read; none without exclusions. */
@@ -1085,6 +1322,45 @@ export interface OfferJudgement {
    * (`offerExclusions`). Its label is then `irrelevant` and it never passes.
    */
   excluded?: true;
+  /** The ranking scores, asked for with named offers or approved terms; absent when none came back. */
+  scores?: OfferScores;
+}
+
+/**
+ * What the judge scores an offer on, 0–2 each, with named offers or approved
+ * terms: the value the buyer could recover, why the work may have stalled,
+ * what the product can deliver, how success is verified, and the approved
+ * terms. The passing offers are ordered by the total (`rankByScores`).
+ */
+export const OFFER_SCORE_KEYS = ["value", "stall", "delivery", "verify", "terms"] as const;
+export type OfferScores = Record<(typeof OFFER_SCORE_KEYS)[number], number>;
+
+/** A judgement's `scores`: all five, each a whole number 0–2; null otherwise. */
+function readScores(raw: unknown): OfferScores | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {} as OfferScores;
+  for (const key of OFFER_SCORE_KEYS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 2) return null;
+    out[key] = v;
+  }
+  return out;
+}
+
+export function offerScoreTotal(scores: OfferScores): number {
+  return OFFER_SCORE_KEYS.reduce((sum, key) => sum + scores[key], 0);
+}
+
+/**
+ * The offers ordered by their scores' total, highest first; a tie keeps the
+ * writer's order. A set where any offer has no scores is left as written.
+ */
+export function rankByScores<T extends Pick<ProspectOffer, "scores">>(offers: readonly T[]): T[] {
+  if (offers.some((o) => !o.scores)) return [...offers];
+  return offers
+    .map((offer, index) => ({ offer, index, total: offerScoreTotal(offer.scores!) }))
+    .toSorted((a, b) => b.total - a.total || a.index - b.index)
+    .map((entry) => entry.offer);
 }
 
 const OFFER_RELEVANCE_LABELS: readonly OfferRelevance[] = ["relevant", "weak", "irrelevant"];
@@ -1151,10 +1427,13 @@ function judgeMinConfidence(cfg: AppConfig): number {
 /** An offer as the judge reads it; `evidence`, when given, is the writer's own quotes from RESEARCH. */
 export type JudgedOffer = Pick<ProspectOffer, "offer" | "return" | "fit"> & {
   evidence?: readonly string[];
-};
+} & Partial<Pick<ProspectOffer, "steps">> &
+  OfferFitParts;
 
-function describeOffer(o: JudgedOffer): string {
+/** `fitted`: the workspace has named offers or approved terms, so the lines the scores read are added. */
+function describeOffer(o: JudgedOffer, fitted = false): string {
   const evidence = (o.evidence ?? []).map((e) => e.trim()).filter((e) => e.length > 0);
+  const assumes = (o.hypotheses ?? []).map((h) => h.trim()).filter(Boolean);
   return [
     `offer: ${o.offer}`,
     ...(o.return?.trim() ? [`returns: ${o.return.trim()}`] : []),
@@ -1162,6 +1441,17 @@ function describeOffer(o: JudgedOffer): string {
     // So a goal its own evidence shows already reached is seen as reached.
     ...(evidence.length > 0
       ? [`evidence: ${evidence.map((e) => JSON.stringify(e)).join("; ")}`]
+      : []),
+    ...(fitted
+      ? [
+          ...(o.named ? [`named: ${o.named.id}`] : []),
+          ...(o.steps?.trim() ? [`how: ${o.steps.trim()}`] : []),
+          ...(o.value?.trim() ? [`could recover: ${o.value.trim()}`] : []),
+          ...(o.stall?.trim() ? [`may have stalled: ${o.stall.trim()}`] : []),
+          ...(o.verify?.trim() ? [`verified by: ${o.verify.trim()}`] : []),
+          ...(o.terms?.trim() ? [`terms: ${o.terms.trim()}`] : []),
+          ...(assumes.length > 0 ? [`assumes: ${assumes.join("; ")}`] : []),
+        ]
       : []),
   ].join("\n");
 }
@@ -1174,17 +1464,21 @@ function judgeState(
   anchor: OfferAnchor,
   rules: readonly string[],
   thread?: readonly OfferThreadEmail[],
+  /** With named offers or approved terms: the product and those sections, for the scores. */
+  fitted: readonly string[] = [],
 ): string {
   const prior = threadBlock(thread);
+  const scored = fitted.length > 0;
   return [
     `COMPANY: ${who.company}`,
     `TITLE: ${who.title}`,
     ...neverOfferBlock(exclusions),
     ...offerRulesBlock(rules),
     ...anchorBlock(anchor),
+    ...fitted,
     `RESEARCH:\n${clip(research, JUDGE_RESEARCH_MAX) || "(none)"}`,
     ...(prior ? [prior] : []),
-    `OFFERS:\n${offers.map((o, i) => `${i + 1}.\n${describeOffer(o)}`).join("\n\n")}`,
+    `OFFERS:\n${offers.map((o, i) => `${i + 1}.\n${describeOffer(o, scored)}`).join("\n\n")}`,
   ].join("\n\n");
 }
 
@@ -1294,23 +1588,38 @@ async function judgeWithLlm(
   cfg: AppConfig,
   exclusions: readonly string[],
   onCost: ((usd: number) => void) | undefined,
+  /** Ask for the ranking scores too (the prompt's `named-offers` section). */
+  scored = false,
 ): Promise<Array<OfferJudgement | null>> {
+  const system = scored
+    ? loadPrompt("prospect-offer-judge", { sections: ["named-offers"] })
+    : loadPrompt("prospect-offer-judge");
   const res = await complete({
     messages: [
-      { role: "system", content: loadPrompt("prospect-offer-judge") },
+      { role: "system", content: system },
       { role: "user", content: state },
     ],
     temperature: 0,
-    maxTokens: 1500,
+    maxTokens: scored ? 2000 : 1500,
   });
   if (res.costUsd != null) onCost?.(res.costUsd);
   const parsed = tryParseJsonObject<{ judgements?: unknown }>(res.content, {});
   const list = Array.isArray(parsed.judgements) ? parsed.judgements : [];
   const classifier = `llm:${cfg.llmModel ?? res.model}`;
-  const byIndex = new Map<number, { label: OfferRelevance; why: string; excluded?: true }>();
+  const byIndex = new Map<
+    number,
+    { label: OfferRelevance; why: string; excluded?: true; scores?: OfferScores }
+  >();
   list.forEach((raw, position) => {
     if (!raw || typeof raw !== "object") return;
-    const j = raw as { offer?: unknown; label?: unknown; why?: unknown; excluded?: unknown };
+    const j = raw as {
+      offer?: unknown;
+      label?: unknown;
+      why?: unknown;
+      excluded?: unknown;
+      scores?: unknown;
+    };
+    const scores = scored ? readScores(j.scores) : null;
     // Only with NEVER OFFER given: an excluded offer is irrelevant whatever
     // label came with it, including none.
     const excluded = exclusions.length > 0 && j.excluded === true;
@@ -1328,7 +1637,7 @@ async function judgeWithLlm(
       return;
     }
     if (!isOfferRelevance(j.label)) return;
-    byIndex.set(n, { label: j.label, why: why || j.label });
+    byIndex.set(n, { label: j.label, why: why || j.label, ...(scores ? { scores } : {}) });
   });
   logEvent("prospect_offer.judged", {
     engine: "llm",
@@ -1405,6 +1714,7 @@ async function judgeOffersByEngine(
   const exclusions = offerExclusionsOf(cfg);
   const anchor = offerAnchorOf(cfg);
   const rules = offerRulesOf(cfg);
+  const setup = offerSetupOf(cfg);
   const state = judgeState(
     offers,
     research,
@@ -1413,13 +1723,20 @@ async function judgeOffersByEngine(
     anchor,
     rules,
     opts.thread,
+    setup
+      ? [
+          `PRODUCT: ${cfg.productOneLiner ?? ""}`,
+          `PRODUCT BRIEF:\n${productBriefText(cfg, undefined, { max: BRIEF_MAX }) ?? ""}`,
+          ...offerSetupBlocks(setup),
+        ]
+      : [],
   );
   if (cfg.offerJudge?.engine === "decisions") {
     const model = cfg.offerJudge.model?.trim();
     const key = process.env["OPENROUTER_API_KEY"]?.trim();
     if (model && key) {
       try {
-        return await judgeWithDecisions(
+        const verdicts = await judgeWithDecisions(
           offers,
           state,
           model,
@@ -1431,6 +1748,7 @@ async function judgeOffersByEngine(
           opts.fetchImpl,
           opts.onCost,
         );
+        return setup ? await withLlmScores(verdicts, offers, state, cfg, opts.onCost) : verdicts;
       } catch (err) {
         logEvent(
           "prospect_offer.judge_fallback",
@@ -1450,7 +1768,7 @@ async function judgeOffersByEngine(
     }
   }
   try {
-    return await judgeWithLlm(offers, state, cfg, exclusions, opts.onCost);
+    return await judgeWithLlm(offers, state, cfg, exclusions, opts.onCost, setup !== null);
   } catch (err) {
     logEvent(
       "error.swallowed",
@@ -1458,6 +1776,37 @@ async function judgeOffersByEngine(
       "warn",
     );
     return null;
+  }
+}
+
+/**
+ * The decisions engine's verdicts with the ranking scores added. That engine
+ * answers with labels alone, so the judge prompt is asked once for the
+ * scores, and only when an offer passed (the scores order passing offers).
+ * Its labels are not read. A failed call leaves the verdicts unscored, and
+ * the set in the writer's order.
+ */
+async function withLlmScores(
+  verdicts: OfferJudgement[],
+  offers: ReadonlyArray<JudgedOffer>,
+  state: string,
+  cfg: AppConfig,
+  onCost: ((usd: number) => void) | undefined,
+): Promise<OfferJudgement[]> {
+  if (!verdicts.some((v) => v.pass)) return verdicts;
+  try {
+    const scored = await judgeWithLlm(offers, state, cfg, [], onCost, true);
+    return verdicts.map((v, i) => {
+      const scores = scored[i]?.scores;
+      return scores ? { ...v, scores } : v;
+    });
+  } catch (err) {
+    logEvent(
+      "error.swallowed",
+      { kind: "prospect-offer-scores", message_120: ((err as Error).message ?? "").slice(0, 120) },
+      "warn",
+    );
+    return verdicts;
   }
 }
 
@@ -1477,7 +1826,10 @@ export function storedRelevance(j: Pick<OfferJudgement, "label" | "pass">): Offe
 /** The judge's fields for an offer: `relevance`, its score, why and classifier. */
 export function judgementFields(
   j: OfferJudgement,
-): Pick<ProspectOffer, "relevance" | "relevanceScore" | "relevanceWhy" | "relevanceClassifier"> {
+): Pick<
+  ProspectOffer,
+  "relevance" | "relevanceScore" | "relevanceWhy" | "relevanceClassifier" | "scores"
+> {
   const relevance = storedRelevance(j);
   return {
     relevance,
@@ -1489,6 +1841,7 @@ export function judgementFields(
         ? j.why
         : clip(`${j.label}: ${j.why}`, JUDGE_WHY_MAX),
     relevanceClassifier: j.classifier,
+    ...(j.scores ? { scores: j.scores } : {}),
   };
 }
 
@@ -1518,12 +1871,24 @@ const OFFER_FLAG_HINTS: ReadonlyArray<[flag: string, hint: string]> = [
     "offer-already-met",
     "the offer's own evidence is the partner, marketplace or directory page that already lists them, so the goal is reached; write a goal not yet reached, such as what that listing now wins, counted",
   ],
+  ["no-named-offer", "`named` must be the id of one entry of NAMED OFFERS, copied exactly"],
+  [
+    "terms-not-approved",
+    "`terms` must be one entry of APPROVED TERMS copied character for character, or an empty string",
+  ],
+  [
+    "hypothesis-as-fact",
+    "`value`, `stall` and `hypotheses` are assumptions: no number unless the same number is in RESEARCH",
+  ],
 ];
 
 /** The repair round's explanation of the flags in `failed`; empty when none needs one. */
 function offerRepairHints(failed: ReadonlyArray<string>): string {
   const flags = new Set(
-    failed.flatMap((f) => f.slice(f.indexOf(":") + 1).split(",")).map((f) => f.trim()),
+    failed
+      .flatMap((f) => f.slice(f.indexOf(":") + 1).split(","))
+      // "hypothesis-as-fact:40" names the rule before its colon.
+      .map((f) => f.trim().split(":")[0]!),
   );
   const hints = OFFER_FLAG_HINTS.filter(([flag]) => flags.has(flag)).map(
     ([flag, hint]) => `${flag}: ${hint}`,
@@ -1545,15 +1910,17 @@ function lintReply(
   /** The model that wrote the reply, stamped on each offer kept. */
   writtenBy: string,
   checks: readonly OfferCheck[],
+  /** With named offers or approved terms: what a fitted offer is read and linted against. */
+  fitting: OfferFit | null = null,
 ): { kept: DraftOffer[]; failed: string[]; skip: string | null } {
   const raws = readRawList(content);
   if (!Array.isArray(raws)) return { kept: [], failed: [], skip: raws.skip };
   const kept: DraftOffer[] = [];
   const failed: string[] = [];
   raws.forEach((raw, i) => {
-    const parsed = readRaw(raw);
+    const parsed = readRaw(raw, fitting);
     if (!parsed) return;
-    const flags = lintOffer(parsed, research, product, oneLiner, checks);
+    const flags = lintOffer(parsed, research, product, oneLiner, checks, fitting?.setup ?? null);
     if (flags.length > 0) {
       failed.push(`offer ${i + 1}: ${flags.join(", ")}`);
       return;
@@ -1603,8 +1970,17 @@ export async function deriveOffers(
   // With no brief there is nothing to ground them in.
   if (!cfg.productBrief?.trim()) return { offers: [], skip: null };
   let research = offerResearchText(input.target as JsonRecord, input.dossier);
+  const base = offerSetupOf(cfg);
+  // Mid-sequence the thread's own work comes first: no named offer has to fit it.
+  const setup = base && input.thread?.length ? { ...base, namedOptional: true } : base;
+  const fitting = setup ? { setup, versions: namedOfferVersions(setup) } : null;
   const messages: ChatMessage[] = [
-    { role: "system", content: loadPrompt("prospect-offer") },
+    {
+      role: "system",
+      content: setup
+        ? loadPrompt("prospect-offer", { sections: ["named-offers"] })
+        : loadPrompt("prospect-offer"),
+    },
     { role: "user", content: offerUserMessage(input, cfg, research) },
   ];
   const product = `${cfg.productOneLiner ?? ""}\n${productBriefText(cfg)}`;
@@ -1632,6 +2008,7 @@ export async function deriveOffers(
         seen,
         res.model || cfg.llmModel,
         offerChecksOf(cfg),
+        fitting,
       );
       if (out.skip !== null) {
         skipWhy = out.skip;
@@ -1658,7 +2035,9 @@ export async function deriveOffers(
             `These offers cannot be used: ${out.failed.join("; ")}.${offerRepairHints(out.failed)} ` +
             (input.thread?.length
               ? `Return only options continuing the original work, best return `
-              : `Return all five again, best return `) +
+              : setup?.named.length
+                ? `Return every offer that fits a named offer again, best return `
+                : `Return all five again, best return `) +
             `first, each within every rule, or {"skip": true, "why": "..."} if nothing supports ` +
             `one. JSON only.`,
         },
@@ -1677,6 +2056,7 @@ export async function deriveOffers(
         messages,
         lastReply,
         spend,
+        fitting,
       };
       const writer = offerWriterOf(cfg);
       const judged = await judgeAndReplace(kept, ctx, writer);
@@ -1726,13 +2106,17 @@ export async function deriveOffers(
     kept = kept.filter((o) => o.relevance === "relevant");
     if (!kept.length) skipWhy = null;
   }
-  kept = preferProductAnchor(kept, offerAnchorOf(cfg));
+  // With named offers or approved terms the judge's scores order the set.
+  kept = preferProductAnchor(setup ? rankByScores(kept) : kept, offerAnchorOf(cfg));
   // Hashed after any research the rescue read: the row holds it now.
   const inputHash = offerInputHash(research, cfg);
   const derivedAt = new Date().toISOString();
   const productHash = offerProductHash(cfg);
   const exclusionsHash = offerExclusionsHash(cfg);
   const rulesHash = offerRulesHash(cfg);
+  // Stamped only with a setup: without one an offer is stored as it always was.
+  const setupHash = offerSetupHash(cfg);
+  const setupStamp = setupHash ? { setupHash } : {};
   const offers: ProspectOffer[] = kept.slice(0, OFFER_COUNT).map((o) =>
     Object.assign(o, {
       version: OFFER_PROMPT_VERSION,
@@ -1740,6 +2124,7 @@ export async function deriveOffers(
       productHash,
       exclusionsHash,
       rulesHash,
+      ...setupStamp,
       derivedAt,
     }),
   );
@@ -1762,6 +2147,7 @@ export async function deriveOffers(
           productHash,
           exclusionsHash,
           rulesHash,
+          ...setupStamp,
           // Rounds ran: the skip rests on the settings they ran under.
           ...(skipWhy === null ? { writerHash: offerWriterHash(cfg) } : {}),
           skippedAt: derivedAt,
@@ -1818,6 +2204,8 @@ interface OfferRoundContext {
   rewriteModel?: string;
   /** True once a rewrite round's writer call answered on `rewriteModel`. */
   fallbackRan?: boolean;
+  /** With named offers or approved terms: what each reply is read and linted against. */
+  fitting: OfferFit | null;
 }
 
 /**
@@ -1921,7 +2309,7 @@ async function judgeAndReplace(
           `A relevance check dropped these offers: ${dropped.join("; ")}. ` +
           (input.thread?.length
             ? `Write up to ${missing} distinct options continuing the original work, `
-            : `Write exactly ${missing} new ${missing === 1 ? "offer" : "offers"}, best return first, ` +
+            : `Write ${ctx.fitting?.setup.named.length ? "up to" : "exactly"} ${missing} new ${missing === 1 ? "offer" : "offers"}, best return first, ` +
               `each a different job from ${keptList ? `the ones kept:\n${keptList}\n` : "the dropped ones, "}`) +
           `each resting on an anchor (their product or their firm) and a fact in RESEARCH, ` +
           `never on an industry word alone, each a goal with a counted return this ` +
@@ -1941,6 +2329,7 @@ async function judgeAndReplace(
         ctx.seen,
         res.model || model,
         offerChecksOf(ctx.cfg),
+        ctx.fitting,
       );
       const fresh = out.kept.slice(0, missing);
       if (out.failed.length > 0) {
@@ -2059,6 +2448,7 @@ async function rescueWeakSet(
       ctx.seen,
       res.model || model,
       offerChecksOf(ctx.cfg),
+      ctx.fitting,
     );
     if (out.failed.length > 0) {
       logEvent("prospect_offer.lint_failed", {
@@ -2350,12 +2740,14 @@ export async function offerSetForDraft(
   // (as `ensureOfferSet` writes it) or the row's with this dossier (as a
   // draft that wrote it did). A prompt bump alone never rewrites it. A weak
   // one nobody approved never stands, whatever its version.
-  // One written before the workspace's `offerExclusions` changed is written
-  // again, unless the founder approved it.
+  // One written before the workspace's `offerExclusions`, named offers or
+  // approved terms changed is written again, unless the founder approved it.
   if (
     isProspectOffer(stored) &&
     !offerHoldsSend(stored) &&
-    ((stored.version === OFFER_PROMPT_VERSION && offerExclusionsCurrent(stored, cfg)) ||
+    ((stored.version === OFFER_PROMPT_VERSION &&
+      offerExclusionsCurrent(stored, cfg) &&
+      offerSetupCurrent(stored, cfg)) ||
       approvedOfferStands(stored, t, null, cfg) ||
       approvedOfferStands(stored, t, input.dossier, cfg)) &&
     stored.productHash === offerProductHash(cfg)
@@ -2368,7 +2760,8 @@ export async function offerSetForDraft(
     skip.version === OFFER_PROMPT_VERSION &&
     skip.productHash === offerProductHash(cfg) &&
     skipWriterIsCurrent(skip, cfg) &&
-    offerExclusionsCurrent(skip, cfg)
+    offerExclusionsCurrent(skip, cfg) &&
+    offerSetupCurrent(skip, cfg)
   ) {
     return { skipped: skip, derived: false };
   }
@@ -2526,6 +2919,7 @@ function offerIsStrong(
   productHash: string,
   exclusionsHash: string,
   rulesHash: string,
+  setupHash: string | null,
 ): offer is ProspectOffer {
   return (
     isProspectOffer(offer) &&
@@ -2534,7 +2928,8 @@ function offerIsStrong(
         offer.relevance === "relevant" &&
         offer.productHash === productHash &&
         (offer.exclusionsHash ?? offerExclusionsHash({})) === exclusionsHash &&
-        (offer.rulesHash === undefined || offer.rulesHash === rulesHash)))
+        (offer.rulesHash === undefined || offer.rulesHash === rulesHash) &&
+        (offer.setupHash ?? null) === setupHash))
   );
 }
 
@@ -2564,6 +2959,8 @@ export function mergeKeptOffers(
   exclusionsHash: string = offerExclusionsHash(loadConfig()),
   /** Today's `offerRulesHash`; an offer written under other rules is not kept. */
   rulesHash: string = offerRulesHash(loadConfig()),
+  /** Today's `offerSetupHash`; an offer written under other named offers or terms is not kept. */
+  setupHash: string | null = offerSetupHash(loadConfig()),
 ): ProspectOffer[] {
   const seen = new Set<string>();
   const unseen = (o: ProspectOffer): boolean => {
@@ -2573,7 +2970,7 @@ export function mergeKeptOffers(
     return true;
   };
   const previous = [previousActive, ...previousCandidates].filter((o): o is ProspectOffer =>
-    offerIsStrong(o, productHash, exclusionsHash, rulesHash),
+    offerIsStrong(o, productHash, exclusionsHash, rulesHash, setupHash),
   );
   const newOnes = fresh.filter(unseen);
   const founders = previous
@@ -2597,7 +2994,13 @@ export function mergeKeptOffers(
 export function offerSkipPatch(
   previous: unknown,
   skip: OfferSkip,
-  cfg: { offerExclusions?: unknown; offerRules?: unknown; offerChecks?: unknown } = loadConfig(),
+  cfg: {
+    offerExclusions?: unknown;
+    offerRules?: unknown;
+    offerChecks?: unknown;
+    offers?: unknown;
+    approvedTerms?: unknown;
+  } = loadConfig(),
 ): { offerSkip: OfferSkip; offer?: null; offerCandidates?: null } {
   const stands =
     isProspectOffer(previous) &&
@@ -2605,6 +3008,7 @@ export function offerSkipPatch(
       offerWeakApproved(previous) ||
       (previous.version === OFFER_PROMPT_VERSION &&
         offerExclusionsCurrent(previous, cfg) &&
+        offerSetupCurrent(previous, cfg) &&
         !offerHoldsSend(previous)));
   return stands ? { offerSkip: skip } : { offerSkip: skip, offer: null, offerCandidates: null };
 }

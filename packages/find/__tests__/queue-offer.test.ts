@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // so callers compare against the stored payload text.
 
 const ledger = {
+  ensureNamedOfferVersion: vi.fn(() => 1),
   patchLiveQueuePayload: vi.fn((_input: { id: number; patch: Record<string, unknown> }) => true),
   getQueueRow: vi.fn((id: number) => ({ id, payload_json: '{"stored":true}' })),
   listPendingQueueAfterId: vi.fn((_id: number): unknown[] => []),
@@ -23,6 +24,20 @@ vi.mock("@oneshot-gtm/plays", async () => {
     activeOfferPatch: actual.activeOfferPatch,
     isOfferSkipped: actual.isOfferSkipped,
     offerSkipPatch: actual.offerSkipPatch,
+  };
+});
+
+/** Model replies for the one test that runs the real offer writer; none is ever fetched. */
+const llmReplies: string[] = [];
+vi.mock("@oneshot-gtm/intel", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+  return {
+    ...actual,
+    complete: async () => {
+      const content = llmReplies.shift();
+      if (content === undefined) throw new Error("no model reply queued");
+      return { content, provider: "t", model: "t", costUsd: 0 };
+    },
   };
 });
 
@@ -79,6 +94,50 @@ describe("ensureQueueRowOffer", () => {
         offerCandidates: [offer],
         offerSkip: null,
       },
+    });
+  });
+
+  // Named offers or approved terms changed: `ensureOfferSet` writes the row's
+  // unedited offer again, and the new one replaces the old key for key.
+  it("an offer re-derived under other named offers carries none of the old one's fit", async () => {
+    const fittedKeys = {
+      named: { id: "vendor-renewals", version: 1 },
+      value: "could cut what renewals cost",
+      hypotheses: ["nobody owns the dates"],
+      terms: "A four-week pilot at $2,000.",
+      setupHash: "1111111111111111",
+    };
+    const refit = { offer: "x", steps: "a, b", named: { id: "vendor-renewals", version: 2 } };
+    ensureOfferSet.mockResolvedValue({ offer: refit, candidates: [refit], changed: true });
+    await ensureQueueRowOffer({
+      ...row,
+      payload_json: JSON.stringify({ offer: { offer: "old", steps: "", ...fittedKeys } }),
+    });
+    expect(ledger.patchLiveQueuePayload).toHaveBeenLastCalledWith({
+      id: 7,
+      patch: {
+        offer: { ...refit, value: null, hypotheses: null, terms: null, setupHash: null },
+        offerCandidates: [refit],
+        offerSkip: null,
+      },
+    });
+    // Back to no named offers: the plain offer keeps no trace of the fitted one.
+    const plain = { offer: "y", steps: "c, d" };
+    ensureOfferSet.mockResolvedValue({ offer: plain, candidates: [plain], changed: true });
+    await ensureQueueRowOffer({
+      ...row,
+      payload_json: JSON.stringify({ offer: { offer: "old", steps: "", ...fittedKeys } }),
+    });
+    const patch = ledger.patchLiveQueuePayload.mock.lastCall![0].patch as {
+      offer: Record<string, unknown>;
+    };
+    expect(patch.offer).toEqual({
+      ...plain,
+      named: null,
+      value: null,
+      hypotheses: null,
+      terms: null,
+      setupHash: null,
     });
   });
 
@@ -200,6 +259,93 @@ describe("ensureQueueRowOffer", () => {
 
 // Background paths and Regenerate draft read the company's research before
 // writing offers; a click waits for that read only so long.
+describe("named offers on a queue row, with the real offer lookup", () => {
+  const NAMED = {
+    id: "vendor-renewals",
+    name: "Vendor renewals",
+    problem: "vendor contracts renew unread because nobody owns the dates",
+    question: "when a vendor contract comes up for renewal, who reads it first?",
+    work: "review an agreed batch of renewals and flag the ones worth renegotiating",
+    verify: "renewals renegotiated, counted against last year's contract prices",
+  };
+  const fittedReply = {
+    offer: "renegotiate the forty vendor contracts renewing this spring",
+    steps: "reads each contract, compares it with last year's price and drafts the counter",
+    evidence: ["forty vendor contracts renew each spring"],
+    stage: "established company",
+    level: "researched",
+    return: "renewals signed at a lower price, counted against last year's contracts",
+    named: "vendor-renewals",
+    value: "could lower what this spring's renewals cost",
+    verify: "renewals renegotiated, counted against last year's prices",
+    hypotheses: ["nobody reads a contract before it renews"],
+  };
+
+  it("writes an unedited offer again once a named offer is added, and leaves an edited one", async () => {
+    const core = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const plays = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
+    const before = core.loadConfig();
+    const base = {
+      ...before,
+      productOneLiner: "Acme reads vendor contracts",
+      productBrief:
+        "Acme reads each contract, compares it with last year's price and drafts the counter.",
+    };
+    const payload = {
+      name: "Dana Lee",
+      company: "Northside Plumbing",
+      title: "Finance Director",
+      signal: "forty vendor contracts renew each spring",
+    };
+    const stored = {
+      offer: "cut the spring renewal bill",
+      steps: "reads each contract, drafts the counter",
+      evidence: [],
+      stage: "",
+      level: "role",
+      relevance: "relevant",
+      angles: [],
+      version: plays.OFFER_PROMPT_VERSION,
+      inputHash: plays.offerInputHash(plays.offerResearchText(payload), base),
+      productHash: plays.offerProductHash(base),
+      derivedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const unedited = { ...row, payload_json: JSON.stringify({ ...payload, offer: stored }) };
+    ensureOfferSet.mockImplementation(plays.ensureOfferSet);
+    try {
+      core.saveConfig(base);
+      // Nothing configured: the stored offer stands, and no model is asked.
+      expect(await ensureQueueRowOffer(unedited, { noResearch: true })).toBe(unedited);
+      core.saveConfig({ ...base, offers: [NAMED] });
+      llmReplies.push(
+        JSON.stringify({ offers: [fittedReply] }),
+        JSON.stringify({ judgements: [{ offer: 1, label: "relevant", why: "ok" }] }),
+        JSON.stringify({ angles: [] }),
+      );
+      await ensureQueueRowOffer(unedited, { noResearch: true });
+      expect(llmReplies).toEqual([]);
+      const patch = ledger.patchLiveQueuePayload.mock.lastCall![0].patch as {
+        offer: Record<string, unknown>;
+      };
+      expect(patch.offer).toMatchObject({
+        offer: fittedReply.offer,
+        named: { id: "vendor-renewals", version: 1 },
+        hypotheses: fittedReply.hypotheses,
+        setupHash: plays.offerSetupHash({ offers: [NAMED] }),
+      });
+      // The founder's own text is never written again, whatever is configured.
+      ledger.patchLiveQueuePayload.mockClear();
+      const mine = { ...stored, offer: "my own wording", editedBy: "founder" };
+      const edited = { ...row, payload_json: JSON.stringify({ ...payload, offer: mine }) };
+      expect(await ensureQueueRowOffer(edited, { noResearch: true })).toBe(edited);
+      expect(ledger.patchLiveQueuePayload).not.toHaveBeenCalled();
+    } finally {
+      core.saveConfig(before);
+      llmReplies.length = 0;
+    }
+  });
+});
+
 describe("company research before offers", () => {
   const firm = {
     id: 9,

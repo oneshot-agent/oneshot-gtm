@@ -10,6 +10,7 @@ import {
   CALL_OUTCOMES,
   isCallConversation,
   isCallTechnique,
+  isNamedOfferRef,
   type CallBrief,
   type CallConfirmedNote,
   type CallListResponse,
@@ -21,6 +22,7 @@ import {
   type CallTechnique,
   type CompanySize,
   type LogCallRequest,
+  type NamedOffer,
   type ProspectMetricFilter,
   companySizeOf,
   matchesProspectMetrics,
@@ -29,6 +31,7 @@ import {
 import {
   CALL_REPLY_OUTCOMES,
   angleBlockFromJson,
+  approvedTermsOf,
   callsOf,
   defaultPhoneCountry,
   doNotContactMatch,
@@ -37,6 +40,7 @@ import {
   loadConfig,
   logEvent,
   memberPhoneKey,
+  namedOffersOf,
   normalizePhone,
   offerSnapshotRef,
   phoneLocalTime,
@@ -51,9 +55,9 @@ import {
   type ProspectRecord,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
-import { firstNameFrom, lintEmail, voiceBlock } from "./_lib.ts";
+import { firstNameFrom, hardBanFlags, lintEmail, quotesSpan, voiceBlock } from "./_lib.ts";
 import { callTechniqueBlock, callTechniqueFor } from "./_call-technique.ts";
-import { offerBlock } from "./_prospect-offer.ts";
+import { approvedTerm, namedOfferVersions, offerBlock, offerSetupOf } from "./_prospect-offer.ts";
 import { recentPostsBlock } from "./_recent-posts.ts";
 import type { SequenceOfferValue } from "./_sequence-offer.ts";
 import {
@@ -123,6 +127,17 @@ export function offerSnapshotOf(offer: SequenceOfferValue | null): CallOfferSnap
     evidence: Array.isArray(offer.evidence)
       ? offer.evidence.filter((e) => typeof e === "string")
       : [],
+    // What a fitted offer adds: the call keeps the named offer version it was made with.
+    ...(isNamedOfferRef(offer.named)
+      ? { named: { id: offer.named.id, version: offer.named.version } }
+      : {}),
+    ...(str(offer.value) ? { value: str(offer.value) } : {}),
+    ...(str(offer.stall) ? { stall: str(offer.stall) } : {}),
+    ...(str(offer.verify) ? { verify: str(offer.verify) } : {}),
+    ...(str(offer.terms) ? { terms: str(offer.terms) } : {}),
+    ...(Array.isArray(offer.hypotheses) && offer.hypotheses.some((h) => str(h))
+      ? { hypotheses: offer.hypotheses.map(str).filter(Boolean) }
+      : {}),
   };
   return { ...snapshot, ref: offerSnapshotRef(snapshot) };
 }
@@ -154,6 +169,7 @@ export function callBriefText(brief: CallBrief): string {
     ...(brief.background ? [brief.background] : []),
     ...(brief.relevance ? [brief.relevance] : []),
     ...(brief.problem ? [brief.problem] : []),
+    ...(brief.discovery ? [`Discovery: ${brief.discovery}`] : []),
     `Offer: ${brief.offer}`,
     ...(brief.questions.length > 0 ? ["Questions:", ...brief.questions.map((q) => `- ${q}`)] : []),
     ...(brief.objections.length > 0
@@ -167,6 +183,9 @@ export function callBriefText(brief: CallBrief): string {
     ...(brief.close ? [`Close: ${brief.close}`] : []),
     ...(brief.confirmation ? [brief.confirmation] : []),
     ...(brief.postBookQuestion ? [brief.postBookQuestion] : []),
+    ...(brief.ifConfirmed ? [`If they confirm: ${brief.ifConfirmed}`] : []),
+    ...(brief.exit ? [`If not: ${brief.exit}`] : []),
+    ...(brief.pricing ? [`If asked about price: ${brief.pricing}`] : []),
     `Voicemail: ${brief.voicemail}`,
     ...(brief.gatekeeper ? [`Gatekeeper: ${brief.gatekeeper}`] : []),
   ].join("\n");
@@ -199,6 +218,8 @@ export function parseCallBrief(
     emailAvailable?: boolean;
     proofSource?: string | null;
     emailed: boolean;
+    /** Set when the guide's lines were asked for (`callGuideOf`); absent leaves them out. */
+    guide?: CallGuide | null;
   },
 ): CallBrief {
   const parsed = tryParseJsonObject<Record<string, unknown>>(content, {}) ?? {};
@@ -256,15 +277,48 @@ export function parseCallBrief(
   const proof = str(parsed["proof"]);
   if (proof && proof.length <= 200 && str(fallback.proofSource).includes(proof))
     brief.proof = proof;
+  const guide = fallback.guide;
+  if (guide) {
+    const discovery = clipLine(parsed["discovery"], 240) ?? guide.question;
+    if (discovery) brief.discovery = discovery;
+    const ifConfirmed = clipLine(parsed["ifConfirmed"], 420);
+    if (ifConfirmed) brief.ifConfirmed = ifConfirmed;
+    const exit = clipLine(parsed["exit"], 320);
+    if (exit) brief.exit = exit;
+    brief.pricing = pricingLine(clipLine(parsed["pricing"], 480), guide);
+  }
   return brief;
+}
+
+/** What the caller says about price when no terms are approved: nothing but a deferral. */
+export const PRICING_DEFERRAL =
+  "I don't want to put a number on it before we've scoped the work together. Let's agree what it covers first, and then I'll come back with terms.";
+
+/** True when the text states a price or a discount outside the approved terms as written. */
+function statesUnapprovedPrice(text: string, approved: readonly string[]): boolean {
+  return hardBanFlags(text, approved).some((f) => f !== "hard-ban:link");
+}
+
+/**
+ * The line for a price question. With approved terms: the model's line when
+ * it quotes one as written and adds no other price, else the offer's own
+ * term, else the first, as the founder wrote it. With none: the model's
+ * line when it states no price, else `PRICING_DEFERRAL`.
+ */
+function pricingLine(written: string | null, guide: CallGuide): string {
+  const clean = written !== null && !statesUnapprovedPrice(written, guide.terms);
+  if (guide.terms.length === 0) return clean ? written : PRICING_DEFERRAL;
+  if (clean && guide.terms.some((term) => quotesSpan(written, term))) return written;
+  return guide.offerTerms ?? guide.terms[0]!;
 }
 
 /**
  * Advisory writing flags on a brief: the email lint over its text (slogan
- * lines, stock phrases, punctuation), with the subject checks off, and a
- * voicemail past about 20 seconds. They warn; they never block a call.
+ * lines, stock phrases, punctuation), with the subject checks off, a
+ * voicemail past about 20 seconds, and a price in any line that is not one
+ * of `approvedTerms` as written. They warn; they never block a call.
  */
-export function callBriefFlags(brief: CallBrief): string[] {
+export function callBriefFlags(brief: CallBrief, approvedTerms: readonly string[] = []): string[] {
   const text = callBriefText(brief);
   const flags = lintEmail("call brief", text, 400, undefined, { threadedSubject: true }).filter(
     // Rules about an email's shape or email-only CTAs, not about what is said out loud.
@@ -275,6 +329,9 @@ export function callBriefFlags(brief: CallBrief): string[] {
   );
   const words = brief.voicemail.split(/\s+/).filter(Boolean).length;
   if (words > VOICEMAIL_MAX_WORDS) flags.push(`voicemail-long: ${words} words`);
+  // A price is said only as an approved term, exactly as the founder wrote it.
+  if (hardBanFlags(text, approvedTerms).includes("hard-ban:price"))
+    flags.push("price-not-approved");
   return [...new Set(flags)];
 }
 
@@ -349,6 +406,89 @@ type BriefInput = {
   technique?: CallTechnique;
   techniqueOverride?: boolean;
 };
+
+/** What the guide's own lines are written and checked against. */
+interface CallGuide {
+  /** The workspace's approved terms: the only prices a line may state. */
+  terms: string[];
+  /** The offer's own term, when it is still an approved one. */
+  offerTerms: string | null;
+  /** The named offer's discovery question as the founder wrote it, for when the model gives none. */
+  question: string | null;
+}
+
+/**
+ * The guide's inputs for a call on this offer: NAMED OFFER (the version the
+ * offer was fitted from, as stored then), OFFER FIT (what the research
+ * shows, apart from what is assumed) and APPROVED TERMS, each only when
+ * there is something to say. Null when the workspace has no named offers
+ * and no approved terms and the offer was fitted from none: the brief is
+ * then written exactly as before.
+ */
+function callGuideOf(
+  offer: SequenceOfferValue | null,
+  cfg: OneShotConfig,
+): { guide: CallGuide; blocks: string[] } | null {
+  const setup = offerSetupOf(cfg);
+  const named = isNamedOfferRef(offer?.named) ? offer.named : null;
+  if (!setup && !named) return null;
+  // Reading the versions records a body edited since as the next one.
+  if (process.env["ONESHOT_GTM_DEMO"] !== "1") namedOfferVersions(setup);
+  const terms = approvedTermsOf(cfg);
+  const offerTerms = approvedTerm(str(offer?.terms), terms);
+  let body: Pick<NamedOffer, "problem" | "question" | "work" | "verify"> | null = null;
+  if (named) {
+    try {
+      body = getLedger().getNamedOfferVersion(named)?.body ?? null;
+    } catch {
+      // Unreadable: the offer as configured now is the next best.
+    }
+    body ??= namedOffersOf(cfg).find((o) => o.id === named.id) ?? null;
+  }
+  const facts = (Array.isArray(offer?.evidence) ? offer.evidence : []).map(str).filter(Boolean);
+  const assumed = (Array.isArray(offer?.hypotheses) ? offer.hypotheses : [])
+    .map(str)
+    .filter(Boolean);
+  const fit = [
+    ...(facts.length > 0 ? [`- Shown by research: ${facts.join("; ")}`] : []),
+    ...(str(offer?.value) ? [`- Could recover: ${str(offer?.value)}`] : []),
+    ...(str(offer?.stall) ? [`- May have stalled because: ${str(offer?.stall)}`] : []),
+    ...(str(offer?.verify) ? [`- They would verify by: ${str(offer?.verify)}`] : []),
+    ...(assumed.length > 0 ? [`- Still to test: ${assumed.join("; ")}`] : []),
+    ...(offerTerms ? [`- Terms it would run under: ${offerTerms}`] : []),
+  ];
+  const blocks = [
+    ...(body
+      ? [
+          [
+            "NAMED OFFER (the offer this call tests; its problem is a hypothesis until they confirm it):",
+            `- Problem to test: ${body.problem}`,
+            `- Discovery question: ${body.question}`,
+            `- Work if they confirm: ${body.work}`,
+            `- How they verify success: ${body.verify}`,
+          ].join("\n"),
+        ]
+      : []),
+    // With only the research line there is nothing assumed to keep apart.
+    ...(fit.length > (facts.length > 0 ? 1 : 0)
+      ? [
+          [
+            "OFFER FIT (this firm; the research line is fact, every other line a hypothesis to test, never to state):",
+            ...fit,
+          ].join("\n"),
+        ]
+      : []),
+    ...(terms.length > 0
+      ? [
+          [
+            "APPROVED TERMS (the only commercial terms and prices to say, exactly as written):",
+            ...terms.map((t) => `- ${t}`),
+          ].join("\n"),
+        ]
+      : []),
+  ];
+  return { guide: { terms, offerTerms, question: body?.question ?? null }, blocks };
+}
 
 /** One local read of the evidence for the prompt, its cache key and the research tab. */
 function briefInputs(input: BriefInput) {
@@ -448,6 +588,7 @@ function briefInputs(input: BriefInput) {
   const personLines = personContextLines(prospect);
   const postsBlock = callPostsBlock(prospect);
   const voice = voiceBlock("call");
+  const fitted = callGuideOf(offer, cfg);
   const prospectKey = prospect.email?.trim().toLowerCase() || `prospect:${prospect.id}`;
   const defaultTechnique = callTechniqueFor(cfg, prospectKey);
   const technique = input.technique ?? defaultTechnique;
@@ -465,23 +606,27 @@ function briefInputs(input: BriefInput) {
     ...(personLines.length > 0 ? ["", ...personLines] : []),
     ...(postsBlock ? ["", postsBlock] : []),
     ...(offerLines ? ["", offerLines] : []),
+    ...(fitted ? fitted.blocks.flatMap((block) => ["", block]) : []),
     ...(priorBlock ? ["", priorBlock] : []),
     ...(callsBlock ? ["", callsBlock] : []),
     ...(angleBlock ? ["", angleBlock] : []),
     ...(voice ? ["", voice.text] : []),
   ].join("\n");
-  const system = loadPrompt("call-brief");
+  const system = fitted
+    ? loadPrompt("call-brief", { sections: ["call-guide"] })
+    : loadPrompt("call-brief");
   const contextKey = createHash("sha256")
     .update(JSON.stringify([3, system, user, context, playName]))
     .digest("hex");
-  return { user, system, contextKey, context, prior, offer, technique, techniqueOverride };
+  const guide = fitted?.guide ?? null;
+  return { user, system, contextKey, context, prior, offer, technique, techniqueOverride, guide };
 }
 
 export async function buildCallBrief(
   input: BriefInput,
   prepared = briefInputs(input),
 ): Promise<CallBrief> {
-  const { user, system, contextKey, context, prior, offer, technique, techniqueOverride } =
+  const { user, system, contextKey, context, prior, offer, technique, techniqueOverride, guide } =
     prepared;
   const { prospect, cfg } = input;
   const res = await complete({
@@ -490,7 +635,8 @@ export async function buildCallBrief(
       { role: "user", content: user },
     ],
     temperature: 0.5,
-    maxTokens: 1650,
+    // The guide's four lines need room after the script.
+    maxTokens: guide ? 2100 : 1650,
   });
   const brief = parseCallBrief(res.content, {
     firstName: firstNameFrom(prospect.name),
@@ -501,6 +647,7 @@ export async function buildCallBrief(
     emailAvailable: !!prospect.email,
     proofSource: cfg.productBrief,
     emailed: prior.length > 0,
+    guide,
   });
   const offerSnapshot = offerSnapshotOf(offer);
   // Kept apart from the brief: a call names this offer after the brief is rewritten.
@@ -518,7 +665,7 @@ export async function buildCallBrief(
     contextKey,
     // Null says it was written with no offer; a call logged from it keeps none.
     offerSnapshot,
-    flags: callBriefFlags(brief),
+    flags: callBriefFlags(brief, approvedTermsOf(cfg)),
   };
 }
 

@@ -2,6 +2,7 @@ import type {
   CallScriptStyle,
   CallTechnique,
   DecisionReason,
+  NamedOffer,
   QueueShow,
 } from "@oneshot-gtm/shared-types";
 export interface ReceiptRecord {
@@ -602,6 +603,21 @@ export interface OneShotConfig {
    * or empty: the shipped bar alone.
    */
   offerRules?: string[];
+  /**
+   * The named offers each prospect's offer is fitted from (`NamedOffer`):
+   * the problem to test, one discovery question, the work proposed if the
+   * buyer confirms, how they verify success, and who it is for. Each edit
+   * to a body is kept as the offer's next version (`ensureNamedOfferVersion`).
+   * Read through `namedOffersOf`. Absent or empty: no offer is fitted.
+   */
+  offers?: NamedOffer[];
+  /**
+   * Commercial terms the founder has approved, one entry each; prices are
+   * allowed here and nowhere else. An offer may name one as the term it
+   * would run under, and the call guide quotes one as written. No email
+   * states them. Read through `approvedTermsOf`. Absent or empty: none.
+   */
+  approvedTerms?: string[];
   /**
    * Pattern checks run on every written offer, by name: `awareness` (it
    * leads with track, monitor, report and the like, or promises visibility,

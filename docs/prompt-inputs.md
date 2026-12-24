@@ -12,6 +12,7 @@ The model knows only what you put in config, and each field reaches some drafts 
 | `offerExclusions`                                    | the offer's writer, judge   | the offer's writer, judge | no                                   |
 | `offerRules`, `offerChecks`                          | the offer's writer, judge   | the offer's writer, judge | no                                   |
 | `offerAnchor`                                        | the offer's writer, judge   | the offer's writer, judge | no                                   |
+| `offers`, `approvedTerms`                            | the offer's writer, judge   | the offer's writer, judge | no                                   |
 | `messageOpening`                                     | email, with an offer        | email, with an offer      | no                                   |
 | `noOfferPlays`                                       | no offer for those plays    | none, but see next row    | no                                   |
 | `followUpOfferPlays`                                 | no change                   | the sequence's offer      | no                                   |
@@ -54,6 +55,8 @@ Config is source material. No field can force a sentence into an email; every pr
 | never offered           | `offerExclusions`                                    |
 | what counts as an offer | `offerRules`, `offerChecks`                          |
 | which anchor to prefer  | `offerAnchor`                                        |
+| an offer you reuse      | `offers`                                             |
+| a price                 | `approvedTerms`, said on calls only                  |
 | a problem before offer  | `messageOpening: "problem"`                          |
 | varied openings         | `messageOpening: "mixed"`                            |
 | what members get        | `memberOffer`, quoted whole by `multiplier`          |
@@ -112,6 +115,29 @@ The active offer also gets five angles: reasons it pays back for this firm. The 
   ```
 
 - `offerAnchor` says which anchor to prefer where the research allows a choice. `prefer-product`: the writer leads with a goal of the prospect's own product wherever the research says what that product does, the judge rates a firm-anchored offer `weak` where it plainly did, and the product-anchored offers that pass lead the ranked set. Where the research says nothing about their product, a firm-anchored offer is right and loses nothing. `either` (the default) has no preference. Each offer records which anchor it rests on, the same thing `fit` says in prose. Changing it rewrites no stored offer: `find rejudge-offers` sweeps them, and `--rewrite-all-weak` writes the sets again.
+- `offers` are your named offers: the offers you make, each defined once. An entry has an `id`, a `name` (your label, which no prompt reads), the `problem` it tests, one discovery `question`, the `work` you propose if the buyer confirms the problem, how the buyer would `verify` success, and optionally the `audience` it is for. The problem is a hypothesis about the firm, never a fact. With named offers, each of a prospect's offers is one of them fitted to that firm, and records which one and which version. The writer returns one to five and declines when none fits. An offer that names none of them is asked for again once, then dropped. An offer written mid-sequence continues the thread first and may fit none.
+
+  ```json
+  "offers": [
+    {
+      "id": "vendor-renewals",
+      "name": "Vendor renewals",
+      "problem": "Vendor contracts renew unread because nobody owns the dates.",
+      "question": "When a vendor contract comes up for renewal, who reads it first?",
+      "work": "Review an agreed batch of renewals and flag the ones worth renegotiating.",
+      "verify": "Renewals renegotiated, counted against last year's contract prices.",
+      "audience": "Finance and operations leaders at firms with many vendors."
+    }
+  ],
+  "approvedTerms": ["A four-week pilot on one agreed batch at $2,000."]
+  ```
+
+- A named offer has versions. An edit to its `problem`, `question`, `work`, `verify` or `audience` becomes the next version the next time an offer is fitted or a call brief is read. A rename does not. Earlier versions are kept, so an offer and a call keep the wording they were made with.
+- `approvedTerms` are the commercial terms you have approved, one entry each, prices included. An offer may name one entry as the term it would run under, copied as you wrote it; any other term fails the check (`terms-not-approved`). Only the [call guide](./calls.md#the-call-guide) says them. No email, LinkedIn message or letter is given them: `pilotOffer` stays the terms a message may mention, with no price.
+- A fitted offer keeps facts and hypotheses apart. `evidence` holds quotes copied from the research. `value` (what the firm could recover), `stall` (why the work may have stalled there) and `hypotheses` (what is assumed and still to test) are assumptions, worded as possibilities: a number in one of them that the research lacks fails the check (`hypothesis-as-fact`). `verify` says how the buyer would check success. Messages are written from the offer, its return and its steps, never from these fields.
+- With named offers or approved terms, the judge also scores each offer 0 to 2 on the value the buyer could recover, why the work may have stalled, what your product can deliver, how success would be verified, and your approved terms. The offers that pass are ordered by the total, and a tie keeps the writer's order. A score never passes an offer the judge did not. With the `decisions` judge, the scores come from one more model call for a set with an offer that passed.
+- Every offer records the named offers and approved terms it was written under. Change either and an unsent row's offer is written again before its next draft. Your own text and an offer you approved are kept, and a sequence keeps the offer it is carrying.
+- Set both in `config.json`, or send them as `offers` and `approvedTerms` to `POST /api/setup`, which refuses an entry with a missing field, a repeated id or a text over its limit. With neither set, offers are written, judged and stored without any of this.
 - `messageOpening` says what an email that makes an offer opens on. `offer` (the default) opens on the offer. `problem` adds an `OPENING: problem` line to the first email's and each email follow-up's input: the email may open with one line naming a problem this reader very likely has, in their words and stated as a bet ("I'd bet…"), never an observation about them or an invented number, and the offer comes right after it. The opening lint accepts that one line before the offer. LinkedIn, X and call briefs are unchanged. `mixed` gives each prospect one opening by a stable even split, so variety is decided before drafting rather than left to the model: the offer first, a bet (`OPENING: problem`), one industry number the `productBrief` gives (`OPENING: figure`; when the brief has no number such as "47%" or "1 in 5", that email opens on the offer), or a short question naming their problem (`OPENING: question`). Each follow-up moves to the next opening, so nobody gets the same one twice in a row. Every email version records how it actually opened, and under `mixed` the angle editor on Run shows first-email sends and replies by opening. Turning either on marks stored email drafts and previews stale. Set it in `config.json` or send it as `messageOpening` to `POST /api/setup`.
 - `noOfferPlays` lists plays that make no offer in this workspace: `["repo-interest", "luma-events"]`. Their intros, follow-ups and letters carry no OFFER block (follow-ups and letters do for a play also in `followUpOfferPlays`), no offer is written or judged for their rows, and neither the `no-offer` nor the `weak-offer` hold applies. Use it for an audience that answers a message about their own work rather than an offer. An offer already stored on a row stays on it, unused, and a running sequence drops its offer from the next follow-up, unless the play is also in `followUpOfferPlays`. Edit `config.json` by hand, and the dashboard picks it up on its next read.
 - `followUpOfferPlays` names plays of `noOfferPlays` whose follow-ups still make an offer: `["repo-interest"]`. The first touch stays offer-free. From the first follow-up on (the first email follow-up, or the first LinkedIn message after the connection request), the sequence behaves like an offer play's: one offer is written for it (judged as an intro's is) and every later touch restates it, LinkedIn messages included as the templates decide for any offer play. An email follow-up is held when none can be written (a LinkedIn message is drafted without one), the last step offers `pilotOffer` instead of the plain breakup (`accelerator-batch` still ends on the plain breakup, with the offer and without the terms), and the offer can be changed on `/cadences`. A play not also in `noOfferPlays` is unaffected, and the plays that never make an offer stay offer-free. Off by default. Turning it on marks that play's stored follow-up previews stale; first-touch drafts keep their key. Set it in `config.json` or send it as `followUpOfferPlays` to `POST /api/setup`.

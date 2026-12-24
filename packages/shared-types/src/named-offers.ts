@@ -1,0 +1,62 @@
+/**
+ * Named offers: the reusable offers a founder defines once (`offers` in the
+ * workspace config). Each prospect's offer is fitted from one, and each edit
+ * to a named offer's body is kept as its next version.
+ */
+export interface NamedOffer {
+  /** Slug-like and unique: what a fitted offer, a call and the results refer to. */
+  id: string;
+  /** The founder's label. Never read by a prompt, and not part of a version. */
+  name: string;
+  /** The business problem to test: a hypothesis until the buyer confirms it. */
+  problem: string;
+  /** One short discovery question that tests the problem. */
+  question: string;
+  /** The work proposed if the buyer confirms the problem. */
+  work: string;
+  /** How the buyer checks the work succeeded. */
+  verify: string;
+  /** Who it is for, in plain words. */
+  audience?: string;
+}
+
+/** The named offer version a prospect's offer was fitted from. */
+export interface NamedOfferRef {
+  id: string;
+  version: number;
+}
+
+/** The fields of a named offer that make up a version (`name` is a label only). */
+export const NAMED_OFFER_BODY_FIELDS = [
+  "problem",
+  "question",
+  "work",
+  "verify",
+  "audience",
+] as const;
+
+/** Most named offers and approved terms a workspace holds, and their longest texts. */
+export const NAMED_OFFER_LIMITS = {
+  offers: 12,
+  id: 40,
+  name: 80,
+  text: 400,
+  terms: 12,
+  term: 300,
+} as const;
+
+/** `a-z`, digits and single hyphens, starting with a letter or digit. */
+export const NAMED_OFFER_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function isNamedOfferRef(value: unknown): value is NamedOfferRef {
+  const v = value as Partial<NamedOfferRef> | null;
+  return (
+    !!v &&
+    typeof v === "object" &&
+    typeof v.id === "string" &&
+    v.id.length > 0 &&
+    typeof v.version === "number" &&
+    Number.isInteger(v.version) &&
+    v.version > 0
+  );
+}

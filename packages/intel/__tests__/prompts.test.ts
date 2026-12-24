@@ -127,6 +127,42 @@ describe("loadPrompt — per-prompt memoization", () => {
   });
 });
 
+describe("loadPrompt — optional sections", () => {
+  const SECTIONED = [
+    ["prospect-offer", "named-offers", "## With NAMED OFFERS or APPROVED TERMS"],
+    ["prospect-offer-judge", "named-offers", "## Scores"],
+    ["call-brief", "call-guide", "- discovery:"],
+  ] as const;
+
+  for (const [name, section, marker] of SECTIONED) {
+    it(`${name} leaves its ${section} section out unless asked for it`, async () => {
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      const path = await import("node:path");
+      const raw = fs.readFileSync(
+        path.join(import.meta.dirname, "..", "..", "prompts", `${name}.md`),
+        "utf8",
+      );
+      // The file with each marked block cut out whole, by other means than the loader's.
+      const without = raw.replace(/<!-- when:[a-z-]+ -->\n[^]*?<!-- end -->\n/g, "");
+      expect(without).not.toContain(marker);
+      expect(loadPrompt(name)).toBe(without);
+      const withSection = loadPrompt(name, { sections: [section] });
+      expect(withSection).toContain(marker);
+      // The whole file, less only its marker lines.
+      expect(withSection).toBe(raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\n/gm, ""));
+      // Cached apart: asking for the section never changes the plain read.
+      expect(loadPrompt(name)).toBe(without);
+      expect(loadPrompt(name, { sections: ["no-such-section"] })).toBe(without);
+    });
+  }
+
+  it("a prompt with no sections reads the same with or without the option", () => {
+    expect(loadPrompt("vendor-stack-extract", { sections: ["named-offers"] })).toBe(
+      loadPrompt("vendor-stack-extract"),
+    );
+  });
+});
+
 describe("follow-up prompt isolation", () => {
   it("keeps first-touch guidance out of follow-ups regardless of cache order", () => {
     _resetPromptCache();

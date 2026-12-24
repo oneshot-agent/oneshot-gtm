@@ -14,6 +14,7 @@ import {
   companySizeOf,
   isCallConversation,
   isCallTechnique,
+  isNamedOfferRef,
   type CallBrief,
   type CallConfirmedNote,
   type CallOfferSnapshot,
@@ -130,9 +131,15 @@ function offerFrom(key: string | null | undefined, json: string | null): CallOff
     offer: stored.offer,
     steps: typeof stored.steps === "string" ? stored.steps : "",
     ...(typeof stored.return === "string" ? { return: stored.return } : {}),
-    evidence: Array.isArray(stored.evidence)
-      ? stored.evidence.filter((e): e is string => typeof e === "string")
-      : [],
+    evidence: strings(stored.evidence),
+    ...(isNamedOfferRef(stored.named)
+      ? { named: { id: stored.named.id, version: stored.named.version } }
+      : {}),
+    ...(typeof stored.value === "string" ? { value: stored.value } : {}),
+    ...(typeof stored.stall === "string" ? { stall: stored.stall } : {}),
+    ...(typeof stored.verify === "string" ? { verify: stored.verify } : {}),
+    ...(typeof stored.terms === "string" ? { terms: stored.terms } : {}),
+    ...(Array.isArray(stored.hypotheses) ? { hypotheses: strings(stored.hypotheses) } : {}),
   };
   return {
     ...offer,
@@ -212,6 +219,9 @@ export function offerShown(
   };
   return latest("ref", input.ref) ?? latest("offer_key", input.key);
 }
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((e): e is string => typeof e === "string") : [];
 
 /** A bridged call's live states (`CallRecordView.status`). */
 export const BRIDGE_CALL_STATUSES = [

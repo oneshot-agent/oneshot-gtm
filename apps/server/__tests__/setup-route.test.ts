@@ -579,6 +579,80 @@ describe("POST /api/setup — offerJudge", () => {
     }
   });
 
+  it("offers and approvedTerms: saved trimmed, absent keeps, null or empty clears", async () => {
+    const offer = {
+      id: "vendor-renewals",
+      name: "Vendor renewals",
+      problem: "vendor contracts renew unread",
+      question: "who reads a vendor contract before it renews?",
+      work: "review an agreed batch of renewals",
+      verify: "renewals renegotiated, counted against last year's prices",
+    };
+    expect(
+      await post({
+        offers: [{ ...offer, problem: `  ${offer.problem} `, audience: " finance leaders " }],
+        approvedTerms: ["  A four-week pilot  at $2,000. ", "", "A four-week pilot at $2,000."],
+      }),
+    ).toEqual({ status: 200 });
+    expect(savedCfg().offers).toEqual([{ ...offer, audience: "finance leaders" }]);
+    expect(savedCfg().approvedTerms).toEqual(["A four-week pilot at $2,000."]);
+    current = { ...current, offers: [offer], approvedTerms: ["a term"] };
+    saveConfigMock.mockClear();
+    expect(await post({ founderName: "Janet" })).toEqual({ status: 200 });
+    expect(savedCfg().offers).toEqual([offer]);
+    expect(savedCfg().approvedTerms).toEqual(["a term"]);
+    for (const body of [
+      { offers: null, approvedTerms: null },
+      { offers: [], approvedTerms: [" "] },
+    ]) {
+      saveConfigMock.mockClear();
+      expect(await post(body)).toEqual({ status: 200 });
+      expect(savedCfg().offers).toBeUndefined();
+      expect(savedCfg().approvedTerms).toBeUndefined();
+    }
+  });
+
+  it("offers and approvedTerms: a malformed entry is refused, never saved in part", async () => {
+    const offer = {
+      id: "vendor-renewals",
+      name: "Vendor renewals",
+      problem: "p",
+      question: "q",
+      work: "w",
+      verify: "v",
+    };
+    const refused: Array<[body: Record<string, unknown>, error: RegExp]> = [
+      [{ offers: "vendor-renewals" }, /offers must be a list/],
+      [{ offers: [offer, "another"] }, /offers must be a list/],
+      [{ offers: [{ ...offer, id: "Vendor Renewals" }] }, /an id is lowercase/],
+      [{ offers: [{ ...offer, id: "x".repeat(41) }] }, /an id is lowercase/],
+      [{ offers: [offer, { ...offer, work: "other" }] }, /vendor-renewals is used twice/],
+      [{ offers: [{ ...offer, question: " " }] }, /vendor-renewals needs question/],
+      [{ offers: [{ ...offer, name: undefined }] }, /vendor-renewals needs name/],
+      [{ offers: [{ ...offer, verify: 3 }] }, /vendor-renewals needs verify/],
+      [{ offers: [{ ...offer, audience: 3 }] }, /audience must be text/],
+      [{ offers: [{ ...offer, work: "w".repeat(401) }] }, /work is at most 400/],
+      [{ offers: [{ ...offer, name: "n".repeat(81) }] }, /name is at most 80/],
+      [
+        { offers: Array.from({ length: 13 }, (_, i) => ({ ...offer, id: `offer-${i}` })) },
+        /at most 12 entries/,
+      ],
+      [{ approvedTerms: ["ok", 3] }, /approvedTerms must be a list of strings/],
+      [{ approvedTerms: ["t".repeat(301)] }, /approvedTerms entry is at most 300/],
+      [
+        { approvedTerms: Array.from({ length: 13 }, (_, i) => `term ${i}`) },
+        /approvedTerms holds at most 12/,
+      ],
+    ];
+    for (const [body, error] of refused) {
+      saveConfigMock.mockClear();
+      const res = await post(body as never);
+      expect(res.status, JSON.stringify(body).slice(0, 80)).toBe(400);
+      expect(res.error).toMatch(error);
+      expect(saveConfigMock).not.toHaveBeenCalled();
+    }
+  });
+
   it("offerAnchor: saved as given, absent keeps, null clears, an unknown value refused", async () => {
     expect(await post({ offerAnchor: "prefer-product" })).toEqual({ status: 200 });
     expect(savedCfg().offerAnchor).toBe("prefer-product");

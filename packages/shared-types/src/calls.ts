@@ -4,6 +4,7 @@
  * in the workspace with a number. Outcomes reuse the reply labels where they
  * mean the same thing, so replies and the funnel count a call like an email.
  */
+import type { NamedOfferRef } from "./named-offers.ts";
 import type { RoleGroup } from "./prospect-metrics.ts";
 
 /** What the founder logs after a call. */
@@ -63,7 +64,20 @@ export interface CallOfferSnapshot {
   offer: string;
   steps: string;
   return?: string;
+  /** Verified facts: quotes the offer rests on, checked against the research. */
   evidence: string[];
+  /** The named offer version it was fitted from; absent when it was fitted from none. */
+  named?: NamedOfferRef;
+  /** What the buyer could recover: a hypothesis until they confirm it. */
+  value?: string;
+  /** Why the work may have stalled at this firm: a hypothesis. */
+  stall?: string;
+  /** How the buyer would verify success. */
+  verify?: string;
+  /** The approved term it would run under, as the founder wrote it. */
+  terms?: string;
+  /** What is assumed and still to be tested. */
+  hypotheses?: string[];
   /**
    * On a call only: the brief the caller named was not found, or none was
    * named, so this is the offer in force when the call was logged, not
@@ -137,6 +151,14 @@ export interface CallBrief {
   confirmation?: string;
   /** One short discovery question asked right after they agree to meet. */
   postBookQuestion?: string;
+  /** The one short question to ask before pitching: it tests the offer's problem at this firm. */
+  discovery?: string;
+  /** The concrete offer to make if they confirm the problem, and how success is agreed before starting. */
+  ifConfirmed?: string;
+  /** A graceful exit if they do not have the problem. */
+  exit?: string;
+  /** What to say if asked about price: an approved term as written, or a line deferring terms. */
+  pricing?: string;
   /** Who you are and why you're calling, shaped by the assigned technique or prior exchange. */
   opener: string;
   /** The offer, one plain sentence. */

@@ -717,6 +717,69 @@ describe("calls page: review fixes", () => {
     expect(page(data(), 2)).toContain("Asked about their recall backlog");
   });
 
+  it("shows who decides, the question to ask first, and facts apart from hypotheses before dialling", () => {
+    const guided: CallBrief = {
+      ...brief,
+      discovery: "When a vendor contract renews, who reads it first?",
+      ifConfirmed: "Then we take one batch of renewals and agree what counts as renegotiated.",
+      exit: "Sounds like you have it covered. What does that look like today?",
+      pricing: "A four-week pilot on one agreed batch at $2,000.",
+      offerSnapshot: {
+        key: "k1",
+        offer: "Renegotiate the renewals due this quarter",
+        steps: "a list in a week",
+        evidence: ["two sites in Austin", "forty vendors renew yearly"],
+        named: { id: "vendor-renewals", version: 2 },
+        value: "what this quarter's renewals cost",
+        stall: "nobody owns the renewal dates",
+        hypotheses: ["renewal dates live in one calendar"],
+      },
+    };
+    client.setQueryData(briefKey({ prospectId: 2, playName: null }), guided);
+    const html = page(data(), 2);
+    const before = html.slice(html.indexOf('aria-label="Before you dial"'));
+    expect(before).toContain("Decision maker</span>Sam Ortiz · COO · Acme Dental");
+    expect(before).toContain("Ask first</span>When a vendor contract renews, who reads it first?");
+    const facts = before.slice(before.indexOf('aria-label="Facts"'), before.indexOf("Hypotheses"));
+    expect(facts).toContain("<li>two sites in Austin</li><li>forty vendors renew yearly</li>");
+    expect(facts).not.toContain("one calendar");
+    const hypotheses = before.slice(before.indexOf('aria-label="Hypotheses"'));
+    expect(hypotheses).toContain(
+      "<li>renewal dates live in one calendar</li>" +
+        "<li>May have stalled: nobody owns the renewal dates</li>" +
+        "<li>Could recover: what this quarter&#x27;s renewals cost</li></ul>",
+    );
+    // It sits above the script, and the guide's lines are paths in it.
+    expect(html.indexOf("Before you dial")).toBeLessThan(html.indexOf(brief.opener.slice(0, 7)));
+    for (const path of ["They confirm", "Not a problem", "Price"]) {
+      expect(html).toContain(`aria-pressed="false">${path}</button>`);
+    }
+    expect(html).toContain("Listen: do they have the problem, or not?");
+    privacy.masked = true;
+    try {
+      const hidden = page(data(), 2);
+      expect(hidden).not.toContain("Before you dial");
+      expect(hidden).not.toContain("forty vendors renew yearly");
+      expect(hidden).not.toContain("who reads it first");
+    } finally {
+      privacy.masked = false;
+    }
+  });
+
+  it("before dialling without a fitted offer: the first question and the offer's facts only", () => {
+    client.setQueryData(briefKey({ prospectId: 2, playName: null }), {
+      ...brief,
+      offerSnapshot: { key: "k1", offer: "o", steps: "s", evidence: ["two sites in Austin"] },
+    });
+    const html = page(data(), 2);
+    expect(html).toContain("Ask first</span>Who owns recalls today?");
+    expect(html).toContain("<li>two sites in Austin</li>");
+    expect(html).not.toContain("Hypotheses");
+    for (const path of ["They confirm", "Not a problem", "Price"]) {
+      expect(html).not.toContain(`>${path}</button>`);
+    }
+  });
+
   it("call history tells a failed read from an empty one", () => {
     const retry = vi.fn();
     const failed = renderToStaticMarkup(

@@ -200,6 +200,11 @@ import {
   setCallOutcome as callsSetCallOutcome,
   type CallCandidate,
 } from "./ledger-calls.ts";
+import {
+  ensureNamedOfferVersion as namedEnsureVersion,
+  getNamedOfferVersion as namedGetVersion,
+  listNamedOfferVersions as namedListVersions,
+} from "./ledger-named-offers.ts";
 import type { CallRecordView } from "@oneshot-gtm/shared-types";
 import { normalizePhone } from "./phone-timezone.ts";
 import { IcpProposalStore } from "./icp-proposal-store.ts";
@@ -2162,6 +2167,23 @@ export class Ledger {
   /** @see ledger-calls.ts#offerShown */
   offerShown(input: Parameters<typeof callsOfferShown>[1]): ReturnType<typeof callsOfferShown> {
     return callsOfferShown(this.db, input);
+  }
+
+  /** @see ledger-named-offers.ts#ensureNamedOfferVersion */
+  ensureNamedOfferVersion(offer: Parameters<typeof namedEnsureVersion>[1]): number {
+    return namedEnsureVersion(this.db, offer);
+  }
+
+  /** @see ledger-named-offers.ts#getNamedOfferVersion */
+  getNamedOfferVersion(
+    ref: Parameters<typeof namedGetVersion>[1],
+  ): ReturnType<typeof namedGetVersion> {
+    return namedGetVersion(this.db, ref);
+  }
+
+  /** @see ledger-named-offers.ts#listNamedOfferVersions */
+  listNamedOfferVersions(offerId: string): ReturnType<typeof namedListVersions> {
+    return namedListVersions(this.db, offerId);
   }
 
   /** @see ledger-calls.ts#getBridgedCall */

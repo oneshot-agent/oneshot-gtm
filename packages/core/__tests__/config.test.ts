@@ -17,6 +17,8 @@ import {
   loadConfig,
   noOfferPlaysOf,
   messageOpeningOf,
+  approvedTermsOf,
+  namedOffersOf,
   offerAnchorOf,
   offerChecksOf,
   offerExclusionsOf,
@@ -289,6 +291,64 @@ describe("offerRulesOf and offerChecksOf", () => {
     ).toEqual(["awareness", "system-wrapper"]);
     expect(offerChecksOf({ offerChecks: "awareness" })).toEqual([]);
     expect(offerChecksOf({})).toEqual([]);
+  });
+});
+
+describe("namedOffersOf and approvedTermsOf", () => {
+  const offer = {
+    id: "stalled-deals",
+    name: "Stalled deals",
+    problem: "deals that went quiet for timing are never picked up again",
+    question: "when a deal stalls on timing, who goes back to it later?",
+    work: "review an agreed batch of stalled deals and reopen the ones whose timing changed",
+    verify: "reopened deals, counted against a definition agreed before the start",
+  };
+
+  it("reads a named offer trimmed, with its audience only when given", () => {
+    expect(namedOffersOf({})).toEqual([]);
+    expect(namedOffersOf({ offers: "stalled-deals" })).toEqual([]);
+    expect(
+      namedOffersOf({
+        offers: [{ ...offer, problem: `  ${offer.problem}\n`, audience: " sales leaders " }],
+      }),
+    ).toEqual([{ ...offer, audience: "sales leaders" }]);
+    expect(namedOffersOf({ offers: [offer] })[0]).not.toHaveProperty("audience");
+  });
+
+  it("drops a malformed entry whole and keeps the rest", () => {
+    const kept = namedOffersOf({
+      offers: [
+        null,
+        "text",
+        { ...offer, id: "Stalled Deals" },
+        { ...offer, id: "no-question", question: " " },
+        { ...offer, id: "too-long", work: "w".repeat(401) },
+        { ...offer, id: "x".repeat(41) },
+        offer,
+        { ...offer, work: "a second entry under the same id" },
+        { ...offer, id: "unnamed", name: undefined },
+      ],
+    });
+    expect(kept.map((o) => o.id)).toEqual(["stalled-deals", "unnamed"]);
+    expect(kept[0]?.work).toBe(offer.work);
+    // A missing name reads as the id: the label is never what makes an offer usable.
+    expect(kept[1]?.name).toBe("unnamed");
+  });
+
+  it("reads approved terms like rules, and drops an over-long one instead of cutting it", () => {
+    expect(approvedTermsOf({})).toEqual([]);
+    expect(
+      approvedTermsOf({
+        approvedTerms: [
+          " a four-week pilot  at $2,000 ",
+          "",
+          7,
+          "t".repeat(301),
+          "a four-week pilot at $2,000",
+        ],
+      }),
+    ).toEqual(["a four-week pilot at $2,000"]);
+    expect(approvedTermsOf({ approvedTerms: "one term" })).toEqual(["one term"]);
   });
 });
 

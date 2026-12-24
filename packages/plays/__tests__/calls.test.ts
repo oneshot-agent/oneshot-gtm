@@ -27,7 +27,8 @@ vi.mock("@oneshot-gtm/intel", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
   return {
     ...actual,
-    loadPrompt: (name: string) => `prompt:${name}`,
+    loadPrompt: (name: string, options?: { sections?: string[] }) =>
+      `prompt:${name}${options?.sections?.length ? `+${options.sections.join(",")}` : ""}`,
     complete: async (input: { messages: Array<{ role: string; content: string }> }) => {
       prompts.push(input.messages.map((m) => m.content).join("\n"));
       duringComplete?.();
@@ -53,8 +54,15 @@ const {
   isBreakupStepAt,
   threadsIntoIntro,
 } = await import("../src/_cadence.ts");
-const { recordCall, listCalls, buildCallBrief, callBriefFor, parseCallBrief, callBriefFlags } =
-  await import("../src/_calls.ts");
+const {
+  recordCall,
+  listCalls,
+  buildCallBrief,
+  callBriefFor,
+  parseCallBrief,
+  callBriefFlags,
+  PRICING_DEFERRAL,
+} = await import("../src/_calls.ts");
 
 const PLAY = "__calls";
 const OTHER_PLAY = "__calls_other";
@@ -2459,5 +2467,240 @@ describe("call script techniques", () => {
     expect(backToDefault.technique).toBe("dos");
     expect(backToDefault.techniqueOverride).toBeUndefined();
     expect(prompts).toHaveLength(4);
+  });
+});
+
+/** A captured prompt without its first line, the system prompt's stand-in. */
+const userOf = (prompt: string) => prompt.slice(prompt.indexOf("\n") + 1);
+
+describe("the call guide on a named offer and approved terms", () => {
+  const NAMED = {
+    id: "vendor-renewals",
+    name: "Vendor renewals",
+    problem: "vendor contracts renew unread because nobody owns the dates",
+    question: "when a vendor contract comes up for renewal, who reads it first?",
+    work: "review an agreed batch of renewals and flag the ones worth renegotiating",
+    verify: "renewals renegotiated, counted against last year's contract prices",
+  };
+  const PILOT = "A four-week pilot on one agreed batch at $2,000.";
+  const GUIDE = {
+    discovery: "So, uh, when one of your vendor contracts comes up, who actually reads it first?",
+    ifConfirmed:
+      "Then what I'd suggest is we take one batch of renewals and flag the ones worth another look. We'd agree up front what counts as renegotiated.",
+    exit: "Totally fair, sounds like you have it covered. What does that review look like today?",
+  };
+  const brief = (extra: Record<string, unknown>) =>
+    JSON.stringify({ ...JSON.parse(BRIEF_JSON), ...GUIDE, ...extra });
+  /** The fitted offer on the cadence, under the named offer's current version. */
+  const fit = (id: number, extra: Record<string, unknown> = {}, named = NAMED) =>
+    ledger.setCadenceOffer({
+      prospectId: id,
+      playName: PLAY,
+      offer: {
+        offer: "Renegotiate the renewals due this quarter",
+        steps: "a list in a week",
+        return: "renewals signed at a lower price",
+        evidence: ["40 vendors renew yearly"],
+        named: { id: named.id, version: ledger.ensureNamedOfferVersion(named) },
+        value: "could cut what the renewals due this quarter cost",
+        stall: "nobody may own the renewal dates since finance was reorganised",
+        verify: "renewals renegotiated, counted against last year's prices",
+        terms: PILOT,
+        hypotheses: ["renewal dates live in one person's calendar"],
+        ...extra,
+      },
+      origin: "derived",
+    });
+
+  it("adds nothing to the brief while neither is configured", async () => {
+    callsOn();
+    const id = enroll();
+    ledger.setCadenceOffer({
+      prospectId: id,
+      playName: PLAY,
+      offer: { offer: "Audit your renewals", steps: "a list in a week", evidence: ["a fact"] },
+      origin: "derived",
+    });
+    // A reply carrying the guide's lines anyway: none is read.
+    responses.push(brief({ pricing: "It's $500 a month." }), brief({}));
+    const plain = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts[0]).toMatch(/^prompt:call-brief\n/);
+    expect(prompts[0]).not.toMatch(/NAMED OFFER|OFFER FIT|APPROVED TERMS/);
+    for (const key of ["discovery", "ifConfirmed", "exit", "pricing"])
+      expect(plain).not.toHaveProperty(key);
+    // With approved terms the same inputs gain one block, and nothing else moves.
+    cfg = { ...cfg, approvedTerms: [PILOT] };
+    const guided = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(guided.contextKey).not.toBe(plain.contextKey);
+    expect(prompts[1]).toMatch(/^prompt:call-brief\+call-guide\n/);
+    const block = `\n\nAPPROVED TERMS (the only commercial terms and prices to say, exactly as written):\n- ${PILOT}`;
+    expect(userOf(prompts[1]!)).toContain(block);
+    expect(userOf(prompts[1]!).replace(block, "")).toBe(userOf(prompts[0]!));
+  });
+
+  it("feeds the named offer as it was fitted, the fit and the terms, and reads the four lines", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };
+    const id = enroll();
+    fit(id);
+    // Edited since the offer was fitted: the call tests the wording it was fitted from.
+    cfg = { ...cfg, offers: [{ ...NAMED, question: "who owns renewals?" }] };
+    responses.push(brief({ pricing: `Sure, so it's simple. ${PILOT}` }));
+    const out = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts[0]).toContain(
+      [
+        "NAMED OFFER (the offer this call tests; its problem is a hypothesis until they confirm it):",
+        `- Problem to test: ${NAMED.problem}`,
+        `- Discovery question: ${NAMED.question}`,
+        `- Work if they confirm: ${NAMED.work}`,
+        `- How they verify success: ${NAMED.verify}`,
+        "",
+        "OFFER FIT (this firm; the research line is fact, every other line a hypothesis to test, never to state):",
+        "- Shown by research: 40 vendors renew yearly",
+        "- Could recover: could cut what the renewals due this quarter cost",
+        "- May have stalled because: nobody may own the renewal dates since finance was reorganised",
+        "- They would verify by: renewals renegotiated, counted against last year's prices",
+        "- Still to test: renewal dates live in one person's calendar",
+        `- Terms it would run under: ${PILOT}`,
+        "",
+        "APPROVED TERMS (the only commercial terms and prices to say, exactly as written):",
+        `- ${PILOT}`,
+      ].join("\n"),
+    );
+    expect(out).toMatchObject({ ...GUIDE, pricing: `Sure, so it's simple. ${PILOT}` });
+    // The approved term, quoted as written, is not a flagged price.
+    expect(out.flags).not.toContain("price-not-approved");
+    // The edit was recorded as the offer's next version when the brief was read.
+    expect(ledger.listNamedOfferVersions(NAMED.id).map((v) => v.version)).toEqual([1, 2]);
+  });
+
+  it("is written again when the terms change or a conversation is confirmed", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };
+    const id = enroll();
+    fit(id);
+    responses.push(brief({}), brief({}), brief({}));
+    const first = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect((await callBriefFor({ prospectId: id, playName: PLAY })).contextKey).toBe(
+      first.contextKey,
+    );
+    cfg = { ...cfg, approvedTerms: [PILOT, "Month to month after the pilot."] };
+    const termed = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(termed.contextKey).not.toBe(first.contextKey);
+    recordCall(id, {
+      outcome: "not_now",
+      playName: PLAY,
+      objection: "Finance signs every renewal already",
+      currentProcess: "A shared calendar of renewal dates",
+      nextStep: "Call back after the audit",
+    });
+    const after = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(after.contextKey).not.toBe(termed.contextKey);
+    // The confirmed notes reach the guide through the prior-calls block, once.
+    expect(prompts[2]).toContain("  Objection: Finance signs every renewal already");
+    expect(prompts[2]).toContain("  Current process: A shared calendar of renewal dates");
+    expect(prompts[2]!.match(/Current process:/g)).toHaveLength(1);
+  });
+
+  it("the shipped guide reads the latest confirmed conversation from PRIOR CALLS", async () => {
+    const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+    const guide = actual.loadPrompt("call-brief", { sections: ["call-guide"] });
+    expect(guide).toContain(
+      "When PRIOR CALLS lists a conversation, ask what its latest Objection, Current process and Next step leave open",
+    );
+    expect(guide).toContain('"discovery":"","ifConfirmed":"","exit":"","pricing":""');
+    expect(actual.loadPrompt("call-brief")).not.toMatch(/ifConfirmed|NAMED OFFER|APPROVED TERMS/);
+  });
+
+  it("a pricing question with no approved terms gets the deferral, never a number", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED] };
+    const id = enroll();
+    fit(id, { terms: undefined });
+    responses.push(
+      brief({ pricing: "Usually it's around $500 a month." }),
+      brief({ pricing: "Honestly, let's scope it first and then I'll come back with terms." }),
+      brief({ pricing: "" }),
+    );
+    const priced = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(priced.pricing).toBe(PRICING_DEFERRAL);
+    expect(prompts[0]).not.toContain("APPROVED TERMS");
+    const deferred = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
+    expect(deferred.pricing).toBe(
+      "Honestly, let's scope it first and then I'll come back with terms.",
+    );
+    const silent = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
+    expect(silent.pricing).toBe(PRICING_DEFERRAL);
+    expect(PRICING_DEFERRAL).not.toMatch(/\d/);
+  });
+
+  it("a price in a spoken line that is not an approved term raises price-not-approved", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };
+    const id = enroll();
+    fit(id);
+    responses.push(
+      brief({
+        ifConfirmed: "We'd do one batch for $1,500 and agree what counts first.",
+        pricing: `Sure. ${PILOT}`,
+      }),
+      // The term reworded: the founder's own wording is shown instead.
+      brief({ pricing: "It's two grand for a four-week pilot, so $2,000 all in." }),
+    );
+    const flagged = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(flagged.flags).toContain("price-not-approved");
+    const reworded = await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true });
+    expect(reworded.pricing).toBe(PILOT);
+    expect(reworded.flags).not.toContain("price-not-approved");
+    // The check itself, with and without the terms.
+    const spoken = parseCallBrief(brief({}), {
+      firstName: "Dana",
+      fullName: "Dana Smith",
+      founderName: "Sam",
+      product: null,
+      offer: `We'd start with ${PILOT}`,
+      emailed: false,
+    });
+    expect(callBriefFlags({ ...spoken, offer: `So basically. ${PILOT}` }, [PILOT])).not.toContain(
+      "price-not-approved",
+    );
+    expect(callBriefFlags({ ...spoken, offer: `So basically. ${PILOT}` })).toContain(
+      "price-not-approved",
+    );
+  });
+
+  it("asks the named offer's own question when the model gives none", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED] };
+    const id = enroll();
+    fit(id, { terms: undefined });
+    responses.push(BRIEF_JSON);
+    const out = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(out.discovery).toBe(NAMED.question);
+    expect(out).not.toHaveProperty("ifConfirmed");
+    expect(out).not.toHaveProperty("exit");
+  });
+
+  it("a logged call keeps the named offer version and the fit it was made with", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };
+    const id = enroll();
+    fit(id);
+    responses.push(brief({}));
+    const shown = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    expect(shown).toMatchObject({
+      named: { id: NAMED.id, version: 1 },
+      evidence: ["40 vendors renew yearly"],
+      hypotheses: ["renewal dates live in one person's calendar"],
+      terms: PILOT,
+    });
+    const call = recordCall(id, { outcome: "not_now", playName: PLAY, offerKey: shown.key });
+    // The named offer is edited and the prospect's offer switched: the call is unchanged.
+    const edited = { ...NAMED, work: "review every renewal" };
+    cfg = { ...cfg, offers: [edited] };
+    expect(fit(id, { offer: "Cut one vendor this quarter", hypotheses: [] }, edited)).toBe(true);
+    expect(ledger.getCadence(id, PLAY)!.offer_json).toContain('"version":2');
+    expect(ledger.getCallOffer(call.id)).toEqual(shown);
+    expect(ledger.getNamedOfferVersion(shown.named!)?.body.work).toBe(NAMED.work);
   });
 });

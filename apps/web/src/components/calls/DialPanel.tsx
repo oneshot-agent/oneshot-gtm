@@ -66,7 +66,7 @@ import {
   type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
-import { CallScript, CallContext } from "./CallScript.tsx";
+import { BeforeDial, CallScript, CallContext } from "./CallScript.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 export { TranscriptView } from "./TranscriptView.tsx";
 import {
@@ -808,6 +808,10 @@ export function DialPanel({
                   );
                 })}
               </div>
+            )}
+            {/* Shown with the script it sits above: before dialling, never in privacy mode. */}
+            {brief.data && !brief.error && !regenerate.isPending && !talking && !masked && (
+              <BeforeDial brief={brief.data} who={row} />
             )}
             {brief.isLoading || regenerate.isPending ? (
               <div className="flex items-center gap-2 text-[12px] text-ink-muted">

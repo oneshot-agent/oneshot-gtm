@@ -28,6 +28,74 @@ export function CallContext({ brief }: { brief: CallBrief }) {
   );
 }
 
+/**
+ * What to know before dialling: who decides, the one question to ask first,
+ * and what the offer rests on, with the facts the research shows apart from
+ * what is only assumed. Nothing when the brief has none of it.
+ */
+export function BeforeDial({
+  brief,
+  who,
+}: {
+  brief: CallBrief;
+  who: { name: string | null; title: string | null; company: string | null };
+}) {
+  const offer = brief.offerSnapshot;
+  const decisionMaker = [who.name, who.title, who.company]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(" · ");
+  const discovery = brief.discovery ?? brief.questions[0];
+  const facts = offer?.evidence ?? [];
+  const hypotheses = [
+    ...(offer?.hypotheses ?? []),
+    ...(offer?.stall ? [`May have stalled: ${offer.stall}`] : []),
+    ...(offer?.value ? [`Could recover: ${offer.value}`] : []),
+  ];
+  if (!decisionMaker && !discovery && facts.length === 0 && hypotheses.length === 0) return null;
+  const label = "mr-2 text-[12px] text-ink-muted";
+  const list = "list-disc space-y-0.5 pl-4";
+  return (
+    <section
+      aria-label="Before you dial"
+      className="space-y-1.5 border-l-2 border-ink-rule-2 pl-3 font-prose text-[14px] text-ink-cream-2 [overflow-wrap:anywhere]"
+    >
+      {decisionMaker && (
+        <p>
+          <span className={label}>Decision maker</span>
+          {decisionMaker}
+        </p>
+      )}
+      {discovery && (
+        <p className="text-ink-cream">
+          <span className={label}>Ask first</span>
+          {discovery}
+        </p>
+      )}
+      {facts.length > 0 && (
+        <div>
+          <p className="text-[12px] text-ink-muted">Facts</p>
+          <ul className={list} aria-label="Facts">
+            {facts.map((fact) => (
+              <li key={fact}>{fact}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {hypotheses.length > 0 && (
+        <div>
+          <p className="text-[12px] text-ink-spend-2">Hypotheses to test</p>
+          <ul className={list} aria-label="Hypotheses">
+            {hypotheses.map((hypothesis) => (
+              <li key={hypothesis}>{hypothesis}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
 interface BranchLine {
   text: string;
   cueAfter?: string;
@@ -97,6 +165,9 @@ export function CallScript({
         ]
       : []),
     ...(closeLines.length > 0 ? [{ label: "Close", lines: closeLines }] : []),
+    ...(brief.ifConfirmed ? [{ label: "They confirm", lines: [{ text: brief.ifConfirmed }] }] : []),
+    ...(brief.exit ? [{ label: "Not a problem", lines: [{ text: brief.exit }] }] : []),
+    ...(brief.pricing ? [{ label: "Price", lines: [{ text: brief.pricing }] }] : []),
   ];
 
   const branch = picked == null ? null : options[picked];
@@ -210,6 +281,12 @@ export function CallScript({
             <>
               <p className={spoken}>{brief.contract}</p>
               <p className={cue}>Quick beat, then pitch</p>
+            </>
+          )}
+          {brief.discovery && (
+            <>
+              <p className={spoken}>{brief.discovery}</p>
+              <p className={cue}>Listen: do they have the problem, or not?</p>
             </>
           )}
           <div className={spoken}>
