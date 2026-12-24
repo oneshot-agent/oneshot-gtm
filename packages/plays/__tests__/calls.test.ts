@@ -2770,6 +2770,39 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(out).not.toHaveProperty("exit");
   });
 
+  it("a call logged by ref after its brief was replaced still carries the named offer", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };
+    const id = enroll();
+    atCallStep(id);
+    fit(id);
+    responses.push(brief({}), brief({}));
+    const read = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    // Refitted while the call is on: the same offer text, another version and assumption.
+    const edited = { ...NAMED, work: "review every renewal" };
+    cfg = { ...cfg, offers: [edited] };
+    fit(id, { hypotheses: ["finance already reads each renewal"] }, edited);
+    const next = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    // Same version key, so only the ref tells the brief read from the one that replaced it.
+    expect(next.key).toBe(read.key);
+    expect(next.ref).not.toBe(read.ref);
+    expect(next.named).toEqual({ id: NAMED.id, version: 2 });
+    const logged = recordCall(id, {
+      outcome: "no_answer",
+      playName: PLAY,
+      currentStep: null,
+      offerRef: read.ref,
+      offerKey: read.key,
+    });
+    expect(ledger.getCallOffer(logged.id)).toEqual(read);
+    expect(ledger.getCallOffer(logged.id)).toMatchObject({
+      named: { id: NAMED.id, version: 1 },
+      hypotheses: ["renewal dates live in one person's calendar"],
+      terms: PILOT,
+    });
+    expect(ledger.getCallOffer(logged.id)).not.toHaveProperty("unverified");
+  });
+
   it("a logged call keeps the named offer version and the fit it was made with", async () => {
     callsOn();
     cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };

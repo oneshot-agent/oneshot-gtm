@@ -450,13 +450,12 @@ interface CallGuide {
 }
 
 /**
- * The guide's inputs for a call on this offer: NAMED OFFER (the version the
- * offer was fitted from, as stored then), OFFER FIT (what the research
- * shows, apart from what is assumed) and APPROVED TERMS, each only when
- * there is something to say. Null when the workspace has no named offers
- * and no approved terms and the offer was fitted from none, and for a play
- * whose sequence makes no offer (the check that withholds OFFER,
- * `offerBlock`): the brief is then written exactly as before. Reads only.
+ * The guide's inputs for a call on this offer: NAMED OFFER (the version it
+ * was fitted from, as stored then), OFFER FIT (facts apart from what is
+ * assumed) and APPROVED TERMS, each only when there is something to say.
+ * Null with no named offers, no approved terms and an unfitted offer, and
+ * for a play whose sequence makes no offer (what withholds OFFER in
+ * `offerBlock`): the brief is then written as before. Reads only.
  */
 function callGuideOf(
   offer: SequenceOfferValue | null,

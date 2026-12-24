@@ -59,7 +59,7 @@ export type CallConfirmedNote = (typeof CALL_CONFIRMED_NOTES)[number]["field"];
 export interface CallOfferSnapshot {
   /** The offer's version key: the same for the same offer, steps and return. */
   key: string;
-  /** This snapshot's own id: the key plus the evidence, so one offer read with other evidence differs. */
+  /** This snapshot's own id: the key plus the evidence and the fit, so one offer read with other evidence or fitted differently differs. */
   ref: string;
   offer: string;
   steps: string;

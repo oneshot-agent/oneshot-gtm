@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -413,6 +414,63 @@ describe("ledger calls", () => {
       offer: offer.offer,
       unverified: true,
     });
+  });
+
+  it("a fitted offer's ref covers its fit, and the shown copy keeps it", () => {
+    const id = ledger.upsertProspect({ name: "B", email: "b@a.test" });
+    const plain = shownOffer("Reopen stalled deals", ["12 deals went quiet in Q3"]);
+    // An unfitted snapshot's ref is the hash it always was.
+    expect(plain.ref).toBe(
+      createHash("sha256")
+        .update(JSON.stringify([plain.key, plain.offer, plain.steps, plain.return, plain.evidence]))
+        .digest("hex")
+        .slice(0, 16),
+    );
+    const { ref: _ref, ...base } = plain;
+    const fit = {
+      named: { id: "stalled-deals", version: 1 },
+      value: "could bring back deals lost to timing",
+      stall: "the quarterly review may have lapsed",
+      verify: "reopened deals, counted against an agreed definition",
+      terms: "A four-week pilot at $2,000.",
+      hypotheses: ["nobody owns a deal once it goes quiet"],
+    };
+    const fitted = (over: Partial<typeof fit> = {}) => {
+      const snapshot = { ...base, ...fit, ...over };
+      return { ...snapshot, ref: offerSnapshotRef(snapshot) };
+    };
+    // The same offer under the same key: each difference in the fit is another snapshot.
+    const variants = [
+      fitted(),
+      fitted({ named: { id: "stalled-deals", version: 2 } }),
+      fitted({ value: "could bring back last year's lost deals" }),
+      fitted({ stall: "the owner changed" }),
+      fitted({ verify: "reopened deals per quarter" }),
+      fitted({ terms: "Month to month." }),
+      fitted({ hypotheses: [] }),
+    ];
+    expect(new Set([plain.ref, ...variants.map((v) => v.ref)]).size).toBe(variants.length + 1);
+    variants.forEach((offer, day) =>
+      ledger.recordOfferShown({
+        prospectId: id,
+        playName: "p",
+        offer,
+        shownAt: new Date(Date.UTC(2026, 10, day + 1)).toISOString(),
+      }),
+    );
+    // Read back by ref with every fitted field, long after a later brief replaced it.
+    expect(ledger.offerShown({ prospectId: id, ref: variants[0]!.ref })).toEqual(variants[0]);
+    expect(ledger.offerShown({ prospectId: id, ref: variants[1]!.ref })?.named).toEqual({
+      id: "stalled-deals",
+      version: 2,
+    });
+    // A call made with it keeps the same snapshot, ref included.
+    const call = ledger.insertCall({
+      prospectId: id,
+      startedAt: "2026-11-03T10:00:00Z",
+      offer: variants[0]!,
+    });
+    expect(ledger.getCallOffer(call)).toEqual(variants[0]);
   });
 
   it("keeps each offer a brief showed, found by its ref, else the latest under its key", () => {
