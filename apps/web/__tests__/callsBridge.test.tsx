@@ -641,11 +641,16 @@ describe("confirmed notes after a call", () => {
       outcome: "not_now",
       objection: notes.objection,
     });
-    // The suggestion fills only what is still empty.
-    expect(suggest(opened)).toMatchObject({
+    // The call is logged: the suggestion fills nothing, not even the note it has none of.
+    expect(suggest(opened)).toBe(opened);
+    const cleared = load(blank, { outcome: "not_now", notes: { objection: notes.objection } });
+    expect(suggest(cleared)).toBe(cleared);
+    expect(cleared.nextStep).toBeUndefined();
+    // Not logged yet, it fills what is still empty.
+    expect(suggest(load(typed, { notes: { currentProcess: "Stored" } }))).toMatchObject({
       outcome: "meeting_booked",
       objection: "Mine",
-      currentProcess: notes.currentProcess,
+      currentProcess: "Stored",
       nextStep: notes.nextStep,
       confirmedFromCall: ["nextStep"],
     });

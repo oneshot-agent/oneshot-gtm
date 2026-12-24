@@ -316,6 +316,8 @@ function withCallRead(state: DialState, action: CallRead & { replace?: boolean }
 export function dialReducer(state: DialState, action: DialAction): DialState {
   if (action.kind === "pick") return { ...state, outcome: action.outcome, outcomePicked: true };
   if (action.kind === "suggest") {
+    // A call already logged shows what is stored: no suggestion fills it.
+    if (state.read?.outcome != null) return state;
     const untouched = state.outcome == null && !state.note.trim();
     // A field the member emptied stays cleared: the save still sends null.
     const filled = CALL_CONFIRMED_NOTES.map((n) => n.field).filter(

@@ -1019,7 +1019,7 @@ describe("review fixes", () => {
     expect(cadence(id).current_step).toBe(1);
   });
 
-  it("a save retried with its key writes one call; a changed outcome on the retry is applied", () => {
+  it("a save retried with its key writes one call, and the retry changes nothing", () => {
     callsOn();
     const id = enroll();
     atCallStep(id);
@@ -1029,8 +1029,9 @@ describe("review fixes", () => {
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
     expect(callEvents(id)).toHaveLength(1);
     expect(cadence(id).current_step).toBe(2);
+    // The call landed: a different outcome under the same key is not a correction.
     expect(recordCall(id, { outcome: "voicemail", clientKey: "k-0123456789" }).outcome).toBe(
-      "voicemail",
+      "no_answer",
     );
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
     const other = ledger.upsertProspect({ name: "E", email: "e@x.test", phone: "+15126531188" });
@@ -1123,8 +1124,42 @@ describe("review fixes", () => {
     });
     expect(again).not.toHaveProperty("nextStep");
     expect(heldUntil().slice(0, 10)).toBe(corrected);
-    // The outcome of a replay still lands, as it always did.
-    expect(recordCall(id, { ...create, outcome: "interested" }).outcome).toBe("interested");
+    expect(ledger.listCallsForProspect(id)).toHaveLength(1);
+  });
+
+  it("a create sent again does not put its outcome back over a correction", () => {
+    callsOn();
+    const id = enroll();
+    atCallStep(id);
+    const create = { outcome: "no_answer" as const, playName: PLAY, clientKey: "k-create-0002" };
+    const call = recordCall(id, create);
+    expect(cadence(id).current_step).toBe(2);
+    // Its answer was lost. They did pick up after all: corrected, with what was said.
+    recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      note: "Wants a pilot",
+      objection: "Timing",
+      nextStep: "Send terms",
+    });
+    const state = () => ({
+      cadence: cadence(id),
+      events: ledger.listSequenceEventsForProspectPlay(id, PLAY),
+      touches: ledger.listChannelEventsForProspect(id),
+    });
+    const before = state();
+    // The first save arrives again, a day later, with a longer call time.
+    const again = recordCall(id, { ...create, durationSec: 600 }, new Date(Date.now() + DAY));
+    expect(again).toMatchObject({
+      id: call.id,
+      outcome: "interested",
+      note: "Wants a pilot",
+      objection: "Timing",
+      nextStep: "Send terms",
+      durationSec: call.durationSec,
+    });
+    // Nothing else moved: not the cadence, its step record or the touch.
+    expect(state()).toEqual(before);
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
   });
 

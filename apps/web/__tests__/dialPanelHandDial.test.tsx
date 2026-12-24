@@ -320,6 +320,25 @@ it("a panel opened on a logged call shows its outcome and saved notes, and a sav
   });
 });
 
+it("a logged call reopened keeps a note left empty, whatever the transcript suggests", async () => {
+  const suggestion: CallRecordView["suggestion"] = {
+    outcome: "interested",
+    note: "Wants the pilot terms.",
+    commitments: [],
+    findings: [{ label: "Next step", text: "Send two examples", line: 0 }],
+  };
+  const logged = { ...LOGGED, transcriptStatus: "ready" as const, suggestion };
+  await onPage({ open: 1, call: 7, calls: [logged] }, async ({ host, button, field }) => {
+    await vi.waitFor(() => expect(field("Objection")?.value).toBe("Budget is frozen"));
+    // The next step was saved empty: it stays so, and the outcome is the call's.
+    expect(field("Next step")!.value).toBe("");
+    expect(button("Not now").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')!.value).toBe("");
+    // The suggestion is still there to read.
+    expect(host.textContent).toContain("Suggested note · Wants the pilot terms.");
+  });
+});
+
 it("a save refused because the call changed elsewhere shows what is stored now", async () => {
   const calls = [LOGGED];
   await onPage({ open: 1, call: 7, calls }, async ({ host, logCall, button, field }) => {

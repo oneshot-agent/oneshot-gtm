@@ -834,7 +834,7 @@ export class CallLogError extends Error {
  * a reply would (docs/calls.md). do_not_contact is final (a change is a 409).
  * A new call records `req.phone`, the number dialled, so a wrong_number lands
  * on it even if the stored one changed; one that does not parse is a 400. A
- * save whose `clientKey` was written already is a log on that call. A new
+ * save whose `clientKey` was written already changes nothing more. A new
  * call also keeps the offer it was made with (`callOfferFor`); a call
  * already written keeps the one it has. The objection, current process and
  * next step are the founder's own words, saved with the outcome: each one
@@ -866,7 +866,7 @@ export function recordCall(
   if (req.phone?.trim() && !phone) throw new CallLogError("phone is not a number to dial", 400);
   // One transaction: the call row, its touch and what the outcome does to
   // the cadences land together, or none of them does.
-  const { callId, stepPlay } = ledger.inTransaction(() =>
+  const { callId, stepPlay, replay } = ledger.inTransaction(() =>
     applyCallOutcome(prospectId, req, {
       outcome,
       note,
@@ -878,7 +878,8 @@ export function recordCall(
       member,
     }),
   );
-  logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
+  if (!replay)
+    logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
   return ledger.getCall(callId)!;
 }
 
@@ -934,16 +935,17 @@ function applyCallOutcome(
     now: Date;
     member: string | null;
   },
-): { callId: number; stepPlay: string | null } {
+): { callId: number; stepPlay: string | null; replay?: true } {
   const ledger = getLedger();
   const { outcome, note, confirmed, durationSec, cfg, now, member } = ctx;
   const replayed =
     req.callId == null && req.clientKey ? ledger.callByClientKey(req.clientKey) : null;
   if (replayed && replayed.prospectId !== prospectId)
     throw new CallLogError("that save belongs to another prospect's call", 409);
-  // A create that landed, sent again (its answer was lost): the outcome as
-  // before, but not its notes or hold over what a correction set since.
-  const landed = replayed?.outcome != null;
+  // A create that landed, sent again (its answer was lost): the call stands
+  // as stored. Everything it did was written with it; a correction since
+  // is not this request's to undo.
+  if (replayed?.outcome != null) return { callId: replayed.id, stepPlay: null, replay: true };
   const existingId = req.callId ?? replayed?.id ?? null;
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
@@ -990,12 +992,12 @@ function applyCallOutcome(
         id: existingId,
         prospectId,
         outcome,
-        note: landed ? null : note,
+        note,
         durationSec,
         playName,
         ...(req.commitments ? { commitments: req.commitments } : {}),
         scriptTechnique,
-        ...(landed ? {} : confirmed),
+        ...confirmed,
         ...(req.suggestedNotes ? { suggestedNotes: req.suggestedNotes } : {}),
         ...(req.noteSuggested ? { noteSuggested: true } : {}),
       })
@@ -1045,11 +1047,7 @@ function applyCallOutcome(
   if (outcome === "wrong_number") ledger.clearProspectPhone(prospectId, dialled, country);
   // A repeat of a not_now (a retried save) with no date keeps the deadline
   // the first set: the default counts from when it was logged, not retried.
-  if (
-    outcome === "not_now" &&
-    !landed &&
-    !(existing?.outcome === "not_now" && req.holdUntil === undefined)
-  ) {
+  if (outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)) {
     const until = holdUntilIso(req.holdUntil, now);
     for (const c of ledger.listCadencesForProspect(prospectId)) {
       if (c.status !== "active") continue;
