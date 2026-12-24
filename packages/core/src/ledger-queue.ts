@@ -917,6 +917,21 @@ export class QueueStore {
     );
   }
 
+  /** The newest row a first call closed for this prospect (and play): never a row sent by email. */
+  callClosedRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return (
+      (this.db
+        .query(
+          `SELECT q.* FROM target_queue q
+            WHERE q.prospect_id = ?1 AND q.status = 'sent' AND q.channel = 'call'
+              AND EXISTS (SELECT 1 FROM queue_call_reached r WHERE r.queue_id = q.id)
+              AND (?2 IS NULL OR q.play_name = ?2)
+            ORDER BY q.id DESC LIMIT 1`,
+        )
+        .get(prospectId, playName ?? null) as QueueRow) ?? null
+    );
+  }
+
   /** A prospect's approved rows waiting for their first call (channel `call`, unsent). */
   firstCallRowsFor(prospectId: number): QueueRow[] {
     return this.db

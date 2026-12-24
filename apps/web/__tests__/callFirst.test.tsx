@@ -349,6 +349,11 @@ describe("the offer picker in the dial panel", () => {
     const fixed = picker({ ...offer, at: "cadence", queueId: null, fixed: true });
     expect(fixed).toContain("This offer was already sent, so it stays.");
     expect(fixed).not.toContain("Use this");
+    // The row a first call closed: the offer is shown, with why it cannot be switched.
+    const closed = picker({ ...offer, fixed: true, closed: true });
+    expect(closed).toContain("Audit your renewals");
+    expect(closed).toContain("Their queue row is closed, so it can&#x27;t be switched here.");
+    expect(closed).not.toContain("Use this");
     expect(picker(offer, true)).toMatch(/<button[^>]*disabled=""[^>]*>Use this/);
   });
 

@@ -181,13 +181,21 @@ export function sequenceOfferRecord(input: {
 /** Where a prospect's offer for a play is kept (`prospectOfferHome`). */
 export type ProspectOfferHome =
   | { at: "cadence"; record: SequenceOfferRecord; active: boolean }
-  | { at: "queue"; queueId: number; offer: ProspectOffer | null; candidates: ProspectOffer[] };
+  | {
+      at: "queue";
+      queueId: number;
+      offer: ProspectOffer | null;
+      candidates: ProspectOffer[];
+      /** The row is one a first call closed: read, never changed. */
+      closed: boolean;
+    };
 
 /**
  * Where a prospect's offer for a play is kept: the cadence when one exists
  * (`sequenceOfferRecord`), else the newest unsent queue row linked to them
- * (`payload.offer`), which is all there is before a first call. Null when
- * they have neither. Never throws.
+ * (`payload.offer`), which is all there is before a first call, else the row
+ * a first call closed (never one sent by email). Null when they have none
+ * of these. Never throws.
  */
 export function prospectOfferHome(prospectId: number, playName: string): ProspectOfferHome | null {
   try {
@@ -200,7 +208,8 @@ export function prospectOfferHome(prospectId: number, playName: string): Prospec
         active: cadence.status === "active",
       };
     }
-    const row = ledger.unsentQueueRowFor(prospectId, playName);
+    const unsent = ledger.unsentQueueRowFor(prospectId, playName);
+    const row = unsent ?? ledger.callClosedRowFor(prospectId, playName);
     if (!row) return null;
     const payload = tryParseJsonObject<JsonRecord>(row.payload_json, {});
     return {
@@ -208,6 +217,7 @@ export function prospectOfferHome(prospectId: number, playName: string): Prospec
       queueId: row.id,
       offer: isProspectOffer(payload["offer"]) ? payload["offer"] : null,
       candidates: offerCandidatesOf(payload),
+      closed: !unsent,
     };
   } catch {
     return null;

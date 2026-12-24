@@ -62,7 +62,11 @@ export function CallOffer({ row, disabled = false }: { row: Row; disabled?: bool
       <div className="mt-1 text-ink-cream">{view.offer?.offer ?? "No offer picked yet."}</div>
       {view.offer?.return && <div className="mt-0.5 text-ink-muted">{view.offer.return}</div>}
       {view.fixed ? (
-        <div className="mt-1 text-ink-faint">This offer was already sent, so it stays.</div>
+        <div className="mt-1 text-ink-faint">
+          {view.closed
+            ? "This is the offer of their first call. Their queue row is closed, so it can't be switched here."
+            : "This offer was already sent, so it stays."}
+        </div>
       ) : (
         others.length > 0 && (
           <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">

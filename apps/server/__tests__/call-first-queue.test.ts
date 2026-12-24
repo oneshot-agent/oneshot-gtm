@@ -459,6 +459,29 @@ describe("the offer before any cadence", () => {
     });
   });
 
+  it("after a conversation closed the row, the offer is still served, read-only", async () => {
+    const { id, prospectId } = await firstCall();
+    expect((await log(prospectId, { outcome: "interested", playName: PLAY })).status).toBe(200);
+    expect(row(id).status).toBe("sent");
+    // The second call's brief restates the same offer, and says where it is kept.
+    const second = await brief(prospectId);
+    expect(second.brief.offerSnapshot!.offer).toBe(OFFERS[0]!.offer);
+    expect(second.offer).toMatchObject({ at: "queue", queueId: id });
+    expect(await offerOf(prospectId)).toMatchObject({
+      at: "queue",
+      queueId: id,
+      fixed: true,
+      closed: true,
+      offer: { offer: OFFERS[0]!.offer },
+    });
+    // The queue's offer route changes only a pending or approved row.
+    const refused = await queueOfferRoute(post(`queue/${id}/offer`, { select: 1 }), {
+      id: String(id),
+    });
+    expect(refused.status).toBe(409);
+    expect(JSON.parse(row(id).payload_json).offer.offer).toBe(OFFERS[0]!.offer);
+  });
+
   it("answers no offer for an unknown prospect or one with nothing queued", async () => {
     const res = callOfferRoute(
       new Request("http://127.0.0.1:3030/api/prospects/99999/call-offer"),

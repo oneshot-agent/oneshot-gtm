@@ -88,6 +88,8 @@ export interface CallOfferView {
   /** The ranked offers, the active one among them; `{ select: index }` picks one. */
   candidates: { offer: string; return?: string; active: boolean }[];
   fixed: boolean;
+  /** The offer is on the queue row their first call closed: read from there, fixed. */
+  closed?: true;
 }
 
 /**

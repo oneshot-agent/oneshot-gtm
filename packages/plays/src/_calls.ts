@@ -548,7 +548,7 @@ export function cachedBriefTechnique(
 /**
  * The play a brief outside a call step is written for: the one named, else
  * their live or last one, else the play of their unsent queue row (someone
- * not contacted yet).
+ * not contacted yet), else of the row a first call closed.
  */
 function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
   const ledger = getLedger();
@@ -557,6 +557,7 @@ function briefPlay(prospectId: number, playName: string | null | undefined): str
     ledger.listCadencesForProspect(prospectId).find((c) => c.status === "active")?.play_name ||
     ledger.latestSentPlayForProspect(prospectId) ||
     ledger.unsentQueueRowFor(prospectId)?.play_name ||
+    ledger.callClosedRowFor(prospectId)?.play_name ||
     null
   );
 }
@@ -594,8 +595,9 @@ export function callOfferView(prospectId: number, playName?: string | null): Cal
       if (typeof c.return === "string" && c.return) view.return = c.return;
       return view;
     }),
-    // What the first email carried is what was sent; an ended cadence takes no change.
-    fixed: cadence && (home.record.introCarriedOffer || !home.active),
+    // What the first email carried is what was sent; an ended cadence and a closed row take no change.
+    fixed: cadence ? home.record.introCarriedOffer || !home.active : home.closed,
+    ...(!cadence && home.closed ? { closed: true as const } : {}),
   };
 }
 

@@ -2759,6 +2759,11 @@ export class Ledger {
     return this.queue.unsentQueueRowFor(prospectId, playName);
   }
 
+  /** @see ledger-queue.ts#QueueStore.callClosedRowFor */
+  callClosedRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return this.queue.callClosedRowFor(prospectId, playName);
+  }
+
   /** @see ledger-queue.ts#QueueStore.firstCallRowsFor */
   firstCallRowsFor(prospectId: number): QueueRow[] {
     return this.queue.firstCallRowsFor(prospectId);

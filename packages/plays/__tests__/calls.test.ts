@@ -2964,9 +2964,64 @@ describe("a call as the first touch", () => {
       offerKey: picked.key,
     });
     expect(next.offer).toEqual({ key: picked.key, offer: "Cut one vendor this quarter" });
-    // Dialled before the new brief loaded, the call names none and takes the offer in force.
+    // Dialled before the new brief loaded, the call names none: it takes the
+    // offer in force, the picked one, and says it was not matched to a brief.
     const unnamed = recordCall(prospectId, { outcome: "gatekeeper", playName: PLAY });
-    expect(unnamed.offer).toEqual({ key: picked.key, offer: "Cut one vendor this quarter" });
+    expect(unnamed.offer).toEqual({
+      key: picked.key,
+      offer: "Cut one vendor this quarter",
+      unverified: true,
+    });
+  });
+
+  it("after a conversation closed the row, the next brief and call still read its offer", async () => {
+    callsOn();
+    const { id, prospectId } = firstCall({ offer: OFFERS[0], offerCandidates: OFFERS });
+    responses.push(BRIEF_JSON, BRIEF_JSON);
+    const first = (await callBriefFor({ prospectId, playName: PLAY })).offerSnapshot!;
+    recordCall(prospectId, { outcome: "interested", offerRef: first.ref, offerKey: first.key });
+    expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
+    expect(ledger.listCadencesForProspect(prospectId)).toEqual([]);
+
+    const prospect = ledger.getProspectById(prospectId)!;
+    expect(sequenceOffer(prospect, PLAY)).toMatchObject({ offer: "Audit your renewals" });
+    // The second call is opened from the call list, with no play named.
+    const second = await callBriefFor({ prospectId, regenerate: true });
+    expect(prompts.at(-1)).toContain("Audit your renewals");
+    expect(second.offerSnapshot).toMatchObject({ key: first.key, offer: "Audit your renewals" });
+    const later = recordCall(prospectId, {
+      outcome: "meeting_booked",
+      offerRef: second.offerSnapshot!.ref,
+      offerKey: second.offerSnapshot!.key,
+    });
+    expect(later.offer).toEqual({ key: first.key, offer: "Audit your renewals" });
+    // The picker shows it, and that it no longer changes: the row is closed.
+    expect(callOfferView(prospectId)).toMatchObject({
+      at: "queue",
+      queueId: id,
+      playName: PLAY,
+      fixed: true,
+      closed: true,
+      offer: { offer: "Audit your renewals" },
+      candidates: [{ active: true }, { active: false }],
+    });
+    expect(ledger.patchLiveQueuePayload({ id, patch: { offer: OFFERS[1] } })).toBe(false);
+  });
+
+  it("a row sent by email is never where the offer is read", () => {
+    callsOn();
+    const id = queued({ offer: OFFERS[0], offerCandidates: OFFERS });
+    const prospectId = ledger.upsertProspect({ name: "Dana Smith", email: `dana${k}@acme.test` });
+    ledger.setQueueProspectId(id, prospectId);
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(sequenceOffer(ledger.getProspectById(prospectId)!, PLAY)).toMatchObject({
+      offer: "Audit your renewals",
+    });
+    ledger.setQueueStatus({ id, status: "sent" });
+    expect(sequenceOffer(ledger.getProspectById(prospectId)!, PLAY)).toBeNull();
+    expect(callOfferView(prospectId, PLAY)).toBeNull();
+    // Nor is a call row an older writer marked sent without a call closing it.
+    expect(ledger.callClosedRowFor(prospectId)).toBeNull();
   });
 
   it("a cadence's own offer wins once one exists, and one the intro carried is fixed", () => {

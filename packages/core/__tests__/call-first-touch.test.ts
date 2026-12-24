@@ -265,6 +265,17 @@ describe("a first call in the ledger", () => {
     });
   });
 
+  it("the row a call closed is found for its offer, until it is reopened", () => {
+    const { id, prospectId } = firstCallRow();
+    expect(ledger.callClosedRowFor(prospectId)).toBeNull();
+    const callId = boundCall(prospectId, id, "not_now");
+    ledger.recordFirstCallReached({ id, callId, metadata: {} });
+    expect(ledger.callClosedRowFor(prospectId, "show-hn")!.id).toBe(id);
+    expect(ledger.callClosedRowFor(prospectId, "other-play")).toBeNull();
+    ledger.reopenFirstCallRow({ id, callId, email: true });
+    expect(ledger.callClosedRowFor(prospectId)).toBeNull();
+  });
+
   it("reopens a row its call closed, unless something was built on the conversation", () => {
     const { id, prospectId } = firstCallRow();
     const callId = boundCall(prospectId, id, "not_now");
