@@ -17,6 +17,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { latestSentPlayForProspect, listCadencesForProspect } from "./ledger-cadence.ts";
 import { getCallOffer } from "./ledger-calls.ts";
+import { QueueStore } from "./ledger-queue.ts";
 import { sqliteToIso, toSqliteUtc } from "./time.ts";
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -38,9 +39,10 @@ const namedOf = (value: unknown): NamedOfferRef | null =>
 /**
  * The named offer version a deal outcome is recorded under: the one the
  * offer of the prospect's latest conversation call was fitted from, else the
- * one of the offer their sequence carries now (the play named, else their
- * active one, else the last one sent, as a call brief picks it). Null when
- * that offer was fitted from none, or there is no offer.
+ * one of their current offer, found as a call brief finds it: on the cadence
+ * of the play named (else their active one, the last sent, their queue
+ * row's), and with no cadence on their unsent queue row or the row a first
+ * call closed. Null when that offer was fitted from none, or there is none.
  */
 export function prospectOfferStamp(
   db: Database,
@@ -56,12 +58,23 @@ export function prospectOfferStamp(
   const kept = call ? getCallOffer(db, call.id) : null;
   if (kept) return kept.named ?? null;
 
+  const queue = new QueueStore(db);
   const cadences = listCadencesForProspect(db, input.prospectId);
   const playName =
     input.playName ||
     cadences.find((c) => c.status === "active")?.play_name ||
-    latestSentPlayForProspect(db, input.prospectId);
-  const stored = parseObject(cadences.find((c) => c.play_name === playName)?.offer_json)?.["offer"];
+    latestSentPlayForProspect(db, input.prospectId) ||
+    queue.unsentQueueRowFor(input.prospectId)?.play_name ||
+    queue.callClosedRowFor(input.prospectId)?.play_name;
+  if (!playName) return null;
+  const cadence = cadences.find((c) => c.play_name === playName);
+  const json = cadence
+    ? cadence.offer_json
+    : (
+        queue.unsentQueueRowFor(input.prospectId, playName) ??
+        queue.callClosedRowFor(input.prospectId, playName)
+      )?.payload_json;
+  const stored = parseObject(json)?.["offer"];
   const offer = stored && typeof stored === "object" ? (stored as Record<string, unknown>) : null;
   const text = offer?.["offer"];
   const has = typeof text === "string" && !!text.trim() && typeof offer?.["steps"] === "string";

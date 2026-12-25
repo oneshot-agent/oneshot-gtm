@@ -162,7 +162,7 @@ A field counts as suggested while its text started from the transcript, even aft
 
 Objections and next steps are read only from what you confirmed. The transcript's suggestion is never counted.
 
-**Recording a paid pilot.** Log the outcome `pilot_paid` for the prospect: the trophy button on their row in **Cadences**, or **Log outcome** under an email reply. `deal_won` records the contract, and `deal_lost` or `ghosted` a loss. An outcome is recorded under the offer of the prospect's latest call where you spoke. With no such call, or one that kept no offer, it is the offer their sequence carries. An outcome with no offer on record counts in the row for no named offer.
+**Recording a paid pilot.** Log the outcome `pilot_paid` for the prospect: the trophy button on their row in **Cadences**, or **Log outcome** under an email reply. `deal_won` records the contract, and `deal_lost` or `ghosted` a loss. An outcome is recorded under the offer of the prospect's latest call where you spoke. With no such call, or one that kept no offer, it is the offer their sequence carries, or the one on their queue row while they have no sequence. An outcome with no offer on record counts in the row for no named offer.
 
 ## Ringing your phone (bridged calls)
 
