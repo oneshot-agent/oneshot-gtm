@@ -403,18 +403,14 @@ export function offerSetupCurrent(stored: { setupHash?: unknown }, cfg: OfferSet
 /**
  * Each configured named offer's current version, by id, for an offer about
  * to be fitted: a body edited since is recorded as the next version here
- * (`ensureNamedOfferVersion`). A demo install writes nothing and reads the
- * version it has. An id is left out when its version is not known.
+ * (`ensureNamedOfferVersion`). An id is left out when its version could not
+ * be read or stored.
  */
 export function namedOfferVersions(setup: OfferSetup | null): Map<string, number> {
   const out = new Map<string, number>();
-  const readOnly = process.env["ONESHOT_GTM_DEMO"] === "1";
   for (const offer of setup?.named ?? []) {
     try {
-      const version = readOnly
-        ? getLedger().namedOfferVersionOf(offer)
-        : getLedger().ensureNamedOfferVersion(offer);
-      if (version !== null) out.set(offer.id, version);
+      out.set(offer.id, getLedger().ensureNamedOfferVersion(offer));
     } catch (err) {
       logEvent(
         "error.swallowed",
@@ -929,8 +925,9 @@ export function lintOffer(
     if (!research.includes(bare) && !holdsNumber(own, bare))
       flags.push(`number-not-in-research:${n}`);
   }
-  if (parts.level === "researched") {
-    if (parts.evidence.length === 0) flags.push("no-evidence");
+  if (parts.level === "researched" && parts.evidence.length === 0) flags.push("no-evidence");
+  // With a setup the evidence is shown as facts before a call, whatever the level.
+  if (parts.level === "researched" || setup) {
     for (const quote of parts.evidence) {
       const q = normalizeForMatch(quote).replace(/^["']|["']$/g, "");
       if (q && !haystack.includes(q)) flags.push(`evidence-not-in-research:${clip(quote, 40)}`);
@@ -984,10 +981,13 @@ function holdsNumber(text: string, n: string): boolean {
 const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9";
 const joinsDigits = (c: string | undefined): boolean => c === "," || c === ".";
 
-/** A fitted offer's own named offer, as the text its numbers may come from; empty for none. */
+/**
+ * A fitted offer's own named offer, as the text its numbers may come from;
+ * empty for none. Its `problem` is a hypothesis, so a number there is no fact.
+ */
 function namedOfferText(named: OfferFitParts["named"], setup: OfferSetup | null): string {
   const own = setup?.named.find((o) => o.id === named?.id);
-  return own ? `${own.problem} ${own.work} ${own.verify}` : "";
+  return own ? `${own.work} ${own.verify}` : "";
 }
 
 /** The approved entry a `terms` text names, whitespace, case and a closing period aside; null for none. */

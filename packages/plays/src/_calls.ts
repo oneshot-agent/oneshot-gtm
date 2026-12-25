@@ -27,6 +27,7 @@ import {
   companySizeOf,
   matchesProspectMetrics,
   roleGroupOf,
+  saysPrice,
 } from "@oneshot-gtm/shared-types";
 import {
   CALL_REPLY_OUTCOMES,
@@ -55,7 +56,7 @@ import {
   type ProspectRecord,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
-import { allowedSpanPattern, firstNameFrom, lintEmail, quotesSpan, voiceBlock } from "./_lib.ts";
+import { allowedSpanPattern, firstNameFrom, lintEmail, voiceBlock } from "./_lib.ts";
 import { callTechniqueBlock, callTechniqueFor } from "./_call-technique.ts";
 import {
   approvedTerm,
@@ -300,36 +301,13 @@ export const PRICING_DEFERRAL =
   "I don't want to put a number on it before we've scoped the work together. Let's agree what it covers first, and then I'll come back with terms.";
 
 /**
- * The line for a price question, never the model's own wording. With
- * approved terms it is one entry as the founder wrote it: the one the model
- * returned or quoted, else the offer's own term, else the first. With none
- * it is `PRICING_DEFERRAL`.
+ * The line for a price question, never the model's own wording: the approved
+ * entry the model returned, else the offer's own term, as the founder wrote
+ * it. With neither, or with no approved terms, it is `PRICING_DEFERRAL`.
  */
 function pricingLine(chosen: string, guide: CallGuide): string {
-  if (guide.terms.length === 0) return PRICING_DEFERRAL;
-  return (
-    approvedTerm(chosen, guide.terms) ??
-    guide.terms.find((term) => quotesSpan(chosen, term)) ??
-    guide.offerTerms ??
-    guide.terms[0]!
-  );
+  return approvedTerm(chosen, guide.terms) ?? guide.offerTerms ?? PRICING_DEFERRAL;
 }
-
-/**
- * What a spoken line says when it names a price or a commercial term: a
- * currency sign or code with a number, an amount per month, year, seat or
- * user, a percentage off, a discount or a free trial. A bare count or a year
- * is none of these. Repeats are bounded, so no line can make a pattern slow.
- */
-const SPOKEN_PRICE: readonly RegExp[] = [
-  /\p{Sc}\s?\d/u,
-  /\b(?:usd|eur|gbp|cad|aud)\s?\d/i,
-  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|dollars?|euros?|pounds?|bucks)\b/i,
-  /\b\d[\d,.]{0,12}\s?[km]\s{1,3}(?:per|a|an|each|every)\s{1,3}(?:month|year|seat|user)\b/i,
-  /\b\d[\d,.]{0,12}\s{0,3}(?:per|\/)\s{0,3}(?:month|year|seat|user)\b/i,
-  /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}off\b/i,
-  /\bdiscount\w{0,6}\b|\bfree trial\b/i,
-];
 
 /** True when the text names a price or a commercial term outside the approved terms as written. */
 export function saysUnapprovedPrice(text: string, approvedTerms: readonly string[]): boolean {
@@ -338,7 +316,7 @@ export function saysUnapprovedPrice(text: string, approvedTerms: readonly string
     const span = allowedSpanPattern(term);
     if (span) rest = rest.replace(span, " ");
   }
-  return SPOKEN_PRICE.some((pattern) => pattern.test(rest));
+  return saysPrice(rest);
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   isCallTechnique,
   NAMED_OFFER_ID,
   NAMED_OFFER_LIMITS,
+  saysPrice,
   type CallRecordMode,
   type CallScriptStyle,
   type CallTechnique,
@@ -134,8 +135,8 @@ function plainEntries(raw: unknown): string[] {
 /**
  * The workspace's named `offers` as every reader takes them. An entry is kept
  * when its id is slug-like and not seen before, and `problem`, `question`,
- * `work` and `verify` are non-empty text within `NAMED_OFFER_LIMITS`; anything
- * else is dropped whole, never cut short. A missing `name` reads as the id.
+ * `work` and `verify` are non-empty text within `NAMED_OFFER_LIMITS` that
+ * names no price; anything else is dropped whole, never cut short. A missing `name` reads as the id.
  */
 export function namedOffersOf(cfg: { offers?: unknown }): NamedOffer[] {
   const out: NamedOffer[] = [];
@@ -161,6 +162,8 @@ export function namedOffersOf(cfg: { offers?: unknown }): NamedOffer[] {
     if ([...Object.values(body), audience].some((v) => v.length > NAMED_OFFER_LIMITS.text))
       continue;
     if (name.length > NAMED_OFFER_LIMITS.name) continue;
+    // A price is an approved term, never part of an offer's body.
+    if ([...Object.values(body), audience].some(saysPrice)) continue;
     out.push({ id, name, ...body, ...(audience ? { audience } : {}) });
     if (out.length === NAMED_OFFER_LIMITS.offers) break;
   }

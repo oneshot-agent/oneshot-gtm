@@ -60,3 +60,24 @@ export function isNamedOfferRef(value: unknown): value is NamedOfferRef {
     v.version > 0
   );
 }
+
+/**
+ * How a price or a commercial term is said: a currency sign, code or word
+ * with a number, an amount per month, year, seat or user, an amount "flat",
+ * a percentage off, a discount, a free trial or a free month. A bare count
+ * or a year is none of these. Repeats are bounded, so no text makes one slow.
+ */
+const PRICE_SAID: readonly RegExp[] = [
+  /\p{Sc}\s?\d/u,
+  /\b(?:usd|eur|gbp|cad|aud|dollars?|euros?|pounds?)\s?\d/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|dollars?|euros?|pounds?|bucks)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|year|seat|user)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}flat\b/i,
+  /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}off\b/i,
+  /\bdiscount\w{0,6}\b|\bfree\s{1,3}(?:trial|month|year)\b|\b(?:month|year)s?\s{1,3}free\b/i,
+];
+
+/** True when the text names a price or a commercial term (`PRICE_SAID`). */
+export function saysPrice(text: string): boolean {
+  return PRICE_SAID.some((pattern) => pattern.test(text));
+}

@@ -64,7 +64,10 @@ describe("named offer versions", () => {
     expect(ledger.ensureNamedOfferVersion({ ...edited, audience: "sales leaders" })).toBe(3);
     // Put back to its first wording, it is that version again, not a fourth.
     expect(ledger.ensureNamedOfferVersion(offer)).toBe(1);
-    expect(ledger.listNamedOfferVersions(offer.id).map((v) => v.version)).toEqual([1, 2, 3]);
+    expect(ledger.getNamedOfferVersion({ id: offer.id, version: 3 })?.body.audience).toBe(
+      "sales leaders",
+    );
+    expect(ledger.getNamedOfferVersion({ id: offer.id, version: 4 })).toBeNull();
   });
 
   it("keeps an old version readable as it was written", () => {

@@ -377,25 +377,6 @@ describe("an offer fitted from a named offer", () => {
     expect(llm.maxTokens).toEqual([6000, 6000, 6000, 6000]);
   });
 
-  describe("on a demo install", () => {
-    afterEach(() => vi.unstubAllEnvs());
-
-    it("fitting records no version: it reads the one already stored", async () => {
-      vi.stubEnv("ONESHOT_GTM_DEMO", "1");
-      const unseen = { ...NAMED, id: "never-recorded" };
-      cfg["offers"] = [NAMED, unseen];
-      const before = getLedger().listNamedOfferVersions(NAMED.id).length;
-      llm.replies = [JSON.stringify({ offers: [fitted, { ...second, named: unseen.id }] })];
-      llm.judge = [scored([["relevant", [1, 1, 1, 1, 1]]])];
-      const { offers } = await deriveOffers({ target, playName: "new-business" });
-      expect(getLedger().listNamedOfferVersions(unseen.id)).toEqual([]);
-      expect(getLedger().listNamedOfferVersions(NAMED.id)).toHaveLength(before);
-      // The offer recorded before the demo keeps its version; the other has none to name.
-      expect(offers.map((o) => o.named?.id)).toEqual([NAMED.id]);
-      expect(offers[0]!.named!.version).toBeGreaterThan(0);
-    });
-  });
-
   it("mid-sequence the thread's work comes first: an offer may fit no named offer", async () => {
     const { named: _named, ...unnamed } = fitted;
     llm.replies = [JSON.stringify({ offers: [unnamed] })];
@@ -506,6 +487,35 @@ describe("the fitted offer's lint", () => {
     expect(lintOffer(fit, research).length).toBe(4);
     // What is assumed still needs the research, whatever the named offer says.
     expect(under(sized, { value: "could reopen 50 deals" })).toEqual(["hypothesis-as-fact:50"]);
+  });
+
+  it("a number in the named offer's problem is a hypothesis, not a fact to repeat", () => {
+    const guessed = { ...NAMED, problem: "teams lose about 18% of renewals to timing" };
+    const flags = lintOffer(
+      { ...parts, offer: "win back the 18% of renewals lost to timing since the crm move" },
+      research,
+      "",
+      "",
+      [],
+      { named: [guessed], terms: TERMS },
+    );
+    expect(flags).toEqual(["number-not-in-research:18"]);
+  });
+
+  it("checks a role-level offer's evidence against the research once a setup is configured", () => {
+    const role = { ...parts, level: "role" as const };
+    const quoting = (evidence: string[]) =>
+      lintOffer({ ...role, evidence }, research, "", "", [], setup);
+    // A named offer or an approved term is the founder's text, never a fact about the firm.
+    expect(quoting([NAMED.problem])).toEqual([
+      `evidence-not-in-research:${NAMED.problem.slice(0, 39)}…`,
+    ]);
+    expect(quoting([PILOT])).toEqual([`evidence-not-in-research:${PILOT.slice(0, 39)}…`]);
+    // Quoted from the research, or none at all: a role-level offer still needs no evidence.
+    expect(quoting(plain.evidence)).toEqual([]);
+    expect(quoting([])).toEqual([]);
+    // Without a setup a role-level offer's evidence is read as it always was.
+    expect(lintOffer({ ...plain, level: "role", evidence: [NAMED.problem] }, research)).toEqual([]);
   });
 
   it("keeps the price, guarantee and number checks on the new fields", () => {

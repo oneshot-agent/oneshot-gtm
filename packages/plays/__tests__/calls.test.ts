@@ -2580,8 +2580,8 @@ describe("the call guide on a named offer and approved terms", () => {
     // The pricing line is the term as the founder wrote it, never the model's sentence.
     expect(out).toMatchObject({ ...GUIDE, pricing: PILOT });
     expect(out.flags).not.toContain("price-not-approved");
-    // Reading a brief writes nothing: the edit is a version once it is saved or fitted.
-    expect(ledger.listNamedOfferVersions(NAMED.id).map((v) => v.version)).toEqual([1]);
+    // Reading a brief writes nothing: the edit is a version once an offer is fitted from it.
+    expect(ledger.getNamedOfferVersion({ id: NAMED.id, version: 2 })).toBeNull();
   });
 
   it("is written again when the terms change or a conversation is confirmed", async () => {
@@ -2653,18 +2653,19 @@ describe("the call guide on a named offer and approved terms", () => {
       expect(out.flags).not.toContain("price-not-approved");
       return out.pricing;
     };
-    // Named exactly, in other case and spacing, or quoted inside a sentence.
+    // Named whole, in other case and spacing.
     expect(await picked(MONTHLY)).toBe(MONTHLY);
     expect(await picked("month to month after the pilot,  1,500 per month")).toBe(MONTHLY);
-    expect(await picked(`Sure, so. ${MONTHLY} That's it.`)).toBe(MONTHLY);
-    // Reworded, invented or missing: the offer's own term, never the model's text.
+    // Wrapped in a sentence, reworded, invented or missing: the offer's own term.
+    expect(await picked(`Sure, so. ${MONTHLY} That's it.`)).toBe(PILOT);
     expect(await picked("It's two grand, so $2,000 all in, or 20% off if you sign now.")).toBe(
       PILOT,
     );
     expect(await picked("")).toBe(PILOT);
-    // No term on the offer: the first approved one.
+    // No pick and no term on the offer: the deferral, never a term nobody chose.
     fit(id, { terms: undefined, offer: "Renegotiate next quarter's renewals" });
-    expect(await picked("about 2k a month")).toBe(PILOT);
+    expect(await picked("about 2k a month")).toBe(PRICING_DEFERRAL);
+    expect(await picked(PILOT)).toBe(PILOT);
   });
 
   it("a price in a spoken line that is not an approved term raises price-not-approved", async () => {
@@ -2696,7 +2697,7 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(callBriefFlags(priced)).not.toContain("price-not-approved");
   });
 
-  it("hears a price in the ways one is said, and not in a count or a year", () => {
+  it("hears a price in the ways one is said with a digit, and not in a count or a year", () => {
     const said = [
       "it's $500",
       "that's € 40 each",
@@ -2710,6 +2711,11 @@ describe("the call guide on a named offer and approved terms", () => {
       "10 percent off",
       "we could do a discount",
       "there's a free trial",
+      "It is about 500 a month",
+      "We do it for 2,000 flat",
+      "first month free",
+      "a free month to start",
+      "dollars 500 would cover it",
     ];
     for (const line of said) expect(saysUnapprovedPrice(line, []), line).toBe(true);
     const unsaid = [
@@ -2720,6 +2726,9 @@ describe("the call guide on a named offer and approved terms", () => {
       "about 20% of renewals slip",
       "a team of 5 m and a",
       "24/7 cover",
+      "a flat structure of 3 teams",
+      // Number words are not parsed.
+      "five hundred dollars",
     ];
     for (const line of unsaid) expect(saysUnapprovedPrice(line, []), line).toBe(false);
     // An approved term is exempt only as written, whole.
@@ -2755,7 +2764,7 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(prompts.slice(1).join("\n")).not.toMatch(/APPROVED TERMS|call-guide/);
     // The play makes offers again: the guide is back.
     cfg = { ...cfg, noOfferPlays: [] };
-    expect((await callBriefFor({ prospectId: id, playName: PLAY })).pricing).toBe(PILOT);
+    expect((await callBriefFor({ prospectId: id, playName: PLAY })).pricing).toBe(PRICING_DEFERRAL);
   });
 
   it("asks the named offer's own question when the model gives none", async () => {

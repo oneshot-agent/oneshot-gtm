@@ -54,6 +54,7 @@ import {
 import {
   NAMED_OFFER_ID,
   NAMED_OFFER_LIMITS,
+  saysPrice,
   type DomainPoolView,
   type LinkedInReadsView,
   type LlmProvider,
@@ -642,7 +643,6 @@ function applySetup(body: SetupRequest, member: string | null): void {
 
   const previousAI = aiFingerprint();
   saveServerConfig(merged, member, "setup");
-  if (body.offers !== undefined) recordNamedOfferVersions(merged);
 
   for (const id of remove) {
     try {
@@ -1336,20 +1336,6 @@ export function mergeApprovedTerms(
   );
 }
 
-/**
- * A saved named offer's body is its next version from the save on, so no
- * read ever has to record one. Never fails the save: an offer whose version
- * could not be stored gets it when it is next fitted.
- */
-function recordNamedOfferVersions(cfg: OneShotConfig): void {
-  try {
-    const ledger = getLedger();
-    for (const offer of namedOffersOf(cfg)) ledger.ensureNamedOfferVersion(offer);
-  } catch {
-    // The config is saved either way.
-  }
-}
-
 const NAMED_OFFER_TEXTS = ["name", "problem", "question", "work", "verify"] as const;
 
 const isJsonObject = (e: unknown): e is Record<string, unknown> =>
@@ -1359,8 +1345,8 @@ const isJsonObject = (e: unknown): e is Record<string, unknown> =>
  * Named `offers` merge: `undefined` keeps the stored list, `null` or `[]`
  * clears it. Each entry needs a slug-like id no other entry has and a
  * `name`, `problem`, `question`, `work` and `verify`; `audience` is optional.
- * Anything missing, repeated or over `NAMED_OFFER_LIMITS` is a 400, so a
- * mistake is caught at the save instead of the offer quietly not being used.
+ * Anything missing, repeated, over `NAMED_OFFER_LIMITS` or naming a price
+ * is a 400, so a mistake is caught at the save instead of the offer quietly not being used.
  */
 export function mergeNamedOffers(
   incoming: SetupRequest["offers"],
@@ -1396,6 +1382,11 @@ export function mergeNamedOffers(
       const max = field === "name" ? NAMED_OFFER_LIMITS.name : NAMED_OFFER_LIMITS.text;
       if (flatText(entry[field]).length > max) {
         throw new SetupValidationError(`offers: ${id}: ${field} is at most ${max} characters`);
+      }
+      if (field !== "name" && saysPrice(flatText(entry[field]))) {
+        throw new SetupValidationError(
+          `offers: ${id}: ${field} names a price; prices go in approvedTerms`,
+        );
       }
     }
   }

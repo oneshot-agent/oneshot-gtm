@@ -203,8 +203,6 @@ import {
 import {
   ensureNamedOfferVersion as namedEnsureVersion,
   getNamedOfferVersion as namedGetVersion,
-  namedOfferVersionOf as namedVersionOf,
-  listNamedOfferVersions as namedListVersions,
 } from "./ledger-named-offers.ts";
 import type { CallRecordView } from "@oneshot-gtm/shared-types";
 import { normalizePhone } from "./phone-timezone.ts";
@@ -2175,21 +2173,11 @@ export class Ledger {
     return namedEnsureVersion(this.db, offer);
   }
 
-  /** @see ledger-named-offers.ts#namedOfferVersionOf */
-  namedOfferVersionOf(offer: Parameters<typeof namedVersionOf>[1]): number | null {
-    return namedVersionOf(this.db, offer);
-  }
-
   /** @see ledger-named-offers.ts#getNamedOfferVersion */
   getNamedOfferVersion(
     ref: Parameters<typeof namedGetVersion>[1],
   ): ReturnType<typeof namedGetVersion> {
     return namedGetVersion(this.db, ref);
-  }
-
-  /** @see ledger-named-offers.ts#listNamedOfferVersions */
-  listNamedOfferVersions(offerId: string): ReturnType<typeof namedListVersions> {
-    return namedListVersions(this.db, offerId);
   }
 
   /** @see ledger-calls.ts#getBridgedCall */

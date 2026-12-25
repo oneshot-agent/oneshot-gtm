@@ -40,44 +40,37 @@ export function namedOfferBodyHash(offer: NamedOfferBody): string {
     .slice(0, 16);
 }
 
-/** The stored version of this named offer's current body; null when it was never recorded. Reads only. */
-export function namedOfferVersionOf(db: Database, offer: NamedOffer): number | null {
-  const row = db
-    .query("SELECT version FROM named_offer_versions WHERE offer_id = ? AND body_hash = ?")
-    .get(offer.id, namedOfferBodyHash(offer)) as { version: number } | null;
-  return row?.version ?? null;
-}
-
 /**
  * The version of this named offer's current body, adding the next number when
  * the body is new. A rename alone adds none, and a body put back to an
  * earlier wording reads as that earlier version. One statement checks and
- * inserts under the write lock, so two callers never add the same body twice
- * or the same number to two bodies.
+ * inserts under the write lock, so two callers never add the same body twice.
  */
 export function ensureNamedOfferVersion(db: Database, offer: NamedOffer): number {
   const hash = namedOfferBodyHash(offer);
-  const read = (): number | null => namedOfferVersionOf(db, offer);
-  // A second pass only if another body took the number between the read and the write.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const known = read();
-    if (known !== null) return known;
-    db.prepare(
-      `INSERT INTO named_offer_versions (offer_id, version, body_json, body_hash, created_at)
-       SELECT ?, COALESCE((SELECT MAX(version) FROM named_offer_versions WHERE offer_id = ?), 0) + 1,
-              ?, ?, ?
-       WHERE NOT EXISTS (SELECT 1 FROM named_offer_versions WHERE offer_id = ? AND body_hash = ?)
-       ON CONFLICT DO NOTHING`,
-    ).run(
-      offer.id,
-      offer.id,
-      JSON.stringify(namedOfferBody(offer)),
-      hash,
-      new Date().toISOString(),
-      offer.id,
-      hash,
-    );
-  }
+  const read = (): number | null =>
+    (
+      db
+        .query("SELECT version FROM named_offer_versions WHERE offer_id = ? AND body_hash = ?")
+        .get(offer.id, hash) as { version: number } | null
+    )?.version ?? null;
+  const known = read();
+  if (known !== null) return known;
+  db.prepare(
+    `INSERT INTO named_offer_versions (offer_id, version, body_json, body_hash, created_at)
+     SELECT ?, COALESCE((SELECT MAX(version) FROM named_offer_versions WHERE offer_id = ?), 0) + 1,
+            ?, ?, ?
+     WHERE NOT EXISTS (SELECT 1 FROM named_offer_versions WHERE offer_id = ? AND body_hash = ?)
+     ON CONFLICT DO NOTHING`,
+  ).run(
+    offer.id,
+    offer.id,
+    JSON.stringify(namedOfferBody(offer)),
+    hash,
+    new Date().toISOString(),
+    offer.id,
+    hash,
+  );
   const version = read();
   if (version === null) throw new Error(`named offer ${offer.id}: version not stored`);
   return version;
@@ -107,14 +100,4 @@ export function getNamedOfferVersion(db: Database, ref: NamedOfferRef): NamedOff
     )
     .get(ref.id, ref.version) as VersionRow | null;
   return row ? toVersion(row) : null;
-}
-
-/** Every stored version of a named offer, oldest first. */
-export function listNamedOfferVersions(db: Database, offerId: string): NamedOfferVersion[] {
-  const rows = db
-    .query(
-      "SELECT offer_id, version, body_json, created_at FROM named_offer_versions WHERE offer_id = ? ORDER BY version",
-    )
-    .all(offerId) as VersionRow[];
-  return rows.flatMap((row) => toVersion(row) ?? []);
 }

@@ -335,6 +335,27 @@ describe("namedOffersOf and approvedTermsOf", () => {
     expect(kept[1]?.name).toBe("unnamed");
   });
 
+  it("drops a named offer that names a price: prices are approved terms", () => {
+    const priced = [
+      { ...offer, id: "flat", work: "review an agreed batch for 2,000 flat." },
+      { ...offer, id: "monthly", verify: "about 500 a month saved" },
+      { ...offer, id: "signed", problem: "deals stall over a $40k threshold" },
+      { ...offer, id: "trial", audience: "teams on a free trial" },
+      { ...offer, id: "asked", question: "would 20% off change it?" },
+    ];
+    expect(namedOffersOf({ offers: [...priced, offer] }).map((o) => o.id)).toEqual([
+      "stalled-deals",
+    ]);
+    // A count, a share or a period is no price, and a name is only a label.
+    const counted = {
+      ...offer,
+      name: "The $2,000 pilot",
+      problem: "about 18% of deals go quiet",
+      work: "review the last 12 months of deals, up to 50 of them",
+    };
+    expect(namedOffersOf({ offers: [counted] })).toHaveLength(1);
+  });
+
   it("reads approved terms like rules, and drops an over-long one instead of cutting it", () => {
     expect(approvedTermsOf({})).toEqual([]);
     expect(
