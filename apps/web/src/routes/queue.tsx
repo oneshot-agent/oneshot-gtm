@@ -2268,7 +2268,8 @@ export function DraftSection({
   // dedup flags block (regenerate until clean, then send); soft review flags
   // (e.g. stale-event) don't. This button IS their review-then-send override.
   const blocking = draft ? blockingFlags(draft.flags) : [];
-  const cleanDraft = draft != null && blocking.length === 0 && !draft.sent && !sendHold;
+  const cleanDraft =
+    draft != null && blocking.length === 0 && !draft.sent && !sendHold && !outdatedDraft;
   // Soft-flagged but otherwise sendable: held for review, founder is overriding.
   const softHold = cleanDraft && draft != null && draft.flags.length > 0;
   // Drafted under an older setup: Send ships it as written only when clicked as Send anyway.
@@ -2331,17 +2332,19 @@ export function DraftSection({
       title={
         sendHold
           ? holdTitle
-          : softHold
-            ? softHoldDetail
-            : cleanDraft && staleDraft
-              ? "Stale — drafted under an older setup. Regenerate the draft, or send it as written."
-              : cleanDraft
-                ? knownConnection
-                  ? "Already connected: no request goes out; the first message comes up on /cadences"
-                  : "Send this prospect now — sends the reviewed draft, as-is"
-                : draft == null
-                  ? "Generate a draft first, then send it"
-                  : `held · ${draftHeld?.next ?? "regenerate the draft"}`
+          : outdatedDraft
+            ? "The offer changed after this draft was written: regenerate it before sending"
+            : softHold
+              ? softHoldDetail
+              : cleanDraft && staleDraft
+                ? "Stale — drafted under an older setup. Regenerate the draft, or send it as written."
+                : cleanDraft
+                  ? knownConnection
+                    ? "Already connected: no request goes out; the first message comes up on /cadences"
+                    : "Send this prospect now — sends the reviewed draft, as-is"
+                  : draft == null
+                    ? "Generate a draft first, then send it"
+                    : `held · ${draftHeld?.next ?? "regenerate the draft"}`
       }
     >
       {sending ? <Loader2 size={11} className="animate-spin" /> : <Send size={11} />}

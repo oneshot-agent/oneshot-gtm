@@ -2968,6 +2968,13 @@ export async function sendDraftRoute(
     );
   }
   if (parsed.sent === true) return jsonResponse({ error: "draft already sent" }, 400, req);
+  if (parsed.offerChanged) {
+    return jsonResponse(
+      { error: "the offer changed after this draft was written; regenerate it before sending" },
+      409,
+      req,
+    );
+  }
   // Written under another config than today's: the founder confirms, or
   // regenerates. A known connection sends no text, whatever the draft says.
   if (

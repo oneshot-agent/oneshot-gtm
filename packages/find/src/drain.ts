@@ -881,18 +881,23 @@ async function dispatchLinkedIn(
         evidenceClause?: unknown;
         knownConnection?: unknown;
         writer?: unknown;
+        offerChanged?: unknown;
       })
     : null;
   // A known-connection row whose read no longer says so was never reviewed as
   // a note: the note drafted now waits for review.
   const wasConnection = saved?.knownConnection != null;
-  // A reviewed note written under an older setup is drafted again, and the
-  // new one waits for review: the founder read the old one, not this.
+  // A reviewed note written under an older setup, or for an offer the row no
+  // longer has, is drafted again, and the new one waits for review: the
+  // founder read the old one, not this.
   const clean =
     saved && !wasConnection && (!Array.isArray(saved.flags) || saved.flags.length === 0)
       ? saved
       : null;
-  const stale = !!clean && draftIsStale(clean, queueDraftConfigKey(row.play_name, row.channel));
+  const stale =
+    !!clean &&
+    (clean.offerChanged != null ||
+      draftIsStale(clean, queueDraftConfigKey(row.play_name, row.channel)));
   const reviewed = stale ? null : clean;
   const note: LinkedInNoteDraft = reviewed
     ? {

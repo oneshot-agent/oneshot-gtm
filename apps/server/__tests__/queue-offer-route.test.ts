@@ -602,6 +602,46 @@ describe("queueOfferRoute: the stored draft", () => {
     expect(draftOf(pending)).toBeNull();
   });
 
+  it("keeps an approved LinkedIn row's reviewed note, marked, and never sends it for the new offer", async () => {
+    const { sendDraftRoute, toView } = await import("../src/api/queue.ts");
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      channel: "linkedin",
+      payload: {
+        name: "Dana",
+        linkedinUrl: "https://www.linkedin.com/in/dana-lee",
+        offer: first,
+        offerCandidates: [first, second],
+      },
+      dedupeKey: "li:dana-lee",
+      source: "find:show-hn",
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.setQueueDraft({
+      id,
+      draft: {
+        subject: "LinkedIn invite",
+        body: "about the old offer",
+        flags: [],
+        sent: false,
+        receiptIds: [],
+        dryRun: true,
+      },
+    });
+    expect((await change(id, { select: 1 })).status).toBe(200);
+    const row = ledger.getQueueRow(id)!;
+    expect(row).toMatchObject({ channel: "linkedin", status: "approved" });
+    const kept = { body: "about the old offer", offerChanged: {} };
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject(kept);
+    expect(toView(row).lastDraft).toMatchObject(kept);
+    const sent = await sendDraftRoute(post({}), { id: String(id) });
+    expect(sent.status).toBe(409);
+    expect(await sent.json()).toEqual({
+      error: "the offer changed after this draft was written; regenerate it before sending",
+    });
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+  });
+
   it("an approved row keeps its approval and has no draft left to send as reviewed", async () => {
     const id = drafted(first, "approved");
     expect((await change(id, { select: 1 })).status).toBe(200);

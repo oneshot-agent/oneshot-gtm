@@ -2204,11 +2204,11 @@ export class QueueStore {
    *
    * `discardDraft` drops the stored draft in the same write;
    * `discardDraftOnOfferChange` only when the patch changes the offer the
-   * draft restates (`offerKeySql`), so an approval stamp keeps it. A row left
-   * approved then has no draft to send as reviewed: the next one is written
-   * from the new offer. An approved hand-sent row's draft may already have
-   * gone out: it is kept, stamped `offerChanged` with the offer key the draft
-   * itself carries (`LastDraft.offerKey`) or none, never the row's own.
+   * draft restates (`offerKeySql`), so an approval stamp keeps it: a row left
+   * approved has no draft to send as reviewed. An approved hand-sent row's
+   * draft may already have gone out, and an approved LinkedIn row's note was
+   * reviewed: either is kept, stamped `offerChanged` with the offer key the
+   * draft itself carries (`LastDraft.offerKey`) or none, never the row's own.
    */
   patchLiveQueuePayload(input: {
     id: number;
@@ -2256,7 +2256,9 @@ export class QueueStore {
         changed &&
         read.usable === 1 &&
         read.status === "approved" &&
-        firstTouchSender(channelOf(read.channel)) === "manual";
+        // Hand-sent, or a LinkedIn note: reviewed text the drain must not replace and send unseen.
+        (firstTouchSender(channelOf(read.channel)) === "manual" ||
+          channelOf(read.channel) === "linkedin");
       const discard = input.discardDraft || (changed && !keep);
       const stamp = keep
         ? `, last_draft_json = CASE WHEN json_type(last_draft_json, '$.offerChanged') IS NULL

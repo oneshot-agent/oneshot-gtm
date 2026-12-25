@@ -1532,10 +1532,11 @@ export interface LastDraft {
   /** The offer version the draft was written from (`offerVersionKey`), when its writer recorded it: an X DM's does. */
   offerKey?: string;
   /**
-   * A hand-sent row only: the row's offer changed after this draft was
-   * written. It may already have been sent, so it is kept for Mark sent
-   * alone: never the draft to copy for the new offer. `offerKey` is the
-   * draft's own, when it carried one; absent, its offer is not known.
+   * The row's offer changed after this draft was written. On a hand-sent row
+   * it may already have gone out: kept for Mark sent alone, never the draft
+   * to copy. On a LinkedIn row it is the note that was reviewed: never sent,
+   * and the drain's replacement waits for review. `offerKey` is the draft's
+   * own, when it carried one; absent, its offer is not known.
    */
   offerChanged?: { offerKey?: string };
 }

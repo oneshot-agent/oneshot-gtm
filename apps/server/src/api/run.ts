@@ -798,6 +798,16 @@ function configKey(
   return key ? { configKey: key } : {};
 }
 
+/** The offer a queue row's payload holds; null for none, or a payload that is not JSON. */
+function storedOffer(payloadJson: string): Record<string, unknown> | null {
+  try {
+    const offer = (JSON.parse(payloadJson) as { offer?: unknown } | null)?.offer;
+    return offer && typeof offer === "object" ? (offer as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Exported for its test. */
 export function persistDraftsToQueue(input: {
   playName: string;
@@ -833,6 +843,12 @@ export function persistDraftsToQueue(input: {
         const current = ledger.getQueueRow(row.id) ?? row;
         const started = input.revisions?.get(dedupeKey);
         if (!draft.sent && started !== undefined && (current.revision ?? 0) !== started) return;
+        // The offer the play wrote the draft from. A grid loaded before an
+        // offer edit submits the old one: that draft is not this row's.
+        const offerKey =
+          draft.offerKey ?? (draft.offer ? ledger.offerVersionKey({ ...draft.offer }) : null);
+        const rowKey = offerKey ? ledger.offerVersionKey(storedOffer(current.payload_json)) : null;
+        if (!draft.sent && offerKey && rowKey && offerKey !== rowKey) return;
         ledger.setQueueDraft({
           id: row.id,
           draft: {
@@ -848,6 +864,7 @@ export function persistDraftsToQueue(input: {
             ...(draft.learningKey ? { learningKey: draft.learningKey } : {}),
             ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
             ...(draft.askKey ? { askKey: draft.askKey } : {}),
+            ...(offerKey ? { offerKey } : {}),
             ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
             // An unsent draft carries the config it was written under.
             ...configKey(input.configKeys, draft.sent, input.playName, row.channel),
