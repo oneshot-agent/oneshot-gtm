@@ -991,6 +991,12 @@ export interface CallsConfig {
    * techniques (`dos`, `pbo`, `context`, `value`, `question`, `callout`).
    */
   scriptArms?: CallTechnique[];
+  /**
+   * The first touch of a row that has a phone: `"call"` puts it on the call
+   * channel (the Calls page) instead of sending the intro email. Default
+   * `"email"`. A row can always be switched by hand.
+   */
+  firstTouch?: "email" | "call";
 }
 
 export type QueueStatus = "pending" | "approved" | "rejected" | "sent" | "expired";
@@ -1164,6 +1170,8 @@ export interface QueueListFilters {
   show?: QueueShowFilter;
   /** An outreach channel, read as `channelOf` reads the column: an unknown value is email. */
   channel?: string;
+  /** Leave out rows waiting for a first call (channel `call`): a run never takes them. */
+  excludeCalls?: boolean;
 }
 
 /** Filters for `Ledger.searchQueue`. The /prospects browse view. */

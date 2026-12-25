@@ -557,4 +557,26 @@ describe("mergeCalls", () => {
   ])("refuses %j", (incoming) => {
     expect(() => mergeCalls(incoming as never, undefined)).toThrow(SetupValidationError);
   });
+
+  it("keeps the first touch it is given, and refuses anything but email or call", () => {
+    const current = { enabled: true };
+    expect(mergeCalls({ firstTouch: "call" }, current)).toEqual({
+      enabled: true,
+      firstTouch: "call",
+    });
+    // A save that names no first touch leaves the stored one.
+    expect(mergeCalls({ enabled: false }, { enabled: true, firstTouch: "call" })).toEqual({
+      enabled: false,
+      firstTouch: "call",
+    });
+    expect(mergeCalls({ firstTouch: "email" }, { enabled: true, firstTouch: "call" })).toEqual({
+      enabled: true,
+      firstTouch: "email",
+    });
+    for (const bad of ["sms", true, null]) {
+      expect(() => mergeCalls({ firstTouch: bad } as never, current)).toThrow(
+        "calls.firstTouch must be email or call",
+      );
+    }
+  });
 });
