@@ -3725,4 +3725,116 @@ describe("a call as the first touch", () => {
     expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
     expect(events(prospectId)).toEqual([]);
   });
+
+  // Named offers and approved terms meet the first call: the offer is the
+  // queue row's own, with no cadence to carry it.
+  const NAMED = {
+    id: "vendor-renewals",
+    name: "Vendor renewals",
+    problem: "vendor contracts renew unread because nobody owns the dates",
+    question: "when a vendor contract comes up for renewal, who reads it first?",
+    work: "review an agreed batch of renewals and flag the ones worth renegotiating",
+    verify: "renewals renegotiated, counted against last year's contract prices",
+  };
+  const TERM = "A four-week pilot on one agreed batch at $2,000.";
+
+  it("writes the call guide for a first call from the row's fitted offer", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [TERM] };
+    const fitted = {
+      ...OFFERS[0]!,
+      named: { id: NAMED.id, version: ledger.ensureNamedOfferVersion(NAMED) },
+      value: "could cut what this year's renewals cost",
+      hypotheses: ["renewal dates live in one person's calendar"],
+      terms: TERM,
+    };
+    const { prospectId } = firstCall({ offer: fitted, offerCandidates: [fitted] });
+    expect(ledger.listCadencesForProspect(prospectId)).toEqual([]);
+    const lines = {
+      discovery: "So when one of your vendor contracts comes up, who reads it first?",
+      ifConfirmed: "Then we take one batch of renewals and agree up front what counts.",
+      exit: "Sounds like you have it covered. What does that review look like today?",
+    };
+    responses.push(JSON.stringify({ ...JSON.parse(BRIEF_JSON), ...lines }));
+    const out = await callBriefFor({ prospectId });
+    expect(prompts[0]).toMatch(/^prompt:call-brief\+call-guide\n/);
+    expect(prompts[0]).toContain(`- Discovery question: ${NAMED.question}`);
+    expect(prompts[0]).toContain("- Shown by research: 40 vendors renew yearly");
+    expect(prompts[0]).toContain("- Still to test: renewal dates live in one person's calendar");
+    expect(out).toMatchObject({ ...lines, pricing: TERM });
+    // What the dial panel lists before the call: the facts, apart from what is assumed.
+    expect(out.offerSnapshot).toMatchObject({
+      named: { id: NAMED.id, version: 1 },
+      evidence: ["40 vendors renew yearly"],
+      hypotheses: fitted.hypotheses,
+      value: fitted.value,
+    });
+  });
+
+  it("refitting a call row's offer under new named offers leaves its status and channel", async () => {
+    callsOn();
+    const {
+      activeOfferPatch,
+      ensureOfferSet,
+      offerInputHash,
+      offerProductHash,
+      offerResearchText,
+      OFFER_PROMPT_VERSION,
+    } = await import("../src/_prospect-offer.ts");
+    cfg = {
+      ...cfg,
+      productOneLiner: "Acme reads vendor contracts",
+      productBrief:
+        "Acme reads each contract, compares it with last year's price and drafts the counter.",
+    };
+    const facts = { signal: "forty vendor contracts renew each spring" };
+    const { id, prospectId } = firstCall(facts);
+    // Written before any named offer, and current until one is added.
+    const stored = {
+      offer: "cut the spring renewal bill",
+      steps: "reads each contract, drafts the counter",
+      evidence: [],
+      stage: "",
+      level: "role",
+      relevance: "relevant",
+      angles: [],
+      version: OFFER_PROMPT_VERSION,
+      inputHash: offerInputHash(offerResearchText(JSON.parse(row(id).payload_json)), cfg as never),
+      productHash: offerProductHash(cfg as never),
+      derivedAt: "2026-12-01T00:00:00.000Z",
+    };
+    expect(ledger.patchLiveQueuePayload({ id, patch: { offer: stored } })).toBe(true);
+    const target = () => JSON.parse(row(id).payload_json) as Record<string, unknown>;
+    expect(await ensureOfferSet({ target: target(), playName: PLAY })).toMatchObject({
+      changed: false,
+    });
+    cfg = { ...cfg, offers: [NAMED] };
+    responses.push(
+      JSON.stringify({
+        offers: [
+          {
+            offer: "renegotiate the forty vendor contracts renewing this spring",
+            steps: "reads each contract, compares it with last year's price and drafts the counter",
+            evidence: [facts.signal],
+            stage: "established company",
+            level: "researched",
+            return: "renewals signed at a lower price, counted against last year's contracts",
+            named: NAMED.id,
+            hypotheses: ["nobody reads a contract before it renews"],
+          },
+        ],
+      }),
+      JSON.stringify({ judgements: [{ offer: 1, label: "relevant", why: "ok" }] }),
+      JSON.stringify({ angles: [] }),
+    );
+    const set = await ensureOfferSet({ target: target(), playName: PLAY });
+    if (!set || !("offer" in set)) throw new Error("no refitted offer");
+    expect(set.changed).toBe(true);
+    // The write the queue makes for a refitted offer: the payload only.
+    const patch = activeOfferPatch(stored, set.offer, set.candidates);
+    expect(ledger.patchLiveQueuePayload({ id, patch })).toBe(true);
+    expect(target()["offer"]).toMatchObject({ named: { id: NAMED.id, version: 1 } });
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call", last_draft_json: null });
+    expect(listCalls().first?.map((r) => [r.prospectId, r.queueId])).toEqual([[prospectId, id]]);
+  });
 });
