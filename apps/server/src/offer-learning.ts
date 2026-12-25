@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import {
   OFFER_REVISION_MIN_CONVERSATIONS,
+  completeLearningDecision,
   currentWorkspaceName,
   demoMode,
   getLedger,
@@ -13,6 +15,7 @@ import {
   offerRevisionEvidence,
   productBriefText,
   tryReserveDailySpend,
+  withConfigLock,
   type NamedOfferBody,
   type OfferRevisionEvidence,
   type OneShotConfig,
@@ -20,6 +23,7 @@ import {
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import {
   CALL_OUTCOMES,
+  NAMED_OFFER_BODY_FIELDS,
   type LearningEvidenceSample,
   type NamedOffer,
   type OfferNoteCount,
@@ -27,9 +31,9 @@ import {
 
 /**
  * Revised named offers (learning kind `offer`), proposed on the scheduler
- * tick. The model is asked at most once a day per offer, and only when a
- * conversation was logged since its last run. Its answer is stored as a
- * pending proposal only if a Setup save would take it; approval alone
+ * tick. The model is asked at most once a day per offer, and only when the
+ * confirmed notes differ from those of its last run. Its answer is stored as
+ * a pending proposal only if a Setup save would take it; approval alone
  * changes the offer (`learning-offer.ts` in core).
  */
 const COOLDOWN_MS = 24 * 60 * 60_000;
@@ -52,24 +56,28 @@ export function offerRevisionInput(
     product: cfg.productOneLiner,
     brief: productBriefText(cfg),
     offer: namedOfferBody(offer),
-    conversations: evidence.conversations,
-    outcomes: evidence.outcomes,
     objections: noted(evidence.objections),
     currentProcess: noted(evidence.currentProcess),
     nextSteps: noted(evidence.nextSteps),
   };
 }
 
+const digitRuns = (texts: Array<string | undefined>): string[] =>
+  texts.flatMap((text) => text?.match(/\d+/g) ?? []);
+
 /**
  * The revised body when a Setup save would take it as this offer's
  * (`mergeNamedOffers`: every field present, within the limits, no amount of
  * money), with the id and name it has now and a body that differs from
- * today's. Null otherwise, whatever the model said.
+ * today's. It may not drop the audience, nor state a number that is in
+ * neither today's body nor `notes`, the confirmed notes the model was given.
+ * Null otherwise, whatever the model said.
  */
 export async function checkedOfferRevision(
   cfg: { offers?: unknown },
   offer: NamedOffer,
   revised: unknown,
+  notes: string[],
 ): Promise<NamedOfferBody | null> {
   if (!revised || typeof revised !== "object" || Array.isArray(revised)) return null;
   // Loaded here, not at the top: the scheduler's own imports stay clear of the API routes.
@@ -87,7 +95,10 @@ export async function checkedOfferRevision(
     throw err;
   }
   const next = saved?.find((o) => o.id === offer.id);
-  if (!next || next.name !== offer.name) return null;
+  if (!next || next.name !== offer.name || (offer.audience && !next.audience)) return null;
+  const known = new Set(digitRuns([...NAMED_OFFER_BODY_FIELDS.map((f) => offer[f]), ...notes]));
+  if (digitRuns(NAMED_OFFER_BODY_FIELDS.map((f) => next[f])).some((n) => !known.has(n)))
+    return null;
   return namedOfferBodyHash(next) === namedOfferBodyHash(offer) ? null : namedOfferBody(next);
 }
 
@@ -108,18 +119,49 @@ export function offerRevisionSummary(e: OfferRevisionEvidence): string {
 const samplesOf = (label: string, notes: OfferNoteCount[]): LearningEvidenceSample[] =>
   notes.map((n) => ({ label: `${label} (${n.count})`, text: n.text.slice(0, NOTE_CHARS) }));
 
+const bodyHash = (value: unknown): string | null =>
+  value && typeof value === "object" ? namedOfferBodyHash(value as NamedOfferBody) : null;
+
 /**
- * A pending revision whose offer was edited or removed since can no longer
- * be approved: it goes stale, as a proposal does when an approval moves the
- * value it was made against.
+ * Bring each offer's proposals in line with what the config holds. An
+ * approval or a roll back writes the config, then records itself: one
+ * interrupted in between is recorded here, so it shows in the history and
+ * can be rolled back. A pending revision whose offer was otherwise edited or
+ * removed can no longer be approved and goes stale.
  */
-function retireMoved(offers: NamedOffer[], now: string): void {
-  const learning = getLedger().learning;
-  for (const p of learning.list({ kind: "offer", status: "pending" })) {
-    const offer = offers.find((o) => o.id === p.scope.offerId);
-    if (!offer || namedOfferBodyHash(offer) !== p.baselineKey)
-      learning.markStale("offer", learningScopeKey("offer", p.scope), now);
-  }
+function retireMoved(now: string): void {
+  const ledger = getLedger();
+  withConfigLock(() => {
+    const active = new Map(
+      namedOffersOf(loadConfig()).map((o) => [o.id, namedOfferBodyHash(o)] as const),
+    );
+    for (const p of ledger.learning.list({ kind: "offer", status: "pending" })) {
+      const body = active.get(p.scope.offerId ?? "");
+      if (body && body === bodyHash(p.proposed))
+        ledger.transaction(() => completeLearningDecision(ledger, p, "approve", p.proposed, now));
+      else if (body !== p.baselineKey)
+        ledger.learning.markStale("offer", learningScopeKey("offer", p.scope), now);
+    }
+    // Only an offer's latest approval can be rolled back, so only it can be half rolled back.
+    const latest = new Set<string>();
+    const approved = ledger.learning
+      .list({ kind: "offer", status: "approved" })
+      .toSorted((a, b) => (b.appliedAt ?? "").localeCompare(a.appliedAt ?? ""));
+    for (const p of approved) {
+      const id = p.scope.offerId ?? "";
+      if (latest.has(id)) continue;
+      latest.add(id);
+      if (active.has(id) && active.get(id) === bodyHash(p.current))
+        ledger.transaction(() => completeLearningDecision(ledger, p, "rollback", undefined, now));
+    }
+  });
+}
+
+/** 48 bits of a hash of everything a run reads: equal means the model would be asked the same. */
+function evidenceMark(evidence: OfferRevisionEvidence): number {
+  const { version, callIds, objections, currentProcess, nextSteps } = evidence;
+  const read = JSON.stringify([version, callIds, objections, currentProcess, nextSteps]);
+  return Number.parseInt(createHash("sha256").update(read).digest("hex").slice(0, 12), 16);
 }
 
 async function proposeRevision(cfg: OneShotConfig, offer: NamedOffer, now: number) {
@@ -128,9 +170,8 @@ async function proposeRevision(cfg: OneShotConfig, offer: NamedOffer, now: numbe
   // Evidence first, before the lease: too few conversations never spend the cooldown or a model call.
   if (!evidence || evidence.callIds.length < OFFER_REVISION_MIN_CONVERSATIONS) return false;
   const job = jobOf(offer.id);
-  const newest = Math.max(...evidence.callIds);
-  // The notes read last time, with nothing logged since, would get the same answer.
-  if (newest <= ledger.learning.jobState(job).watermark) return false;
+  const mark = evidenceMark(evidence);
+  if (mark === ledger.learning.jobState(job).watermark) return false;
   const token = ledger.learning.claimJob(job, now, { cooldownMs: COOLDOWN_MS, leaseMs: LEASE_MS });
   if (!token) return false;
   let reservation: ReturnType<typeof tryReserveDailySpend> | undefined;
@@ -141,17 +182,27 @@ async function proposeRevision(cfg: OneShotConfig, offer: NamedOffer, now: numbe
       logEvent("learning.offer.spend_capped", {}, "warn");
       return false;
     }
+    const input = offerRevisionInput(cfg, offer, evidence);
     const response = await complete({
       messages: [
         { role: "system", content: loadPrompt("learning-offer") },
-        { role: "user", content: JSON.stringify(offerRevisionInput(cfg, offer, evidence)) },
+        { role: "user", content: JSON.stringify(input) },
       ],
       temperature: 0.2,
       maxTokens: 900,
       timeoutMs: 60_000,
     });
-    const parsed = tryParseJsonObject<{ revised?: unknown }>(response.content, {});
-    const body = await checkedOfferRevision(cfg, offer, parsed.revised);
+    const parsed = tryParseJsonObject<{ revised?: unknown } | null>(response.content, null);
+    // Prose or broken JSON is a failed run, retried later: only an answer says "no change".
+    if (!parsed || typeof parsed !== "object" || !("revised" in parsed))
+      throw new Error("Invalid offer revision response");
+    const notes = [...input.objections, ...input.currentProcess, ...input.nextSteps];
+    const body = await checkedOfferRevision(
+      cfg,
+      offer,
+      parsed.revised,
+      notes.map((n) => n.text),
+    );
     const dedupeKey = body ? `${offer.id}:${namedOfferBodyHash(body)}` : "";
     const scope = { offerId: offer.id };
     const proposal =
@@ -178,7 +229,7 @@ async function proposeRevision(cfg: OneShotConfig, offer: NamedOffer, now: numbe
             createdAt: new Date(now).toISOString(),
           })
         : null;
-    ledger.learning.finishJob(job, token, { watermark: newest, now: new Date(now).toISOString() });
+    ledger.learning.finishJob(job, token, { watermark: mark, now: new Date(now).toISOString() });
     logEvent("learning.offer.evaluated", {
       conversations: evidence.conversations,
       proposed: !!proposal,
@@ -197,12 +248,14 @@ async function proposeRevision(cfg: OneShotConfig, offer: NamedOffer, now: numbe
 /** Returns the number proposed. */
 export async function refreshOfferLearning(now = Date.now()): Promise<number> {
   if (demoMode()) return 0;
-  // The workspace's learning pause covers every source, this one included.
-  if (!getReplyReviewStore().learning.status(currentWorkspaceName()).enabled) return 0;
-  const cfg = loadConfig();
-  const offers = namedOffersOf(cfg);
-  retireMoved(offers, new Date(now).toISOString());
+  retireMoved(new Date(now).toISOString());
   let proposed = 0;
-  for (const offer of offers) if (await proposeRevision(cfg, offer, now)) proposed++;
+  for (const { id } of namedOffersOf(loadConfig())) {
+    // Read again for each offer: a pause or a Setup save can land while the model answers.
+    if (!getReplyReviewStore().learning.status(currentWorkspaceName()).enabled) break;
+    const cfg = loadConfig();
+    const offer = namedOffersOf(cfg).find((o) => o.id === id);
+    if (offer && (await proposeRevision(cfg, offer, now))) proposed++;
+  }
   return proposed;
 }

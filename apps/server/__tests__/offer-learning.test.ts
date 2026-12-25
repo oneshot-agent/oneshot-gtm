@@ -172,12 +172,13 @@ describe("when a revision is proposed", () => {
     expect(JSON.parse(user!.content)).toMatchObject({
       product: "Reopens deals a sales team gave up on",
       offer: namedOfferBody(named),
-      conversations: 5,
-      outcomes: { not_now: 5 },
       objections: [{ text: "They already chase these by hand", count: 5 }],
       currentProcess: [],
       nextSteps: [],
     });
+    // How the calls ended is for the founder's summary, not for the model.
+    expect(JSON.parse(user!.content)).not.toHaveProperty("conversations");
+    expect(JSON.parse(user!.content)).not.toHaveProperty("outcomes");
     expect(user!.content).not.toMatch(/price|quote|expensive|onboarding/i);
     // The name is the founder's label: no prompt reads it.
     expect(JSON.parse(user!.content).offer).toEqual(namedOfferBody(named));
@@ -195,6 +196,65 @@ describe("when a revision is proposed", () => {
     answer(revised);
     conversations(1, "No one owns a deal after the quarter closes");
     expect(await refreshOfferLearning(T0 + 3 * DAY)).toBe(1);
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a note confirmed late on an earlier call, and nothing twice", async () => {
+    answer(null);
+    // Seven conversations logged in order; the notes are confirmed out of that order.
+    const ids = Array.from({ length: 7 }, () => call("interested"));
+    const confirm = (at: number, objection: string) =>
+      db.exec(`UPDATE calls SET objection = '${objection}' WHERE id = ${ids[at]}`);
+    for (const at of [0, 1, 3, 5, 6]) confirm(at, "They already chase these by hand");
+    await refreshOfferLearning(T0);
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    confirm(2, "No one owns a deal after the quarter closes");
+    await refreshOfferLearning(T0 + DAY);
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(prompt()[1]!.content).toContain("No one owns a deal after the quarter closes");
+
+    await refreshOfferLearning(T0 + 2 * DAY);
+    expect(complete).toHaveBeenCalledTimes(2);
+    // A note corrected in place is new to read as well.
+    confirm(2, "The owner changes when the quarter closes");
+    await refreshOfferLearning(T0 + 3 * DAY);
+    expect(complete).toHaveBeenCalledTimes(3);
+  });
+
+  it("an answer that is not an answer fails the run: the same notes are read again", async () => {
+    conversations(OFFER_REVISION_MIN_CONVERSATIONS);
+    for (const content of [
+      "I would reword the question.",
+      '{"revised": {',
+      JSON.stringify(revised),
+    ]) {
+      complete.mockResolvedValueOnce({ content });
+      expect(await refreshOfferLearning(T0 + complete.mock.calls.length * DAY)).toBe(0);
+    }
+    expect(complete).toHaveBeenCalledTimes(3);
+    expect(proposals("all")).toEqual([]);
+    // A well-formed "no change" is an answer: the same notes are not read again.
+    answer(null);
+    await refreshOfferLearning(T0 + 3 * DAY);
+    await refreshOfferLearning(T0 + 4 * DAY);
+    expect(complete).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops at a pause that lands while the model answers for an earlier offer", async () => {
+    conversations(OFFER_REVISION_MIN_CONVERSATIONS);
+    ledger.ensureNamedOfferVersion(other);
+    for (let i = 0; i < OFFER_REVISION_MIN_CONVERSATIONS; i++)
+      call("not_now", { objection: "Invoices go out late" }, { id: other.id, version: 1 });
+    complete.mockImplementation(async () => {
+      getReplyReviewStore().learning.setEnabled("default", false);
+      return { content: JSON.stringify({ revised: null }) };
+    });
+    await refreshOfferLearning(T0);
+    expect(complete).toHaveBeenCalledTimes(1);
+    getReplyReviewStore().learning.setEnabled("default", true);
+    complete.mockImplementation(async () => ({ content: JSON.stringify({ revised: null }) }));
+    await refreshOfferLearning(T0);
     expect(complete).toHaveBeenCalledTimes(2);
   });
 
@@ -268,7 +328,10 @@ describe("what is stored, whatever the model said", () => {
     ["is not an offer", "reword the question"],
   ];
   it.each(refused)("a proposal that %s is not stored", async (_why, body) => {
-    expect(await checkedOfferRevision(loadConfig(), named, body)).toBeNull();
+    // With the amount in a note, it is the Setup save that refuses the price.
+    expect(
+      await checkedOfferRevision(loadConfig(), named, body, ["They pay 400 a month today"]),
+    ).toBeNull();
     answer(body);
     conversations(OFFER_REVISION_MIN_CONVERSATIONS);
     expect(await refreshOfferLearning(T0)).toBe(0);
@@ -279,12 +342,52 @@ describe("what is stored, whatever the model said", () => {
 
   it("keeps a revision a Setup save would take, as Setup would save it", async () => {
     expect(
-      await checkedOfferRevision(loadConfig(), named, {
-        ...revised,
-        audience: "  sales leaders with a long cycle ",
-        rationale: "ignored",
-      }),
+      await checkedOfferRevision(
+        loadConfig(),
+        named,
+        { ...revised, audience: "  sales leaders with a long cycle ", rationale: "ignored" },
+        [],
+      ),
     ).toEqual({ ...revised, audience: "sales leaders with a long cycle" });
+  });
+
+  it("drops a revision that removes the audience, by leaving it out or emptying it", async () => {
+    const withAudience = { ...named, audience: "sales leaders with a long cycle" };
+    const cfg = { offers: [withAudience, other] };
+    expect(await checkedOfferRevision(cfg, withAudience, revised, [])).toBeNull();
+    expect(
+      await checkedOfferRevision(cfg, withAudience, { ...revised, audience: " " }, []),
+    ).toBeNull();
+    expect(
+      await checkedOfferRevision(cfg, withAudience, { ...revised, audience: "sales leaders" }, []),
+    ).toEqual({ ...revised, audience: "sales leaders" });
+  });
+
+  it("drops a number that is in neither the current body nor the confirmed notes", async () => {
+    const counted = { ...named, verify: "reopened deals out of a batch of 40" };
+    const cfg = { offers: [counted, other] };
+    const body = { ...namedOfferBody(counted), question: revised.question };
+    const check = (work: string, notes: string[]) =>
+      checkedOfferRevision(cfg, counted, { ...body, work }, notes);
+    expect(await check("reopen 30% of an agreed batch", ["Most stall after a quarter"])).toBeNull();
+    expect(await check("review an agreed batch of 40 stalled deals", [])).toMatchObject({
+      work: "review an agreed batch of 40 stalled deals",
+    });
+    expect(
+      await check("review deals stalled for 90 days", ["They only chase after 90 days"]),
+    ).toMatchObject({ work: "review deals stalled for 90 days" });
+    // A longer number that merely contains a known one is still new.
+    expect(await check("review 400 stalled deals", [])).toBeNull();
+  });
+
+  it("the stored proposal went through the same number check as the notes it was given", async () => {
+    answer({ ...revised, work: "review deals stalled for 90 days" });
+    conversations(OFFER_REVISION_MIN_CONVERSATIONS, "They only chase after 90 days");
+    expect(await refreshOfferLearning(T0)).toBe(1);
+    db.exec("DELETE FROM learning_proposals; DELETE FROM learning_jobs");
+    answer({ ...revised, work: "review deals stalled for 120 days" });
+    expect(await refreshOfferLearning(T0)).toBe(0);
+    expect(complete).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -329,6 +432,36 @@ describe("deciding a revision", () => {
     await refreshOfferLearning(T0 + 60_000);
     expect(ledger.learning.get(p.id)?.status).toBe("stale");
     expect(() => decideLearning(ledger, p.id, "approve")).toThrow(/is stale/);
+  });
+
+  it("an approval that wrote the config and was never recorded is completed on the next tick", async () => {
+    const p = await pending();
+    saveConfig({ ...loadConfig(), offers: [{ ...named, ...revised }, other] });
+    expect(ledger.learning.get(p.id)?.status).toBe("pending");
+    await refreshOfferLearning(T0 + 60_000);
+    expect(ledger.learning.get(p.id)).toMatchObject({
+      status: "approved",
+      decided: revised,
+      appliedAt: new Date(T0 + 60_000).toISOString(),
+    });
+    decideLearning(ledger, p.id, "rollback");
+    expect(namedOffersOf(loadConfig())).toEqual([named, other]);
+    expect(ledger.learning.get(p.id)?.status).toBe("rolled_back");
+  });
+
+  it("a roll back that wrote the config and was never recorded is completed on the next tick", async () => {
+    const p = await pending();
+    decideLearning(ledger, p.id, "approve");
+    await refreshOfferLearning(T0 + 60_000);
+    expect(ledger.learning.get(p.id)?.status).toBe("approved");
+    saveConfig({ ...loadConfig(), offers: [named, other] });
+    expect(() => decideLearning(ledger, p.id, "rollback")).toThrow(/changed since approval/);
+    await refreshOfferLearning(T0 + 120_000);
+    expect(ledger.learning.get(p.id)).toMatchObject({
+      status: "rolled_back",
+      rolledBackAt: new Date(T0 + 120_000).toISOString(),
+    });
+    expect(namedOffersOf(loadConfig())).toEqual([named, other]);
   });
 
   it("is refused after the offer was removed, and the proposal is retired", async () => {

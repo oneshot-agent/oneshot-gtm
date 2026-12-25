@@ -93,7 +93,7 @@ Once a day, each named offer's current wording is checked. A revision is propose
 | Rule                  | Threshold                                                                     |
 | --------------------- | ----------------------------------------------------------------------------- |
 | Conversations         | at least 5 under the current version, each with one of the three fields saved |
-| Something new to read | at least one of them logged since the offer was last checked                  |
+| Something new to read | a confirmed note added or changed since the offer was last checked            |
 
 A call that reached nobody (no answer, voicemail, gatekeeper, wrong person, wrong number) never counts. Nor does a call made with an earlier version or another offer, so a reworded offer starts again from zero.
 
@@ -101,7 +101,7 @@ The row shows each field that would change, old → new. Its evidence lists the 
 
 A proposal is checked before you see it. It is dropped unless `POST /api/setup` would accept it as that offer: every field present and within its limit, no amount of money, the same `id` and `name`, and wording that differs from today's.
 
-**approve** writes the wording to the offer's entry in `offers`. The next offer fitted from it records the next version, and an unsent row's offer is written again as after any change to `offers`. **Roll back** puts the earlier wording back, and it reads as the earlier version again. If you change or remove the offer while a proposal waits, approval is refused and the proposal is retired.
+**approve** writes the wording to the offer's entry in `offers`. The next offer fitted from it records the next version, and an unsent row's offer is written again as after any change to `offers`. **Roll back** puts the earlier wording back, and it reads as the earlier version again. If you change or remove the offer while a proposal waits, approval is refused and the proposal is retired. If the app stops partway through an approval or a roll back, the next background pass finishes recording it.
 
 ## Limits
 

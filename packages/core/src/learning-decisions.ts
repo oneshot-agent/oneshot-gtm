@@ -156,6 +156,8 @@ export class LearningDecisionError extends Error {
   }
 }
 
+/** Also called for a decision whose value was written but never recorded (`offer-learning.ts`). */
+export { finish as completeLearningDecision };
 function finish(
   ledger: Ledger,
   p: LearningProposalView,
