@@ -124,6 +124,20 @@ describe("config calls", () => {
       expect(loadConfig().calls?.firstTouch).toBe("email");
       for (const bad of [[], ["sms"]])
         await expect(configCalls("first", bad)).rejects.toThrow(/invalid first touch/);
+      // With calls on, the confirmation names no further step.
+      out.mockClear();
+      await configCalls("first", ["call"]);
+      expect(text()).not.toContain("config calls on");
+      // With calls off or never set, the preference is saved and the message says what activates it.
+      for (const calls of [{ enabled: false }, undefined]) {
+        const { calls: _calls, ...rest } = loadConfig();
+        saveConfig({ ...rest, ...(calls ? { calls } : {}) });
+        out.mockClear();
+        await configCalls("first", ["call"]);
+        expect(loadConfig().calls).toMatchObject({ enabled: false, firstTouch: "call" });
+        expect(text()).toContain("saved");
+        expect(text()).toContain("oneshot-gtm config calls on");
+      }
     } finally {
       out.mockRestore();
     }

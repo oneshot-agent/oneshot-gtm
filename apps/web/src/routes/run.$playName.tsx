@@ -167,8 +167,6 @@ function RunPage() {
             .map((r) => r.id),
         );
         const pairs = res.rows
-          // A row waiting for its first call is not run: the server refuses it.
-          .filter((r) => r.channel !== "call")
           .map((r) => ({ payload: r.payload, dedupeKey: r.dedupeKey }))
           .filter((p): p is { payload: Record<string, unknown>; dedupeKey: string } => {
             return Boolean(p.payload) && typeof p.payload === "object";

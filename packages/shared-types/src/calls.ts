@@ -230,6 +230,8 @@ export interface CallListResponse {
   list: CallListRow[];
   /** A role or size filter stopped at its read limit before the candidates ran out: the list may miss later matches. */
   listScanCapped?: boolean;
+  /** The same for `first`: its read stopped at the limit before the first calls ran out. */
+  firstScanCapped?: boolean;
   /** A demo install: Call never dials, whichever build of the dashboard reads this. */
   readOnly?: boolean;
 }
@@ -340,6 +342,13 @@ export interface LogCallRequest {
   /** An existing `calls` row (a bridged call) to log against; a new row otherwise. */
   callId?: number;
   playName?: string;
+  /**
+   * The queue row the call was opened from, when it is a first call
+   * (`CallListRow.queueId` of a "first" row): the log settles that row and
+   * no other. Null: opened from the Due or Call list, so no waiting row is
+   * its first touch. Absent (an older page): the server looks the row up.
+   */
+  firstTouchQueueId?: number | null;
   /** For `not_now`: ISO date the cadence resumes. */
   holdUntil?: string;
   /** The number the founder dialled (a new call): a wrong_number lands on it, not on a number stored since. */
@@ -457,6 +466,8 @@ export interface VerifyPhoneRequest {
 export interface StartCallRequest {
   prospectId: number;
   playName?: string;
+  /** The first-call row the call is placed from (`LogCallRequest.firstTouchQueueId`). */
+  firstTouchQueueId?: number | null;
   /** The script technique shown on the brief when Call was pressed. */
   scriptTechnique?: CallTechnique;
   /** The key of that brief's offer (`CallBrief.offerSnapshot.key`). */

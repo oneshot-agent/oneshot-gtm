@@ -34,10 +34,25 @@ export function firstCallRefusal(
   return null;
 }
 
+/** Why an approved row cannot be a first call: there is nobody to list on the Calls page. */
+export const FIRST_CALL_NO_IDENTITY =
+  "This row names no person to call: it needs a name, an email address or a profile URL before its first touch can be a call.";
+
+/** Thrown when an approved `call` row cannot be given a prospect; the caller's write is undone with it. */
+export class FirstCallLinkError extends Error {
+  constructor(message: string = FIRST_CALL_NO_IDENTITY) {
+    super(message);
+    this.name = "FirstCallLinkError";
+  }
+}
+
 /**
  * The prospect of an approved `call` row, created or linked from the row as
  * a reviewed send would record it (`queueFirstTouchFields`). Null when the
- * row is not an approved, unsent `call` row.
+ * row is not an approved, unsent `call` row. Run it in the transaction that
+ * approves the row or puts it on the channel: a row that names nobody throws
+ * (`FirstCallLinkError`), and that write is rolled back with it, so no
+ * approved call row is ever left without the prospect the Calls page lists.
  */
 export function linkFirstCallProspect(queueId: number): number | null {
   const ledger = getLedger();
@@ -47,30 +62,14 @@ export function linkFirstCallProspect(queueId: number): number | null {
   const payload = safeParseJsonRecord(row.payload_json) ?? {};
   const email = queueRowEmail(payload);
   const fields = queueFirstTouchFields(row, payload, email ?? "", {});
+  const meta = fields.prospectMeta;
+  if (![meta.name, email, meta.linkedin_url, meta.source_profile_url].some((v) => text(v)))
+    throw new FirstCallLinkError();
   return ledger.linkFirstCallProspect({
     id: queueId,
-    prospect: { ...fields.prospectMeta, email },
+    prospect: { ...meta, email },
     ...(fields.icp ? { icp: fields.icp } : {}),
   });
-}
-
-/** `linkFirstCallProspect` for rows just approved. Never throws: an approval never fails on it. */
-export function linkFirstCallProspects(queueIds: readonly number[]): void {
-  for (const id of queueIds) {
-    try {
-      linkFirstCallProspect(id);
-    } catch (err) {
-      logEvent(
-        "error.swallowed",
-        {
-          kind: "queue.first_call_link",
-          queue_id: id,
-          message_120: ((err as Error | undefined)?.message ?? "").slice(0, 120),
-        },
-        "warn",
-      );
-    }
-  }
 }
 
 /**
@@ -93,7 +92,23 @@ export function applyFirstCallDefault(queueId: number): boolean {
   const payload = safeParseJsonRecord(row.payload_json);
   if (!payload || rowChannelFor(row.play_name, payload)) return false;
   if (!ledger.startsOnCall(payload, row.prospect_id, cfg)) return false;
-  if (ledger.setQueueChannel(queueId, "call") !== "changed") return false;
-  linkFirstCallProspects([queueId]);
-  return true;
+  try {
+    // The move and the approved row's prospect land together, or the row stays on email.
+    return ledger.inTransaction(() => {
+      if (ledger.setQueueChannel(queueId, "call") !== "changed") return false;
+      linkFirstCallProspect(queueId);
+      return true;
+    });
+  } catch (err) {
+    logEvent(
+      "error.swallowed",
+      {
+        kind: "queue.first_call_default",
+        queue_id: queueId,
+        message_120: ((err as Error | undefined)?.message ?? "").slice(0, 120),
+      },
+      "warn",
+    );
+    return false;
+  }
 }

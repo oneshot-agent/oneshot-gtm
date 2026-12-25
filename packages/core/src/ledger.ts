@@ -1,10 +1,12 @@
 import { recoverLearningApplications } from "./learning-decisions.ts";
 import type { CadenceEndReason, DecisionReason } from "@oneshot-gtm/shared-types";
 import {
+  closeRowForBoundCall,
   linkFirstCallProspect,
   recordFirstCallReached,
   recordManualQueueSend,
   reopenFirstCallRow,
+  rowAnsweredByCall,
   type ManualQueueSend,
 } from "./ledger-manual.ts";
 import { extractBusinessAddress } from "./mail-address.ts";
@@ -431,6 +433,21 @@ export class Ledger {
   /** @see ledger-manual.ts#recordFirstCallReached */
   recordFirstCallReached(input: Parameters<typeof recordFirstCallReached>[2]): boolean {
     return recordFirstCallReached(this.db, this, input);
+  }
+
+  /** @see ledger-manual.ts#rowAnsweredByCall */
+  rowAnsweredByCall(id: number): boolean {
+    return rowAnsweredByCall(this.db, id);
+  }
+
+  /** @see ledger-manual.ts#closeRowForBoundCall */
+  closeRowForBoundCall(id: number): "reached" | "rejected" | null {
+    return closeRowForBoundCall(this.db, this, id);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.takeRowForCall */
+  takeRowForCall(id: number): boolean {
+    return this.queue.takeRowForCall(id);
   }
 
   /** @see ledger-manual.ts#reopenFirstCallRow */
@@ -2291,7 +2308,7 @@ export class Ledger {
   }
 
   /** @see ledger-calls.ts#listFirstCallRows */
-  listFirstCallRows(opts: { limit: number }): FirstCallRow[] {
+  listFirstCallRows(opts: { limit: number; offset?: number }): FirstCallRow[] {
     return callsListFirstCallRows(this.db, opts);
   }
 
@@ -2936,9 +2953,17 @@ export class Ledger {
       member?: string | null;
       ids?: readonly number[];
       maxRevision?: number;
+      /** Run in the approval's transaction once rows were approved: a throw undoes the batch. */
+      afterApprove?: () => void;
     } = {},
   ): number {
-    return this.queue.approveAllPending(opts);
+    const { afterApprove, ...approval } = opts;
+    if (!afterApprove) return this.queue.approveAllPending(approval);
+    return this.inTransaction(() => {
+      const n = this.queue.approveAllPending(approval);
+      if (n > 0) afterApprove();
+      return n;
+    });
   }
 
   /** @see ledger-queue.ts#QueueStore.queueRevision */
@@ -2960,8 +2985,10 @@ export class Ledger {
     reviewedReservation?: string | null;
     member?: string | null;
     decisionReason?: DecisionReason | null;
+    /** Run in the approval's transaction once the row is approved: a throw undoes it. */
+    afterApprove?: () => void;
   }): "approved" | "changed" | "moving" | "sending" {
-    const { revision, reviewedReservation, ...decision } = input;
+    const { revision, reviewedReservation, afterApprove, ...decision } = input;
     return this.db
       .transaction((): "approved" | "changed" | "moving" | "sending" => {
         const row = this.queue.getQueueRow(input.id);
@@ -2977,6 +3004,7 @@ export class Ledger {
           decidedBy: "human",
         });
         if (moved) this.queue.forgetReclaimedImports(input.id);
+        afterApprove?.();
         return "approved";
       })
       .immediate();

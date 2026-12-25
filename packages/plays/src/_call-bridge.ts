@@ -388,6 +388,8 @@ export async function startBridgedCall(input: {
   noOffer?: boolean;
   /** That brief kept no record of its offer (`callOfferFor`). */
   offerUnrecorded?: boolean;
+  /** The first-call row the call is placed from: bound to the call while it still waits. */
+  firstTouchQueueId?: number | null;
   now?: Date;
   bridge?: CallBridge | null;
 }): Promise<CallRecordView> {
@@ -535,6 +537,7 @@ async function placeBridgedCall(
     offerRef?: string | null;
     noOffer?: boolean;
     offerUnrecorded?: boolean;
+    firstTouchQueueId?: number | null;
   },
   ctx: {
     calls: ReturnType<typeof callsOf>;
@@ -628,6 +631,10 @@ async function placeBridgedCall(
     throw err;
   }
   ledger.finishBridgeStart(bridgeStartKey);
+  // The row the call was opened from is its first touch, if it still waits for one.
+  const first = input.firstTouchQueueId;
+  if (first != null && ledger.firstCallRowsFor(input.prospectId).some((r) => r.id === first))
+    ledger.setCallFirstTouchRow(id, first);
   logEvent("call.started", {
     prospect_id: input.prospectId,
     record: String(calls.bridge.record),

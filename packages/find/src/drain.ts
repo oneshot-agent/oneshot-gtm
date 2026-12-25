@@ -335,6 +335,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           continue;
         }
         if (!claimed) continue;
+        // They already spoke on a call bound to this row: it is closed by
+        // the call under this claim, and no email is drafted or sent.
+        if (answeredByCall(row.id)) continue;
       }
       outcome.drained++;
       try {
@@ -354,7 +357,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
                     const held = !!titleCompanyHold(JSON.parse(row.payload_json));
                     return dispatchOneTarget(opts, row, held || researchTried.has(row.id));
                   },
-                  () => stillClaimed(row.id, claimedAt),
+                  // Asked at the provider: a conversation logged while this
+                  // row was drafted stops its email there.
+                  () => stillClaimed(row.id, claimedAt) && !spokeOnBoundCall(row.id),
                 ));
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
@@ -388,6 +393,9 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           outcome.errors.push({ id: row.id, message: msg });
         }
 
+        // Stopped at the provider for a conversation logged meanwhile: the
+        // call closes the row, and what was drafted for it is not kept.
+        if (!opts.dryRun && !draft.sent && answeredByCall(row.id)) continue;
         try {
           const persist = (): boolean => {
             // A dry run holds no claim: never overwrite a draft saved since its read.
@@ -613,6 +621,16 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   /** Whether the row still carries this drain's claim. */
   function stillClaimed(id: number, claimedAt: string): boolean {
     return ledger.getQueueRow(id)?.send_started_at === claimedAt;
+  }
+
+  /** Whether a call bound to the row says they spoke (`Ledger.rowAnsweredByCall`). */
+  function spokeOnBoundCall(id: number): boolean {
+    return typeof ledger.rowAnsweredByCall === "function" && ledger.rowAnsweredByCall(id);
+  }
+
+  /** Close the row for that conversation instead of emailing it (`Ledger.closeRowForBoundCall`). */
+  function answeredByCall(id: number): boolean {
+    return spokeOnBoundCall(id) && ledger.closeRowForBoundCall(id) != null;
   }
 }
 

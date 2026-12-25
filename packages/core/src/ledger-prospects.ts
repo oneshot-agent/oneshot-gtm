@@ -776,7 +776,8 @@ export class ProspectStore {
     if (!dossier?.trim()) return;
     this.db
       .prepare(
-        "UPDATE prospects SET dossier_json = ? WHERE id = ? AND trim(COALESCE(dossier_json, '')) = ''",
+        // Blank as `String.trim` reads it: SQLite's own trim strips spaces only.
+        "UPDATE prospects SET dossier_json = ? WHERE id = ? AND trim(COALESCE(dossier_json, ''), char(32, 9, 10, 11, 12, 13)) = ''",
       )
       .run(dossier, id);
   }

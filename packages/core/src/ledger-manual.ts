@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { isCallConversation } from "@oneshot-gtm/shared-types";
+import { isCallConversation, type CallOutcome } from "@oneshot-gtm/shared-types";
+import { CALL_REPLY_OUTCOMES } from "./ledger-calls.ts";
 import type { Ledger } from "./ledger.ts";
 import { channelOf, firstTouchSender } from "./channels.ts";
 import type { ProspectRecord, QueueRow } from "./types.ts";
@@ -128,7 +129,14 @@ function firstCallEvents(ledger: Ledger, row: QueueRow, callId: number) {
 export function recordFirstCallReached(
   db: Database,
   ledger: Ledger,
-  input: { id: number; callId: number; member?: string | null; metadata: Record<string, unknown> },
+  input: {
+    id: number;
+    callId: number;
+    member?: string | null;
+    metadata: Record<string, unknown>;
+    /** The caller holds the row's send claim (`closeRowForBoundCall`): the row is taken with it. */
+    holder?: boolean;
+  },
 ): boolean {
   return db
     .transaction(() => {
@@ -139,7 +147,10 @@ export function recordFirstCallReached(
       const call = ledger.getCall(input.callId);
       const reached = isCallConversation(call?.outcome) && call?.outcome !== "do_not_contact";
       if (!reached || call?.firstTouchQueueId !== row.id) return false;
-      if (ledger.setQueueChannel(row.id, "call") !== "changed") return false;
+      const taken = input.holder
+        ? ledger.takeRowForCall(row.id)
+        : ledger.setQueueChannel(row.id, "call") === "changed";
+      if (!taken) return false;
       if (!ledger.hasSentSequenceEvent(row.prospect_id, row.play_name, 0)) {
         ledger.recordSequenceEvent({
           prospectId: row.prospect_id,
@@ -165,6 +176,81 @@ export function recordFirstCallReached(
         member: input.member,
       });
       return true;
+    })
+    .immediate();
+}
+
+/** Why a row was rejected for a do-not-contact logged on a call, leading its notes. */
+export const FIRST_CALL_OPT_OUT_NOTE =
+  "do not contact: they asked on the first call not to be contacted";
+
+const SPOKE_SQL = "('interested', 'meeting_booked', 'not_now', 'not_interested', 'do_not_contact')";
+
+/** Whether a call bound to the row (`calls.first_touch_queue_id`) is logged as a conversation. */
+export function rowAnsweredByCall(db: Database, id: number): boolean {
+  return (
+    db
+      .query(`SELECT 1 FROM calls WHERE first_touch_queue_id = ? AND outcome IN ${SPOKE_SQL}`)
+      .get(id) != null
+  );
+}
+
+/**
+ * Asked before a queue row is emailed, by whoever holds its claim: a
+ * conversation logged on a call bound to the row wins over the email. The
+ * row is closed as reached (do not contact: rejected) instead of sent, so a
+ * log that could not close a claimed row still stops its intro. Null when
+ * no bound call says they spoke, and the send goes on.
+ */
+export function closeRowForBoundCall(
+  db: Database,
+  ledger: Ledger,
+  id: number,
+): "reached" | "rejected" | null {
+  return db
+    .transaction((): "reached" | "rejected" | null => {
+      const call = db
+        .query(
+          `SELECT id, outcome, member, note FROM calls
+            WHERE first_touch_queue_id = ? AND outcome IN ${SPOKE_SQL}
+            ORDER BY started_at DESC, id DESC LIMIT 1`,
+        )
+        .get(id) as {
+        id: number;
+        outcome: CallOutcome;
+        member: string | null;
+        note: string | null;
+      } | null;
+      const row = ledger.getQueueRow(id);
+      if (!call || !row || row.sent_at != null) return null;
+      if (row.status !== "pending" && row.status !== "approved") return null;
+      if (call.outcome === "do_not_contact") {
+        ledger.setQueueStatus({
+          id,
+          status: "rejected",
+          decidedBy: "human",
+          member: call.member,
+          decisionReason: "other",
+          notes: [FIRST_CALL_OPT_OUT_NOTE, row.notes].filter(Boolean).join("\n"),
+        });
+        return "rejected";
+      }
+      const reached = recordFirstCallReached(db, ledger, {
+        id,
+        callId: call.id,
+        member: call.member,
+        metadata: { outcome: call.outcome, ...(call.note ? { note: call.note } : {}) },
+        holder: true,
+      });
+      if (!reached) return null;
+      if (CALL_REPLY_OUTCOMES.has(call.outcome) && row.prospect_id != null) {
+        ledger.markLatestStepReplied({
+          prospectId: row.prospect_id,
+          playName: row.play_name,
+          channel: "call",
+        });
+      }
+      return "reached";
     })
     .immediate();
 }

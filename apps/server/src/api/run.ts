@@ -169,6 +169,9 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
         costUsd: 0,
       };
       let drafted: DraftedView[] = [];
+      // The queue rows whose send claim this run holds (`claimRunRow`), and its marker.
+      const claimedRows: number[] = [];
+      const claimedAt = new Date().toISOString();
       // The config the batch is drafted under, read before drafting starts.
       let configKeys: ReadonlyMap<string, string> | undefined;
 
@@ -214,6 +217,27 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           };
         } else {
           verify = { verified: body.targets, dropped: [], receiptIds: [], costUsd: 0 };
+        }
+        // A real run holds the send claim of every queue row it emails, from
+        // here until its drafts are persisted: the row cannot be moved to a
+        // call or sent elsewhere meanwhile. A row it cannot claim, or that a
+        // call already answered, is left out.
+        if (!body.dryRun) {
+          const indexOf = new Map(body.targets.map((target, index) => [target, index]));
+          const held: typeof verify.verified = [];
+          for (const target of verify.verified) {
+            const index = indexOf.get(target) ?? -1;
+            const id = queueIds[index] ?? null;
+            const skip = id == null ? null : claimRunRow(id, claimedAt);
+            if (id != null && !skip) claimedRows.push(id);
+            if (!skip) held.push(target);
+            else {
+              const t = target as { email?: string; founderEmail?: string };
+              const email = t.email ?? t.founderEmail ?? "";
+              verify.dropped.push({ target, email, reason: skip, index });
+            }
+          }
+          verify = { ...verify, verified: held };
         }
         // Draft indexes are relative to the verified array. Rebuild the queue
         // mapping after verification so a dropped manual row in a mixed batch
@@ -407,6 +431,16 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               },
               "warn",
             );
+          }
+        }
+
+        // Every claim is released, sent or not, failed or cancelled: a sent
+        // row's went with its `sent` write.
+        for (const id of claimedRows) {
+          try {
+            ledger.clearQueueSendingMarker(id, claimedAt);
+          } catch {
+            // left to go stale, never bypassed
           }
         }
 
@@ -668,6 +702,29 @@ export function mismatchedQueueTargets(playName: string, body: RunPlayRequest): 
       out.push(i);
   });
   return out;
+}
+
+/**
+ * Take a queue row's send claim for a real run, then read the row under it.
+ * Null when the run holds the claim and may email the row. Otherwise why the
+ * row is left out, with the claim released: it is waiting for a first call,
+ * a call already answered it (the call closes it), or it cannot be claimed.
+ */
+function claimRunRow(id: number, claimedAt: string): string | null {
+  const ledger = getLedger();
+  if (!ledger.claimQueueSendingMarker({ id, startedAtIso: claimedAt })) {
+    return channelOf(ledger.getQueueRow(id)?.channel) === "call"
+      ? "waiting for a first call"
+      : "not approved, or being sent elsewhere";
+  }
+  const skip =
+    channelOf(ledger.getQueueRow(id)?.channel) === "call"
+      ? "waiting for a first call"
+      : ledger.rowAnsweredByCall(id) && ledger.closeRowForBoundCall(id)
+        ? "already spoke on a call"
+        : null;
+  if (skip) ledger.clearQueueSendingMarker(id, claimedAt);
+  return skip;
 }
 
 /** Indexes of targets whose queue row is an unsent row on the call channel. Exported for its test. */

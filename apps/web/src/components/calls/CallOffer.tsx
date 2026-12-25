@@ -8,6 +8,8 @@ import { Button } from "../primitives/Button.tsx";
 type Row = Pick<CallListRow, "prospectId" | "playName">;
 
 export const callOfferKey = (row: Row) => ["call-offer", row.prospectId, row.playName];
+/** An offer switch in flight for this prospect: the panel holds Regenerate and the technique for it. */
+export const offerSwitchKey = (prospectId: number) => ["call-offer-switch", prospectId];
 
 /**
  * The offer this call is made with, and the others written for the person,
@@ -27,6 +29,7 @@ export function CallOffer({ row, disabled = false }: { row: Row; disabled?: bool
   });
   const view = offer.data;
   const pick = useMutation({
+    mutationKey: offerSwitchKey(row.prospectId),
     mutationFn: async (index: number) => {
       if (!view) return;
       if (view.at === "queue" && view.queueId != null) {
@@ -76,7 +79,8 @@ export function CallOffer({ row, disabled = false }: { row: Row; disabled?: bool
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={disabled || pick.isPending}
+                  // A pick sends an index into the list: never from one being read again, or one a failed read left.
+                  disabled={disabled || pick.isPending || offer.isFetching || offer.isError}
                   onClick={() => pick.mutate(c.index)}
                   title="Call with this offer instead; the brief is written again for it"
                   {...readOnly}

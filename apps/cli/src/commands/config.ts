@@ -645,9 +645,11 @@ export async function configCalls(action?: string, args: string[] = []): Promise
       throw new Error(`invalid first touch '${value ?? ""}' — pass email or call`);
     saveConfig({ ...cfg, calls: { ...current, firstTouch: value } });
     ok(
-      value === "call"
-        ? "a row with a phone starts as a first call on the Calls page; the rest start with the intro email"
-        : "every row starts with the intro email; a row can still be moved to a call by hand",
+      value === "email"
+        ? "every row starts with the intro email; a row can still be moved to a call by hand"
+        : current.enabled
+          ? "a row with a phone starts as a first call on the Calls page; the rest start with the intro email"
+          : "saved: a row with a phone will start as a first call. Calls are off, so nothing changes until you run: oneshot-gtm config calls on",
     );
     return;
   }

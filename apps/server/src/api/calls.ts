@@ -161,6 +161,22 @@ function prospectIdOf(value: unknown): number | null {
   return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/**
+ * `firstTouchQueueId` of a log or a start: the first-call row the page
+ * showed (a row id), null for none, absent from an older page. Anything
+ * else is refused.
+ */
+function firstTouchRowOf(
+  body: Record<string, unknown>,
+): { firstTouchQueueId?: number | null } | { error: string } {
+  const value = body["firstTouchQueueId"];
+  if (value === undefined) return {};
+  if (value === null) return { firstTouchQueueId: null };
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? { firstTouchQueueId: value }
+    : { error: "firstTouchQueueId must be a queue row id" };
+}
+
 export async function callBriefRoute(req: Request): Promise<Response> {
   if (!callsOf(loadConfig()).enabled)
     return jsonResponse({ error: "calls are off for this workspace" }, 409, req);
@@ -318,8 +334,11 @@ export async function logCallRoute(
       400,
       req,
     );
+  const firstTouch = firstTouchRowOf(body);
+  if ("error" in firstTouch) return jsonResponse(firstTouch, 400, req);
   const request: LogCallRequest = {
     outcome: body["outcome"],
+    ...firstTouch,
     ...(typeof note === "string" ? { note } : {}),
     ...(typeof duration === "number" ? { durationSec: duration } : {}),
     ...(callId != null ? { callId: prospectIdOf(callId)! } : {}),
@@ -472,9 +491,12 @@ export async function startCallRoute(req: Request): Promise<Response> {
     return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
   const offerFlags = offerFlagsOf(body);
   if ("error" in offerFlags) return jsonResponse(offerFlags, 400, req);
+  const firstTouch = firstTouchRowOf(body);
+  if ("error" in firstTouch) return jsonResponse(firstTouch, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
+      ...firstTouch,
       playName: typeof playName === "string" ? playName : null,
       member: member.email,
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),

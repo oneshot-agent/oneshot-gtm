@@ -10,13 +10,19 @@ import type {
   CallOfferView,
 } from "@oneshot-gtm/shared-types";
 import { api } from "../src/api/client.ts";
-import { CallOffer, callOfferKey } from "../src/components/calls/CallOffer.tsx";
-import { briefKey } from "../src/components/calls/DialPanel.tsx";
+import { CallOffer, callOfferKey, offerSwitchKey } from "../src/components/calls/CallOffer.tsx";
+import { briefKey, briefRegenerateKey } from "../src/components/calls/DialPanel.tsx";
 import { ProspectOffer } from "../src/components/queue/ProspectOffer.tsx";
 import { SequenceOffer } from "../src/components/queue/SequenceOffer.tsx";
 import { callSectionRequest, callSectionValues, callsSettings } from "../src/lib/callSettings.ts";
 import { CHANNEL_LABELS, reachableChannels } from "../src/lib/channels.ts";
-import { findRow, nextRow, sectionRows } from "../src/lib/dialler.ts";
+import {
+  findRow,
+  firstTouchRowOf,
+  logCallRequest,
+  nextRow,
+  sectionRows,
+} from "../src/lib/dialler.ts";
 import { CallsView } from "../src/routes/calls.tsx";
 import { DraftSection } from "../src/routes/queue.tsx";
 
@@ -93,7 +99,14 @@ const offer: CallOfferView = {
 };
 const USE = "Call with this offer instead; the brief is written again for it";
 
+/** The rendered button carrying `label`, as markup. */
+const button = (html: string, label: string) =>
+  (html.match(/<button\b[^]*?<\/button>/g) ?? []).find((b) => b.includes(label)) ?? "";
+const pickDisabled = (html: string) => /<button[^>]*disabled=""[^>]*>Use this/.test(html);
+
 let client: QueryClient;
+/** Cached data read as fresh: the panel's reads are otherwise made again on every open. */
+const SETTLED = { updatedAt: Date.now() + 3_600_000 };
 function render(node: ReactElement): string {
   return renderToStaticMarkup(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
@@ -132,6 +145,10 @@ describe("the call channel in the queue", () => {
     expect(reachableChannels(payload)).toEqual(["email"]);
     expect(reachableChannels(payload, { calls: true })).toEqual(["email", "call"]);
     expect(reachableChannels({ email: "dana@acme.test" }, { calls: true })).toEqual(["email"]);
+    // A founder's address is an email address: such a row can go back from call to email.
+    expect(
+      reachableChannels({ founderEmail: "dana@acme.test", phone: PHONE }, { calls: true }),
+    ).toEqual(["email", "call"]);
   });
 
   it("an approved call row waits for its call, with a link to the Calls page and no draft or send", () => {
@@ -302,6 +319,59 @@ describe("first calls on the Calls page", () => {
     expect(html).toContain("Dana Reyes");
   });
 
+  it("says when the read of first calls was cut", () => {
+    expect(page(data())).not.toContain("there may be more first calls");
+    expect(page(data({ firstScanCapped: true }))).toContain("there may be more first calls");
+  });
+
+  it("a save names the first-call row its panel was opened on, and null from another list", () => {
+    expect(firstTouchRowOf(row())).toBe(31);
+    expect(firstTouchRowOf(listed)).toBeNull();
+    expect(firstTouchRowOf(row({ section: "due" }))).toBeNull();
+    const state = { outcome: "no_answer" as const, note: "", holdUntil: "2026-12-31" };
+    expect(logCallRequest(state, { firstTouchQueueId: 31 })).toMatchObject({
+      firstTouchQueueId: 31,
+    });
+    expect(logCallRequest(state, { firstTouchQueueId: null })).toMatchObject({
+      firstTouchQueueId: null,
+    });
+    expect(logCallRequest(state, {})).not.toHaveProperty("firstTouchQueueId");
+  });
+
+  it("holds the offer picker while the brief is regenerated, and Regenerate and the technique while an offer is switched", () => {
+    const pending = (mutationKey: readonly unknown[]) =>
+      void client
+        .getMutationCache()
+        .build(client, { mutationKey, mutationFn: () => new Promise(() => {}) })
+        .execute(undefined);
+    const open = () => {
+      const brief = {
+        opener: "Hi Dana.",
+        offer: "Audit your renewals.",
+        questions: [],
+        objections: [],
+        voicemail: "Hi Dana.",
+        gatekeeper: null,
+      };
+      client.setQueryData(briefKey(row()), brief, SETTLED);
+      client.setQueryData(callOfferKey(row()), offer, SETTLED);
+      return page(data(), 7);
+    };
+    const idle = open();
+    for (const label of ["Use this", "Regenerate", "Permission"])
+      expect(button(idle, label)).not.toMatch(/^<button[^>]*disabled=""/);
+
+    pending(briefRegenerateKey(7));
+    const regenerating = open();
+    expect(button(regenerating, "Use this")).toMatch(/^<button[^>]*disabled=""/);
+    client.getMutationCache().clear();
+
+    pending(offerSwitchKey(7));
+    const switching = open();
+    for (const label of ["Regenerate", "Permission"])
+      expect(button(switching, label)).toMatch(/^<button[^>]*disabled=""/);
+  });
+
   it("shows no section when there are none, or the server sends none", () => {
     expect(page(data({ first: [] }))).not.toContain("First calls");
     const { first: _first, ...older } = data();
@@ -330,7 +400,7 @@ describe("first calls on the Calls page", () => {
 
 describe("the offer picker in the dial panel", () => {
   const picker = (view: CallOfferView | null, disabled = false) => {
-    client.setQueryData(callOfferKey(row()), view);
+    client.setQueryData(callOfferKey(row()), view, SETTLED);
     return render(<CallOffer row={row()} disabled={disabled} />);
   };
 
@@ -355,6 +425,23 @@ describe("the offer picker in the dial panel", () => {
     expect(closed).toContain("Their queue row is closed, so it can&#x27;t be switched here.");
     expect(closed).not.toContain("Use this");
     expect(picker(offer, true)).toMatch(/<button[^>]*disabled=""[^>]*>Use this/);
+  });
+
+  it("offers no pick from a list that is being read again or whose read failed", () => {
+    const query = () => client.getQueryCache().find({ queryKey: callOfferKey(row()) })!;
+    expect(pickDisabled(picker(offer))).toBe(false);
+    query().setState({ ...query().state, fetchStatus: "fetching" });
+    expect(pickDisabled(render(<CallOffer row={row()} />))).toBe(true);
+    query().setState({
+      ...query().state,
+      fetchStatus: "idle",
+      status: "error",
+      error: new Error("offline"),
+    });
+    const failed = render(<CallOffer row={row()} />);
+    // The cached list is still shown, and cannot be picked from.
+    expect(failed).toContain("Cut one vendor this quarter");
+    expect(pickDisabled(failed)).toBe(true);
   });
 
   it("a pick goes to the queue row's offer route and the brief is written again", async () => {

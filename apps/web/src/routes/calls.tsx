@@ -340,6 +340,11 @@ export function CallsView({
           )}
           {/* Approved queue rows whose first touch is this call; the section shows only when there are any. */}
           {(data.first?.length ?? 0) > 0 && section("First calls", data.first ?? [], "")}
+          {data.firstScanCapped && !updating && (
+            <div className="-mt-6 text-[12px] text-ink-faint">
+              Only the first rows waiting for a call were checked: there may be more first calls.
+            </div>
+          )}
           {section(
             "Call list",
             data.list,

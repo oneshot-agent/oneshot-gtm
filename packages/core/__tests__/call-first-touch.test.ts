@@ -78,6 +78,12 @@ describe("the call channel", () => {
     expect(channelAddresses({ email: "a@acme.test", phone: PHONE })).toEqual(["email", "call"]);
     expect(channelAddresses({ email: "a@acme.test", phone: "  " })).toEqual(["email"]);
     expect(channelAddresses({ phone: PHONE })).toEqual(["call"]);
+    // A founder-targeting play's address is an email address too.
+    expect(channelAddresses({ founderEmail: "a@acme.test", phone: PHONE })).toEqual([
+      "email",
+      "call",
+    ]);
+    expect(channelAddresses({ founderEmail: " " })).toEqual([]);
   });
 
   it("round-trips through the queue column and the channel filter", () => {
@@ -214,6 +220,12 @@ describe("a first call in the ledger", () => {
     // Research already stored is never replaced.
     ledger.upsertProspect({ email: "dana@acme.test", dossier_json: '{"b":2}' });
     expect(ledger.getProspectById(prospectId)!.dossier_json).toBe('{"a":1}');
+    // A stored dossier of tabs and newlines alone is blank, as a blank input is.
+    ledger.setProspectDossier(prospectId, " \n\t\r ");
+    ledger.upsertProspect({ email: "dana@acme.test", dossier_json: " \n " });
+    expect(ledger.getProspectById(prospectId)!.dossier_json).toBe(" \n\t\r ");
+    ledger.upsertProspect({ email: "dana@acme.test", dossier_json: '{"c":3}' });
+    expect(ledger.getProspectById(prospectId)!.dossier_json).toBe('{"c":3}');
   });
 
   it("a conversation marks the row sent with a step-0 call event and no email record", () => {
@@ -274,6 +286,36 @@ describe("a first call in the ledger", () => {
     expect(ledger.callClosedRowFor(prospectId, "other-play")).toBeNull();
     ledger.reopenFirstCallRow({ id, callId, email: true });
     expect(ledger.callClosedRowFor(prospectId)).toBeNull();
+  });
+
+  it("a conversation on a bound call closes a row a send holds, in the send's own step", () => {
+    const { id, prospectId } = firstCallRow();
+    ledger.setQueueChannel(id, "email");
+    ledger.setQueueDraft({
+      id,
+      draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
+    });
+    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" })).toBe(
+      true,
+    );
+    expect(ledger.rowAnsweredByCall(id)).toBe(false);
+    expect(ledger.closeRowForBoundCall(id)).toBeNull();
+    const callId = boundCall(prospectId, id, "not_now");
+    // The logger cannot take a row a send holds.
+    expect(ledger.recordFirstCallReached({ id, callId, metadata: {} })).toBe(false);
+    expect(ledger.rowAnsweredByCall(id)).toBe(true);
+    expect(ledger.closeRowForBoundCall(id)).toBe("reached");
+    expect(ledger.getQueueRow(id)).toMatchObject({
+      status: "sent",
+      channel: "call",
+      send_started_at: null,
+      last_draft_json: null,
+    });
+    expect(ledger.listSequenceEventsForProspect(prospectId)).toMatchObject([
+      { step_index: 0, channel: "call" },
+    ]);
+    // Asked again, there is nothing left to close.
+    expect(ledger.closeRowForBoundCall(id)).toBeNull();
   });
 
   it("reopens a row its call closed, unless something was built on the conversation", () => {

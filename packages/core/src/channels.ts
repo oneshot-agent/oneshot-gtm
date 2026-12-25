@@ -82,7 +82,8 @@ export function channelAddresses(payload: Record<string, unknown>): OutreachChan
   const has = (key: string) =>
     typeof payload[key] === "string" && (payload[key] as string).trim() !== "";
   const out: OutreachChannel[] = [];
-  if (has("email")) out.push("email");
+  // `founderEmail` is the address a founder-targeting play sends to.
+  if (has("email") || has("founderEmail")) out.push("email");
   if (has("linkedinUrl") && /linkedin\.com\/in\//i.test(payload["linkedinUrl"] as string)) {
     out.push("linkedin");
   }

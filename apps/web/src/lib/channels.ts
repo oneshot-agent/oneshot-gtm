@@ -32,7 +32,7 @@ export function reachableChannels(payload: unknown, opts: { calls?: boolean } = 
     return [p.platform];
   const has = (key: string) => typeof p[key] === "string" && (p[key] as string).trim() !== "";
   const out: Channel[] = [];
-  if (has("email")) out.push("email");
+  if (has("email") || has("founderEmail")) out.push("email");
   if (has("linkedinUrl") && /linkedin\.com\/in\//i.test(p["linkedinUrl"] as string)) {
     out.push("linkedin");
   }

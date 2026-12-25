@@ -48,7 +48,7 @@ A queue row can start with a call you make instead of the intro email. The row n
 - **One row.** Pick **Call** in the row's channel picker on the Queue. A row with no phone, or a workspace with calls off, is refused.
 - **Every row with a phone.** Set `calls.firstTouch` to `call` (**Setup → Calls**, or `oneshot-gtm config calls first call`). A new email row that has a phone starts on the call channel. A row that gets its phone later, from a [phone lookup](./sending.md#phone-numbers), moves to it then, and a draft it had is dropped. Rows with no phone, and rows on LinkedIn or X, start as usual. A person who was already emailed or called is never moved.
 
-Approve the row as usual. Approving a call row sends nothing: no draft is written, no email goes out and no cadence starts. The row waits under **First calls** on the Calls page, and the Queue shows it as waiting for its call with a link there. A drain, a run and **Send** leave it alone. You can move it back to email in the channel picker at any time before the call.
+Approve the row as usual. Approving a call row sends nothing: no draft is written, no email goes out and no cadence starts. A call row that names nobody (no name, email address or profile URL) is not approved, and says why. The row waits under **First calls** on the Calls page, and the Queue shows it as waiting for its call with a link there. A drain, a run and **Send** leave it alone. You can move it back to email in the channel picker at any time before the call.
 
 With calls switched off, rows already on the call channel wait: nothing lists or sends them. Each says so on the Queue, where its channel picker moves it to email.
 
@@ -65,9 +65,9 @@ The outcome's other effects are the ones in [Outcomes](#outcomes): a meeting is 
 
 **After a missed call.** The row is pending again, on the email channel, and the Queue says the first call reached nobody. Nothing is sent until you approve it. The intro is an ordinary cold intro: its writer is given nothing about the call, so it never mentions one. A row with no email address has nothing else to send: it stays under First calls, and after a wrong number it is listed without one so you can look up another. The row is never put back on the call channel automatically. To ring again first, move it back to **Call** in the channel picker.
 
-**If you reach them later.** The person stays on the Call list. A conversation logged on a later call closes the row the missed call left, as long as its intro has not been sent: the row is marked sent with that call as its first touch, and the email does not go out. Do not contact on a later call rejects the row.
+**If you reach them later.** The person stays on the Call list. A conversation logged on a later call closes the row the missed call left, as long as its intro has not been sent: the row is marked sent with that call as its first touch, and the email does not go out. If the intro was already queued to send when you save, the panel says it is held back: the drain, a run and **Send** check for the conversation before they email a row, and close it instead. Do not contact on a later call rejects the row.
 
-**Correcting a call.** A call keeps the row it was the first touch of, and saving the call again acts on that row only.
+**Correcting a call.** A call keeps the row it was the first touch of, and saving the call again acts on that row only. A call opened from a First calls row settles that row and no other; a call that was no row's first touch settles none when it is corrected.
 
 - A missed call changed to a conversation closes the row, unless its intro was already sent.
 - A conversation changed to a missed call reopens the row as a pending email row. If something was already sent on the back of the conversation, the row stays closed and the panel says so: add the person again to email them.

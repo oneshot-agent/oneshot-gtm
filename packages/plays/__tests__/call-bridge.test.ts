@@ -458,6 +458,60 @@ describe("startBridgedCall", () => {
   });
 });
 
+describe("a bridged call placed from a first-call row", () => {
+  /** An approved queue row on the call channel linked to the prospect. */
+  function waitingRow(prospectId: number, dedupeKey: string): number {
+    const id = ledger.enqueueTarget({
+      playName: "renewals",
+      payload: { name: "Dana", phone: PROSPECT },
+      dedupeKey,
+      source: "test",
+    })!;
+    ledger.setQueueChannel(id, "call");
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.setQueueProspectId(id, prospectId);
+    return id;
+  }
+
+  it("is bound to the row it was opened from while that row waits, and its log settles that row", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const shown = waitingRow(prospectId, "shown");
+    const other = waitingRow(prospectId, "other");
+    const call = await startBridgedCall({
+      prospectId,
+      member: null,
+      now: IN_WINDOW,
+      bridge: fakeBridge(),
+      firstTouchQueueId: shown,
+    });
+    expect(call.firstTouchQueueId).toBe(shown);
+    recordCall(prospectId, { outcome: "interested", callId: call.id });
+    expect(ledger.getQueueRow(shown)!.status).toBe("sent");
+    expect(ledger.getQueueRow(other)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("binds nothing for a row that is not this prospect's waiting row, or when none is named", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const waiting = waitingRow(prospectId, "waiting");
+    const stranger = waitingRow(prospect({ email: "lee@example.com", phone: "+15126531199" }), "x");
+    for (const firstTouchQueueId of [stranger, null]) {
+      const call = await startBridgedCall({
+        prospectId,
+        member: null,
+        now: IN_WINDOW,
+        bridge: fakeBridge(),
+        firstTouchQueueId,
+      });
+      expect(call.firstTouchQueueId).toBeUndefined();
+      // Over, so the member can place the next one.
+      ledger.updateBridgedCall(call.id, { status: "ended" });
+    }
+    expect(ledger.getQueueRow(waiting)).toMatchObject({ status: "approved", channel: "call" });
+  });
+});
+
 describe("the hold before the prospect is dialled", () => {
   async function held(bridge: Fake): Promise<number> {
     verifyOwner();

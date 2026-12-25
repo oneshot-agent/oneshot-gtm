@@ -1154,6 +1154,8 @@ export interface QueueListFilters {
   show?: QueueShowFilter;
   /** An outreach channel, read as `channelOf` reads the column: an unknown value is email. */
   channel?: string;
+  /** Leave out rows waiting for a first call (channel `call`): a run never takes them. */
+  excludeCalls?: boolean;
 }
 
 /** Filters for `Ledger.searchQueue`. The /prospects browse view. */

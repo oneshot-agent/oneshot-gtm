@@ -345,6 +345,7 @@ function queueListWhere(opts: QueueListFilters): { where: string[]; args: unknow
     where.push("status = ?");
     args.push(opts.status);
   }
+  if (opts.excludeCalls) where.push("channel IS NOT 'call'");
   for (const clause of [
     opts.offerSkip ? offerSkipClause(opts.offerSkip) : null,
     opts.show ? showWhere(opts.show) : null,
@@ -1936,6 +1937,30 @@ export class QueueStore {
         }
         this.drafts.close({ queueId: id }, "discarded", "redraft");
         return "changed";
+      })
+      .immediate();
+  }
+
+  /**
+   * Put an unsent row on the call channel whoever holds it, dropping its
+   * draft and any claim: the send path's own step when a conversation
+   * already answered the row it was about to email. False for a sent row.
+   */
+  takeRowForCall(id: number): boolean {
+    return this.db
+      .transaction((): boolean => {
+        this.stepRevision();
+        const taken =
+          this.db
+            .prepare(
+              `UPDATE target_queue
+                  SET channel = 'call', last_draft_json = NULL, last_drafted_at = NULL,
+                      send_started_at = NULL, drain_claimed_at = NULL, revision = ${NEXT_REVISION}
+                WHERE id = ? AND status IN ('pending', 'approved') AND sent_at IS NULL`,
+            )
+            .run(id).changes > 0;
+        if (taken) this.drafts.close({ queueId: id }, "discarded", "redraft");
+        return taken;
       })
       .immediate();
   }

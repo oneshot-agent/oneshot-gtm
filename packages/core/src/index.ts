@@ -100,6 +100,7 @@ export * from "./mail-policy.ts";
 export * from "./mail-enrichment.ts";
 
 export { isProspectOptedOut } from "./contact-optout.ts";
+export { FIRST_CALL_OPT_OUT_NOTE } from "./ledger-manual.ts";
 export {
   BRIDGE_CALL_STATUSES,
   CALL_REPLY_OUTCOMES,

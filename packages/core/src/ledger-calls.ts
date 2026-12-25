@@ -1426,6 +1426,7 @@ export function firstCallsForRows(
       .query(
         `SELECT first_touch_queue_id AS id, outcome, started_at FROM calls
           WHERE first_touch_queue_id IN (${ids.map(() => "?").join(",")})
+            AND outcome IS NOT NULL
           ORDER BY started_at ASC, id ASC`,
       )
       .all(...ids) as Array<{ id: number; outcome: string | null; started_at: string }>;
@@ -1454,7 +1455,10 @@ export interface FirstCallRow {
  * approval. The caller applies the call gates, the company list and the
  * phone check.
  */
-export function listFirstCallRows(db: Database, opts: { limit: number }): FirstCallRow[] {
+export function listFirstCallRows(
+  db: Database,
+  opts: { limit: number; offset?: number },
+): FirstCallRow[] {
   return db
     .query(
       `SELECT q.id AS queueId, q.play_name AS playName, q.payload_json AS payloadJson,
@@ -1465,9 +1469,9 @@ export function listFirstCallRows(db: Database, opts: { limit: number }): FirstC
         ORDER BY COALESCE(CASE WHEN json_valid(q.priority_json)
                                THEN json_extract(q.priority_json, '$.total') END, -1) DESC,
                  q.reviewed_at ASC, q.id ASC
-        LIMIT ?`,
+        LIMIT ? OFFSET ?`,
     )
-    .all(opts.limit) as FirstCallRow[];
+    .all(opts.limit, Math.max(0, Math.trunc(opts.offset ?? 0))) as FirstCallRow[];
 }
 
 /** "2026-11-17 10:00:00" (SQLite) or an ISO string, as ISO. */

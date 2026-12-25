@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   drafts: [] as string[],
   sent: [] as Array<{ to: string; subject: string; body: string }>,
   findPhone: vi.fn(),
+  /** Runs while the intro writer is "writing": something that happens mid-run. */
+  duringDraft: null as (() => void) | null,
 }));
 const BASE = {
   founderName: "Founder",
@@ -102,6 +104,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
       if (name === "offer-angles") return reply(JSON.stringify({ angles: [] }));
       if (name === "call-brief") return reply(JSON.stringify(BRIEF));
       h.drafts.push(input.messages.map((m) => m.content).join("\n"));
+      h.duringDraft?.();
       return reply(
         JSON.stringify({
           subject: "renewal quotes",
@@ -129,7 +132,7 @@ const { queueOfferRoute } = await import("../src/api/queue-offer.ts");
 const { _resetPhoneLookups, findQueuePhoneRoute } = await import("../src/api/queue-phone.ts");
 const { callBriefRoute, callOfferRoute, listCallsRoute, logCallRoute } =
   await import("../src/api/calls.ts");
-const { firstCallTargets } = await import("../src/api/run.ts");
+const { firstCallTargets, runPlay } = await import("../src/api/run.ts");
 
 const PLAY = "design-partner-loi";
 const PHONE = "+15126531187";
@@ -187,6 +190,27 @@ async function firstCall(extra: Record<string, unknown> = {}) {
   return { id, prospectId: row(id).prospect_id! };
 }
 const drain = () => drainQueue({ playName: PLAY, dryRun: false });
+/** A real run of queue rows, as the Run page posts them; answers its events. */
+async function run(ids: number[]): Promise<Array<Record<string, unknown>>> {
+  const res = await runPlay(
+    new Request(`http://127.0.0.1:3030/api/run/${PLAY}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://127.0.0.1:3030" },
+      body: JSON.stringify({
+        dryRun: false,
+        targets: ids.map((id) => JSON.parse(row(id).payload_json)),
+        dedupeKeys: ids.map((id) => row(id).dedupe_key),
+      }),
+    }),
+    { playName: PLAY },
+  );
+  const text = await new Response(res.body).text();
+  return text
+    .split("\n\n")
+    .map((b) => b.replace(/^data: /, "").trim())
+    .filter(Boolean)
+    .map((d) => JSON.parse(d) as Record<string, unknown>);
+}
 
 beforeEach(() => {
   db = new Ledger(":memory:");
@@ -194,6 +218,7 @@ beforeEach(() => {
   h.drafts.length = 0;
   h.sent.length = 0;
   h.findPhone.mockReset();
+  h.duringDraft = null;
   _resetPhoneLookups();
 });
 afterEach(() => db.close());
@@ -547,5 +572,163 @@ describe("calls.firstTouch as the workspace default", () => {
     expect(await drain()).toMatchObject({ drained: 1, sent: 1, errors: [] });
     expect(row(id).status).toBe("sent");
     expect(h.sent).toHaveLength(1);
+  });
+});
+
+describe("review fixes", () => {
+  it("a row with only a founder's address can go back from call to email", async () => {
+    const id = queued({ email: undefined, founderEmail: "jamie@enterprise-corp.example" });
+    expect((await toCall(id)).status).toBe(200);
+    const back = await setQueueChannelRoute(post(`queue/${id}/channel`, { channel: "email" }), {
+      id: String(id),
+    });
+    expect(back.status).toBe(200);
+    expect(row(id).channel).toBe("email");
+    // A phone is still what a call needs.
+    const noPhone = queued({
+      email: undefined,
+      founderEmail: "sam@enterprise-corp.example",
+      phone: undefined,
+    });
+    expect((await toCall(noPhone)).status).toBe(400);
+  });
+
+  it("a run holds each row's send claim: the row cannot be moved to a call while it is emailed", async () => {
+    const id = queued();
+    await approve(id);
+    const moves: string[] = [];
+    h.duringDraft = () => moves.push(ledger().setQueueChannel(id, "call"));
+    const events = await run([id]);
+    expect(moves.length).toBeGreaterThan(0);
+    expect(new Set(moves)).toEqual(new Set(["busy"]));
+    expect(events.some((e) => e["kind"] === "send")).toBe(true);
+    expect(row(id)).toMatchObject({ status: "sent", channel: "email", send_started_at: null });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("a run leaves out a row it cannot claim or that a call already answered, and releases its claims", async () => {
+    const pending = queued();
+    const answered = (await firstCall()).id;
+    await log(row(answered).prospect_id!, { outcome: "no_answer", firstTouchQueueId: answered });
+    await approve(answered);
+    ledger().claimQueueSendingMarker({ id: answered, startedAtIso: "2026-12-24T10:00:00.000Z" });
+    await log(row(answered).prospect_id!, { outcome: "interested", firstTouchQueueId: null });
+    ledger().clearQueueSendingMarker(answered);
+    const held = queued();
+    await approve(held);
+    h.duringDraft = () => {
+      throw new Error("model down");
+    };
+    const events = await run([pending, answered, held]);
+    const dropped = events.find((e) => e["kind"] === "verify") as {
+      dropped: Array<{ reason: string }>;
+    };
+    expect(dropped.dropped.map((d) => d.reason)).toEqual([
+      "not approved, or being sent elsewhere",
+      "already spoke on a call",
+    ]);
+    expect(h.sent).toEqual([]);
+    expect(row(pending)).toMatchObject({ status: "pending", send_started_at: null });
+    expect(row(answered)).toMatchObject({ status: "sent", channel: "call" });
+    // The row whose draft failed is unsent, and its claim is released.
+    expect(row(held)).toMatchObject({ status: "approved", send_started_at: null });
+  });
+
+  it("the Run page's list leaves call rows out before its page is cut", async () => {
+    const call = (await firstCall()).id;
+    const email = queued();
+    await approve(email);
+    const list = async (query: string) => {
+      const res = await listQueueRoute(
+        new Request(`http://127.0.0.1:3030/api/queue?status=approved&play=${PLAY}&${query}`),
+      );
+      return (await res.json()) as { rows: Array<{ id: number }>; total?: number };
+    };
+    // The call row is the first approved row listed, the email row the second.
+    expect((await list("limit=1")).rows.map((r) => r.id)).toEqual([call]);
+    const forRun = await list("forRun=1&limit=1");
+    expect(forRun.rows.map((r) => r.id)).toEqual([email]);
+    expect(forRun.total).toBe(1);
+    expect((await list(`forRun=1&ids=${call},${email}`)).rows.map((r) => r.id)).toEqual([email]);
+  });
+
+  it("a call row that names nobody is not approved, alone or in a batch, nor moved to call once approved", async () => {
+    const nobody = { name: undefined, email: undefined, linkedinUrl: undefined };
+    const id = queued(nobody);
+    await toCall(id);
+    const res = await approve(id);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toContain("names no person to call");
+    expect(row(id)).toMatchObject({ status: "pending", channel: "call", prospect_id: null });
+
+    const named = queued();
+    await toCall(named);
+    const bulk = await approveAllRoute(
+      post("queue/approve-all", { play: PLAY, queueRevision: ledger().queueRevision() }),
+    );
+    expect(await bulk.json()).toMatchObject({ approved: 1, notApproved: { count: 1 } });
+    expect(row(id)).toMatchObject({ status: "pending", prospect_id: null });
+    expect(row(named).status).toBe("approved");
+    expect(row(named).prospect_id).not.toBeNull();
+
+    const approvedEmail = queued(nobody);
+    ledger().setQueueStatus({ id: approvedEmail, status: "approved" });
+    const moved = await toCall(approvedEmail);
+    expect(moved.status).toBe(400);
+    expect(row(approvedEmail)).toMatchObject({ status: "approved", channel: "email" });
+  });
+
+  it("an approval is undone when its prospect cannot be linked", async () => {
+    const id = queued();
+    await toCall(id);
+    const link = vi.spyOn(ledger(), "linkFirstCallProspect").mockImplementation(() => {
+      throw new Error("disk full");
+    });
+    await expect(approve(id)).rejects.toThrow("disk full");
+    expect(row(id)).toMatchObject({ status: "pending", prospect_id: null });
+    const bulk = approveAllRoute(
+      post("queue/approve-all", { play: PLAY, queueRevision: ledger().queueRevision() }),
+    );
+    await expect(bulk).rejects.toThrow("disk full");
+    expect(row(id).status).toBe("pending");
+    link.mockRestore();
+    expect((await approve(id)).status).toBe(200);
+    expect(row(id).prospect_id).not.toBeNull();
+  });
+
+  it("the log and start routes refuse a first-touch row id that is not one", async () => {
+    const { prospectId } = await firstCall();
+    for (const firstTouchQueueId of ["7", 0, 1.5, {}]) {
+      const res = await log(prospectId, { outcome: "no_answer", firstTouchQueueId });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "firstTouchQueueId must be a queue row id" });
+    }
+    expect(ledger().listCallsForProspect(prospectId)).toEqual([]);
+  });
+
+  it("a conversation logged while a send holds the row stops the email: the drain and Send close the row", async () => {
+    const viaDrain = await firstCall();
+    const viaSend = await firstCall();
+    for (const { id, prospectId } of [viaDrain, viaSend]) {
+      await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id });
+      await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
+      await approve(id);
+      ledger().claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" });
+      const res = await log(prospectId, { outcome: "interested", firstTouchQueueId: null });
+      const saved = (await res.json()) as { call: { notice?: string } };
+      expect(saved.call.notice).toMatch(/held back and will not go out/);
+      expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+      // The send that held it lets go without having sent.
+      ledger().clearQueueSendingMarker(id);
+    }
+    const sent = await sendDraftRoute(post(`queue/${viaSend.id}/send-draft`), {
+      id: String(viaSend.id),
+    });
+    expect(sent.status).toBe(409);
+    expect(((await sent.json()) as { error: string }).error).toContain("already spoke with them");
+    expect(await drain()).toMatchObject({ sent: 0, errors: [] });
+    for (const { id } of [viaDrain, viaSend])
+      expect(row(id)).toMatchObject({ status: "sent", channel: "call", send_started_at: null });
+    expect(h.sent).toEqual([]);
   });
 });

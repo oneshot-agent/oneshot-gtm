@@ -531,6 +531,8 @@ export function logCallRequest(
     offerUnrecorded?: boolean;
     /** A teammate's call: its confirmed notes are not this member's to write, so none is sent. */
     notesLocked?: boolean;
+    /** The first-call row the panel is open on (`firstTouchRowOf`); null for a Due or Call-list row. */
+    firstTouchQueueId?: number | null;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
@@ -557,6 +559,7 @@ export function logCallRequest(
   return {
     outcome: state.outcome,
     ...(opts.callId != null ? { callId: opts.callId } : {}),
+    ...(opts.firstTouchQueueId !== undefined ? { firstTouchQueueId: opts.firstTouchQueueId } : {}),
     ...(note ? { note } : {}),
     ...(opts.durationSec != null ? { durationSec: Math.round(opts.durationSec) } : {}),
     ...(opts.playName ? { playName: opts.playName } : {}),
@@ -591,6 +594,15 @@ export function logCallRequest(
       : {}),
     ...(hold ? { holdUntil: state.holdUntil } : {}),
   };
+}
+
+/**
+ * The queue row a call opened from this row is the first touch of: a
+ * first-call row's own queue row; null for a Due or Call-list row, whose
+ * call settles no waiting row.
+ */
+export function firstTouchRowOf(row: Pick<CallListRow, "section" | "queueId">): number | null {
+  return row.section === "first" ? row.queueId : null;
 }
 
 /**

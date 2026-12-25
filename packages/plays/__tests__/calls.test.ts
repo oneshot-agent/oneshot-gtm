@@ -2463,7 +2463,7 @@ describe("call script techniques", () => {
 });
 
 const { sequenceOffer } = await import("../src/_cadence.ts");
-const { callOfferView, FIRST_CALL_KEPT_NOTICE, FIRST_CALL_OPT_OUT_NOTE } =
+const { callOfferView, FIRST_CALL_HELD_NOTICE, FIRST_CALL_KEPT_NOTICE, FIRST_CALL_OPT_OUT_NOTE } =
   await import("../src/_calls.ts");
 const { applyFirstCallDefault, firstCallRefusal, linkFirstCallProspect } =
   await import("../src/_first-call.ts");
@@ -2844,6 +2844,103 @@ describe("a call as the first touch", () => {
     recordCall(prospectId, { outcome: "do_not_contact" });
     expect(row(id)).toMatchObject({ status: "rejected", decision_reason: "other" });
     expect(row(id).notes).toContain(FIRST_CALL_OPT_OUT_NOTE);
+  });
+
+  it("an unbound call corrected to a conversation or an opt-out settles no row", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    recordCall(prospectId, { outcome: "no_answer" });
+    // Rung again from the call list: a missed call with no row of its own.
+    const again = recordCall(prospectId, { outcome: "voicemail", firstTouchQueueId: null });
+    expect(again.firstTouchQueueId).toBeUndefined();
+    recordCall(prospectId, { outcome: "interested", callId: again.id });
+    expect(ledger.getCall(again.id)!.firstTouchQueueId).toBeUndefined();
+    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
+    expect(events(prospectId)).toEqual([]);
+  });
+
+  it("a call that closes a row takes that row's play, and so does its meeting", () => {
+    callsOn();
+    const { id, prospectId } = firstCall({}, OTHER_PLAY);
+    recordCall(prospectId, { outcome: "no_answer", firstTouchQueueId: id });
+    // Opened from the call list, which names no play.
+    const later = recordCall(prospectId, { outcome: "meeting_booked", firstTouchQueueId: null });
+    expect(later).toMatchObject({ playName: OTHER_PLAY, firstTouchQueueId: id });
+    expect(ledger.listDealOutcomesForProspect(prospectId)).toMatchObject([
+      { outcome: "meeting_booked", play_name: OTHER_PLAY },
+    ]);
+    expect(row(id).status).toBe("sent");
+  });
+
+  it("a save settles exactly the first-call row its page showed", () => {
+    callsOn();
+    const one = firstCall({ email: "dana@acme.test" });
+    const other = queued({ email: "dana@acme.test" }, OTHER_PLAY);
+    ledger.setQueueChannel(other, "call");
+    ledger.setQueueStatus({ id: other, status: "approved" });
+    expect(linkFirstCallProspect(other)).toBe(one.prospectId);
+    // The page showed the other play's row, whatever the newest row is.
+    const call = recordCall(one.prospectId, { outcome: "no_answer", firstTouchQueueId: one.id });
+    expect(call).toMatchObject({ firstTouchQueueId: one.id, playName: PLAY });
+    expect(row(one.id)).toMatchObject({ status: "pending", channel: "email" });
+    expect(row(other)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("a call from the Due or Call list settles no waiting row, nor does one naming a row not theirs", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const stranger = firstCall({ email: "lee@acme.test" });
+    for (const firstTouchQueueId of [null, stranger.id, 99_999]) {
+      const call = recordCall(prospectId, { outcome: "interested", firstTouchQueueId });
+      expect(call.firstTouchQueueId).toBeUndefined();
+    }
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    expect(row(stranger.id)).toMatchObject({ status: "approved", channel: "call" });
+    expect(events(prospectId)).toEqual([]);
+    // A page from before the row id was sent still finds the row by prospect.
+    expect(recordCall(prospectId, { outcome: "no_answer" }).firstTouchQueueId).toBe(id);
+  });
+
+  it("a conversation the row could not be closed for says so, and the send path closes it", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    recordCall(prospectId, { outcome: "no_answer", firstTouchQueueId: id });
+    ledger.setQueueStatus({ id, status: "approved" });
+    // A send holds the row when they are reached on a later call.
+    expect(ledger.claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" })).toBe(
+      true,
+    );
+    const call = recordCall(prospectId, { outcome: "interested", firstTouchQueueId: null });
+    expect(call.notice).toBe(FIRST_CALL_HELD_NOTICE);
+    expect(call.firstTouchQueueId).toBe(id);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+    // What the drain and Send ask before they email the row.
+    expect(ledger.rowAnsweredByCall(id)).toBe(true);
+    expect(ledger.closeRowForBoundCall(id)).toBe("reached");
+    expect(row(id)).toMatchObject({ status: "sent", channel: "call", send_started_at: null });
+    expect(events(prospectId)).toMatchObject([
+      { step_index: 0, channel: "call", status: "replied" },
+    ]);
+    // A row no call answered is the send's to email.
+    const plain = firstCall({ email: "lee@acme.test" });
+    recordCall(plain.prospectId, { outcome: "voicemail", firstTouchQueueId: plain.id });
+    expect(ledger.rowAnsweredByCall(plain.id)).toBe(false);
+    expect(ledger.closeRowForBoundCall(plain.id)).toBeNull();
+  });
+
+  it("the first-call limit counts rows that pass the filter, and says when its read was cut", () => {
+    callsOn();
+    for (let i = 0; i < 3; i++) firstCall({ title: "COO" });
+    const finance = firstCall({ title: "CFO" });
+    // One row a page: the three operations rows come first and are read past.
+    const out = listCalls(new Date(), { role: "finance", limit: 1, pageSize: 1 });
+    expect(out.first!.map((r) => r.queueId)).toEqual([finance.id]);
+    expect(out).not.toHaveProperty("firstScanCapped");
+    expect(listCalls(new Date(), { limit: 2, pageSize: 1 }).first).toHaveLength(2);
+    // More rows than the read reaches, none matching: the answer says so.
+    for (let i = 0; i < 30; i++) firstCall({ title: "COO" });
+    const capped = listCalls(new Date(), { role: "technology", limit: 1, pageSize: 1 });
+    expect(capped).toMatchObject({ first: [], firstScanCapped: true });
   });
 
   it("with calls.firstTouch call, a row that gets a phone becomes a first call once", () => {
