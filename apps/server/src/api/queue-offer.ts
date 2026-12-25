@@ -145,11 +145,18 @@ export async function queueOfferRoute(
  * first, waiting at most `researchWaitMs` (default none: the read lands on
  * the row when it finishes). The founder's click passes
  * `CLICK_RESEARCH_WAIT_MS`; the read-on-open route, which the UI awaits,
- * passes nothing.
+ * passes nothing. `unlessFounderWrote` (read-on-open) writes only while the
+ * offer is still not the founder's own: one they saved while this one was
+ * being written stands, with its draft, and the answer is `not-live`.
  */
 export async function regenerateQueueRowOffer(
   row: QueueRow,
-  opts: { avoidCurrent?: boolean; keepStrong?: boolean; researchWaitMs?: number } = {},
+  opts: {
+    avoidCurrent?: boolean;
+    keepStrong?: boolean;
+    researchWaitMs?: number;
+    unlessFounderWrote?: boolean;
+  } = {},
 ): Promise<
   | { offer: ProspectOffer; candidates: ProspectOffer[] }
   | { skipped: OfferSkip }
@@ -167,13 +174,17 @@ export async function regenerateQueueRowOffer(
     research: offerResearchRow(row, { researchWaitMs: opts.researchWaitMs ?? 0 }),
   });
   if (!set) return "no-offer";
+  const previous = storedOffer(row.payload_json);
+  const author = (previous as { editedBy?: unknown } | null)?.editedBy;
+  const guard = opts.unlessFounderWrote
+    ? { expect: [{ path: "$.offer.editedBy", value: typeof author === "string" ? author : null }] }
+    : {};
   if (isOfferSkipped(set)) {
-    const patch = offerSkipPatch(storedOffer(row.payload_json), set.skipped);
-    if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT }))
+    const patch = offerSkipPatch(previous, set.skipped);
+    if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
       return "not-live";
     return { skipped: set.skipped };
   }
-  const previous = storedOffer(row.payload_json);
   const candidates = opts.keepStrong
     ? mergeKeptOffers(
         set.candidates,
@@ -185,7 +196,8 @@ export async function regenerateQueueRowOffer(
   // The new offer replaces the stored one whole: an approval or judge label
   // the old one carried must not survive the JSON merge patch.
   const patch = activeOfferPatch(previous, set.offer, candidates);
-  if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT })) return "not-live";
+  if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
+    return "not-live";
   return { offer: set.offer, candidates };
 }
 

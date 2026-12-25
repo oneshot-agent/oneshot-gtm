@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
     outcome: "patched" as string,
   },
   offerCalls: [] as number[],
+  offerOpts: [] as unknown[],
   /** What the offer rewrite does to the row besides the offer (it drops an email row's draft). */
   onOffer: null as null | (() => void),
   offerResult: { offer: { offer: "new" }, candidates: [] } as unknown,
@@ -96,8 +97,9 @@ vi.mock("@oneshot-gtm/plays", async () => ({
 
 vi.mock("../src/api/queue-offer.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/api/queue-offer.ts")>()),
-  regenerateQueueRowOffer: async (row: { id: number }) => {
+  regenerateQueueRowOffer: async (row: { id: number }, opts: unknown) => {
     state.offerCalls.push(row.id);
+    state.offerOpts.push(opts);
     state.onOffer?.();
     return state.offerResult;
   },
@@ -168,6 +170,7 @@ beforeEach(() => {
   state.applyCalls = [];
   state.apply = { patch: {}, outcome: "patched" };
   state.offerCalls = [];
+  state.offerOpts = [];
   state.onOffer = null;
   state.offerResult = { offer: { offer: "new" }, candidates: [] };
   state.draftCalls = [];
@@ -338,6 +341,8 @@ describe("POST /api/queue/:id/read-profile", () => {
       outcome: "patched",
     });
     expect(state.offerCalls).toEqual([5]);
+    // An offer the founder saves meanwhile is not written over.
+    expect(state.offerOpts).toEqual([{ unlessFounderWrote: true }]);
     expect(state.draftCalls).toEqual([{ id: 5, opts: { discardReason: "redraft" } }]);
   });
 

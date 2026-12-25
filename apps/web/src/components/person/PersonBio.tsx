@@ -98,7 +98,7 @@ function ResearchButton({ queueId }: { queueId: number }) {
           )}
         >
           {/* A reject reason can name the person or the company. */}
-          {masked && notice.tone === "blocked" ? "Rejected after the LinkedIn read." : notice.text}
+          {masked && notice.masked ? notice.masked : notice.text}
         </p>
       )}
     </div>

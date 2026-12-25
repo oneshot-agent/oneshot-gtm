@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
   deriveInputs: [] as Array<Record<string, unknown>>,
   /** A real ledger the route reads and writes instead of the fake below. */
   real: null as null | object,
+  /** Runs once while a fresh set is being written. */
+  onDerive: null as null | (() => Promise<void>),
 }));
 
 vi.mock("@oneshot-gtm/core", async () => ({
@@ -59,6 +61,9 @@ vi.mock("@oneshot-gtm/plays", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays")),
   deriveOfferSet: async (input: Record<string, unknown>) => {
     state.deriveInputs.push(input);
+    const meanwhile = state.onDerive;
+    state.onDerive = null;
+    await meanwhile?.();
     if (state.skipped) return { skipped: state.skipped };
     return state.derived
       ? {
@@ -71,7 +76,7 @@ vi.mock("@oneshot-gtm/plays", async () => ({
   withOfferAngles: async (offer: Record<string, unknown>) => ({ ...offer, angles: ["why"] }),
 }));
 
-const { queueOfferRoute } = await import("../src/api/queue-offer.ts");
+const { queueOfferRoute, regenerateQueueRowOffer } = await import("../src/api/queue-offer.ts");
 const { offerProductHash } = await import("@oneshot-gtm/plays");
 
 /** `offerProductHash` of a workspace whose only product config is this brief (as `loadConfig` here). */
@@ -107,6 +112,7 @@ beforeEach(() => {
   state.derived = null;
   state.derivedCandidates = null;
   state.skipped = null;
+  state.onDerive = null;
   state.brief = "Acme books crews into open slots.";
   state.deriveInputs = [];
 });
@@ -504,6 +510,42 @@ describe("queueOfferRoute: the stored draft", () => {
       expect(ledger.draftVersionsFor({ queueId: id })).toMatchObject([
         { outcome: "discarded", discard_reason: "redraft" },
       ]);
+    }
+  });
+
+  it("a read-on-open rewrite leaves an offer the founder saved while it was being written", async () => {
+    const declined = {
+      why: "They left the firm",
+      version: "offer-v4",
+      inputHash: "h",
+      productHash: "p",
+      skippedAt: "2026-10-22T00:00:00.000Z",
+    };
+    for (const skipped of [null, declined]) {
+      const id = drafted(first);
+      state.derived = { offer: "fresh", steps: "x, y" };
+      state.skipped = skipped;
+      state.onDerive = async () => {
+        expect((await change(id, { offer: "my own offer" })).status).toBe(200);
+        ledger.setQueueDraft({
+          id,
+          draft: {
+            subject: "s",
+            body: "mine",
+            flags: [],
+            sent: false,
+            receiptIds: [],
+            dryRun: true,
+          },
+        });
+      };
+      const out = await regenerateQueueRowOffer(ledger.getQueueRow(id)!, {
+        unlessFounderWrote: true,
+      });
+      expect(out).toBe("not-live");
+      const row = ledger.getQueueRow(id)!;
+      expect(JSON.parse(row.payload_json).offer).toMatchObject({ offer: "my own offer" });
+      expect(JSON.parse(row.last_draft_json!).body).toBe("mine");
     }
   });
 

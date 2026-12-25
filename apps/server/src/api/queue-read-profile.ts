@@ -214,7 +214,7 @@ async function redraftForRole(
   try {
     let offerWritten = false;
     if (playMakesOffer(row.play_name)) {
-      const out = await regenerateQueueRowOffer(row);
+      const out = await regenerateQueueRowOffer(row, { unlessFounderWrote: true });
       if (out === "not-live") return none;
       // A writer skip is kept on the row (its why shows there) but writes no offer.
       offerWritten = typeof out !== "string" && !("skipped" in out);
