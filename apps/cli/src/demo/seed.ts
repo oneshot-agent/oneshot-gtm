@@ -174,7 +174,7 @@ function writeLedger(dbPath: string, data: DemoDataset): Record<string, number> 
     // The calls sequence is left alone so a new row never reuses a kept id.
     db.prepare("DELETE FROM calls WHERE client_key LIKE 'demo-seed:%'").run();
     // A kept call no longer names a queue row: the seed reuses those ids.
-    db.prepare("UPDATE calls SET first_touch_queue_id = NULL").run();
+    db.prepare("UPDATE calls SET first_touch_queue_id = NULL, first_touch_choice = NULL").run();
 
     // `title` is its own column and not only a dossier field: the cadence and
     // queue views read `prospects.title`, so omitting it here rendered every

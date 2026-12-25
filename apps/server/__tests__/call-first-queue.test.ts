@@ -716,6 +716,41 @@ describe("review fixes", () => {
     expect(ledger().listCallsForProspect(prospectId)).toEqual([]);
   });
 
+  it("the log route refuses a call from a first-call row that names another play", async () => {
+    const { id, prospectId } = await firstCall();
+    const res = await log(prospectId, {
+      outcome: "interested",
+      firstTouchQueueId: id,
+      playName: "another-play",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      error: `This call was opened from their ${PLAY} row: it belongs to that play, not another-play.`,
+    });
+    expect(ledger().listCallsForProspect(prospectId)).toEqual([]);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    const own = await log(prospectId, {
+      outcome: "interested",
+      firstTouchQueueId: id,
+      playName: PLAY,
+    });
+    expect(own.status).toBe(200);
+    expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
+  });
+
+  it("a save sent again answers that its row was not linked, as the first answer did", async () => {
+    const { id, prospectId } = await firstCall();
+    await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id });
+    const save = { outcome: "interested", firstTouchQueueId: id, clientKey: "retry-key-1" };
+    const answers: Array<{ call: { id: number; notice?: string } }> = [];
+    for (let i = 0; i < 2; i++)
+      answers.push((await (await log(prospectId, save)).json()) as (typeof answers)[number]);
+    expect(answers[0]!.call.notice).toMatch(/^This call was not linked to their queue row/);
+    expect(answers[1]!.call).toMatchObject(answers[0]!.call);
+    expect(ledger().listCallsForProspect(prospectId)).toHaveLength(2);
+    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
+  });
+
   it("a missed call corrected to a conversation never takes a row a send holds, and never promises to", async () => {
     const { id, prospectId } = await firstCall();
     const missed = (await (

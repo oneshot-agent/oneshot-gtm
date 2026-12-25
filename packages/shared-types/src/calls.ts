@@ -304,7 +304,7 @@ export interface CallRecordView {
   objection?: string;
   currentProcess?: string;
   nextStep?: string;
-  /** The queue row this call was the first touch of, when it was one. */
+  /** The queue row this call settled as its first touch, when it settled one. */
   firstTouchQueueId?: number;
   transcriptStatus: "none" | "pending" | "ready" | "failed";
   transcript: { speaker: "founder" | "prospect"; text: string; startSec: number }[] | null;
@@ -345,8 +345,9 @@ export interface LogCallRequest {
   /**
    * The queue row the call was opened from, when it is a first call
    * (`CallListRow.queueId` of a "first" row): the log settles that row and
-   * no other. Null: opened from the Due or Call list, so no waiting row is
-   * its first touch. Absent (an older page): the server looks the row up.
+   * no other, and a `playName` other than the row's is refused. Null or
+   * absent: no row. Not read for a bridged call (`callId`): its start said
+   * which row, and only that counts.
    */
   firstTouchQueueId?: number | null;
   /** For `not_now`: ISO date the cadence resumes. */
@@ -466,7 +467,7 @@ export interface VerifyPhoneRequest {
 export interface StartCallRequest {
   prospectId: number;
   playName?: string;
-  /** The first-call row the call is placed from (`LogCallRequest.firstTouchQueueId`). */
+  /** The first-call row the call is placed from, null for none: stored with the call. */
   firstTouchQueueId?: number | null;
   /** The script technique shown on the brief when Call was pressed. */
   scriptTechnique?: CallTechnique;

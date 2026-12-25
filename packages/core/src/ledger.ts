@@ -201,6 +201,7 @@ import {
   listFirstCallRows as callsListFirstCallRows,
   firstCallsForRows as callsFirstCallsForRows,
   setCallFirstTouchRow as callsSetCallFirstTouchRow,
+  callFirstTouchChoice as callsCallFirstTouchChoice,
   listLiveCalls as callsListLiveCalls,
   phoneForCall as callsPhoneForCall,
   wrongNumbersFor as callsWrongNumbersFor,
@@ -440,6 +441,11 @@ export class Ledger {
   /** @see ledger-queue.ts#QueueStore.reopenCallSentRow */
   reopenCallSentRow(id: number, channel: "email" | "call"): boolean {
     return this.queue.reopenCallSentRow(id, channel);
+  }
+
+  /** @see ledger-calls.ts#callFirstTouchChoice */
+  callFirstTouchChoice(callId: number): number | null | undefined {
+    return callsCallFirstTouchChoice(this.db, callId);
   }
 
   /** @see ledger-calls.ts#setCallFirstTouchRow */

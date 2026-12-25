@@ -2706,10 +2706,9 @@ describe("a call as the first touch", () => {
     expect(() => recordCall(prospectId, { outcome: "interested", callId: 1 })).toThrow(/stays/);
   });
 
-  it("a bridged call logged later settles the row the same way", () => {
-    callsOn();
-    const { id, prospectId } = firstCall();
-    const callId = ledger.insertCall({
+  /** A bridged call as its start writes it: no outcome yet, with what the start chose. */
+  function bridged(prospectId: number, firstTouchChoice?: number | null): number {
+    return ledger.insertCall({
       prospectId,
       playName: PLAY,
       startedAt: new Date().toISOString(),
@@ -2718,9 +2717,21 @@ describe("a call as the first touch", () => {
       note: null,
       phone: PHONE,
       provider: "oneshot",
+      ...(firstTouchChoice !== undefined ? { firstTouchChoice } : {}),
     });
-    const save = { callId, playName: PLAY, currentStep: null, firstTouchQueueId: id };
-    recordCall(prospectId, { outcome: "interested", ...save });
+  }
+
+  it("a bridged call settles the row its start chose, whatever page saves it", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const callId = bridged(prospectId, id);
+    // Not settled yet: the start's choice is kept apart from a settlement.
+    expect(ledger.getCall(callId)!.firstTouchQueueId).toBeUndefined();
+    expect(ledger.callFirstTouchChoice(callId)).toBe(id);
+    // Saved from a panel that names no row: the start's choice stands.
+    const save = { callId, playName: PLAY, currentStep: null, firstTouchQueueId: null };
+    const call = recordCall(prospectId, { outcome: "interested", ...save });
+    expect(call.firstTouchQueueId).toBe(id);
     expect(row(id).status).toBe("sent");
     expect(events(prospectId)).toMatchObject([
       { step_index: 0, channel: "call", status: "replied" },
@@ -2729,6 +2740,57 @@ describe("a call as the first touch", () => {
     recordCall(prospectId, { outcome: "not_now", ...save });
     expect(events(prospectId)).toMatchObject([{ step_index: 0, channel: "call", status: "sent" }]);
     expect(row(id).status).toBe("sent");
+  });
+
+  it("a bridged call whose chosen row left the call channel is saved without settling it, and says so", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const callId = bridged(prospectId, id);
+    // While the call rings, the row is moved back to email by hand.
+    ledger.setQueueChannel(id, "email");
+    const call = recordCall(prospectId, { outcome: "interested", callId, firstTouchQueueId: id });
+    expect(call.outcome).toBe("interested");
+    expect(call.firstTouchQueueId).toBeUndefined();
+    expect(call.notice).toBe(
+      "This call was not linked to their queue row: it is approved to go out by email. Reject the row in the queue if the intro should not go out.",
+    );
+    expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+    expect(events(prospectId)).toEqual([]);
+    // The same save sent again (its answer was lost) says so again.
+    const again = recordCall(prospectId, { outcome: "interested", callId });
+    expect(again.notice).toBe(call.notice);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+    // The choice stays on record; a correction settles nothing, since nothing was settled.
+    expect(ledger.callFirstTouchChoice(callId)).toBe(id);
+    ledger.setQueueChannel(id, "call");
+    const fixed = recordCall(prospectId, { outcome: "not_now", callId, firstTouchQueueId: id });
+    expect(fixed).not.toHaveProperty("notice");
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("a bridged call started from Due or the Call list settles nothing, even saved from a first-call panel", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const callId = bridged(prospectId, null);
+    expect(ledger.callFirstTouchChoice(callId)).toBeNull();
+    const call = recordCall(prospectId, { outcome: "interested", callId, firstTouchQueueId: id });
+    expect(call.firstTouchQueueId).toBeUndefined();
+    expect(call).not.toHaveProperty("notice");
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    expect(events(prospectId)).toEqual([]);
+  });
+
+  it("a bridged call whose start recorded no choice settles nothing", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const callId = bridged(prospectId);
+    expect(ledger.callFirstTouchChoice(callId)).toBeUndefined();
+    for (const outcome of ["no_answer", "interested"] as const) {
+      const call = recordCall(prospectId, { outcome, callId, firstTouchQueueId: id });
+      expect(call.firstTouchQueueId).toBeUndefined();
+      expect(call).not.toHaveProperty("notice");
+    }
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
   });
 
   // One rule: a call settles a row only when its save names it and the row
@@ -2758,17 +2820,107 @@ describe("a call as the first touch", () => {
     ledger.setQueueChannel(other, "call");
     ledger.setQueueStatus({ id: other, status: "approved" });
     expect(linkFirstCallProspect(other)).toBe(one.prospectId);
-    // The newest waiting row is the other play's; the page showed this one.
+    // The newest waiting row is the other play's; the page showed this one,
+    // and names no play: the call and its meeting are the named row's play's.
     const call = recordCall(one.prospectId, {
       outcome: "meeting_booked",
-      playName: OTHER_PLAY,
       firstTouchQueueId: one.id,
     });
-    // The call and its meeting are the named row's play's.
     expect(call).toMatchObject({ firstTouchQueueId: one.id, playName: PLAY });
     expect(ledger.listDealOutcomesForProspect(one.prospectId)).toMatchObject([{ play_name: PLAY }]);
     expect(row(one.id)).toMatchObject({ status: "sent", channel: "call" });
     expect(row(other)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("a save that names a waiting row and another play is refused; the row's own play is fine", () => {
+    callsOn(2);
+    const { id, prospectId } = firstCall();
+    // They are also in another play's cadence, with a call step due there.
+    registerSequence({
+      playName: OTHER_PLAY,
+      steps: [1, 2].map((i) => ({
+        dayOffset: i,
+        channel: "email" as const,
+        label: `touch ${i}`,
+        breakOnReply: true,
+        builder: async () => ({ kind: "email" as const, subject: "hello", body: "hello" }),
+      })),
+    });
+    enrollInCadence({ prospectId, playName: OTHER_PLAY });
+    const other = ledger.getCadence(prospectId, OTHER_PLAY)!;
+    expect(effectiveSequence(OTHER_PLAY, prospectId)!.steps[other.current_step]!.channel).toBe(
+      "call",
+    );
+    for (const outcome of ["no_answer", "meeting_booked"] as const) {
+      const mismatched = {
+        outcome,
+        firstTouchQueueId: id,
+        playName: OTHER_PLAY,
+        currentStep: other.current_step,
+        enrolledAt: other.enrolled_at,
+      };
+      expect(() => recordCall(prospectId, mismatched)).toThrow(
+        expect.objectContaining({
+          status: 400,
+          message: `This call was opened from their ${PLAY} row: it belongs to that play, not ${OTHER_PLAY}.`,
+        }),
+      );
+    }
+    // Nothing was written: no call, no step on the other play, no meeting, the row untouched.
+    expect(ledger.listCallsForProspect(prospectId)).toEqual([]);
+    expect(ledger.getCadence(prospectId, OTHER_PLAY)!.current_step).toBe(other.current_step);
+    expect(ledger.listDealOutcomesForProspect(prospectId)).toEqual([]);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    // With no play named, the due step of the other play is not this call's either.
+    const call = recordCall(prospectId, { outcome: "meeting_booked", firstTouchQueueId: id });
+    expect(call.playName).toBe(PLAY);
+    expect(ledger.getCadence(prospectId, OTHER_PLAY)!.current_step).toBe(other.current_step);
+    expect(
+      ledger
+        .listSequenceEventsForProspectPlay(prospectId, OTHER_PLAY)
+        .filter((e) => e.channel === "call"),
+    ).toEqual([]);
+    expect(ledger.listDealOutcomesForProspect(prospectId)).toMatchObject([{ play_name: PLAY }]);
+    // The row's own play, named, is accepted.
+    const same = firstCall({ email: "lee@acme.test" });
+    const named = recordCall(same.prospectId, {
+      outcome: "interested",
+      firstTouchQueueId: same.id,
+      playName: PLAY,
+    });
+    expect(named).toMatchObject({ playName: PLAY, firstTouchQueueId: same.id });
+    expect(row(same.id).status).toBe("sent");
+  });
+
+  it("a create sent again after its row was not linked answers with the same notice, and changes nothing", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    recordCall(prospectId, {
+      outcome: "no_answer",
+      firstTouchQueueId: id,
+      clientKey: "first-key-1",
+    });
+    const save = {
+      outcome: "interested" as const,
+      firstTouchQueueId: id,
+      clientKey: "second-key-1",
+    };
+    const first = recordCall(prospectId, save);
+    expect(first.notice).toMatch(/not linked to their queue row: it is back in review/);
+    const before = { calls: ledger.listCallsForProspect(prospectId), row: row(id) };
+    const again = recordCall(prospectId, save);
+    expect(again.id).toBe(first.id);
+    expect(again.notice).toBe(first.notice);
+    expect(ledger.listCallsForProspect(prospectId)).toEqual(before.calls);
+    expect(row(id)).toEqual(before.row);
+    expect(events(prospectId)).toEqual([]);
+    // A create that did settle its row is acknowledged with no notice.
+    const settled = recordCall(prospectId, {
+      outcome: "no_answer",
+      firstTouchQueueId: id,
+      clientKey: "first-key-1",
+    });
+    expect(settled).not.toHaveProperty("notice");
   });
 
   it("a later conversation leaves the row a missed call sent back to review", () => {

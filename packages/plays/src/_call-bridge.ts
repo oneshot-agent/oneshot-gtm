@@ -41,7 +41,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { phoneForCall } from "./_cadence.ts";
-import { cachedBriefTechnique, callOfferFor } from "./_calls.ts";
+import { cachedBriefTechnique, callOfferFor, firstCallPlayMismatch } from "./_calls.ts";
 
 /** A verification nobody finished within this is marked failed on the next check. */
 export const VERIFY_TIMEOUT_MS = 10 * 60_000;
@@ -388,7 +388,7 @@ export async function startBridgedCall(input: {
   noOffer?: boolean;
   /** That brief kept no record of its offer (`callOfferFor`). */
   offerUnrecorded?: boolean;
-  /** The first-call row the call is placed from: bound to the call while it still waits. */
+  /** The first-call row the call is placed from, null for none: written with the call. */
   firstTouchQueueId?: number | null;
   now?: Date;
   bridge?: CallBridge | null;
@@ -553,6 +553,12 @@ async function placeBridgedCall(
   const ledger = getLedger();
   if (!calls.bridge)
     throw new CallBridgeRequestError("bridged calls are off for this workspace", 409);
+  // A call placed from one of their queue rows is that row's play's.
+  const named = input.playName?.trim() || null;
+  const from = input.firstTouchQueueId != null ? ledger.getQueueRow(input.firstTouchQueueId) : null;
+  const own = from?.prospect_id === input.prospectId ? from : null;
+  if (own && named && named !== own.play_name)
+    throw new CallBridgeRequestError(firstCallPlayMismatch(own.play_name, named), 400);
   const bridgeStartKey = ledger.reserveBridgeStart({
     prospectId: input.prospectId,
     member: input.member,
@@ -563,11 +569,13 @@ async function placeBridgedCall(
       "A previous call is still being confirmed. Check it before calling again.",
       409,
     );
-  const playName = input.playName?.trim() || null;
+  const playName = own?.play_name ?? named;
   const scriptTechnique = isCallTechnique(input.scriptTechnique)
     ? input.scriptTechnique
     : cachedBriefTechnique(input.prospectId, playName);
   const row = {
+    // The start's choice, in the call's own write: its first outcome save goes by it.
+    ...(input.firstTouchQueueId !== undefined ? { firstTouchChoice: input.firstTouchQueueId } : {}),
     bridgeStartKey,
     bridgeWallet: ctx.bridgeWallet,
     prospectId: input.prospectId,
@@ -631,10 +639,6 @@ async function placeBridgedCall(
     throw err;
   }
   ledger.finishBridgeStart(bridgeStartKey);
-  // The row the call was opened from is its first touch, if it still waits for one.
-  const first = input.firstTouchQueueId;
-  if (first != null && ledger.firstCallRowsFor(input.prospectId).some((r) => r.id === first))
-    ledger.setCallFirstTouchRow(id, first);
   logEvent("call.started", {
     prospect_id: input.prospectId,
     record: String(calls.bridge.record),

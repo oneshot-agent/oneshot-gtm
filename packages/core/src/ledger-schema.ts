@@ -1499,9 +1499,12 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     version: 70,
     name: "call-first-touch",
     up: (db) => {
-      // The queue row a call was the first touch of: a later log of the call,
-      // or a later call with the same person, settles that row.
+      // The queue row a call settled as its first touch: a later log of the
+      // call goes by it.
       addColumnIfMissing(db, "calls", "first_touch_queue_id", "INTEGER");
+      // What a bridged call's start said of it: the first-call row it was
+      // placed from, 0 for none, NULL when the start did not say.
+      addColumnIfMissing(db, "calls", "first_touch_choice", "INTEGER");
       // A row on the call channel is never claimed, drafted or sent. An older
       // build reads the channel as email, so the ledger skips its claim, its
       // sending marker and its draft, and takes the row to sent only once it

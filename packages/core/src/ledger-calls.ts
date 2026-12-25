@@ -407,6 +407,8 @@ export function insertCall(
     objection?: string | null;
     currentProcess?: string | null;
     nextStep?: string | null;
+    /** A bridged start's choice: the first-call row it was placed from, null for none. */
+    firstTouchChoice?: number | null;
   },
 ): number {
   const spoke = isCallConversation(input.outcome);
@@ -416,8 +418,9 @@ export function insertCall(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
                           member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet, script_technique,
-                          offer_key, offer_json, objection, current_process, next_step)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                          offer_key, offer_json, objection, current_process, next_step,
+                          first_touch_choice)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE ? IS NULL OR EXISTS (
          SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.prospect_id = ? AND b.member = ?
            AND b.cleanup_call_ref IS NULL
@@ -450,6 +453,7 @@ export function insertCall(
       (spoke && input.objection) || null,
       (spoke && input.currentProcess) || null,
       (spoke && input.nextStep) || null,
+      input.firstTouchChoice === undefined ? null : (input.firstTouchChoice ?? 0),
       // Backfilled rows have no admission. A live start must still own its reservation.
       input.bridgeStartKey ?? null,
       input.bridgeStartKey ?? null,
@@ -1400,7 +1404,19 @@ export function listCallCandidates(
   }));
 }
 
-/** Bind a call to the queue row it is the first touch of. */
+/**
+ * What a bridged call's start chose (`insertCall`'s `firstTouchChoice`): the
+ * first-call row's id, null for none, undefined when the start did not say.
+ */
+export function callFirstTouchChoice(db: Database, callId: number): number | null | undefined {
+  const row = db.query("SELECT first_touch_choice AS c FROM calls WHERE id = ?").get(callId) as {
+    c: number | null;
+  } | null;
+  if (row?.c == null) return undefined;
+  return row.c > 0 ? row.c : null;
+}
+
+/** Bind a call to the queue row it settled as its first touch. */
 export function setCallFirstTouchRow(db: Database, callId: number, queueId: number): void {
   db.prepare("UPDATE calls SET first_touch_queue_id = ? WHERE id = ?").run(queueId, callId);
 }

@@ -1090,7 +1090,20 @@ function applyCallOutcome(
   // A create that landed, sent again (its answer was lost): the call stands
   // as stored. Everything it did was written with it; a correction since
   // is not this request's to undo.
-  if (replayed?.outcome != null) return { callId: replayed.id, stepPlay: null, replay: true };
+  if (replayed?.outcome != null) {
+    // Its answer said so when the row it named was not linked: said again.
+    const named = req.firstTouchQueueId;
+    const unlinked =
+      named != null && replayed.firstTouchQueueId !== named
+        ? notLinkedNotice(prospectId, ledger.getQueueRow(named))
+        : null;
+    return {
+      callId: replayed.id,
+      stepPlay: null,
+      replay: true,
+      ...(unlinked ? { notice: unlinked } : {}),
+    };
+  }
   const existingId = req.callId ?? replayed?.id ?? null;
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
@@ -1144,10 +1157,17 @@ function applyCallOutcome(
       409,
       refusal,
     );
+  // The queue row this call settles, known before its play and its step: a
+  // call made from a first-call row is that row's play's, and no other's.
+  const { row: firstRow, notice: unlinked } = firstTouchRow(prospectId, req, existing, outcome);
+  const named = existing?.playName ?? req.playName;
+  if (!existing && firstRow && named && named !== firstRow.play_name)
+    throw new CallLogError(firstCallPlayMismatch(firstRow.play_name, named), 400);
+  const settles = firstRow && existing?.firstTouchQueueId == null ? firstRow.play_name : null;
   // An existing call's own cadence, when it recorded one: never another
   // cadence whose next step happens to be a call, and only the step it was
   // made for: the one its row was opened on, when the request names it.
-  const nextCall = callStepPlay(prospectId, existing?.playName ?? req.playName);
+  const nextCall = callStepPlay(prospectId, settles ?? named);
   // A correction that leaves the outcome as logged touches the call alone:
   // what the outcome does to cadences ran then, on the cadences of then.
   const sameOutcome = req.callId != null && existing?.outcome === outcome;
@@ -1158,9 +1178,6 @@ function applyCallOutcome(
     openedOnStep(prospectId, req, nextCall)
       ? nextCall
       : null;
-  // The queue row this call is the first touch of, known before its play is
-  // chosen: a call logged for a row is that row's play's.
-  const { row: firstRow, notice: unlinked } = firstTouchRow(prospectId, req, existing);
   const playName = stepPlay ?? existing?.playName ?? firstRow?.play_name ?? req.playName ?? null;
   // An existing (bridged) call keeps whatever technique was recorded at start
   // (or an explicit one on the request); never backfill it from a later brief.
@@ -1265,7 +1282,7 @@ function applyCallOutcome(
     if (only && !active.some((c) => c.play_name === only))
       return { callId, stepPlay, holdNotSet: { elsewhere: active.length > 0 } };
   }
-  if (sameOutcome) return { callId, stepPlay };
+  if (sameOutcome) return { callId, stepPlay, ...(first.notice ? { notice: first.notice } : {}) };
   const replyLike =
     outcome === "interested" || outcome === "meeting_booked" || outcome === "not_interested";
   // A call that completed its step earlier (the cadence has moved on since)
@@ -1334,37 +1351,52 @@ function notLinkedNotice(prospectId: number, row: QueueRow | null): string {
           : "its intro was already sent"
         : row.status === "pending"
           ? `it is back in review, on ${row.channel || "email"}`
-          : row.status === "approved"
-            ? `it is approved to go out by ${row.channel || "email"}`
-            : `it is ${row.status}`;
+          : row.status !== "approved"
+            ? `it is ${row.status}`
+            : row.channel === "call"
+              ? "it waits for a first call again"
+              : `it is approved to go out by ${row.channel || "email"}`;
+  // Only a row that can still send something has an intro to hold back.
+  const sendable = unsent(row) && row.prospect_id === prospectId && row.channel !== "call";
   return `This call was not linked to their queue row: ${where}.${
-    unsent(row) && row.prospect_id === prospectId
-      ? " Reject the row in the queue if the intro should not go out."
-      : ""
+    sendable ? " Reject the row in the queue if the intro should not go out." : ""
   }`;
+}
+
+/** What a save or a start is refused with when it names a first-call row and another play. */
+export function firstCallPlayMismatch(rowPlay: string, named: string): string {
+  return `This call was opened from their ${rowPlay} row: it belongs to that play, not ${named}.`;
 }
 
 /**
  * The queue row a call settles (docs/calls.md), by one rule. A call already
- * bound keeps its row. Otherwise a first log binds the row its request names
- * (`firstTouchQueueId`), and only while that row is this prospect's and still
- * waits for its first call; a named row that no longer does answers with a
- * `notice`. Any other call, and a correction of an unbound one, has no row.
+ * bound keeps its row. Otherwise a first log binds the row named for it, and
+ * only while that row is this prospect's and still waits for its first call;
+ * a named row that no longer does answers with a `notice`. The row is named
+ * by the request (`firstTouchQueueId`), or, for a bridged call, by its start
+ * alone (`callFirstTouchChoice`): the page that saves it cannot change it.
+ * Any other call, and a correction of an unbound one, has no row.
  */
 function firstTouchRow(
   prospectId: number,
   req: Pick<LogCallRequest, "firstTouchQueueId">,
-  existing: Pick<CallRecordView, "outcome" | "firstTouchQueueId"> | null,
+  existing: Pick<CallRecordView, "id" | "outcome" | "firstTouchQueueId"> | null,
+  outcome: CallOutcome,
 ): { row: QueueRow | null; notice?: string } {
   const ledger = getLedger();
   if (existing?.firstTouchQueueId != null)
     return { row: ledger.getQueueRow(existing.firstTouchQueueId) };
-  const named = req.firstTouchQueueId;
-  if (existing?.outcome != null || named == null) return { row: null };
+  const unlinked = (id: number) => notLinkedNotice(prospectId, ledger.getQueueRow(id));
+  if (existing?.outcome != null) {
+    // Logged, and bound to no row. The same save sent again (its answer was
+    // lost) says again that the row its start chose was not linked.
+    const chose = existing.outcome === outcome ? ledger.callFirstTouchChoice(existing.id) : null;
+    return { row: null, ...(chose != null ? { notice: unlinked(chose) } : {}) };
+  }
+  const named = existing ? ledger.callFirstTouchChoice(existing.id) : req.firstTouchQueueId;
+  if (named == null) return { row: null };
   const row = ledger.firstCallRowsFor(prospectId).find((r) => r.id === named);
-  return row
-    ? { row }
-    : { row: null, notice: notLinkedNotice(prospectId, ledger.getQueueRow(named)) };
+  return row ? { row } : { row: null, notice: unlinked(named) };
 }
 
 /**
