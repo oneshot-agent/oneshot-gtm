@@ -47,7 +47,7 @@ export function ReadOnOpen({ row }: { row: QueueRowView }) {
     },
     onSuccess: (result, id) => {
       setNotice(liveReadNotice(result));
-      refresh(id, result.redrafted);
+      refresh(id, result.redrafted || result.draftRemoved === true);
     },
     onError: (err, id) => {
       setNotice({ tone: "muted", text: `LinkedIn not read: ${err.message}` });
@@ -76,7 +76,7 @@ export function ReadOnOpen({ row }: { row: QueueRowView }) {
       )}
     >
       {/* A reject reason can name the person or the company. */}
-      {masked && notice.tone === "blocked" ? "Rejected after the LinkedIn read." : notice.text}
+      {masked && notice.masked ? notice.masked : notice.text}
     </p>
   );
 }

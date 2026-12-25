@@ -138,7 +138,11 @@ describe("liveReadNotice", () => {
   it("shows a re-judge reject with its reason", () => {
     expect(
       liveReadNotice(result({ read: true, outcome: "rejected", reason: "now a student" })),
-    ).toEqual({ tone: "blocked", text: "Rejected after the LinkedIn read: now a student" });
+    ).toEqual({
+      tone: "blocked",
+      text: "Rejected after the LinkedIn read: now a student",
+      masked: "Rejected after the LinkedIn read.",
+    });
   });
 
   it("says the offer and draft were rewritten after a role change", () => {
@@ -147,6 +151,17 @@ describe("liveReadNotice", () => {
         result({ read: true, roleChanged: true, redrafted: true, outcome: "patched" }),
       ),
     ).toMatchObject({ tone: "muted", text: expect.stringMatching(/rewritten, not sent/) });
+  });
+
+  it("says the old draft was removed when no new one could be written, in privacy mode too", () => {
+    const notice = liveReadNotice(
+      result({ read: true, roleChanged: true, draftRemoved: true, outcome: "patched" }),
+    );
+    expect(notice?.masked).toBeUndefined();
+    expect(notice).toEqual({
+      tone: "blocked",
+      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Generate draft.",
+    });
   });
 
   it("is quiet after a plain read or a skip that needs no word", () => {

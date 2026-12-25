@@ -62,8 +62,10 @@ function wrap(node: ReactElement): string {
 function letter(props: Partial<typeof base> = {}) {
   return wrap(<DraftSection {...base} {...props} />);
 }
-function offerBlock(payload: unknown = base.payload, editable = true) {
-  return wrap(<ProspectOffer rowId={5} payload={payload} editable={editable} />);
+function offerBlock(payload: unknown = base.payload, editable = true, draftDropped = false) {
+  return wrap(
+    <ProspectOffer rowId={5} payload={payload} editable={editable} draftDropped={draftDropped} />,
+  );
 }
 function click(title: string) {
   const handler = buttons.get(title);
@@ -169,6 +171,14 @@ describe("queue Next offer", () => {
     );
     expect(refresh).toHaveBeenCalledWith({ queryKey: ["queue"] });
     expect(toast.success).not.toHaveBeenCalled();
+    // An email row's draft was removed with the old offer: none carries it.
+    offerBlock(base.payload, true, true);
+    click(NEXT);
+    await vi.waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "offer saved, but the draft was not rewritten · offline. Press Generate draft.",
+      ),
+    );
   });
 
   it("skips weak offers to the next one that is not, and goes in order when all are weak", async () => {
