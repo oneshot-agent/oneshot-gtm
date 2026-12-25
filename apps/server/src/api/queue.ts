@@ -3064,23 +3064,6 @@ export async function sendDraftRoute(
     ledger.clearQueueSendingMarker(id, claimedAt);
     return jsonResponse({ error: "row changed while sending; refresh and retry" }, 409, req);
   }
-  // They already spoke on a call bound to this row: the call closes it
-  // under this claim, and nothing is sent.
-  if (typeof ledger.rowAnsweredByCall === "function" && ledger.rowAnsweredByCall(id)) {
-    const closed = ledger.closeRowForBoundCall(id);
-    ledger.clearQueueSendingMarker(id, claimedAt);
-    return jsonResponse(
-      {
-        error:
-          closed === "rejected"
-            ? "They asked on a call not to be contacted: this row was rejected and nothing was sent."
-            : "You already spoke with them on a call: this row was closed and no email was sent.",
-        skipped: true,
-      },
-      409,
-      req,
-    );
-  }
 
   let payload: Record<string, unknown> = {};
   try {

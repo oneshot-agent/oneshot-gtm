@@ -1897,7 +1897,8 @@ export class QueueStore {
   setQueueChannel(
     id: number,
     channel: OutreachChannel,
-    opts: { leaseSeconds?: number } = {},
+    /** `from`: move the row only while it is still on that channel (`busy` otherwise). */
+    opts: { leaseSeconds?: number; from?: OutreachChannel } = {},
   ): "changed" | "sent" | "busy" {
     // A row a send or a live drain lease holds keeps its channel: the send
     // already read it, and switching would drop the draft it is shipping.
@@ -1915,6 +1916,7 @@ export class QueueStore {
           sent_at: string | null;
         } | null;
         if (!current || current.status === "sent" || current.sent_at) return "sent";
+        if (opts.from !== undefined && current.channel !== opts.from) return "busy";
         // Already on this channel: nothing to switch, and its draft stays.
         if (current.channel === channel) return "changed";
         this.stepRevision();
@@ -1922,9 +1924,10 @@ export class QueueStore {
           .prepare(
             `UPDATE target_queue SET channel = ?, last_draft_json = NULL, last_drafted_at = NULL, revision = ${NEXT_REVISION}
              WHERE id = ? AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL
-               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)`,
+               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+               AND (?4 IS NULL OR channel = ?4)`,
           )
-          .run(channel, id, cutoff).changes;
+          .run(channel, id, cutoff, opts.from ?? null).changes;
         if (changed === 0) {
           const row = this.db
             .query(`SELECT status, sent_at FROM target_queue WHERE id = ?`)
@@ -1937,30 +1940,6 @@ export class QueueStore {
         }
         this.drafts.close({ queueId: id }, "discarded", "redraft");
         return "changed";
-      })
-      .immediate();
-  }
-
-  /**
-   * Put an unsent row on the call channel whoever holds it, dropping its
-   * draft and any claim: the send path's own step when a conversation
-   * already answered the row it was about to email. False for a sent row.
-   */
-  takeRowForCall(id: number): boolean {
-    return this.db
-      .transaction((): boolean => {
-        this.stepRevision();
-        const taken =
-          this.db
-            .prepare(
-              `UPDATE target_queue
-                  SET channel = 'call', last_draft_json = NULL, last_drafted_at = NULL,
-                      send_started_at = NULL, drain_claimed_at = NULL, revision = ${NEXT_REVISION}
-                WHERE id = ? AND status IN ('pending', 'approved') AND sent_at IS NULL`,
-            )
-            .run(id).changes > 0;
-        if (taken) this.drafts.close({ queueId: id }, "discarded", "redraft");
-        return taken;
       })
       .immediate();
   }

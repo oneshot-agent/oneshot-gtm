@@ -29,7 +29,6 @@ import {
 } from "@oneshot-gtm/shared-types";
 import {
   CALL_REPLY_OUTCOMES,
-  FIRST_CALL_OPT_OUT_NOTE,
   angleBlockFromJson,
   callsOf,
   defaultPhoneCountry,
@@ -1161,7 +1160,7 @@ function applyCallOutcome(
       : null;
   // The queue row this call is the first touch of, known before its play is
   // chosen: a call logged for a row is that row's play's.
-  const firstRow = firstTouchRow(prospectId, req, existing, outcome);
+  const { row: firstRow, notice: unlinked } = firstTouchRow(prospectId, req, existing);
   const playName = stepPlay ?? existing?.playName ?? firstRow?.play_name ?? req.playName ?? null;
   // An existing (bridged) call keeps whatever technique was recorded at start
   // (or an explicit one on the request); never backfill it from a later brief.
@@ -1236,8 +1235,8 @@ function applyCallOutcome(
     ledger.setCallFirstTouchRow(callId, firstRow.id);
   const first: { reached: boolean; notice?: string } =
     sameOutcome || !firstRow
-      ? { reached: false }
-      : settleFirstCall(prospectId, firstRow, {
+      ? { reached: false, ...(unlinked ? { notice: unlinked } : {}) }
+      : settleFirstCall(firstRow, {
           callId,
           outcome,
           previous: existing?.outcome ?? null,
@@ -1309,58 +1308,71 @@ function applyCallOutcome(
   return { callId, stepPlay, ...(first.notice ? { notice: first.notice } : {}) };
 }
 
-export { FIRST_CALL_OPT_OUT_NOTE };
+/** Why a first-call row was rejected, leading its notes. */
+export const FIRST_CALL_OPT_OUT_NOTE =
+  "do not contact: they asked on the first call not to be contacted";
 
 /** What a call corrected to "nobody reached" answers when its row cannot be reopened. */
 export const FIRST_CALL_KEPT_NOTICE =
   "This call was first saved as a conversation, and their queue row was closed with it. The row stays closed: no intro email will go out. Add the person again to email them.";
 
-/** What a conversation answers when a send or a drain holds the row it could not close. */
-export const FIRST_CALL_HELD_NOTICE =
-  "Their intro email was queued to send when you saved this. It is held back and will not go out: the row closes as soon as that send lets go of it.";
+/** What a call corrected to a conversation answers when its row could not be closed. */
+export const FIRST_CALL_NOT_STOPPED_NOTICE =
+  "Their queue row was not closed for this conversation: its intro email is being sent, or was already sent, and could not be stopped.";
 
 const unsent = (row: QueueRow | null): row is QueueRow =>
   !!row && (row.status === "pending" || row.status === "approved") && row.sent_at == null;
 
-/**
- * The queue row a call is the first touch of (docs/calls.md). A call already
- * bound keeps its row, and a logged call with none never gains one. On a
- * first log: the waiting row the page showed (`req.firstTouchQueueId`); none
- * for a page that names none (null); for an older page (absent), the
- * prospect's waiting row of the play, else their newest. A conversation with
- * no waiting row takes the unsent row an earlier call of theirs is bound to.
- */
-function firstTouchRow(
-  prospectId: number,
-  req: Pick<LogCallRequest, "firstTouchQueueId" | "playName">,
-  existing: Pick<CallRecordView, "outcome" | "playName" | "firstTouchQueueId"> | null,
-  outcome: CallOutcome,
-): QueueRow | null {
-  const ledger = getLedger();
-  if (existing?.firstTouchQueueId != null) return ledger.getQueueRow(existing.firstTouchQueueId);
-  if (existing?.outcome != null) return null;
-  const waiting = ledger.firstCallRowsFor(prospectId);
-  const shown = req.firstTouchQueueId;
-  const named = existing?.playName ?? req.playName;
-  const row =
-    shown === undefined
-      ? (waiting.find((r) => r.play_name === named) ?? waiting[0])
-      : waiting.find((r) => r.id === shown);
-  if (row || !isCallConversation(outcome)) return row ?? null;
-  const earlier = ledger
-    .firstTouchRowIdsFor(prospectId)
-    .map((id) => ledger.getQueueRow(id))
-    .find(unsent);
-  return earlier && (shown == null || earlier.id === shown) ? earlier : null;
+/** What a save answers when the row it named is no longer waiting for a first call: where the row is now. */
+function notLinkedNotice(prospectId: number, row: QueueRow | null): string {
+  const where =
+    !row || row.prospect_id !== prospectId
+      ? "that row is no longer this person's"
+      : row.status === "sent" || row.sent_at != null
+        ? row.channel === "call"
+          ? "a call already closed it"
+          : "its intro was already sent"
+        : row.status === "pending"
+          ? `it is back in review, on ${row.channel || "email"}`
+          : row.status === "approved"
+            ? `it is approved to go out by ${row.channel || "email"}`
+            : `it is ${row.status}`;
+  return `This call was not linked to their queue row: ${where}.${
+    unsent(row) && row.prospect_id === prospectId
+      ? " Reject the row in the queue if the intro should not go out."
+      : ""
+  }`;
 }
 
 /**
- * What a logged call does to the queue row it is the first touch of
- * (`firstTouchRow`), inside `recordCall`'s transaction. `reached`: a
- * conversation closed the row. `notice`: what the save could not do.
+ * The queue row a call settles (docs/calls.md), by one rule. A call already
+ * bound keeps its row. Otherwise a first log binds the row its request names
+ * (`firstTouchQueueId`), and only while that row is this prospect's and still
+ * waits for its first call; a named row that no longer does answers with a
+ * `notice`. Any other call, and a correction of an unbound one, has no row.
+ */
+function firstTouchRow(
+  prospectId: number,
+  req: Pick<LogCallRequest, "firstTouchQueueId">,
+  existing: Pick<CallRecordView, "outcome" | "firstTouchQueueId"> | null,
+): { row: QueueRow | null; notice?: string } {
+  const ledger = getLedger();
+  if (existing?.firstTouchQueueId != null)
+    return { row: ledger.getQueueRow(existing.firstTouchQueueId) };
+  const named = req.firstTouchQueueId;
+  if (existing?.outcome != null || named == null) return { row: null };
+  const row = ledger.firstCallRowsFor(prospectId).find((r) => r.id === named);
+  return row
+    ? { row }
+    : { row: null, notice: notLinkedNotice(prospectId, ledger.getQueueRow(named)) };
+}
+
+/**
+ * What a logged call does to the queue row it is bound to (`firstTouchRow`),
+ * inside `recordCall`'s transaction. `reached`: a conversation closed the
+ * row. `notice`: what the save could not do.
  */
 function settleFirstCall(
-  prospectId: number,
   row: QueueRow,
   call: {
     callId: number;
@@ -1375,22 +1387,21 @@ function settleFirstCall(
   const ledger = getLedger();
   const { callId, outcome, previous, note, member } = call;
   if (outcome === "do_not_contact") {
-    // An opt-out is the person's: every row still waiting for their call goes too.
-    const rows = [row, ...ledger.firstCallRowsFor(prospectId)].filter(unsent);
-    for (const r of new Map(rows.map((r) => [r.id, r])).values()) {
+    if (unsent(row)) {
       ledger.setQueueStatus({
-        id: r.id,
+        id: row.id,
         status: "rejected",
         decidedBy: "human",
         member,
         decisionReason: "other",
-        notes: [FIRST_CALL_OPT_OUT_NOTE, r.notes].filter(Boolean).join("\n"),
+        notes: [FIRST_CALL_OPT_OUT_NOTE, row.notes].filter(Boolean).join("\n"),
       });
     }
     return { reached: false };
   }
   if (isCallConversation(outcome)) {
-    // A row already sent stays as it is: closed by this call, or emailed.
+    // Closes an unsent row no send or drain holds: a waiting row on a first
+    // log, the row back in review when a missed call is corrected.
     const reached = ledger.recordFirstCallReached({
       id: row.id,
       callId,
@@ -1405,9 +1416,14 @@ function settleFirstCall(
         channel: "call",
       });
     }
-    // A send or a drain holds the row: its own step closes it for this call (`closeRowForBoundCall`).
-    const held = !reached && unsent(ledger.getQueueRow(row.id));
-    return { reached, ...(held ? { notice: FIRST_CALL_HELD_NOTICE } : {}) };
+    // Left as it is: held by a send, or already emailed. Closed by a call is no news.
+    const now = reached ? null : ledger.getQueueRow(row.id);
+    const missed =
+      !!now &&
+      (now.status === "sent"
+        ? now.channel !== "call"
+        : now.status === "pending" || now.status === "approved");
+    return { reached, ...(missed ? { notice: FIRST_CALL_NOT_STOPPED_NOTICE } : {}) };
   }
   const email = queueRowEmail(safeParseJsonRecord(row.payload_json) ?? {}) != null;
   if (isCallConversation(previous)) {

@@ -52,7 +52,7 @@ Approve the row as usual. Approving a call row sends nothing: no draft is writte
 
 With calls switched off, rows already on the call channel wait: nothing lists or sends them. Each says so on the Queue, where its channel picker moves it to email.
 
-What you log decides what happens to the row:
+A call settles a row only when you make it from that row under **First calls**, and only while the row still waits there. What you log then decides what happens to it:
 
 | Outcome                                             | What happens to the row                                                                                     |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -65,13 +65,13 @@ The outcome's other effects are the ones in [Outcomes](#outcomes): a meeting is 
 
 **After a missed call.** The row is pending again, on the email channel, and the Queue says the first call reached nobody. Nothing is sent until you approve it. The intro is an ordinary cold intro: its writer is given nothing about the call, so it never mentions one. A row with no email address has nothing else to send: it stays under First calls, and after a wrong number it is listed without one so you can look up another. The row is never put back on the call channel automatically. To ring again first, move it back to **Call** in the channel picker.
 
-**If you reach them later.** The person stays on the Call list. A conversation logged on a later call closes the row the missed call left, as long as its intro has not been sent: the row is marked sent with that call as its first touch, and the email does not go out. If the intro was already queued to send when you save, the panel says it is held back: the drain, a run and **Send** check for the conversation before they email a row, and close it instead. Do not contact on a later call rejects the row.
+**If you reach them later.** The person stays on the Call list, and a call from there, or from Due, changes no queue row: the row the missed call sent back stays in review whatever that call's outcome. Reject it in the queue if you no longer want the intro to go out. A call saved from a panel still open on the row is saved without it, and the panel says where the row is now. Do not contact rejects only the row the call was made from; the opt-out itself covers every channel.
 
-**Correcting a call.** A call keeps the row it was the first touch of, and saving the call again acts on that row only. A call opened from a First calls row settles that row and no other; a call that was no row's first touch settles none when it is corrected.
+**Correcting a call.** A call keeps the row it settled, and saving the call again acts on that row only. A call that settled no row settles none when it is corrected.
 
-- A missed call changed to a conversation closes the row, unless its intro was already sent.
+- A missed call changed to a conversation closes the row only while the row is unsent and nothing is sending it. If the intro is being sent, or was sent, the row is left as it is and the panel says the intro could not be stopped.
 - A conversation changed to a missed call reopens the row as a pending email row. If something was already sent on the back of the conversation, the row stays closed and the panel says so: add the person again to email them.
-- Saving a missed call again changes nothing.
+- Saving a call again with the same outcome changes nothing.
 
 ## The brief
 

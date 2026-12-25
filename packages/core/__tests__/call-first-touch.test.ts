@@ -288,34 +288,42 @@ describe("a first call in the ledger", () => {
     expect(ledger.callClosedRowFor(prospectId)).toBeNull();
   });
 
-  it("a conversation on a bound call closes a row a send holds, in the send's own step", () => {
+  it("a conversation never closes a row a send or a drain holds", () => {
     const { id, prospectId } = firstCallRow();
     ledger.setQueueChannel(id, "email");
-    ledger.setQueueDraft({
-      id,
-      draft: { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true },
-    });
+    const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
+    ledger.setQueueDraft({ id, draft });
+    const callId = boundCall(prospectId, id, "not_now");
     expect(ledger.claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" })).toBe(
       true,
     );
-    expect(ledger.rowAnsweredByCall(id)).toBe(false);
-    expect(ledger.closeRowForBoundCall(id)).toBeNull();
-    const callId = boundCall(prospectId, id, "not_now");
-    // The logger cannot take a row a send holds.
     expect(ledger.recordFirstCallReached({ id, callId, metadata: {} })).toBe(false);
-    expect(ledger.rowAnsweredByCall(id)).toBe(true);
-    expect(ledger.closeRowForBoundCall(id)).toBe("reached");
-    expect(ledger.getQueueRow(id)).toMatchObject({
-      status: "sent",
-      channel: "call",
-      send_started_at: null,
-      last_draft_json: null,
+    ledger.clearQueueSendingMarker(id);
+    expect(ledger.dequeueApproved({ playName: "show-hn" }).map((r) => r.id)).toEqual([id]);
+    expect(ledger.recordFirstCallReached({ id, callId, metadata: {} })).toBe(false);
+    // Left exactly as the send holds it: approved, on email, its draft kept.
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", channel: "email" });
+    expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+    expect(ledger.listSequenceEventsForProspect(prospectId)).toEqual([]);
+  });
+
+  it("moves a row to another channel only from the channel named, in the write itself", () => {
+    const id = enqueue({
+      email: "a@acme.test",
+      phone: PHONE,
+      linkedinUrl: "https://www.linkedin.com/in/a",
     });
-    expect(ledger.listSequenceEventsForProspect(prospectId)).toMatchObject([
-      { step_index: 0, channel: "call" },
-    ]);
-    // Asked again, there is nothing left to close.
-    expect(ledger.closeRowForBoundCall(id)).toBeNull();
+    ledger.setQueueChannel(id, "linkedin");
+    const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
+    ledger.setQueueDraft({ id, draft });
+    // Chosen meanwhile: the move from email finds another channel, and leaves it and its draft.
+    expect(ledger.setQueueChannel(id, "call", { from: "email" })).toBe("busy");
+    expect(ledger.getQueueRow(id)!.channel).toBe("linkedin");
+    expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+    expect(ledger.setQueueChannel(id, "call", { from: "linkedin" })).toBe("changed");
+    expect(ledger.getQueueRow(id)).toMatchObject({ channel: "call", last_draft_json: null });
+    // Already on call is not a move from email either.
+    expect(ledger.setQueueChannel(id, "call", { from: "email" })).toBe("busy");
   });
 
   it("reopens a row its call closed, unless something was built on the conversation", () => {

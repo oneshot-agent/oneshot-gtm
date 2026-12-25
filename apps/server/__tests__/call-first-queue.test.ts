@@ -316,6 +316,7 @@ describe("the outcome of a first call", () => {
     const res = await log(prospectId, {
       outcome: "no_answer",
       playName: PLAY,
+      firstTouchQueueId: id,
       note: "rang out twice, tried the front desk",
     });
     expect(res.status).toBe(200);
@@ -352,21 +353,32 @@ describe("the outcome of a first call", () => {
     expect(ledger().listCallsForProspect(prospectId)).toMatchObject([{ outcome: "no_answer" }]);
   });
 
-  it("a conversation on a later call closes the row before its intro can go out", async () => {
+  it("a later conversation leaves the row in review; the save says so when it names the row", async () => {
     const { id, prospectId } = await firstCall();
-    await log(prospectId, { outcome: "voicemail", playName: PLAY });
-    await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
-    await approve(id);
-    // Rung again from the call list, and this time they talk.
-    expect((await log(prospectId, { outcome: "interested" })).status).toBe(200);
-    expect(row(id)).toMatchObject({ status: "sent", channel: "call", last_draft_json: null });
+    await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id });
+    // Rung again from the call list: nothing about the row changes, and nothing is said.
+    const fromList = await log(prospectId, { outcome: "interested", firstTouchQueueId: null });
+    expect(((await fromList.json()) as { call: object }).call).not.toHaveProperty("notice");
+    // Rung again from a panel still open on the row: the answer says where the row is.
+    const fromRow = await log(prospectId, { outcome: "interested", firstTouchQueueId: id });
+    const saved = (await fromRow.json()) as {
+      call: { notice: string; firstTouchQueueId?: number };
+    };
+    expect(saved.call.notice).toBe(
+      "This call was not linked to their queue row: it is back in review, on email. Reject the row in the queue if the intro should not go out.",
+    );
+    expect(saved.call.firstTouchQueueId).toBeUndefined();
+    // Nothing goes out until the founder approves it again.
+    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
     expect(await drain()).toMatchObject({ drained: 0, sent: 0 });
     expect(h.sent).toEqual([]);
   });
 
   it("a conversation corrected to a missed call reopens the row; the route passes a notice on when it cannot", async () => {
     const { id, prospectId } = await firstCall();
-    const first = (await (await log(prospectId, { outcome: "interested" })).json()) as {
+    const first = (await (
+      await log(prospectId, { outcome: "interested", firstTouchQueueId: id })
+    ).json()) as {
       call: { id: number };
     };
     const corrected = await log(prospectId, { outcome: "no_answer", callId: first.call.id });
@@ -374,7 +386,9 @@ describe("the outcome of a first call", () => {
     expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
 
     const kept = await firstCall();
-    const spoke = (await (await log(kept.prospectId, { outcome: "not_now" })).json()) as {
+    const spoke = (await (
+      await log(kept.prospectId, { outcome: "not_now", firstTouchQueueId: kept.id })
+    ).json()) as {
       call: { id: number };
     };
     ledger().recordSequenceEvent({
@@ -394,7 +408,9 @@ describe("the outcome of a first call", () => {
 
   it("interested: the row is sent by the call, and no intro email ever follows", async () => {
     const { id, prospectId } = await firstCall();
-    expect((await log(prospectId, { outcome: "interested", playName: PLAY })).status).toBe(200);
+    expect((await log(prospectId, { outcome: "interested", firstTouchQueueId: id })).status).toBe(
+      200,
+    );
     expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
     expect(ledger().listSequenceEventsForProspectPlay(prospectId, PLAY)).toMatchObject([
       { step_index: 0, channel: "call", status: "replied" },
@@ -412,7 +428,9 @@ describe("the outcome of a first call", () => {
   it("do not contact: the row is rejected and a later email to them is blocked", async () => {
     const { id, prospectId } = await firstCall();
     const email = JSON.parse(row(id).payload_json).email as string;
-    expect((await log(prospectId, { outcome: "do_not_contact", playName: PLAY })).status).toBe(200);
+    expect(
+      (await log(prospectId, { outcome: "do_not_contact", firstTouchQueueId: id })).status,
+    ).toBe(200);
     expect(row(id)).toMatchObject({ status: "rejected", decision_reason: "other" });
     expect(row(id).notes).toMatch(/^do not contact: they asked on the first call/);
     // What every send reads before it dispatches.
@@ -486,7 +504,9 @@ describe("the offer before any cadence", () => {
 
   it("after a conversation closed the row, the offer is still served, read-only", async () => {
     const { id, prospectId } = await firstCall();
-    expect((await log(prospectId, { outcome: "interested", playName: PLAY })).status).toBe(200);
+    expect((await log(prospectId, { outcome: "interested", firstTouchQueueId: id })).status).toBe(
+      200,
+    );
     expect(row(id).status).toBe("sent");
     // The second call's brief restates the same offer, and says where it is kept.
     const second = await brief(prospectId);
@@ -548,7 +568,7 @@ describe("calls.firstTouch as the workspace default", () => {
 
     // The first call reached nobody: the row is an email row from now on,
     // whatever number is found for it later.
-    await log(prospectId, { outcome: "voicemail", playName: PLAY });
+    await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id });
     expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
     await approve(id);
     h.findPhone.mockResolvedValue({
@@ -606,30 +626,20 @@ describe("review fixes", () => {
     expect(h.sent).toHaveLength(1);
   });
 
-  it("a run leaves out a row it cannot claim or that a call already answered, and releases its claims", async () => {
+  it("a run leaves out a row it cannot claim, and releases its claims", async () => {
     const pending = queued();
-    const answered = (await firstCall()).id;
-    await log(row(answered).prospect_id!, { outcome: "no_answer", firstTouchQueueId: answered });
-    await approve(answered);
-    ledger().claimQueueSendingMarker({ id: answered, startedAtIso: "2026-12-24T10:00:00.000Z" });
-    await log(row(answered).prospect_id!, { outcome: "interested", firstTouchQueueId: null });
-    ledger().clearQueueSendingMarker(answered);
     const held = queued();
     await approve(held);
     h.duringDraft = () => {
       throw new Error("model down");
     };
-    const events = await run([pending, answered, held]);
+    const events = await run([pending, held]);
     const dropped = events.find((e) => e["kind"] === "verify") as {
       dropped: Array<{ reason: string }>;
     };
-    expect(dropped.dropped.map((d) => d.reason)).toEqual([
-      "not approved, or being sent elsewhere",
-      "already spoke on a call",
-    ]);
+    expect(dropped.dropped.map((d) => d.reason)).toEqual(["not approved, or being sent elsewhere"]);
     expect(h.sent).toEqual([]);
     expect(row(pending)).toMatchObject({ status: "pending", send_started_at: null });
-    expect(row(answered)).toMatchObject({ status: "sent", channel: "call" });
     // The row whose draft failed is unsent, and its claim is released.
     expect(row(held)).toMatchObject({ status: "approved", send_started_at: null });
   });
@@ -706,29 +716,31 @@ describe("review fixes", () => {
     expect(ledger().listCallsForProspect(prospectId)).toEqual([]);
   });
 
-  it("a conversation logged while a send holds the row stops the email: the drain and Send close the row", async () => {
-    const viaDrain = await firstCall();
-    const viaSend = await firstCall();
-    for (const { id, prospectId } of [viaDrain, viaSend]) {
-      await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id });
-      await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
-      await approve(id);
-      ledger().claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" });
-      const res = await log(prospectId, { outcome: "interested", firstTouchQueueId: null });
-      const saved = (await res.json()) as { call: { notice?: string } };
-      expect(saved.call.notice).toMatch(/held back and will not go out/);
-      expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
-      // The send that held it lets go without having sent.
-      ledger().clearQueueSendingMarker(id);
-    }
-    const sent = await sendDraftRoute(post(`queue/${viaSend.id}/send-draft`), {
-      id: String(viaSend.id),
+  it("a missed call corrected to a conversation never takes a row a send holds, and never promises to", async () => {
+    const { id, prospectId } = await firstCall();
+    const missed = (await (
+      await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id })
+    ).json()) as { call: { id: number } };
+    await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
+    await approve(id);
+    ledger().claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" });
+    const res = await log(prospectId, { outcome: "interested", callId: missed.call.id });
+    expect(res.status).toBe(200);
+    const saved = (await res.json()) as { call: { notice: string; outcome: string } };
+    expect(saved.call.outcome).toBe("interested");
+    expect(saved.call.notice).toMatch(
+      /is being sent, or was already sent, and could not be stopped/,
+    );
+    expect(saved.call.notice).not.toMatch(/will not go out/);
+    expect(row(id)).toMatchObject({
+      status: "approved",
+      channel: "email",
+      send_started_at: "2026-12-24T10:00:00.000Z",
     });
-    expect(sent.status).toBe(409);
-    expect(((await sent.json()) as { error: string }).error).toContain("already spoke with them");
-    expect(await drain()).toMatchObject({ sent: 0, errors: [] });
-    for (const { id } of [viaDrain, viaSend])
-      expect(row(id)).toMatchObject({ status: "sent", channel: "call", send_started_at: null });
-    expect(h.sent).toEqual([]);
+    expect(row(id).last_draft_json).not.toBeNull();
+    // The send that holds the row goes on as it would have: nothing here stops or closes it.
+    ledger().clearQueueSendingMarker(id);
+    expect(await drain()).toMatchObject({ sent: 1, errors: [] });
+    expect(row(id)).toMatchObject({ status: "sent", channel: "email" });
   });
 });

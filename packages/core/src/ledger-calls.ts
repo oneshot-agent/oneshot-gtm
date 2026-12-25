@@ -1325,6 +1325,10 @@ export function listCallCandidates(
                    WHERE q.prospect_id IS NOT NULL AND json_valid(q.payload_json)
                      AND trim(COALESCE(json_extract(q.payload_json, '$.phone'), '')) <> '')
                  OR lower(trim(p.email)) IN (SELECT email FROM mail_phone WHERE phone IS NOT NULL))
+            -- A person with a row waiting for its first call is the first-call
+            -- list's, whether or not that list's read reached them.
+            AND NOT EXISTS (SELECT 1 FROM target_queue fq WHERE fq.prospect_id = p.id
+                             AND fq.status = 'approved' AND fq.sent_at IS NULL AND fq.channel = 'call')
             AND ${contactAllowedSetClause(db)}
             AND ${callGatesSql(db)}
             ${excludeSql}
@@ -1399,18 +1403,6 @@ export function listCallCandidates(
 /** Bind a call to the queue row it is the first touch of. */
 export function setCallFirstTouchRow(db: Database, callId: number, queueId: number): void {
   db.prepare("UPDATE calls SET first_touch_queue_id = ? WHERE id = ?").run(queueId, callId);
-}
-
-/** The queue rows this prospect's calls were the first touch of, newest call first. */
-export function firstTouchRowIdsFor(db: Database, prospectId: number): number[] {
-  const rows = db
-    .query(
-      `SELECT first_touch_queue_id AS id FROM calls
-        WHERE prospect_id = ? AND first_touch_queue_id IS NOT NULL
-        GROUP BY first_touch_queue_id ORDER BY MAX(started_at) DESC, MAX(id) DESC`,
-    )
-    .all(prospectId) as Array<{ id: number }>;
-  return rows.map((r) => r.id);
 }
 
 /** The latest call that was each queue row's first touch, for the rows that had one. */

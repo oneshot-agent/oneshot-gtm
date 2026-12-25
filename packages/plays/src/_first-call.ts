@@ -95,7 +95,9 @@ export function applyFirstCallDefault(queueId: number): boolean {
   try {
     // The move and the approved row's prospect land together, or the row stays on email.
     return ledger.inTransaction(() => {
-      if (ledger.setQueueChannel(queueId, "call") !== "changed") return false;
+      // Only a row still on email, checked by the write itself: a channel
+      // chosen meanwhile, and its draft, stay.
+      if (ledger.setQueueChannel(queueId, "call", { from: "email" }) !== "changed") return false;
       linkFirstCallProspect(queueId);
       return true;
     });

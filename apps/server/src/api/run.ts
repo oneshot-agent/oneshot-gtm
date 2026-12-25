@@ -220,8 +220,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
         }
         // A real run holds the send claim of every queue row it emails, from
         // here until its drafts are persisted: the row cannot be moved to a
-        // call or sent elsewhere meanwhile. A row it cannot claim, or that a
-        // call already answered, is left out.
+        // call or sent elsewhere meanwhile. A row it cannot claim is left out.
         if (!body.dryRun) {
           const indexOf = new Map(body.targets.map((target, index) => [target, index]));
           const held: typeof verify.verified = [];
@@ -708,7 +707,7 @@ export function mismatchedQueueTargets(playName: string, body: RunPlayRequest): 
  * Take a queue row's send claim for a real run, then read the row under it.
  * Null when the run holds the claim and may email the row. Otherwise why the
  * row is left out, with the claim released: it is waiting for a first call,
- * a call already answered it (the call closes it), or it cannot be claimed.
+ * or it cannot be claimed.
  */
 function claimRunRow(id: number, claimedAt: string): string | null {
   const ledger = getLedger();
@@ -717,14 +716,9 @@ function claimRunRow(id: number, claimedAt: string): string | null {
       ? "waiting for a first call"
       : "not approved, or being sent elsewhere";
   }
-  const skip =
-    channelOf(ledger.getQueueRow(id)?.channel) === "call"
-      ? "waiting for a first call"
-      : ledger.rowAnsweredByCall(id) && ledger.closeRowForBoundCall(id)
-        ? "already spoke on a call"
-        : null;
-  if (skip) ledger.clearQueueSendingMarker(id, claimedAt);
-  return skip;
+  if (channelOf(ledger.getQueueRow(id)?.channel) !== "call") return null;
+  ledger.clearQueueSendingMarker(id, claimedAt);
+  return "waiting for a first call";
 }
 
 /** Indexes of targets whose queue row is an unsent row on the call channel. Exported for its test. */

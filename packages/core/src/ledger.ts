@@ -1,12 +1,10 @@
 import { recoverLearningApplications } from "./learning-decisions.ts";
 import type { CadenceEndReason, DecisionReason } from "@oneshot-gtm/shared-types";
 import {
-  closeRowForBoundCall,
   linkFirstCallProspect,
   recordFirstCallReached,
   recordManualQueueSend,
   reopenFirstCallRow,
-  rowAnsweredByCall,
   type ManualQueueSend,
 } from "./ledger-manual.ts";
 import { extractBusinessAddress } from "./mail-address.ts";
@@ -202,7 +200,6 @@ import {
   listCallsForProspect as callsListCallsForProspect,
   listFirstCallRows as callsListFirstCallRows,
   firstCallsForRows as callsFirstCallsForRows,
-  firstTouchRowIdsFor as callsFirstTouchRowIdsFor,
   setCallFirstTouchRow as callsSetCallFirstTouchRow,
   listLiveCalls as callsListLiveCalls,
   phoneForCall as callsPhoneForCall,
@@ -435,21 +432,6 @@ export class Ledger {
     return recordFirstCallReached(this.db, this, input);
   }
 
-  /** @see ledger-manual.ts#rowAnsweredByCall */
-  rowAnsweredByCall(id: number): boolean {
-    return rowAnsweredByCall(this.db, id);
-  }
-
-  /** @see ledger-manual.ts#closeRowForBoundCall */
-  closeRowForBoundCall(id: number): "reached" | "rejected" | null {
-    return closeRowForBoundCall(this.db, this, id);
-  }
-
-  /** @see ledger-queue.ts#QueueStore.takeRowForCall */
-  takeRowForCall(id: number): boolean {
-    return this.queue.takeRowForCall(id);
-  }
-
   /** @see ledger-manual.ts#reopenFirstCallRow */
   reopenFirstCallRow(input: Parameters<typeof reopenFirstCallRow>[2]): boolean {
     return reopenFirstCallRow(this.db, this, input);
@@ -463,11 +445,6 @@ export class Ledger {
   /** @see ledger-calls.ts#setCallFirstTouchRow */
   setCallFirstTouchRow(callId: number, queueId: number): void {
     callsSetCallFirstTouchRow(this.db, callId, queueId);
-  }
-
-  /** @see ledger-calls.ts#firstTouchRowIdsFor */
-  firstTouchRowIdsFor(prospectId: number): number[] {
-    return callsFirstTouchRowIdsFor(this.db, prospectId);
   }
 
   /** @see ledger-calls.ts#firstCallsForRows */
@@ -3217,8 +3194,12 @@ export class Ledger {
   }
 
   /** Move an unsent row to another outreach channel, dropping its draft: see QueueStore.setQueueChannel. */
-  setQueueChannel(id: number, channel: OutreachChannel): "changed" | "sent" | "busy" {
-    return this.queue.setQueueChannel(id, channel);
+  setQueueChannel(
+    id: number,
+    channel: OutreachChannel,
+    opts: { from?: OutreachChannel } = {},
+  ): "changed" | "sent" | "busy" {
+    return this.queue.setQueueChannel(id, channel, opts);
   }
 
   /** Drop a row's stored draft (and close its open version as a redraft): see QueueStore.clearQueueDraft. */
