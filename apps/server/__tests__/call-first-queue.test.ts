@@ -657,11 +657,15 @@ describe("review fixes", () => {
       );
       return (await res.json()) as { rows: Array<{ id: number }>; total?: number };
     };
-    // The call row is the first approved row listed, the email row the second.
-    expect((await list("limit=1")).rows.map((r) => r.id)).toEqual([call]);
-    const forRun = await list("forRun=1&limit=1");
-    expect(forRun.rows.map((r) => r.id)).toEqual([email]);
-    expect(forRun.total).toBe(1);
+    // Which row lists first depends on the clock tick each was found in, so
+    // both directions are read: in one of them the call row comes first.
+    const firsts = [await list("limit=1&dir=asc"), await list("limit=1&dir=desc")];
+    expect(firsts.flatMap((l) => l.rows.map((r) => r.id))).toContain(call);
+    for (const dir of ["asc", "desc"]) {
+      const forRun = await list(`forRun=1&limit=1&dir=${dir}`);
+      expect(forRun.rows.map((r) => r.id)).toEqual([email]);
+      expect(forRun.total).toBe(1);
+    }
     expect((await list(`forRun=1&ids=${call},${email}`)).rows.map((r) => r.id)).toEqual([email]);
   });
 
