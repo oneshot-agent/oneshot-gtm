@@ -446,23 +446,26 @@ describe("runPlay — verify-then-dispatch", () => {
     expect(JSON.parse(row.last_draft_json!)).toMatchObject({ body: "from a new offer" });
   });
 
-  it("never replaces a weak offer approved after the page loaded it", async () => {
-    const weak = { offer: "old", steps: "a", relevance: "weak" };
+  it.each([
+    ["plain", {}],
+    ["weak, approved by a member", { relevance: "weak", weakApprovedAt: "2026-12-25T10:00:00Z" }],
+    ["written by the founder", { editedBy: "founder", inputHash: "founder" }],
+  ])("never writes the offer a play wrote onto a queue row: %s", async (label, marks) => {
+    const offer = { offer: "old", steps: "a", ...marks };
     const ledger = getLedger();
+    const key = `queue-own-offer-${label}`;
+    const email = `own-${label.length}@x.dev`;
     const id = ledger.enqueueTarget({
       playName: "show-hn",
-      payload: { founderEmail: "approved@x.dev", offer: weak },
-      dedupeKey: "queue-approved-offer",
+      payload: { founderEmail: email, offer },
+      dedupeKey: key,
       source: "test",
       initialStatus: "approved",
     })!;
     const reviewed = { subject: "s", body: "reviewed draft", flags: [], sent: false };
     ledger.setQueueDraft({ id, draft: { ...reviewed, receiptIds: [], dryRun: true } });
-    // The page loaded the unapproved offer; then a member approves it in the queue.
-    const stamp = { id, patch: { offer: { weakApprovedAt: "2026-12-25T10:00:00.000Z" } } };
-    expect(ledger.patchLiveQueuePayload({ ...stamp, discardDraftOnOfferChange: true })).toBe(true);
-    const approved = ledger.getQueueRow(id)!;
-    // The play replaces the weak offer it was handed and drafts from the new one.
+    const before = ledger.getQueueRow(id)!;
+    // The play replaces the offer it was handed and drafts from its own.
     const fresh = { offer: "new", steps: "b", evidence: [], stage: "startup", level: "role" };
     runOverride = async (input) => {
       const draft = { subject: "s", body: "from a new offer", flags: [], sent: false };
@@ -472,8 +475,9 @@ describe("runPlay — verify-then-dispatch", () => {
     };
     const res = await runPlay(
       makeRequest("show-hn", {
-        targets: [{ founderEmail: "approved@x.dev", offer: JSON.stringify(weak) }],
-        dedupeKeys: ["queue-approved-offer"],
+        // The page holds the row's offer exactly as stored.
+        targets: [{ founderEmail: email, offer: JSON.stringify(offer) }],
+        dedupeKeys: [key],
         dryRun: true,
       }),
       { playName: "show-hn" },
@@ -484,12 +488,14 @@ describe("runPlay — verify-then-dispatch", () => {
         kind: "error",
         index: 0,
         message:
-          "target 1: its draft was not saved to the queue. The row's offer was approved after this page loaded it. Reload the queue rows and run this row again.",
+          "target 1: its draft was not saved to the queue. This run wrote a new offer for this row. Refresh the row's offer in the queue, then run it again.",
       },
     ]);
+    // The draft stays on the page; the row's offer, its marks and its stored draft are as they were.
+    expect(frames.filter((f) => f.kind === "draft")).toHaveLength(1);
     const row = ledger.getQueueRow(id)!;
-    expect(row.payload_json).toBe(approved.payload_json);
-    expect(row.last_draft_json).toBe(approved.last_draft_json);
+    expect(row.payload_json).toBe(before.payload_json);
+    expect(row.last_draft_json).toBe(before.last_draft_json);
   });
 
   it("reports a real error as an error even when the client already disconnected", async () => {
