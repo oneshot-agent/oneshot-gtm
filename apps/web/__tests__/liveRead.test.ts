@@ -149,6 +149,17 @@ describe("liveReadNotice", () => {
     ).toMatchObject({ tone: "muted", text: expect.stringMatching(/rewritten, not sent/) });
   });
 
+  it("says the old draft was removed when no new one could be written", () => {
+    expect(
+      liveReadNotice(
+        result({ read: true, roleChanged: true, draftRemoved: true, outcome: "patched" }),
+      ),
+    ).toEqual({
+      tone: "blocked",
+      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Regenerate draft.",
+    });
+  });
+
   it("is quiet after a plain read or a skip that needs no word", () => {
     expect(liveReadNotice(result({ read: true, outcome: "patched" }))).toBeNull();
     expect(liveReadNotice(result({ skipped: "fresh" }))).toBeNull();

@@ -47,7 +47,7 @@ export function ReadOnOpen({ row }: { row: QueueRowView }) {
     },
     onSuccess: (result, id) => {
       setNotice(liveReadNotice(result));
-      refresh(id, result.redrafted);
+      refresh(id, result.redrafted || result.draftRemoved === true);
     },
     onError: (err, id) => {
       setNotice({ tone: "muted", text: `LinkedIn not read: ${err.message}` });

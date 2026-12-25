@@ -26,6 +26,8 @@ const state = vi.hoisted(() => ({
     outcome: "patched" as string,
   },
   offerCalls: [] as number[],
+  /** What the offer rewrite does to the row besides the offer (it drops an email row's draft). */
+  onOffer: null as null | (() => void),
   offerResult: { offer: { offer: "new" }, candidates: [] } as unknown,
   draftCalls: [] as Array<{ id: number; opts: unknown }>,
   draftResult: { status: 200, body: { subject: "s", body: "b" } } as {
@@ -96,6 +98,7 @@ vi.mock("../src/api/queue-offer.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/api/queue-offer.ts")>()),
   regenerateQueueRowOffer: async (row: { id: number }) => {
     state.offerCalls.push(row.id);
+    state.onOffer?.();
     return state.offerResult;
   },
 }));
@@ -165,6 +168,7 @@ beforeEach(() => {
   state.applyCalls = [];
   state.apply = { patch: {}, outcome: "patched" };
   state.offerCalls = [];
+  state.onOffer = null;
   state.offerResult = { offer: { offer: "new" }, candidates: [] };
   state.draftCalls = [];
   state.draftResult = { status: 200, body: { subject: "s", body: "b" } };
@@ -406,6 +410,29 @@ describe("POST /api/queue/:id/read-profile", () => {
       redrafted: false,
       outcome: "patched",
     });
+    expect(state.events).toContain("queue_read_profile.redraft_failed");
+  });
+
+  it("says the draft was removed when the offer rewrite dropped it and no new one could be written", async () => {
+    state.research = async () => ({
+      dossier: liveDossier({ title: "COO", company: "Beta Labs" }),
+      costUsd: 0.01,
+      cached: false,
+    });
+    // An email row: the offer rewrite takes the draft written for the old offer with it.
+    state.onOffer = () => {
+      state.row = { ...state.row, last_draft_json: null };
+    };
+    state.draftResult = { status: 500, body: { error: "Draft generation failed." } };
+    expect(await (await post()).json()).toEqual({
+      read: true,
+      skipped: null,
+      roleChanged: true,
+      redrafted: false,
+      draftRemoved: true,
+      outcome: "patched",
+    });
+    expect(state.row!["last_draft_json"]).toBeNull();
     expect(state.events).toContain("queue_read_profile.redraft_failed");
   });
 

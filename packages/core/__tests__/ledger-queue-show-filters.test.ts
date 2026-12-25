@@ -92,7 +92,12 @@ describe("listQueue show filters", () => {
     // What an offer change leaves of a draft the drain was pacing: its markers, no copy.
     const markers = row({
       payload: { offer: OFFER },
-      draft: { flags: ["contacted-elsewhere"], sent: false, drainHeld: true },
+      draft: {
+        flags: ["contacted-elsewhere"],
+        sent: false,
+        drainHeld: true,
+        angle: { text: "first", origin: "configured" },
+      },
     });
 
     const expected: Record<QueueShow, number[]> = {

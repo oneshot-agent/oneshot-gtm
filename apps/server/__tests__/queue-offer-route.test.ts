@@ -535,7 +535,10 @@ describe("queueOfferRoute: the stored draft", () => {
   it("what a discard leaves for the drain is no draft to the view or to Send", async () => {
     const { sendDraftRoute, toView } = await import("../src/api/queue.ts");
     const id = drafted(first, "approved");
-    // As a live drain leaves it: waiting out a contact elsewhere, its one redraft spent.
+    const { rowMatchesShow } = await import("../src/api/queue.ts");
+    // As a live drain leaves it: waiting out a contact elsewhere, its one
+    // redraft spent, written on an angle.
+    const angle = { text: "first", origin: "configured", index: 0, count: 3 };
     const paced = {
       subject: "s",
       body: "about the old offer",
@@ -544,14 +547,17 @@ describe("queueOfferRoute: the stored draft", () => {
       receiptIds: [],
       dryRun: false,
       drainHeld: true,
+      angle,
     };
     ledger.setQueueDraft({ id, draft: paced });
     expect((await change(id, { select: 1 })).status).toBe(200);
     const row = ledger.getQueueRow(id)!;
     expect(row.last_draft_json).toBe(
-      '{"flags":["contacted-elsewhere"],"sent":false,"drainHeld":true}',
+      `{"flags":["contacted-elsewhere"],"sent":false,"drainHeld":true,"angle":${JSON.stringify(angle)}}`,
     );
     expect(toView(row).lastDraft).toBeNull();
+    expect(rowMatchesShow("no-draft", row, toView(row))).toBe(true);
+    expect(rowMatchesShow("has-draft", row, toView(row))).toBe(false);
     const sent = await sendDraftRoute(post({}), { id: String(id) });
     expect(sent.status).toBe(400);
     expect(await sent.json()).toEqual({ error: "stored draft is empty — regenerate first" });

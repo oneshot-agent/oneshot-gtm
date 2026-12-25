@@ -167,7 +167,10 @@ describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
     expect(leftBy({ flags: ["ai-vocab"], drainHeld: true })).toBe(
       '{"flags":[],"sent":false,"drainHeld":true}',
     );
-    // Neither: nothing is left.
+    // Its angle, for the next draft to be written from or rotated away from.
+    const angle = { text: "first", origin: "configured", index: 0, count: 3 };
+    expect(leftBy({ angle })).toBe(`{"flags":[],"sent":false,"angle":${JSON.stringify(angle)}}`);
+    // None of the three: nothing is left.
     expect(leftBy({ flags: ["ai-vocab"] })).toBeNull();
   });
 

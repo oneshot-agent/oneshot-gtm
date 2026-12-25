@@ -133,6 +133,12 @@ export function liveReadNotice(result: ReadProfileResult): LiveReadNotice | null
       text: "LinkedIn shows a new role · offer and draft rewritten, not sent",
     };
   }
+  if (result.draftRemoved) {
+    return {
+      tone: "blocked",
+      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Regenerate draft.",
+    };
+  }
   if (result.read) return null;
   const skip = liveReadSkipCopy(result.skipped);
   return skip ? { tone: "muted", text: skip } : null;

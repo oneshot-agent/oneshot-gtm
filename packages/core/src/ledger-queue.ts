@@ -413,8 +413,9 @@ export const offerKeySql = (holder: string): string =>
 /**
  * What a discarded draft leaves on its row: the two markers the drain reads
  * off a draft (the wait on another workspace's recent contact, the live
- * redraft already spent) and no copy, so nothing reads it as a draft. Null
- * when it carried neither.
+ * redraft already spent) and its angle, which the next draft is written
+ * from or rotated away from. No copy, so nothing reads it as a draft. Null
+ * when it carried none of the three.
  */
 export function draftControlState(draftJson: string | null): string | null {
   if (!draftJson) return null;
@@ -425,19 +426,26 @@ export function draftControlState(draftJson: string | null): string | null {
     return null;
   }
   if (!parsed || typeof parsed !== "object") return null;
-  const draft = parsed as { flags?: unknown; sent?: unknown; drainHeld?: unknown };
+  const draft = parsed as {
+    flags?: unknown;
+    sent?: unknown;
+    drainHeld?: unknown;
+    angle?: unknown;
+  };
   if (draft.sent === true) return null;
   const waiting = Array.isArray(draft.flags) && draft.flags.includes(CONTACTED_ELSEWHERE_FLAG);
   const held = draft.drainHeld === true;
-  if (!waiting && !held) return null;
+  const angle = draft.angle && typeof draft.angle === "object" ? draft.angle : null;
+  if (!waiting && !held && !angle) return null;
   return JSON.stringify({
     flags: waiting ? [CONTACTED_ELSEWHERE_FLAG] : [],
     sent: false,
     ...(held ? { drainHeld: true } : {}),
+    ...(angle ? { angle } : {}),
   });
 }
 
-/** No draft copy on the row: none stored, or only the drain's markers (`draftControlState`). */
+/** No draft copy on the row: none stored, or only what a discard left (`draftControlState`). */
 const NO_DRAFT_SQL = `(last_draft_json IS NULL OR (json_valid(last_draft_json)
       AND json_type(last_draft_json, '$.body') IS NULL))`;
 

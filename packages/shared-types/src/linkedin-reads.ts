@@ -45,6 +45,8 @@ export interface ReadProfileResult {
   roleChanged: boolean;
   /** The row's offer and draft were regenerated because the role changed. */
   redrafted: boolean;
+  /** The offer was rewritten and the old draft went with it, but no new draft could be written. */
+  draftRemoved?: boolean;
   /** What the write did: `rejected` when the re-judge rejected a pending row as off-ICP. */
   outcome: "patched" | "rejected" | "skipped" | "unavailable";
   /** The reject reason when `outcome` is `rejected`. */
