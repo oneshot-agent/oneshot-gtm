@@ -2,6 +2,7 @@ import type { DraftAngle } from "@oneshot-gtm/shared-types";
 import { icpFromTarget } from "./_email-first-touch.ts";
 import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
 import {
+  channelOf,
   deepResearch,
   getLedger,
   hasDossierSignal,
@@ -802,6 +803,9 @@ function recordIntroQueueRow(input: {
       if (!existing) return null;
       id = existing.id;
       sent = existing.status === "sent";
+      // Emailed by hand while the row waited for a first call: the email was
+      // the first touch, so the row leaves First calls and is recorded as sent.
+      if (!sent && channelOf(existing.channel) === "call") ledger.setQueueChannel(id, "email");
       if (!sent) {
         let payload: Record<string, unknown> = { ...input.target };
         try {

@@ -168,6 +168,24 @@ describe("an intro sent from no queue row", () => {
     expect(payload["offer"]).toMatchObject({ offer: OFFER.offer });
   });
 
+  it("takes a row waiting for a first call with it: the row leaves the call channel and is recorded sent", async () => {
+    const t = target();
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      payload: { ...t, phone: "+12025550143" },
+      dedupeKey: introQueueDedupeKey(t.email),
+      source: "find:csv-import",
+      channel: "call",
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    await runDesignPartnerLoi({ dryRun: false, targets: [t] });
+
+    const row = ledger.getQueueRow(id)!;
+    expect(row).toMatchObject({ status: "sent", channel: "email" });
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({ sent: true });
+    expect(row.prospect_id).toBe(ledger.findProspectByEmail(t.email)!.id);
+  });
+
   it("records the intro on an unsent row whose payload write is refused, and says so", async () => {
     const t = target();
     const id = ledger.enqueueTarget({
