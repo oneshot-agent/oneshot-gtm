@@ -74,10 +74,15 @@ const PRICE_SAID: readonly RegExp[] = [
   /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|year|seat|user)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}flat\b/i,
   /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}off\b/i,
-  /\bdiscount\w{0,6}\b|\bfree\s{1,3}(?:trial|month|year)\b|\b(?:month|year)s?\s{1,3}free\b/i,
 ];
 
-/** True when the text names a price or a commercial term (`PRICE_SAID`). */
-export function saysPrice(text: string): boolean {
-  return PRICE_SAID.some((pattern) => pattern.test(text));
+/** Commercial terms said without an amount. A named offer may be about these; a spoken line may not offer them. */
+const TERMS_SAID =
+  /\bdiscount\w{0,6}\b|\bfree\s{1,3}(?:trial|month|year)\b|\b(?:month|year)s?\s{1,3}free\b/i;
+
+/** True when the text names an amount of money (`PRICE_SAID`) or, unless `amountsOnly`, a discount or free period. */
+export function saysPrice(text: string, amountsOnly = false): boolean {
+  return (
+    PRICE_SAID.some((pattern) => pattern.test(text)) || (!amountsOnly && TERMS_SAID.test(text))
+  );
 }

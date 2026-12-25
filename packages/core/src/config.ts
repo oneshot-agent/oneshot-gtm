@@ -163,7 +163,7 @@ export function namedOffersOf(cfg: { offers?: unknown }): NamedOffer[] {
       continue;
     if (name.length > NAMED_OFFER_LIMITS.name) continue;
     // A price is an approved term, never part of an offer's body.
-    if ([...Object.values(body), audience].some(saysPrice)) continue;
+    if ([...Object.values(body), audience].some((v) => saysPrice(v, true))) continue;
     out.push({ id, name, ...body, ...(audience ? { audience } : {}) });
     if (out.length === NAMED_OFFER_LIMITS.offers) break;
   }

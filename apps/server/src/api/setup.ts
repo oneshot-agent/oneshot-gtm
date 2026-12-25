@@ -1383,7 +1383,7 @@ export function mergeNamedOffers(
       if (flatText(entry[field]).length > max) {
         throw new SetupValidationError(`offers: ${id}: ${field} is at most ${max} characters`);
       }
-      if (field !== "name" && saysPrice(flatText(entry[field]))) {
+      if (field !== "name" && saysPrice(flatText(entry[field]), true)) {
         throw new SetupValidationError(
           `offers: ${id}: ${field} names a price; prices go in approvedTerms`,
         );

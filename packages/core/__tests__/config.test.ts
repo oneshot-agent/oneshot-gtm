@@ -335,12 +335,19 @@ describe("namedOffersOf and approvedTermsOf", () => {
     expect(kept[1]?.name).toBe("unnamed");
   });
 
+  it("keeps a named offer that is about discounts or trials and names no amount", () => {
+    const about = [
+      { ...offer, id: "unclaimed", problem: "early-payment discounts go unclaimed" },
+      { ...offer, id: "trial", audience: "teams on a free trial" },
+    ];
+    expect(namedOffersOf({ offers: about }).map((o) => o.id)).toEqual(["unclaimed", "trial"]);
+  });
+
   it("drops a named offer that names a price: prices are approved terms", () => {
     const priced = [
       { ...offer, id: "flat", work: "review an agreed batch for 2,000 flat." },
       { ...offer, id: "monthly", verify: "about 500 a month saved" },
       { ...offer, id: "signed", problem: "deals stall over a $40k threshold" },
-      { ...offer, id: "trial", audience: "teams on a free trial" },
       { ...offer, id: "asked", question: "would 20% off change it?" },
     ];
     expect(namedOffersOf({ offers: [...priced, offer] }).map((o) => o.id)).toEqual([
