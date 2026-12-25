@@ -289,9 +289,9 @@ function priorEmails(prospectId: number, playName: string): PriorStepRow[] {
       .filter((e) => e.channel === "email")
       .map((e) => e.step_index),
   );
-  return getPriorStepsForProspect(prospectId, playName).filter(
-    (s) => s.status !== "skipped" && !!s.body && emailSteps.has(s.stepIndex),
-  );
+  return getPriorStepsForProspect(prospectId, playName)
+    .filter((s) => s.status !== "skipped" && !!s.body && emailSteps.has(s.stepIndex))
+    .toSorted((a, b) => a.sentAt.localeCompare(b.sentAt));
 }
 
 function clipLine(value: unknown, max: number): string | null {
@@ -786,7 +786,9 @@ function callOwnsCurrentStep(
   // The current step began with the last event before it (or the enrolment).
   const began = Math.max(
     eventMs(cadence.enrolled_at),
-    ...events.filter((e) => e.step_index <= cadence.current_step).map((e) => eventMs(e.created_at)),
+    ...events
+      .filter((e) => e.step_index >= 0 && e.step_index <= cadence.current_step)
+      .map((e) => eventMs(e.created_at)),
   );
   return !(Date.parse(call.startedAt) < began);
 }

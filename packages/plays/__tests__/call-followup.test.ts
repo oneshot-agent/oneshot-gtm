@@ -64,7 +64,8 @@ vi.mock("@oneshot-gtm/intel", async () => {
 const { Ledger } = await import("../../core/src/ledger.ts");
 const { outboundSendKey, sendEmail } = await import("../../core/src/oneshot.ts");
 const { offerSnapshotRef } = await import("../../core/src/ledger-calls.ts");
-const { recordCall } = await import("../src/_calls.ts");
+const { callBriefFor, recordCall } = await import("../src/_calls.ts");
+const { enrollInCadence, registerSequence } = await import("../src/_cadence.ts");
 const {
   CALL_FOLLOWUP_STEP,
   CallFollowupError,
@@ -882,5 +883,94 @@ describe("who may write a call's follow-up", () => {
       status: 404,
       message: "call not found",
     });
+  });
+});
+
+const inSeconds = (s: number) => new Date(Date.now() + s * 1000);
+const day = (n: number) => `2026-03-0${n}T10:00:00.000Z`;
+
+describe("a sent follow-up among the play's other events", () => {
+  const email = (
+    prospectId: number,
+    playName: string,
+    stepIndex: number,
+    at: string,
+    text: string,
+  ) =>
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName,
+      stepIndex,
+      channel: "email",
+      status: "sent",
+      createdAt: at,
+      metadata: { subject: `${text} subject`, body: `${text} body`, label: text },
+    });
+
+  it("is not taken for the start of the cadence's current call step", () => {
+    const STEPS = "__followup_steps";
+    registerSequence({
+      playName: STEPS,
+      steps: [1, 2, 3].map((i) => ({
+        dayOffset: i + 2,
+        channel: "email" as const,
+        label: `touch ${i}`,
+        breakOnReply: true,
+        builder: async () => ({ kind: "email" as const, subject: "hello", body: "hello" }),
+      })),
+    });
+    cfg = {
+      ...cfg,
+      calls: { enabled: true, cadenceStep: { position: 3, delayDays: 2, holdDays: 3 } },
+    };
+    const id = ledger.upsertProspect({
+      name: "Dana Reyes",
+      email: "dana@acme.test",
+      phone: "+15126531187",
+    });
+    enrollInCadence({ prospectId: id, playName: STEPS });
+    ledger.advanceCadence({
+      prospectId: id,
+      playName: STEPS,
+      newStep: 1,
+      nextDueAt: new Date().toISOString(),
+    });
+    const bridged = ledger.insertCall({
+      prospectId: id,
+      playName: STEPS,
+      startedAt: inSeconds(60).toISOString(),
+      provider: "bridge",
+      callRef: "CA1",
+      status: "ended",
+    });
+    // An earlier call's follow-up goes out after this call was placed, before it is logged.
+    email(id, STEPS, CALL_FOLLOWUP_STEP, inSeconds(120).toISOString(), "FOLLOWUP");
+    recordCall(id, { outcome: "no_answer", callId: bridged, playName: STEPS }, inSeconds(180));
+    expect(ledger.getCadence(id, STEPS)!.current_step).toBe(2);
+    const steps = ledger.listSequenceEventsForProspectPlay(id, STEPS);
+    expect(steps.filter((e) => e.channel === "call")).toHaveLength(1);
+  });
+
+  it("is among the newest emails the call brief reads, and its last email sent", async () => {
+    const prospectId = prospect();
+    email(prospectId, PLAY, 0, day(1), "INTRO");
+    email(prospectId, PLAY, 1, day(2), "SECOND");
+    email(prospectId, PLAY, 2, day(3), "THIRD");
+    email(prospectId, PLAY, CALL_FOLLOWUP_STEP, day(4), "FOLLOWUP");
+    responses.push(
+      JSON.stringify({
+        opener: "Hi Dana, this is Sam. I wrote to you about renewals.",
+        offer: "We get every vendor renewal signed before it lapses.",
+        questions: ["How do you track renewals today?"],
+        objections: [],
+        voicemail: "Hi Dana, Sam here about renewals. I'll follow up by email.",
+        gatekeeper: null,
+      }),
+    );
+    const brief = await callBriefFor({ prospectId, playName: PLAY });
+    for (const kept of ["SECOND", "THIRD", "FOLLOWUP"])
+      expect(prompts[0]).toContain(`${kept} body`);
+    expect(prompts[0]).not.toContain("INTRO body");
+    expect(brief.context).toContainEqual({ label: "Last email sent", text: "FOLLOWUP subject" });
   });
 });
