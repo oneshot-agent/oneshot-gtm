@@ -1099,7 +1099,7 @@ describe("sending a call follow-up", () => {
 
   it("refuses a change to the call while its follow-up is being sent, and takes it once the send is settled", async () => {
     const { prospectId, callId } = await drafted();
-    const correct = () =>
+    const correct = (now: Date) =>
       recordCall(
         prospectId,
         {
@@ -1108,7 +1108,7 @@ describe("sending a call follow-up", () => {
           nextStep: "Call again on Monday.",
           read: { outcome: "interested", nextStep: NOTES.nextStep },
         },
-        new Date(),
+        now,
         null,
         "owner",
       );
@@ -1120,15 +1120,17 @@ describe("sending a call follow-up", () => {
     const slow = slowSend();
     const sending = send(callId, T0);
     await vi.waitFor(() => expect(emailMock).toHaveBeenCalledTimes(1));
-    expect(correct).toThrow(refused);
+    // Still running here: however old the claim, a save neither gives it up nor goes through.
+    expect(() => correct(after(16))).toThrow(refused);
     expect(ledger.getCall(callId)!.nextStep).toBe(NOTES.nextStep);
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ sendStartedAt: T0.toISOString() });
     slow.finish();
     expect((await sending).sentAt).toBeTruthy();
     // Gone out: the call can be corrected again.
-    expect(correct()).toMatchObject({ nextStep: "Call again on Monday." });
+    expect(correct(after(17))).toMatchObject({ nextStep: "Call again on Monday." });
   });
 
-  it("holds a call change through an unconfirmed send too, until the draft unlocks", async () => {
+  it("holds a call change through an unconfirmed send for 15 minutes; past them the save itself unlocks the draft", async () => {
     const prospectId = prospect();
     const callId = ledger.insertCall({
       prospectId,
@@ -1144,17 +1146,24 @@ describe("sending a call follow-up", () => {
     await draftCallFollowup({ callId, actor: OWNER });
     unknownOutcome();
     await refusal(() => send(callId, T0));
-    const save = () =>
-      recordCall(prospectId, { outcome: "not_now", callId }, new Date(), null, "owner");
-    expect(save).toThrow(expect.objectContaining({ status: 409 }));
+    const save = (now: Date) =>
+      recordCall(prospectId, { outcome: "not_now", callId }, now, null, "owner");
+    expect(() => save(after(5))).toThrow(expect.objectContaining({ status: 409 }));
     // Deleting the recording would remove the call's promises: refused the same way.
-    await expect(discardBridgedRecording(callId, { bridge: null })).rejects.toMatchObject({
+    const discard = (now: Date) => discardBridgedRecording(callId, { bridge: null, now });
+    await expect(discard(after(5))).rejects.toMatchObject({
       status: 409,
       message:
         "A follow-up for this call is being sent. Try again once it has gone out or unlocked.",
     });
-    expect(read(callId, after(16))).toMatchObject({ unconfirmedSend: true });
-    expect(save()).toMatchObject({ outcome: "not_now" });
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ sendStartedAt: T0.toISOString() });
+    // Past the 15 minutes nobody has to open the card first: the save gives the send up and goes through.
+    expect(save(after(16))).toMatchObject({ outcome: "not_now" });
+    const unlocked = read(callId, after(16));
+    expect(unlocked).toMatchObject({ unconfirmedSend: true });
+    expect(unlocked).not.toHaveProperty("sendStartedAt");
+    expect((await discard(after(17))).id).toBe(callId);
+    expect(emailMock).toHaveBeenCalledTimes(1);
   });
 
   /** A provider call that stays open until `finish` is called. */

@@ -869,6 +869,14 @@ function holdUntilIso(raw: string | undefined, now: Date): string {
     : new Date(now.getTime() + NOT_NOW_DEFAULT_DAYS * 24 * 3600 * 1000).toISOString();
 }
 
+/**
+ * Run before a logged call is changed. `_call-followup.ts` sets it (this file
+ * cannot import that one) to settle the call's follow-up send as a read does.
+ */
+export const callWriteHooks: { settleFollowup(callId: number, now: Date): void } = {
+  settleFollowup: () => {},
+};
+
 /** Thrown for a request `recordCall` refuses; the route answers with its status and message. */
 export class CallLogError extends Error {
   constructor(
@@ -923,6 +931,7 @@ export function recordCall(
       : null;
   const phone = req.phone?.trim() ? normalizePhone(req.phone, defaultPhoneCountry(cfg)) : null;
   if (req.phone?.trim() && !phone) throw new CallLogError("phone is not a number to dial", 400);
+  if (req.callId != null) callWriteHooks.settleFollowup(req.callId, now);
   // One transaction: the call row, its touch and what the outcome does to
   // the cadences land together, or none of them does.
   const { callId, stepPlay, replay, holdNotSet, notice } = ledger.inTransaction(() =>

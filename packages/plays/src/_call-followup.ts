@@ -50,7 +50,7 @@ import {
   THREADED_SUBJECT_FLAGS,
   voiceBlock,
 } from "./_lib.ts";
-import { briefPlay, offerSnapshotOf } from "./_calls.ts";
+import { briefPlay, callWriteHooks, offerSnapshotOf } from "./_calls.ts";
 import { introThreadFor, sequenceOffer } from "./_cadence.ts";
 
 const MAX_BODY_WORDS = 110;
@@ -401,6 +401,13 @@ function settleSend(call: CallRecordView, prospect: ProspectRecord, now: Date, o
   else if (now.getTime() - Date.parse(at) >= SEND_UNCONFIRMED_MS)
     ledger.callFollowups.releaseUnconfirmed({ callId: call.id, at });
 }
+
+// A save of the call, or deleting its recording, settles a started send first, as a read does.
+callWriteHooks.settleFollowup = (callId, now) => {
+  const call = getLedger().getCall(callId);
+  const prospect = call ? getLedger().getProspectById(call.prospectId) : null;
+  if (call && prospect) settleSend(call, prospect, now);
+};
 
 /** The prompt for one call: the system text and the one user message. */
 export function callFollowupPrompt(input: {
