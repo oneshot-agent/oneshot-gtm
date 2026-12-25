@@ -104,7 +104,7 @@ export interface QueueRowOfferOpts {
 }
 
 type OfferableRow = Pick<QueueRow, "id" | "play_name" | "payload_json"> &
-  Partial<Pick<QueueRow, "source" | "notes" | "status">>;
+  Partial<Pick<QueueRow, "source" | "notes" | "status" | "approval_write">>;
 
 function companyName(payload: JsonRecord): string | null {
   for (const key of ["company", "newCompany", "guestCompany"]) {
@@ -395,13 +395,20 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       path: `$.offer.${key}`,
       value: guarded(payload["offer"], key),
     }));
-    // And to the review state it read: a refit never lands on a row approved meanwhile.
-    const reviewed = row.status === "pending" || row.status === "approved" ? row.status : null;
+    // And to the review it read, by state and by count of decisions: a refit
+    // never lands on a row approved, or sent back and approved again, meanwhile.
+    const reviewed =
+      row.status === "pending" || row.status === "approved"
+        ? {
+            status: row.status,
+            ...(row.approval_write !== undefined ? { approvalWrite: row.approval_write } : {}),
+          }
+        : null;
     const written = ledger.patchLiveQueuePayload({
       id: row.id,
       patch: change.patch,
       expect: guards,
-      ...(reviewed ? { expectStatus: reviewed } : {}),
+      ...(reviewed ? { expectReview: reviewed } : {}),
     });
     const fresh = ledger.getQueueRow(row.id);
     if (written) {
@@ -412,9 +419,14 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     // (sending, no longer live): the offer it was written for.
     const live = fresh ? parsePayload(fresh)?.["offer"] : undefined;
     const stillLive = fresh?.status === "pending" || fresh?.status === "approved";
+    const reviewedSince =
+      !!reviewed &&
+      stillLive &&
+      (fresh.status !== reviewed.status ||
+        (reviewed.approvalWrite !== undefined && fresh.approval_write !== reviewed.approvalWrite));
     const moved =
       !!fresh &&
-      ((!!reviewed && stillLive && fresh.status !== reviewed) ||
+      (reviewedSince ||
         guards.some((g) => guarded(live, g.path.slice("$.offer.".length)) !== g.value));
     return { ...row, payload_json: moved ? fresh.payload_json : JSON.stringify(change.fallback) };
   } catch (err) {

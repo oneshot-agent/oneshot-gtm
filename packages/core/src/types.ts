@@ -1133,6 +1133,8 @@ export interface QueueRow {
   revision?: number;
   /** The `revision` the row's standing approval was written against; null while not approved, or approved before approvals stored it. */
   approved_revision?: number | null;
+  /** How many review decisions the row has had: one approved again since a read carries a higher count. */
+  approval_write?: number;
 }
 
 /** Who decided a queue row: `human` groups per-row and bulk clicks; `none` = undecided. */

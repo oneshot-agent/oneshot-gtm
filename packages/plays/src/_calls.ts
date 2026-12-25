@@ -428,6 +428,15 @@ type BriefInput = {
   techniqueOverride?: boolean;
 };
 
+/**
+ * The offer's evidence when it can be called fact: only a `researched`
+ * offer's quotes were checked against the research. Empty for any other.
+ */
+function checkedEvidence(offer: SequenceOfferValue | null): string[] {
+  if (offer?.level !== "researched" || !Array.isArray(offer.evidence)) return [];
+  return offer.evidence.map(str).filter(Boolean);
+}
+
 /** What the guide's own lines are written and checked against. */
 interface CallGuide {
   /** The workspace's approved terms: the only prices a line may state. */
@@ -465,7 +474,7 @@ function callGuideOf(
       // Unreadable: no block, rather than today's wording under an older version.
     }
   }
-  const facts = (Array.isArray(offer?.evidence) ? offer.evidence : []).map(str).filter(Boolean);
+  const facts = checkedEvidence(offer);
   const assumed = (Array.isArray(offer?.hypotheses) ? offer.hypotheses : [])
     .map(str)
     .filter(Boolean);
@@ -670,6 +679,7 @@ export async function buildCallBrief(
     guide,
   });
   const offerSnapshot = offerSnapshotOf(offer);
+  const facts = checkedEvidence(offer);
   // Kept apart from the brief: a call names this offer after the brief is rewritten.
   if (offerSnapshot)
     getLedger().recordOfferShown({
@@ -683,6 +693,7 @@ export async function buildCallBrief(
     ...(techniqueOverride ? { techniqueOverride: true } : {}),
     context,
     contextKey,
+    ...(facts.length > 0 ? { facts } : {}),
     // Null says it was written with no offer; a call logged from it keeps none.
     offerSnapshot,
     flags: callBriefFlags(brief, guide ? guide.terms : null),

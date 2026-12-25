@@ -384,6 +384,7 @@ describe("first calls on the Calls page", () => {
         gatekeeper: null,
         discovery: "When a vendor contract renews, who reads it first?",
         pricing: "A four-week pilot on one agreed batch at $2,000.",
+        facts: ["40 vendors renew yearly"],
         offerSnapshot: {
           ref: "r",
           key: "0123456789abcdef",

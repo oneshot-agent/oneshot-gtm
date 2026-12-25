@@ -2314,8 +2314,12 @@ export class QueueStore {
     id: number;
     patch: Record<string, unknown>;
     expect?: Array<{ path: string; value: string | null }>;
-    /** The row's review state as the caller read it: a row approved or sent back since is left alone. */
-    expectStatus?: "pending" | "approved";
+    /**
+     * The row's review state as the caller read it, with its count of review
+     * decisions (`approval_write`) when known: a row approved, sent back or
+     * approved again since is left alone.
+     */
+    expectReview?: { status: "pending" | "approved"; approvalWrite?: number };
     expectPayloadJson?: string;
     discardDraft?: boolean;
     discardDraftOnOfferChange?: boolean;
@@ -2351,6 +2355,8 @@ export class QueueStore {
       const discard = input.discardDraft || stale;
       // The copy goes; what the drain reads off the draft to pace itself stays.
       const left = stale && !input.discardDraft ? draftControlState(read.d) : null;
+      const review = input.expectReview;
+      const counted = review?.approvalWrite !== undefined;
       const r = this.db
         .prepare(
           `UPDATE target_queue
@@ -2360,7 +2366,7 @@ export class QueueStore {
               AND sent_at IS NULL
               AND send_started_at IS NULL
               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?${lease ? " OR drain_claimed_at = ?" : ""})
-              AND json_valid(payload_json)${input.expectStatus ? "\n              AND status = ?" : ""}${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
+              AND json_valid(payload_json)${review ? `\n              AND status = ?${counted ? " AND approval_write = ?" : ""}` : ""}${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
           patch,
@@ -2368,7 +2374,7 @@ export class QueueStore {
           input.id,
           cutoff,
           ...(lease ? [lease] : []),
-          ...(input.expectStatus ? [input.expectStatus] : []),
+          ...(review ? [review.status, ...(counted ? [review.approvalWrite!] : [])] : []),
           ...(whole ? [input.expectPayloadJson!] : []),
           ...guards.flatMap((g) => [g.path, g.value]),
         );
