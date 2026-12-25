@@ -963,8 +963,13 @@ export function persistDraftsToQueue(input: {
           if (submitted !== undefined && submitted !== rowKey)
             return refuse(`The row's offer changed after this page loaded it. ${RERUN}`);
           // Run never writes an offer onto a row: a draft opening with one the
-          // play wrote would disagree with the row's own.
-          if (draft.offer && ledger.offerVersionKey({ ...draft.offer }) !== rowKey)
+          // play wrote would disagree with the row's own. A row with no offer
+          // keeps the draft, as before.
+          if (
+            draft.offer &&
+            rowKey !== null &&
+            ledger.offerVersionKey({ ...draft.offer }) !== rowKey
+          )
             return refuse(
               "This run wrote a new offer for this row. Refresh the row's offer in the queue, then run it again.",
             );

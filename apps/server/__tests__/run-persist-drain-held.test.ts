@@ -220,11 +220,10 @@ it("a /run that wrote an offer of its own leaves the row as it is and is refused
       submittedOffers: queueOffersFor(sent),
     });
   };
-  // The page held the row's offer, named none, or the row has none: the same each time.
+  // The page held the row's offer or named none: the same each time.
   for (const [key, rowOffer, submitted] of [
     ["own-over-current", OLD, OLD],
     ["own-over-unnamed", OLD, undefined],
-    ["own-over-none", null, undefined],
   ] as const) {
     const id = queued(key, rowOffer);
     const before = ledger.getQueueRow(id)!;
@@ -233,6 +232,12 @@ it("a /run that wrote an offer of its own leaves the row as it is and is refused
     expect(row.payload_json).toBe(before.payload_json);
     expect(row.last_draft_json).toBeNull();
   }
+  // A row with no offer keeps the draft, and still gets no offer written.
+  const bare = queued("own-over-none", null);
+  const bareBefore = ledger.getQueueRow(bare)!.payload_json;
+  expect(run("own-over-none", undefined, NEW)).toEqual([]);
+  expect(draftOf(bare)).toMatchObject({ dryRun: true });
+  expect(ledger.getQueueRow(bare)!.payload_json).toBe(bareBefore);
   // Written from the row's own offer: stored, with the row's offer as it was.
   const id = queued("own-is-current", OLD);
   const before = ledger.getQueueRow(id)!.payload_json;
