@@ -19,6 +19,7 @@ import {
   type CallScriptStyle,
   type CallTechnique,
 } from "@oneshot-gtm/shared-types";
+import { channelAddresses } from "./channels.ts";
 import { CALENDAR_READONLY_SCOPE } from "./gmail.ts";
 import { safeParseJsonRecord } from "./json.ts";
 import {
@@ -471,6 +472,8 @@ export interface ResolvedCalls {
   scriptStyle: CallScriptStyle;
   /** Techniques randomized over when `scriptStyle === "split"`. */
   scriptArms: CallTechnique[];
+  /** Set when a row with a phone starts on the call channel; absent, the first touch is email. */
+  firstTouch?: "call";
 }
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -554,7 +557,31 @@ export function callsOf(cfg: { calls?: unknown }): ResolvedCalls {
     : [];
   const scriptArms: CallTechnique[] =
     rawArms.length > 0 ? rawArms : [...DEFAULT_SPLIT_CALL_TECHNIQUES];
-  return { enabled: raw["enabled"] === true, cadenceStep, window, bridge, scriptStyle, scriptArms };
+  return {
+    enabled: raw["enabled"] === true,
+    cadenceStep,
+    window,
+    bridge,
+    scriptStyle,
+    scriptArms,
+    ...(raw["firstTouch"] === "call" ? { firstTouch: "call" as const } : {}),
+  };
+}
+
+/**
+ * Whether a row with this payload starts on the call channel by the
+ * workspace's default: calls on, `calls.firstTouch` is `call`, and the row
+ * has a phone and names a person (never a community thread). With no config
+ * in hand (the queue insert), the file as it is now.
+ */
+export function callIsDefaultFirstTouch(
+  payload: unknown,
+  cfg: { calls?: unknown } = readConfigOrDefault(),
+): boolean {
+  const calls = callsOf(cfg);
+  if (!calls.enabled || calls.firstTouch !== "call") return false;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  return channelAddresses(payload as Record<string, unknown>).includes("call");
 }
 
 /** `calls.bridge.record`: anything but "always" or false asks first; the legacy `true` too. */

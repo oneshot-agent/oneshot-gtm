@@ -106,6 +106,7 @@ interface CallRow {
   objection?: string | null;
   current_process?: string | null;
   next_step?: string | null;
+  first_touch_queue_id?: number | null;
 }
 
 /**
@@ -285,6 +286,7 @@ function toView(row: CallRow): CallRecordView {
     ...(row.objection ? { objection: row.objection } : {}),
     ...(row.current_process ? { currentProcess: row.current_process } : {}),
     ...(row.next_step ? { nextStep: row.next_step } : {}),
+    ...(row.first_touch_queue_id != null ? { firstTouchQueueId: row.first_touch_queue_id } : {}),
     transcriptStatus:
       status === "pending" || status === "ready" || status === "failed" ? status : "none",
     transcript: parseJson<CallRecordView["transcript"]>(row.transcript_json),
@@ -405,6 +407,8 @@ export function insertCall(
     objection?: string | null;
     currentProcess?: string | null;
     nextStep?: string | null;
+    /** A bridged start's choice: the first-call row it was placed from, null for none. */
+    firstTouchChoice?: number | null;
   },
 ): number {
   const spoke = isCallConversation(input.outcome);
@@ -414,8 +418,9 @@ export function insertCall(
       `INSERT INTO calls (prospect_id, play_name, started_at, duration_sec, outcome, reply_intent,
                           note, phone, provider, call_ref, member, status, transcript_status,
                           member_phone, status_reason, commitments_json, client_key, bridged, bridge_start_key, bridge_wallet, script_technique,
-                          offer_key, offer_json, objection, current_process, next_step)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                          offer_key, offer_json, objection, current_process, next_step,
+                          first_touch_choice)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE ? IS NULL OR EXISTS (
          SELECT 1 FROM bridge_starts b WHERE b.key = ? AND b.prospect_id = ? AND b.member = ?
            AND b.cleanup_call_ref IS NULL
@@ -448,6 +453,7 @@ export function insertCall(
       (spoke && input.objection) || null,
       (spoke && input.currentProcess) || null,
       (spoke && input.nextStep) || null,
+      input.firstTouchChoice === undefined ? null : (input.firstTouchChoice ?? 0),
       // Backfilled rows have no admission. A live start must still own its reservation.
       input.bridgeStartKey ?? null,
       input.bridgeStartKey ?? null,
@@ -1323,6 +1329,10 @@ export function listCallCandidates(
                    WHERE q.prospect_id IS NOT NULL AND json_valid(q.payload_json)
                      AND trim(COALESCE(json_extract(q.payload_json, '$.phone'), '')) <> '')
                  OR lower(trim(p.email)) IN (SELECT email FROM mail_phone WHERE phone IS NOT NULL))
+            -- A person with a row waiting for its first call is the first-call
+            -- list's, whether or not that list's read reached them.
+            AND NOT EXISTS (SELECT 1 FROM target_queue fq WHERE fq.prospect_id = p.id
+                             AND fq.status = 'approved' AND fq.sent_at IS NULL AND fq.channel = 'call')
             AND ${contactAllowedSetClause(db)}
             AND ${callGatesSql(db)}
             ${excludeSql}
@@ -1392,6 +1402,84 @@ export function listCallCandidates(
       personResearch: { company: { employeeCount: r.employee_count, size: r.company_size } },
     }),
   }));
+}
+
+/**
+ * What a bridged call's start chose (`insertCall`'s `firstTouchChoice`): the
+ * first-call row's id, null for none, undefined when the start did not say.
+ */
+export function callFirstTouchChoice(db: Database, callId: number): number | null | undefined {
+  const row = db.query("SELECT first_touch_choice AS c FROM calls WHERE id = ?").get(callId) as {
+    c: number | null;
+  } | null;
+  if (row?.c == null) return undefined;
+  return row.c > 0 ? row.c : null;
+}
+
+/** Bind a call to the queue row it settled as its first touch. */
+export function setCallFirstTouchRow(db: Database, callId: number, queueId: number): void {
+  db.prepare("UPDATE calls SET first_touch_queue_id = ? WHERE id = ?").run(queueId, callId);
+}
+
+/** The latest call that was each queue row's first touch, for the rows that had one. */
+export function firstCallsForRows(
+  db: Database,
+  queueIds: readonly number[],
+): Map<number, { outcome: CallOutcome | null; at: string }> {
+  const out = new Map<number, { outcome: CallOutcome | null; at: string }>();
+  for (let i = 0; i < queueIds.length; i += 400) {
+    const ids = queueIds.slice(i, i + 400);
+    if (ids.length === 0) continue;
+    const rows = db
+      .query(
+        `SELECT first_touch_queue_id AS id, outcome, started_at FROM calls
+          WHERE first_touch_queue_id IN (${ids.map(() => "?").join(",")})
+            AND outcome IS NOT NULL
+          ORDER BY started_at ASC, id ASC`,
+      )
+      .all(...ids) as Array<{ id: number; outcome: string | null; started_at: string }>;
+    for (const r of rows)
+      out.set(r.id, { outcome: (r.outcome as CallOutcome | null) ?? null, at: r.started_at });
+  }
+  return out;
+}
+
+/** An approved queue row waiting for its first call, with the prospect it is linked to. */
+export interface FirstCallRow {
+  queueId: number;
+  playName: string;
+  payloadJson: string;
+  prospectId: number;
+  name: string | null;
+  title: string | null;
+  company: string | null;
+  email: string | null;
+  prospectPhone: string | null;
+}
+
+/**
+ * Approved, unsent rows on the `call` channel that have their prospect: the
+ * Calls page's first calls. Highest queue priority first, then the oldest
+ * approval. The caller applies the call gates, the company list and the
+ * phone check.
+ */
+export function listFirstCallRows(
+  db: Database,
+  opts: { limit: number; offset?: number },
+): FirstCallRow[] {
+  return db
+    .query(
+      `SELECT q.id AS queueId, q.play_name AS playName, q.payload_json AS payloadJson,
+              p.id AS prospectId, p.name, p.title, p.company, p.email,
+              NULLIF(trim(COALESCE(p.phone, '')), '') AS prospectPhone
+         FROM target_queue q JOIN prospects p ON p.id = q.prospect_id
+        WHERE q.status = 'approved' AND q.sent_at IS NULL AND q.channel = 'call'
+        ORDER BY COALESCE(CASE WHEN json_valid(q.priority_json)
+                               THEN json_extract(q.priority_json, '$.total') END, -1) DESC,
+                 q.reviewed_at ASC, q.id ASC
+        LIMIT ? OFFSET ?`,
+    )
+    .all(opts.limit, Math.max(0, Math.trunc(opts.offset ?? 0))) as FirstCallRow[];
 }
 
 /** "2026-11-17 10:00:00" (SQLite) or an ISO string, as ISO. */

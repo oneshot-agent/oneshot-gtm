@@ -91,7 +91,8 @@ export function toDraftedView(d: {
  * the queue row it was loaded from (by its dedupe key), null for a manual
  * row, so each row of a mixed batch reads its own trigger's settings.
  * `queueIds` are those rows' ids, aligned with `queueSources`: a sequence a
- * send starts links the row it came from.
+ * send starts links the row it came from. `sendMarker` is the sending marker
+ * a real run claimed those rows with: a row that lost it is not sent.
  */
 export async function dispatchPlay(
   playName: string,
@@ -102,6 +103,7 @@ export async function dispatchPlay(
   queueSource?: string | null,
   queueSources?: ReadonlyArray<string | null>,
   queueIds?: ReadonlyArray<number | null>,
+  sendMarker?: string,
 ): Promise<DraftedView[]> {
   const play = PLAYS[playName];
   if (!play) {
@@ -113,6 +115,7 @@ export async function dispatchPlay(
     ...(queueSource !== undefined ? { queueSource } : {}),
     ...(queueSources ? { queueSources } : {}),
     ...(queueIds ? { queueIds } : {}),
+    ...(sendMarker ? { sendMarker } : {}),
     dryRun: body.dryRun,
     targets: body.targets,
     ...(signal ? { signal } : {}),

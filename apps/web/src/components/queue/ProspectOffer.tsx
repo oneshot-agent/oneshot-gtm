@@ -176,6 +176,7 @@ export function ProspectOffer({
   editable,
   skip = null,
   draftDropped = false,
+  redraft = true,
 }: {
   rowId: number;
   payload: unknown;
@@ -183,6 +184,8 @@ export function ProspectOffer({
   editable: boolean;
   /** An email row: an offer change removes its stored draft, so none carries the old offer. */
   draftDropped?: boolean;
+  /** False for a row with no letter (its first touch is a call): the offer is saved and nothing is drafted. */
+  redraft?: boolean;
   /** The writer declined to write one: its reason (`QueueRowView.offerSkip`). */
   skip?: OfferSkipView | null;
 }) {
@@ -194,6 +197,7 @@ export function ProspectOffer({
       const token = setRowActivity(rowId, offerChangeLabel(body));
       try {
         await api.setQueueOffer(rowId, body);
+        if (!redraft) return { redrafted: null };
         setRowActivity(rowId, "Rewriting the draft around the offer…", token);
         const stamp = markDraftGenerating(rowId);
         try {
@@ -211,8 +215,12 @@ export function ProspectOffer({
     onSuccess: (result) => {
       // A call brief restates the offer too (the server writes a new one on its next read).
       void qc.invalidateQueries({ queryKey: ["call-brief"] });
+      // The dial panel's offer picker sends an index into this list: it is read again.
+      void qc.resetQueries({ queryKey: ["call-offer"] });
       void qc.invalidateQueries({ queryKey: ["queue"] });
-      if (result.redrafted) toast.success("offer saved · draft rewritten around it, not sent");
+      if (result.redrafted === null)
+        toast.success("offer saved · the call brief is written from it");
+      else if (result.redrafted) toast.success("offer saved · draft rewritten around it, not sent");
       else
         toast.error(
           `offer saved, but the draft ${draftDropped ? "was not rewritten" : "still carries the old one"} · ${result.message}. Regenerate the draft.`,

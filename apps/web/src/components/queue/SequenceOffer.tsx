@@ -65,6 +65,8 @@ function useSequenceOfferChange(c: CadenceView) {
       void qc.invalidateQueries({ queryKey: ["cadence-sequence", c.prospectId, c.playName] });
       // A call brief restates the offer too (the server writes a new one on its next read).
       void qc.invalidateQueries({ queryKey: ["call-brief"] });
+      // The dial panel's offer picker sends an index into this list: it is read again.
+      void qc.resetQueries({ queryKey: ["call-offer"] });
       if (result.redrafted === null) toast.success("offer saved · the next email restates it");
       else if (result.redrafted) toast.success("offer saved · next step redrafted, not sent");
       else

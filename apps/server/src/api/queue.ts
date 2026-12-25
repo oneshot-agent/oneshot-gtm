@@ -72,7 +72,11 @@ import {
   MANUAL_PLAYS,
   PLAYS,
   enrollInCadence,
+  FIRST_CALL_NO_IDENTITY,
+  FirstCallLinkError,
+  firstCallRefusal,
   generateRejectReason,
+  linkFirstCallProspect,
   logTargetError,
   NO_OFFER_PLAYS,
   offerCandidatesOf,
@@ -297,6 +301,15 @@ function linkedInInviteState(
   if (invite.acceptedAt || invite.alreadyConnected) return { state: "accepted" };
   if (invite.endedAt) return { state: "ended" };
   return { state: "pending" };
+}
+
+/** The first call logged for each listed row, in one read. Best-effort, as `linkedInInvitesFor`. */
+function firstCallsFor(views: ReadonlyArray<{ id: number }>) {
+  try {
+    return getLedger().firstCallsForRows(views.map((v) => v.id));
+  } catch {
+    return new Map<number, NonNullable<QueueRowView["firstCall"]>>();
+  }
 }
 
 /**
@@ -1161,6 +1174,9 @@ export function listQueueRoute(req: Request): Response {
   const filters: QueueListFilters = {};
   if (playName) filters.playName = playName;
   if (status) filters.status = status;
+  // A run never takes a row waiting for its first call: left out in the
+  // query, before the page is cut.
+  if (url.searchParams.get("forRun") === "1") filters.excludeCalls = true;
   // `?offerSkip=exclude|only` splits the pending review list: the rows whose
   // writer found no strong offer leave it, and have their own view. Every
   // other status and an explicit id pick ignore it.
@@ -1247,6 +1263,12 @@ export function listQueueRoute(req: Request): Response {
   // Rows a move holds until its destination answers: the page offers to ask it.
   const unreported = getLedger().queueIdsWithPendingMoves(views.map((v) => v.id));
   for (const view of views) if (unreported.has(view.id)) view.moveUnreported = true;
+  // A row a first call was logged for says so: why it is back in review, or closed.
+  const firstCalls = firstCallsFor(views);
+  for (const view of views) {
+    const firstCall = firstCalls.get(view.id);
+    if (firstCall) view.firstCall = firstCall;
+  }
   const playCountArgs: Pick<QueueListFilters, "status" | "offerSkip"> = {};
   if (filters.status) playCountArgs.status = filters.status;
   if (filters.offerSkip) playCountArgs.offerSkip = filters.offerSkip;
@@ -1355,13 +1377,25 @@ export async function approveQueueRoute(
       400,
       req,
     );
-  const outcome = ledger.approveQueueRowAsReviewed({
-    id,
-    revision: seen,
-    reviewedReservation: reservation,
-    member: currentMember(req)?.email ?? null,
-    ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
-  });
+  let outcome: ReturnType<typeof ledger.approveQueueRowAsReviewed>;
+  try {
+    outcome = ledger.approveQueueRowAsReviewed({
+      id,
+      revision: seen,
+      reviewedReservation: reservation,
+      member: currentMember(req)?.email ?? null,
+      ...(parsedReason.decisionReason ? { decisionReason: parsedReason.decisionReason } : {}),
+      // A row whose first touch is a call gets its prospect in the same
+      // transaction: approved and listed on the Calls page, or neither. An
+      // email row read at the revision being approved cannot have become one.
+      ...(channelOf(row.channel) === "call" || (row.revision ?? 0) !== seen
+        ? { afterApprove: () => void linkFirstCallProspect(id) }
+        : {}),
+    });
+  } catch (err) {
+    if (!(err instanceof FirstCallLinkError)) throw err;
+    return jsonResponse({ error: `Not approved. ${err.message}` }, 409, req);
+  }
   if (outcome === "moving") {
     // Asking settles the move for good, so an approval never asks: the person moving it, or
     // POST /move/check, does.
@@ -2361,18 +2395,41 @@ export async function approveAllRoute(req: Request): Promise<Response> {
   // is finished in JS, so the UPDATE is then limited to those ids.
   const pendingIds = filteredPendingIds(ledger, filters, metricParams.metrics);
   const exact = rowMatcher(filters.show?.show, metricParams.metrics) == null;
-  const n = ledger.approveAllPending({
+  // Each call row approved gets its prospect in the same transaction. One
+  // that names nobody goes back to pending, and the answer says how many.
+  let unlisted = 0;
+  const approved = ledger.approveAllPending({
     ...(exact ? filters : { ...filters, ids: pendingIds }),
     member: currentMember(req)?.email ?? null,
     maxRevision: asOf,
+    afterApprove: () => {
+      for (const id of pendingIds) {
+        try {
+          linkFirstCallProspect(id);
+        } catch (err) {
+          if (!(err instanceof FirstCallLinkError)) throw err;
+          ledger.setQueueStatus({ id, status: "pending" });
+          unlisted++;
+        }
+      }
+    },
   });
+  const n = approved - unlisted;
   if (n > 0) {
     scheduleNewsfeedOnApproval(pendingIds);
     schedulePhoneOnApproval(pendingIds);
   }
   // Rows of the batch left pending: changed or found after the page was read,
   // or held by a move that has not reported.
-  return jsonResponse({ approved: n, changed: Math.max(0, pendingIds.length - n) }, 200, req);
+  return jsonResponse(
+    {
+      approved: n,
+      changed: Math.max(0, pendingIds.length - n),
+      ...(unlisted > 0 ? { notApproved: { count: unlisted, reason: FIRST_CALL_NO_IDENTITY } } : {}),
+    },
+    200,
+    req,
+  );
 }
 
 export async function drainQueueRoute(req: Request): Promise<Response> {
@@ -2507,6 +2564,7 @@ async function regenerateDraftInner(
 
   if (isCommunityPlatform(row.channel) && row.play_name !== "community-reply")
     return answer({ error: "Public replies require the community-reply play" }, 400);
+  if (channelOf(row.channel) === "call") return answer({ error: FIRST_CALL_ROW }, 400);
   // Read before anything is awaited (the row's offer, then the draft): a
   // setup saved meanwhile leaves this draft stale, never current.
   const configKey = queueDraftConfigKey(row.play_name, row.channel);
@@ -2685,6 +2743,10 @@ function answer<T>(body: T, status: number): { status: number; body: T } {
   return { status, body };
 }
 
+/** What a draft or send route answers for a row whose first touch is a call. */
+const FIRST_CALL_ROW =
+  "This row's first touch is a call: nothing is drafted or sent for it. Make the call and log it on the Calls page, or move the row to another channel.";
+
 /**
  * Record that a MANUAL play's draft was sent by hand (e.g. x-amplify-dm: the
  * founder copied the DM text and sent it from the X app). No transport, no
@@ -2704,6 +2766,7 @@ export async function markSentRoute(
   // Hand-sent channels only (X DMs today: channels.ts); every other channel
   // goes through its real sender.
   const channel = channelOf(row.channel);
+  if (channel === "call") return jsonResponse({ error: FIRST_CALL_ROW }, 400, req);
   if (firstTouchSender(channel) !== "manual") {
     return jsonResponse(
       { error: `${row.play_name} rows are sent on ${channel}, not by hand — use send-draft` },
@@ -2916,6 +2979,7 @@ export async function sendDraftRoute(
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
   if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
+  if (channelOf(row.channel) === "call") return jsonResponse({ error: FIRST_CALL_ROW }, 400, req);
   if (firstTouchSender(channelOf(row.channel)) !== "api" || row.play_name === "community-reply") {
     return jsonResponse(
       { error: "This channel is posted by hand; use Open thread, Copy reply and Mark posted." },
@@ -3546,7 +3610,10 @@ export async function withdrawInviteRoute(
 
 /**
  * Move an unsent row to another outreach channel it has an address for. The
- * old draft is dropped; Regenerate writes one for the new channel.
+ * old draft is dropped; Regenerate writes one for the new channel. `call`
+ * (the founder's call as the first touch) needs calls on and a phone on the
+ * row; an approved row is then listed on the Calls page, and nothing is
+ * drafted or sent for it.
  */
 export async function setQueueChannelRoute(
   req: Request,
@@ -3561,7 +3628,7 @@ export async function setQueueChannelRoute(
     return jsonResponse({ error: "body must be {channel}" }, 400, req);
   }
   if (!isOutreachChannel(body.channel)) {
-    return jsonResponse({ error: "channel must be email, linkedin or x" }, 400, req);
+    return jsonResponse({ error: "channel must be email, linkedin, x or call" }, 400, req);
   }
   const ledger = getLedger();
   const row = ledger.getQueueRow(id);
@@ -3580,6 +3647,9 @@ export async function setQueueChannelRoute(
     return jsonResponse({ error: "Community replies stay on their source platform" }, 400, req);
   if (isCommunityPlatform(body.channel) && row.play_name !== "community-reply")
     return jsonResponse({ error: "Public replies require the community-reply play" }, 400, req);
+  // A call needs the dialler on and a number to dial.
+  const noCall = body.channel === "call" ? firstCallRefusal(payload) : null;
+  if (noCall) return jsonResponse({ error: noCall }, 400, req);
   if (!channelAddresses(payload).includes(body.channel)) {
     return jsonResponse({ error: `this person has no ${body.channel} address` }, 400, req);
   }
@@ -3593,7 +3663,20 @@ export async function setQueueChannelRoute(
       req,
     );
   }
-  const switched = ledger.setQueueChannel(id, body.channel);
+  const channel = body.channel;
+  let switched: ReturnType<typeof ledger.setQueueChannel>;
+  try {
+    // An approved row put on the call channel is a first call from then on:
+    // the move and its prospect land together, or the row stays where it was.
+    switched = ledger.inTransaction(() => {
+      const moved = ledger.setQueueChannel(id, channel);
+      if (moved === "changed" && channel === "call") linkFirstCallProspect(id);
+      return moved;
+    });
+  } catch (err) {
+    if (!(err instanceof FirstCallLinkError)) throw err;
+    return jsonResponse({ error: err.message }, 400, req);
+  }
   if (switched === "sent") return jsonResponse({ error: "row already sent" }, 409, req);
   if (switched === "busy") {
     return jsonResponse(

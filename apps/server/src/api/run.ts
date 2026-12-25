@@ -1,6 +1,7 @@
 import {
   abortRun,
   cancelReasonOf,
+  channelOf,
   getLedger,
   isRunCancelled,
   logEvent,
@@ -55,6 +56,18 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
     return jsonResponse(
       {
         error: `target ${mismatched.map((i) => i + 1).join(", ")} does not match the queue row its key names. Reload the queue rows and run again.`,
+      },
+      400,
+      req,
+    );
+  }
+
+  // A row waiting for its first call is never run: a run would email it.
+  const calls = firstCallTargets(playName, body);
+  if (calls.length > 0) {
+    return jsonResponse(
+      {
+        error: `target ${calls.map((i) => i + 1).join(", ")} is waiting for a first call. Log the call on the Calls page, or move the row to another channel.`,
       },
       400,
       req,
@@ -156,6 +169,9 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
         costUsd: 0,
       };
       let drafted: DraftedView[] = [];
+      // The queue rows whose send claim this run holds (`claimRunRow`), and its marker.
+      const claimedRows: number[] = [];
+      const claimedAt = new Date().toISOString();
       // The config the batch is drafted under, read before drafting starts.
       let configKeys: ReadonlyMap<string, string> | undefined;
 
@@ -201,6 +217,26 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           };
         } else {
           verify = { verified: body.targets, dropped: [], receiptIds: [], costUsd: 0 };
+        }
+        // A real run holds the send claim of every queue row it emails, from
+        // here until its drafts are persisted: the row cannot be moved to a
+        // call or sent elsewhere meanwhile. A row it cannot claim is left out.
+        if (!body.dryRun) {
+          const indexOf = new Map(body.targets.map((target, index) => [target, index]));
+          const held: typeof verify.verified = [];
+          for (const target of verify.verified) {
+            const index = indexOf.get(target) ?? -1;
+            const id = queueIds[index] ?? null;
+            const skip = id == null ? null : claimRunRow(id, claimedAt);
+            if (id != null && !skip) claimedRows.push(id);
+            if (!skip) held.push(target);
+            else {
+              const t = target as { email?: string; founderEmail?: string };
+              const email = t.email ?? t.founderEmail ?? "";
+              verify.dropped.push({ target, email, reason: skip, index });
+            }
+          }
+          verify = { ...verify, verified: held };
         }
         // Draft indexes are relative to the verified array. Rebuild the queue
         // mapping after verification so a dropped manual row in a mixed batch
@@ -298,6 +334,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           undefined,
           verifiedSources,
           verifiedIds,
+          claimedRows.length > 0 ? claimedAt : undefined,
         );
         send({ kind: "done", total: drafted.length, sent: sentCount });
         finished = true;
@@ -381,6 +418,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               dryRun: body.dryRun,
               indexToDedupeKey,
               ...(configKeys ? { configKeys } : {}),
+              ...(claimedRows.length > 0 ? { marker: claimedAt } : {}),
             });
           } catch (err) {
             // Guard setup as well as individual writes so terminal status,
@@ -394,6 +432,16 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               },
               "warn",
             );
+          }
+        }
+
+        // Every claim is released, sent or not, failed or cancelled: a sent
+        // row's went with its `sent` write.
+        for (const id of claimedRows) {
+          try {
+            ledger.clearQueueSendingMarker(id, claimedAt);
+          } catch {
+            // left to go stale, never bypassed
           }
         }
 
@@ -658,6 +706,43 @@ export function mismatchedQueueTargets(playName: string, body: RunPlayRequest): 
 }
 
 /**
+ * Take a queue row's send claim for a real run, then read the row under it.
+ * Null when the run holds the claim and may email the row. Otherwise why the
+ * row is left out, with the claim released: it is waiting for a first call,
+ * or it cannot be claimed.
+ */
+function claimRunRow(id: number, claimedAt: string): string | null {
+  const ledger = getLedger();
+  if (!ledger.claimQueueSendingMarker({ id, startedAtIso: claimedAt })) {
+    return channelOf(ledger.getQueueRow(id)?.channel) === "call"
+      ? "waiting for a first call"
+      : "not approved, or being sent elsewhere";
+  }
+  if (channelOf(ledger.getQueueRow(id)?.channel) !== "call") return null;
+  ledger.clearQueueSendingMarker(id, claimedAt);
+  return "waiting for a first call";
+}
+
+/** Indexes of targets whose queue row is an unsent row on the call channel. Exported for its test. */
+export function firstCallTargets(playName: string, body: RunPlayRequest): number[] {
+  const keys =
+    Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length
+      ? body.dedupeKeys
+      : null;
+  if (!keys) return [];
+  const ledger = getLedger();
+  return keys.flatMap((key, i) => {
+    if (typeof key !== "string" || key.length === 0) return [];
+    try {
+      const row = ledger.getQueueRowByDedupe(playName, key);
+      return row && row.status !== "sent" && channelOf(row.channel) === "call" ? [i] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
  * Per target, the `source` of the queue row its dedupe key names (the row the
  * UI loaded it from), null for a manual row or a key no row matches. Exported
  * for its test.
@@ -789,6 +874,12 @@ export function persistDraftsToQueue(input: {
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
    */
   configKeys?: ReadonlyMap<string, string>;
+  /**
+   * The sending marker a real run claimed its rows with. An unsent draft is
+   * written only to a row that still carries it: a row another sender took
+   * over since is theirs.
+   */
+  marker?: string;
 }): void {
   const ledger = getLedger();
   for (let i = 0; i < input.drafted.length; i++) {
@@ -805,6 +896,7 @@ export function persistDraftsToQueue(input: {
       // The marker comes from the draft this write replaces, read under the same write lock.
       ledger.inTransaction(() => {
         const current = ledger.getQueueRow(row.id) ?? row;
+        if (input.marker && !draft.sent && current.send_started_at !== input.marker) return;
         ledger.setQueueDraft({
           id: row.id,
           draft: {

@@ -1445,3 +1445,30 @@ it("public reply drains only draft and later drains preserve a clean draft", asy
     delete PLAYS["community-reply"];
   }
 });
+
+describe("drainQueue rows waiting for a first call", () => {
+  it("leaves a call row alone, dry run or not, and drains the email row beside it", async () => {
+    runStackConsolidationMock.mockResolvedValue({
+      drafted: [{ subject: "s", body: "b", flags: [], sent: true, receiptIds: [7] }],
+    });
+    const call = { ...row(60, { phone: "+15126531187" }), channel: "call" };
+    for (const dryRun of [true, false]) {
+      ledgerStub.dequeueApproved.mockReturnValue([call]);
+      const out = await drainQueue({ playName: "stack-consolidation", dryRun });
+      expect(out).toMatchObject({ drained: 0, sent: 0, deferred: 0, errors: [] });
+    }
+    expect(runStackConsolidationMock).not.toHaveBeenCalled();
+    expect(ledgerStub.claimQueueSendingMarker).not.toHaveBeenCalled();
+    expect(ledgerStub.setQueueDraft).not.toHaveBeenCalled();
+    expect(ledgerStub.setQueueStatus).not.toHaveBeenCalled();
+
+    ledgerStub.dequeueApproved.mockReturnValue([call, row(61)]);
+    const out = await drainQueue({ playName: "stack-consolidation", dryRun: false });
+    expect(out).toMatchObject({ drained: 1, sent: 1, errors: [] });
+    expect(runStackConsolidationMock).toHaveBeenCalledTimes(1);
+    expect(ledgerStub.setQueueStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 61, status: "sent" }),
+    );
+    expect(ledgerStub.setQueueDraft).not.toHaveBeenCalledWith(expect.objectContaining({ id: 60 }));
+  });
+});

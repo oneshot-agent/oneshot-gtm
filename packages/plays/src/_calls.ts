@@ -15,6 +15,7 @@ import {
   type CallListResponse,
   type CallListRow,
   type CallOfferSnapshot,
+  type CallOfferView,
   type CallOutcome,
   type CallReadState,
   type CallRecordView,
@@ -43,19 +44,22 @@ import {
   pickCallPhone,
   productBriefText,
   readPersonHalf,
+  safeParseJsonRecord,
   sliceText,
   stripQuotedChain,
   callBridgeFromEnv,
   type CallCandidate,
   type OneShotConfig,
   type ProspectRecord,
+  type QueueRow,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { firstNameFrom, lintEmail, voiceBlock } from "./_lib.ts";
 import { callTechniqueBlock, callTechniqueFor } from "./_call-technique.ts";
-import { offerBlock } from "./_prospect-offer.ts";
+import { queueRowEmail } from "./_first-call.ts";
+import { offerBlock, playMakesOffer, playMakesSequenceOffer } from "./_prospect-offer.ts";
 import { recentPostsBlock } from "./_recent-posts.ts";
-import type { SequenceOfferValue } from "./_sequence-offer.ts";
+import { prospectOfferHome, type SequenceOfferValue } from "./_sequence-offer.ts";
 import {
   buildPriorCallsBlock,
   callStepIsNext,
@@ -541,15 +545,60 @@ export function cachedBriefTechnique(
     : null;
 }
 
-/** The play a brief outside a call step is written for: the one named, else their live or last one. */
+/**
+ * The play a brief outside a call step is written for: the one named, else
+ * their live or last one, else the play of their unsent queue row (someone
+ * not contacted yet), else of the row a first call closed.
+ */
 function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
   const ledger = getLedger();
   return (
     playName ||
     ledger.listCadencesForProspect(prospectId).find((c) => c.status === "active")?.play_name ||
     ledger.latestSentPlayForProspect(prospectId) ||
+    ledger.unsentQueueRowFor(prospectId)?.play_name ||
+    ledger.callClosedRowFor(prospectId)?.play_name ||
     null
   );
+}
+
+/**
+ * The offer a call to this person would be made with, the others written
+ * for them, and where they are kept, for the dial panel's picker. Null when
+ * they have no play, or their play makes no offer.
+ */
+export function callOfferView(prospectId: number, playName?: string | null): CallOfferView | null {
+  const play = briefPlay(prospectId, playName);
+  const home = play ? prospectOfferHome(prospectId, play) : null;
+  if (!play || !home) return null;
+  const cadence = home.at === "cadence";
+  if (!(cadence ? playMakesSequenceOffer(play) : playMakesOffer(play))) return null;
+  const active = cadence ? home.record.offer : home.offer;
+  const snapshot = offerSnapshotOf(active);
+  return {
+    at: home.at,
+    queueId: cadence ? null : home.queueId,
+    playName: play,
+    offer: snapshot
+      ? {
+          key: snapshot.key,
+          offer: snapshot.offer,
+          steps: snapshot.steps,
+          ...(snapshot.return ? { return: snapshot.return } : {}),
+        }
+      : null,
+    candidates: (cadence ? home.record.offerCandidates : home.candidates).map((c) => {
+      const view: CallOfferView["candidates"][number] = {
+        offer: c.offer,
+        active: c.offer === active?.offer,
+      };
+      if (typeof c.return === "string" && c.return) view.return = c.return;
+      return view;
+    }),
+    // What the first email carried is what was sent; an ended cadence and a closed row take no change.
+    fixed: cadence ? home.record.introCarriedOffer || !home.active : home.closed,
+    ...(!cadence && home.closed ? { closed: true as const } : {}),
+  };
 }
 
 /**
@@ -841,6 +890,9 @@ export class CallLogError extends Error {
  * already written keeps the one it has. The objection, current process and
  * next step are the founder's own words, saved with the outcome: each one
  * absent keeps what the call has, null or blank clears it, text sets it.
+ * A call to someone whose approved queue row is on the call channel is
+ * their first touch, bound to that row: `settleFirstCall` says what the
+ * outcome does to it.
  */
 export function recordCall(
   prospectId: number,
@@ -870,7 +922,7 @@ export function recordCall(
   if (req.phone?.trim() && !phone) throw new CallLogError("phone is not a number to dial", 400);
   // One transaction: the call row, its touch and what the outcome does to
   // the cadences land together, or none of them does.
-  const { callId, stepPlay, replay, holdNotSet } = ledger.inTransaction(() =>
+  const { callId, stepPlay, replay, holdNotSet, notice } = ledger.inTransaction(() =>
     applyCallOutcome(prospectId, req, {
       outcome,
       note,
@@ -886,7 +938,7 @@ export function recordCall(
   if (!replay)
     logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
   const call = withCallHold(ledger.getCall(callId)!);
-  return holdNotSet ? { ...call, holdNotSet } : call;
+  return { ...call, ...(holdNotSet ? { holdNotSet } : {}), ...(notice ? { notice } : {}) };
 }
 
 /**
@@ -1027,6 +1079,7 @@ function applyCallOutcome(
   stepPlay: string | null;
   replay?: true;
   holdNotSet?: NonNullable<CallRecordView["holdNotSet"]>;
+  notice?: string;
 } {
   const ledger = getLedger();
   const { outcome, note, confirmed, durationSec, cfg, now, member } = ctx;
@@ -1037,7 +1090,20 @@ function applyCallOutcome(
   // A create that landed, sent again (its answer was lost): the call stands
   // as stored. Everything it did was written with it; a correction since
   // is not this request's to undo.
-  if (replayed?.outcome != null) return { callId: replayed.id, stepPlay: null, replay: true };
+  if (replayed?.outcome != null) {
+    // Its answer said so when the row it named was not linked: said again.
+    const named = req.firstTouchQueueId;
+    const unlinked =
+      named != null && replayed.firstTouchQueueId !== named
+        ? notLinkedNotice(prospectId, ledger.getQueueRow(named))
+        : null;
+    return {
+      callId: replayed.id,
+      stepPlay: null,
+      replay: true,
+      ...(unlinked ? { notice: unlinked } : {}),
+    };
+  }
   const existingId = req.callId ?? replayed?.id ?? null;
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
@@ -1091,10 +1157,16 @@ function applyCallOutcome(
       409,
       refusal,
     );
+  // The queue row this call settles, known before its play and its step: a
+  // call made from a first-call row is that row's play's, and no other's.
+  const { row: firstRow, notice } = firstTouchRow(prospectId, req, existing, outcome);
+  const named = existing?.playName ?? req.playName;
+  if (!existing && firstRow && named && named !== firstRow.play_name)
+    throw new CallLogError(firstCallPlayMismatch(firstRow.play_name, named), 400);
   // An existing call's own cadence, when it recorded one: never another
   // cadence whose next step happens to be a call, and only the step it was
   // made for: the one its row was opened on, when the request names it.
-  const nextCall = callStepPlay(prospectId, existing?.playName ?? req.playName);
+  const nextCall = callStepPlay(prospectId, firstRow?.play_name ?? named);
   // A correction that leaves the outcome as logged touches the call alone:
   // what the outcome does to cadences ran then, on the cadences of then.
   const sameOutcome = req.callId != null && existing?.outcome === outcome;
@@ -1105,7 +1177,7 @@ function applyCallOutcome(
     openedOnStep(prospectId, req, nextCall)
       ? nextCall
       : null;
-  const playName = stepPlay ?? existing?.playName ?? req.playName ?? null;
+  const playName = stepPlay ?? existing?.playName ?? firstRow?.play_name ?? req.playName ?? null;
   // An existing (bridged) call keeps whatever technique was recorded at start
   // (or an explicit one on the request); never backfill it from a later brief.
   const scriptTechnique = isCallTechnique(req.scriptTechnique)
@@ -1174,6 +1246,10 @@ function applyCallOutcome(
       ...(replied ? { status: "replied" as const } : {}),
     });
   }
+  // Only a call's first logged outcome has a row, and settles it.
+  if (firstRow) ledger.setCallFirstTouchRow(callId, firstRow.id);
+  const reached =
+    !!firstRow && settleFirstCall(firstRow, { callId, outcome, note, member, nowIso });
   // Only the number that rang the wrong person: a replacement stays.
   if (outcome === "wrong_number" && !sameOutcome)
     ledger.clearProspectPhone(prospectId, dialled, country);
@@ -1195,7 +1271,7 @@ function applyCallOutcome(
     if (only && !active.some((c) => c.play_name === only))
       return { callId, stepPlay, holdNotSet: { elsewhere: active.length > 0 } };
   }
-  if (sameOutcome) return { callId, stepPlay };
+  if (sameOutcome) return { callId, stepPlay, ...(notice ? { notice } : {}) };
   const replyLike =
     outcome === "interested" || outcome === "meeting_booked" || outcome === "not_interested";
   // A call that completed its step earlier (the cadence has moved on since)
@@ -1212,8 +1288,9 @@ function applyCallOutcome(
       : null;
   if (replyLike) {
     // Credited like an email reply: to the call step when it was one, else
-    // to the latest email the person was sent.
-    const credited = stepPlay ?? (ownStep ? null : ledger.latestSentPlayForProspect(prospectId));
+    // to the latest email the person was sent. A first call is its own credit.
+    const credited =
+      stepPlay ?? (ownStep || reached ? null : ledger.latestSentPlayForProspect(prospectId));
     if (credited) {
       ledger.markLatestStepReplied({
         prospectId,
@@ -1234,7 +1311,138 @@ function applyCallOutcome(
     });
   }
   if (outcome === "do_not_contact") stopCadencesForOptOut(prospectId);
-  return { callId, stepPlay };
+  return { callId, stepPlay, ...(notice ? { notice } : {}) };
+}
+
+/** Why a first-call row was rejected, leading its notes. */
+export const FIRST_CALL_OPT_OUT_NOTE =
+  "do not contact: they asked on the first call not to be contacted";
+
+/** What a save that changes the outcome of a call bound to a queue row answers. */
+export const FIRST_CALL_CORRECTION_NOTICE =
+  "This change was saved on the call only: their queue row stays as the call's first outcome left it. Change the row in the queue if it should be different.";
+
+const unsent = (row: QueueRow | null): row is QueueRow =>
+  !!row && (row.status === "pending" || row.status === "approved") && row.sent_at == null;
+
+/** What a save answers when the row it named is no longer waiting for a first call: where the row is now. */
+function notLinkedNotice(prospectId: number, row: QueueRow | null): string {
+  const where =
+    !row || row.prospect_id !== prospectId
+      ? "that row is no longer this person's"
+      : row.status === "sent" || row.sent_at != null
+        ? row.channel === "call"
+          ? "a call already closed it"
+          : "its intro was already sent"
+        : row.status === "pending"
+          ? `it is back in review, on ${row.channel || "email"}`
+          : row.status !== "approved"
+            ? `it is ${row.status}`
+            : row.channel === "call"
+              ? "it waits for a first call again"
+              : `it is approved to go out by ${row.channel || "email"}`;
+  // Only a row that can still send something has an intro to hold back.
+  const sendable = unsent(row) && row.prospect_id === prospectId && row.channel !== "call";
+  return `This call was not linked to their queue row: ${where}.${
+    sendable ? " Reject the row in the queue if the intro should not go out." : ""
+  }`;
+}
+
+/** What a save or a start is refused with when it names a first-call row and another play. */
+export function firstCallPlayMismatch(rowPlay: string, named: string): string {
+  return `This call was opened from their ${rowPlay} row: it belongs to that play, not ${named}.`;
+}
+
+/**
+ * The queue row a call settles (docs/calls.md): only at its first logged
+ * outcome, and only the row named for it while that row is this prospect's
+ * and still waits for its first call. The request names the row
+ * (`firstTouchQueueId`); for a bridged call only its start does
+ * (`callFirstTouchChoice`). Otherwise no row, with a `notice` when a row was
+ * named or a bound call's outcome is changed.
+ */
+function firstTouchRow(
+  prospectId: number,
+  req: Pick<LogCallRequest, "firstTouchQueueId">,
+  existing: Pick<CallRecordView, "id" | "outcome" | "firstTouchQueueId" | "startedAt"> | null,
+  outcome: CallOutcome,
+): { row: QueueRow | null; notice?: string } {
+  const ledger = getLedger();
+  const unlinked = (id: number) => ({
+    row: null,
+    notice: notLinkedNotice(prospectId, ledger.getQueueRow(id)),
+  });
+  if (existing?.outcome != null) {
+    const bound = existing.firstTouchQueueId != null;
+    if (existing.outcome !== outcome)
+      return { row: null, ...(bound ? { notice: FIRST_CALL_CORRECTION_NOTICE } : {}) };
+    // The same save sent again (its answer was lost) says again that the
+    // row its start chose was not linked.
+    const chose = bound ? null : ledger.callFirstTouchChoice(existing.id);
+    return chose != null ? unlinked(chose) : { row: null };
+  }
+  const named = existing ? ledger.callFirstTouchChoice(existing.id) : req.firstTouchQueueId;
+  if (named == null) return { row: null };
+  const row = ledger.firstCallRowsFor(prospectId).find((r) => r.id === named);
+  // A bridged call settles only the approval that stood when it was placed.
+  const newer =
+    !!existing && !!row?.reviewed_at && eventMs(row.reviewed_at) > Date.parse(existing.startedAt);
+  return row && !newer ? { row } : unlinked(named);
+}
+
+/**
+ * What a call's first logged outcome does to the waiting row it is bound to
+ * (`firstTouchRow`), inside `recordCall`'s transaction. True when a
+ * conversation closed the row.
+ */
+function settleFirstCall(
+  row: QueueRow,
+  call: {
+    callId: number;
+    outcome: CallOutcome;
+    note: string | null;
+    member: string | null;
+    nowIso: string;
+  },
+): boolean {
+  const ledger = getLedger();
+  const { callId, outcome, note, member } = call;
+  if (outcome === "do_not_contact") {
+    ledger.setQueueStatus({
+      id: row.id,
+      status: "rejected",
+      decidedBy: "human",
+      member,
+      decisionReason: "other",
+      notes: [FIRST_CALL_OPT_OUT_NOTE, row.notes].filter(Boolean).join("\n"),
+    });
+    return false;
+  }
+  if (isCallConversation(outcome)) {
+    const reached = ledger.recordFirstCallReached({
+      id: row.id,
+      callId,
+      member,
+      metadata: { outcome, ...(note ? { note } : {}) },
+    });
+    if (reached && CALL_REPLY_OUTCOMES.has(outcome) && row.prospect_id != null) {
+      ledger.markLatestStepReplied({
+        prospectId: row.prospect_id,
+        playName: row.play_name,
+        repliedAt: call.nowIso,
+        channel: "call",
+      });
+    }
+    return reached;
+  }
+  // Nobody reached: the intro email goes back to review. A row with no
+  // address has nothing else to send and stays a first call.
+  if (queueRowEmail(safeParseJsonRecord(row.payload_json) ?? {}) != null) {
+    if (ledger.setQueueChannel(row.id, "email") !== "changed")
+      throw new CallLogError("their queue row is being changed; save the call again", 409);
+    ledger.setQueueStatus({ id: row.id, status: "pending" });
+  }
+  return false;
 }
 
 /** Why a call-list row ranks where it does. */
@@ -1252,10 +1460,11 @@ function tierReason(c: CallCandidate): string {
 }
 
 /**
- * The Calls page: due call steps first, then everyone else with a usable
- * number (`listCallCandidates`), at most `CALL_LIST_LIMIT`, all through the
- * send gates. A due step is listed without a number so the page can offer
- * Find phone. With calls off nothing is read beyond the config.
+ * The Calls page: due call steps first, then first calls (approved queue
+ * rows on the call channel), then everyone else with a usable number
+ * (`listCallCandidates`), at most `CALL_LIST_LIMIT` each, all through the
+ * send gates. A due step or a first call is listed without a number so the
+ * page can offer Find phone. With calls off nothing is read beyond the config.
  */
 export function listCalls(
   now: Date = new Date(),
@@ -1346,8 +1555,61 @@ export function listCalls(
     });
   }
 
-  const list: CallListRow[] = [];
   const country = defaultPhoneCountry(cfg);
+  // First calls: approved call rows that have their prospect (linked when
+  // the row is approved or put on the channel; this read links nothing).
+  // The limit counts rows that pass the gates and the role/size filter: the
+  // rows are paged through, in order, until it is met or they run out.
+  const filtered = filter.role != null || filter.size != null;
+  const pages = filtered ? CALL_CANDIDATE_PAGES_FILTERED : CALL_CANDIDATE_PAGES;
+  const first: CallListRow[] = [];
+  const firstIds = new Set<number>();
+  let firstUnread = false;
+  for (let page = 0; page < pages && first.length < limit; page++) {
+    const firstRows = ledger.listFirstCallRows({ limit: pageSize, offset: page * pageSize });
+    const firstProspects = [...new Set(firstRows.map((r) => r.prospectId))];
+    const firstAllowed = ledger.callAllowedIds(firstProspects);
+    const firstWrong = ledger.wrongNumbersFor(firstProspects, country);
+    for (const r of firstRows) {
+      if (first.length >= limit) break;
+      const id = r.prospectId;
+      if (!firstAllowed.has(id) || blocked(id, r.email)) continue;
+      // Listed here or filtered out of here, they stay out of the call list.
+      firstIds.add(id);
+      const payload = safeParseJsonRecord(r.payloadJson) ?? {};
+      const field = (key: string) => str(payload[key]) || null;
+      const title = r.title ?? field("title");
+      const size = companySizeOf(payload);
+      if (!matchesProspectMetrics(filter, title, size)) continue;
+      const phone = pickCallPhone(
+        { prospectPhone: r.prospectPhone, queuePhone: field("phone"), queueId: r.queueId },
+        firstWrong.get(id),
+        country,
+      );
+      first.push({
+        prospectId: id,
+        name: r.name ?? field("name"),
+        title,
+        company: r.company ?? field("company"),
+        ...metrics(title, size),
+        phone: phone.phone,
+        queueId: r.queueId,
+        local: local(phone.phone),
+        playName: r.playName,
+        currentStep: null,
+        enrolledAt: null,
+        section: "first",
+        reason: `first call · ${r.playName}`,
+        lastTouchAt: null,
+        lastCall: null,
+      });
+    }
+    if (firstRows.length < pageSize) break;
+    // The last allowed page was full: rows past it were never checked.
+    if (page === pages - 1 && first.length < limit) firstUnread = true;
+  }
+
+  const list: CallListRow[] = [];
   const listRow = (
     c: CallCandidate,
     wrong: ReadonlySet<string> | undefined,
@@ -1381,14 +1643,12 @@ export function listCalls(
   // The limit counts rows that pass the company list and the role/size filter
   // and have a usable number: page through the ranked candidates, in order, until it is met
   // or they run out (bounded; the first page is normally enough).
-  const filtered = filter.role != null || filter.size != null;
-  const pages = filtered ? CALL_CANDIDATE_PAGES_FILTERED : CALL_CANDIDATE_PAGES;
   let unread = false;
   for (let page = 0; page < pages && list.length < limit; page++) {
     const candidates = ledger.listCallCandidates({
       limit: pageSize,
       offset: page * pageSize,
-      excludeProspectIds: [...dueIds],
+      excludeProspectIds: [...dueIds, ...firstIds],
     });
     const wrong = ledger.wrongNumbersFor(
       candidates.map((c) => c.prospectId),
@@ -1404,12 +1664,19 @@ export function listCalls(
     if (page === pages - 1 && list.length < limit) unread = true;
   }
 
-  const ids = [...due, ...list].map((r) => r.prospectId);
-  const lastCalls = ledger.lastCallsFor(ids);
-  const touches = ledger.lastTouchFor(due.map((r) => r.prospectId));
-  for (const row of [...due, ...list]) {
+  const rows = [...due, ...first, ...list];
+  const lastCalls = ledger.lastCallsFor(rows.map((r) => r.prospectId));
+  const touches = ledger.lastTouchFor([...due, ...first].map((r) => r.prospectId));
+  for (const row of rows) {
     row.lastCall = lastCalls.get(row.prospectId) ?? null;
-    if (row.section === "due") row.lastTouchAt = touches.get(row.prospectId) ?? null;
+    if (row.section !== "list") row.lastTouchAt = touches.get(row.prospectId) ?? null;
   }
-  return { ...base, due, list, ...(filtered && unread ? { listScanCapped: true } : {}) };
+  return {
+    ...base,
+    due,
+    first,
+    list,
+    ...(filtered && unread ? { listScanCapped: true } : {}),
+    ...(firstUnread ? { firstScanCapped: true } : {}),
+  };
 }

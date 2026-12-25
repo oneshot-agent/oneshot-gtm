@@ -49,6 +49,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_calls_first_touch",
+      "sql": "CREATE INDEX idx_calls_first_touch ON calls(first_touch_queue_id)
+          WHERE first_touch_queue_id IS NOT NULL",
+      "tbl_name": "calls",
+      "type": "index",
+    },
+    {
       "name": "idx_calls_live",
       "sql": "CREATE INDEX idx_calls_live ON calls(started_at)
           WHERE bridged = 1 AND COALESCE(status, '') NOT IN ('ended', 'failed')",
@@ -656,7 +663,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           transcript_status  TEXT NOT NULL DEFAULT 'none',
           transcript_json    TEXT,
           summary_json       TEXT,
-          created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), member TEXT, status TEXT, transcript_ref TEXT, status_reason TEXT, member_phone TEXT, bridged_at TEXT, commitments_json TEXT, discard_recording INTEGER NOT NULL DEFAULT 0, recording_from TEXT, recording_requested_at TEXT, discard_next_at TEXT, connected_at TEXT, recording_paused INTEGER NOT NULL DEFAULT 0, bridged INTEGER NOT NULL DEFAULT 0, bridge_start_key TEXT, bridge_wallet TEXT, script_technique TEXT, offer_key TEXT, offer_json TEXT, objection TEXT, current_process TEXT, next_step TEXT,
+          created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), member TEXT, status TEXT, transcript_ref TEXT, status_reason TEXT, member_phone TEXT, bridged_at TEXT, commitments_json TEXT, discard_recording INTEGER NOT NULL DEFAULT 0, recording_from TEXT, recording_requested_at TEXT, discard_next_at TEXT, connected_at TEXT, recording_paused INTEGER NOT NULL DEFAULT 0, bridged INTEGER NOT NULL DEFAULT 0, bridge_start_key TEXT, bridge_wallet TEXT, script_technique TEXT, offer_key TEXT, offer_json TEXT, objection TEXT, current_process TEXT, next_step TEXT, first_touch_queue_id INTEGER, first_touch_choice INTEGER,
           FOREIGN KEY(prospect_id) REFERENCES prospects(id)
         )",
       "tbl_name": "calls",
@@ -1246,6 +1253,12 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
+      "name": "queue_call_reached",
+      "sql": "CREATE TABLE queue_call_reached (queue_id INTEGER PRIMARY KEY)",
+      "tbl_name": "queue_call_reached",
+      "type": "table",
+    },
+    {
       "name": "queue_imports",
       "sql": "CREATE TABLE queue_imports (
           move_id TEXT PRIMARY KEY,
@@ -1587,6 +1600,38 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           AND COALESCE(OLD.notes LIKE '%moved to % #%', 0) AND NEW.notes IS NOT OLD.notes)), 0)
         BEGIN
           UPDATE target_queue SET approved_revision = NULL WHERE id = NEW.id;
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_call_claim",
+      "sql": "CREATE TRIGGER queue_call_claim
+        BEFORE UPDATE OF drain_claimed_at, send_started_at ON target_queue
+        WHEN OLD.channel = 'call' AND NEW.channel = 'call' AND ((NEW.drain_claimed_at IS NOT NULL AND NEW.drain_claimed_at IS NOT OLD.drain_claimed_at) OR (NEW.send_started_at IS NOT NULL AND NEW.send_started_at IS NOT OLD.send_started_at))
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_call_draft",
+      "sql": "CREATE TRIGGER queue_call_draft BEFORE UPDATE OF last_draft_json ON target_queue
+        WHEN OLD.channel = 'call' AND NEW.channel = 'call' AND (NEW.last_draft_json IS NOT NULL AND NEW.last_draft_json IS NOT OLD.last_draft_json)
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_call_sent",
+      "sql": "CREATE TRIGGER queue_call_sent BEFORE UPDATE OF status ON target_queue
+        WHEN OLD.channel = 'call' AND NEW.channel = 'call' AND NEW.status = 'sent' AND OLD.status != 'sent'
+          AND NOT EXISTS (SELECT 1 FROM queue_call_reached r WHERE r.queue_id = OLD.id)
+        BEGIN
+          SELECT RAISE(IGNORE);
         END",
       "tbl_name": "target_queue",
       "type": "trigger",
