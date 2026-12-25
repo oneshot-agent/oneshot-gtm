@@ -54,8 +54,6 @@ const ledgerStub = {
   inTransaction: <T>(fn: () => T): T => fn(),
   /** The row as the ledger holds it at the claim: by default, as the batch read it. */
   getQueueRow: vi.fn<(id: number) => QueueRow | null>(),
-  offerVersionKey: (offer: Record<string, unknown> | null) =>
-    typeof offer?.["offer"] === "string" ? offer["offer"] : null,
 };
 
 const runStackConsolidationMock = vi.fn();

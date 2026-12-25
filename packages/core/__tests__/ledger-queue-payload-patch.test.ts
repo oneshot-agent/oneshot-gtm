@@ -171,6 +171,27 @@ describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
     expect(leftBy({ flags: ["ai-vocab"] })).toBeNull();
   });
 
+  it("records a draft that never had a version before discarding it", () => {
+    const id = enqueue({ name: "A", offer: first });
+    // Stored before drafts were versioned: on the row, with nothing in the history.
+    const db = (
+      ledger as unknown as {
+        db: { exec(sql: string): void; prepare(sql: string): { run(...args: unknown[]): unknown } };
+      }
+    ).db;
+    db.exec("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1");
+    db.prepare(
+      `UPDATE target_queue SET last_draft_json = ?,
+         revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?`,
+    ).run(JSON.stringify({ ...draft, body: "written before versions" }), id);
+    expect(ledger.draftVersionsFor({ queueId: id })).toEqual([]);
+    expect(patch(id, { offer: "second" })).toBe(true);
+    expect(ledger.getQueueRow(id)!.last_draft_json).toBeNull();
+    expect(ledger.draftVersionsFor({ queueId: id })).toMatchObject([
+      { body: "written before versions", outcome: "discarded", discard_reason: "redraft" },
+    ]);
+  });
+
   it("keeps the draft when the write leaves the offer's text, steps and return alone", () => {
     const id = drafted();
     expect(patch(id, { weakApprovedAt: "t1", relevance: "relevant" })).toBe(true);

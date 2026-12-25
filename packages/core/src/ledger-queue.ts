@@ -2302,6 +2302,11 @@ export class QueueStore {
           ...guards.flatMap((g) => [g.path, g.value]),
         );
       if (r.changes !== 1) return false;
+      if (stale) {
+        // A copy with no version yet (stored before versioning) goes into history first.
+        const key = this.queueVersionKey(input.id);
+        if (key) this.drafts.seedFromStored({ ...key, stored: read.d });
+      }
       if (discard) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
       return true;
     })();

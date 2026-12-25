@@ -25,7 +25,6 @@ import {
   liveCadenceElsewhere,
   recentTouchElsewhere,
   recordContactTouch,
-  safeParseJsonRecord,
   titleCompanyHold,
 } from "@oneshot-gtm/core";
 import {
@@ -79,12 +78,6 @@ export interface DrainOpts {
 /** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
-  /**
-   * A dry-run email draft only: the offer the row held when the drain took it
-   * and the offer the draft was written from (preparation may derive one it
-   * cannot store), by version key. The draft is kept while the row holds either.
-   */
-  readOffers?: ReadonlyArray<string | null>;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
@@ -395,13 +388,10 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
 
         try {
           const persist = (): boolean => {
-            // A dry run holds no claim: never overwrite a draft saved since its
-            // read, nor keep an email written from an offer the row no longer has.
+            // A dry run holds no claim: never overwrite a draft saved since its read.
             if (!draft.sent) {
-              const now = opts.dryRun ? ledger.getQueueRow(row.id) : null;
               const current = opts.dryRun
-                ? now?.last_draft_json === row.last_draft_json &&
-                  (draft.readOffers === undefined || draft.readOffers.includes(rowOfferKey(now)))
+                ? ledger.getQueueRow(row.id)?.last_draft_json === row.last_draft_json
                 : stillClaimed(row.id, claimedAt);
               if (!current) return false;
             }
@@ -528,9 +518,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
             outcome.errors.push({
               id: row.id,
               message: opts.dryRun
-                ? channelOf(row.channel) === "email"
-                  ? "the row's offer or draft changed during this dry run; its draft was not kept"
-                  : "the row's draft changed during this dry run; its draft was not kept"
+                ? "the row's draft changed during this dry run; its draft was not kept"
                 : "another sender took the row over; this drain's draft was not kept",
             });
             continue;
@@ -664,10 +652,6 @@ async function dispatchOneTarget(
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
   const target = await resolveQueueTargetWithOffer(row, { noResearch });
-  const readOffers =
-    opts.dryRun && channelOf(row.channel) === "email"
-      ? [rowOfferKey(row), offerKeyOf((target as { offer?: unknown } | null)?.offer)]
-      : undefined;
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],
@@ -675,10 +659,7 @@ async function dispatchOneTarget(
     queueId: row.id,
     ...(row.play_name === "community-reply" ? { spendReserved: true } : {}),
   });
-  const drafted: DrainDraft = {
-    ...firstDraft(result.drafted),
-    ...(readOffers ? { readOffers } : {}),
-  };
+  const drafted = firstDraft(result.drafted);
   // The send gate held it for its offer (a weak one, or none written), its
   // address (at none of their current companies), their title (at another
   // employer) or another workspace's live
@@ -965,18 +946,4 @@ async function dispatchLinkedIn(
     };
   }
   return { ...base, sent: true, prospectId: sent.prospectId };
-}
-
-/** The version key of the offer a queue row's payload holds; null for none. */
-function rowOfferKey(row: Pick<QueueRow, "payload_json">): string | null {
-  return offerKeyOf(safeParseJsonRecord(row.payload_json)?.["offer"]);
-}
-
-/** The version key of an offer as a payload or a target carries it; null for none. */
-function offerKeyOf(offer: unknown): string | null {
-  return getLedger().offerVersionKey(
-    offer && typeof offer === "object" && !Array.isArray(offer)
-      ? (offer as Record<string, unknown>)
-      : null,
-  );
 }
