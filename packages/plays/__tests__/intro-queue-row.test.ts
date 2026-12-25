@@ -186,6 +186,26 @@ describe("an intro sent from no queue row", () => {
     expect(row.prospect_id).toBe(ledger.findProspectByEmail(t.email)!.id);
   });
 
+  it("leaves a waiting call row on Call when recording the send fails part-way", async () => {
+    const t = target();
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      payload: { ...t, phone: "+12025550145" },
+      dedupeKey: introQueueDedupeKey(t.email),
+      source: "find:csv-import",
+      channel: "call",
+    })!;
+    ledger.setQueueStatus({ id, status: "approved" });
+    vi.spyOn(ledger, "setQueueDraft").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    await runDesignPartnerLoi({ dryRun: false, targets: [t] });
+
+    // Not half done: the row is back in review on Call (its payload changed),
+    // never an email row a drain could send.
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", channel: "call" });
+  });
+
   it("records a new row as sent by email when the row it adds would start on the call channel", async () => {
     const t = { ...target(), phone: "+12025550144" };
     // A workspace that starts rows with a phone on Call.

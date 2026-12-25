@@ -830,16 +830,20 @@ function recordIntroQueueRow(input: {
       }
     }
     if (!sent) {
+      const row = id;
       // The email was the first touch: a row on the call channel, new or
       // waiting there already, leaves First calls and is recorded as sent.
-      if (channelOf(ledger.getQueueRow(id)?.channel) === "call")
-        ledger.setQueueChannel(id, "email");
-      ledger.setQueueDraft({
-        id,
-        draft: { ...input.draft, flags: [], sent: true, dryRun: false },
-        sentBy: "machine",
+      // One write, so the row is never left off Call and still unsent.
+      ledger.inTransaction(() => {
+        if (channelOf(ledger.getQueueRow(row)?.channel) === "call")
+          ledger.setQueueChannel(row, "email");
+        ledger.setQueueDraft({
+          id: row,
+          draft: { ...input.draft, flags: [], sent: true, dryRun: false },
+          sentBy: "machine",
+        });
+        ledger.setQueueStatus({ id: row, status: "sent" });
       });
-      ledger.setQueueStatus({ id, status: "sent" });
     }
     const prospect = ledger.findProspectByEmail(email);
     if (prospect) ledger.setQueueProspectId(id, prospect.id);
