@@ -79,7 +79,7 @@ export interface DrainOpts {
 /** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
-  /** The version key of the offer the draft was written from: the row's, after the drain's own offer write. */
+  /** A dry-run email draft only: the version key of the offer the row held as drafting started. */
   readOffer?: string | null;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
@@ -397,7 +397,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               const now = opts.dryRun ? ledger.getQueueRow(row.id) : null;
               const current = opts.dryRun
                 ? now?.last_draft_json === row.last_draft_json &&
-                  (channelOf(row.channel) !== "email" || rowOfferKey(now) === draft.readOffer)
+                  (draft.readOffer === undefined || rowOfferKey(now) === draft.readOffer)
                 : stillClaimed(row.id, claimedAt);
               if (!current) return false;
             }
@@ -659,11 +659,12 @@ async function dispatchOneTarget(
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  let prepared = row;
-  const target = await resolveQueueTargetWithOffer(row, {
-    noResearch,
-    onPrepared: (r) => (prepared = r),
-  });
+  const target = await resolveQueueTargetWithOffer(row, { noResearch });
+  // The offer the row holds as drafting starts, whether or not preparation could store its own.
+  const readOffer =
+    opts.dryRun && channelOf(row.channel) === "email"
+      ? rowOfferKey(getLedger().getQueueRow(row.id) ?? row)
+      : undefined;
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],
@@ -673,9 +674,7 @@ async function dispatchOneTarget(
   });
   const drafted: DrainDraft = {
     ...firstDraft(result.drafted),
-    ...(opts.dryRun && channelOf(row.channel) === "email"
-      ? { readOffer: rowOfferKey(prepared) }
-      : {}),
+    ...(readOffer !== undefined ? { readOffer } : {}),
   };
   // The send gate held it for its offer (a weak one, or none written), its
   // address (at none of their current companies), their title (at another

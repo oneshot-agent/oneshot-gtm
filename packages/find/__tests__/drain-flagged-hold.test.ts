@@ -21,14 +21,8 @@ let prepare: ((row: QueueRow) => QueueRow) | null = null;
 
 vi.mock("../src/queue-offer.ts", () => ({
   researchRefusedRows: async (rows: QueueRow[]) => ({ rows, tried: new Set(), running: null }),
-  resolveQueueTargetWithOffer: async (
-    row: QueueRow,
-    opts?: { onPrepared?: (row: QueueRow) => void },
-  ) => {
-    const prepared = prepare?.(row) ?? row;
-    opts?.onPrepared?.(prepared);
-    return JSON.parse(prepared.payload_json);
-  },
+  resolveQueueTargetWithOffer: async (row: QueueRow) =>
+    JSON.parse((prepare?.(row) ?? row).payload_json),
 }));
 
 const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb, outboundSendKey } =
@@ -483,6 +477,26 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
       body: "body",
       dryRun: true,
     });
+  });
+
+  it("a dry run keeps its draft when preparation wrote an offer it could not store on the row", async () => {
+    // The drain's own claim holds the row, so the offer it derives stays off it.
+    prepare = (row) => ({
+      ...row,
+      payload_json: JSON.stringify({
+        ...JSON.parse(row.payload_json),
+        offer: { offer: "derived, not stored", steps: "a" },
+      }),
+    });
+    const id = approve();
+    const before = getLedger().getQueueRow(id)!.payload_json;
+    runMock.mockResolvedValueOnce(drafted([]));
+    expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([]);
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toMatchObject({
+      body: "body",
+      dryRun: true,
+    });
+    expect(getLedger().getQueueRow(id)!.payload_json).toBe(before);
   });
 
   it("a dry run keeps its draft when the row changed but its offer did not", async () => {

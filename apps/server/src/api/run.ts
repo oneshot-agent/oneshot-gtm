@@ -924,7 +924,7 @@ export function persistDraftsToQueue(input: {
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
    */
   configKeys?: ReadonlyMap<string, string>;
-  /** By target index: each row's revision when drafting started. A row changed since refuses its draft. */
+  /** By target index: an entry for each row that existed when the run was checked. Only those are held to their offer. */
   revisions?: ReadonlyMap<number, number>;
   /** By target index: the offer each target named. Another than the row's now refuses its draft. */
   submittedOffers?: ReadonlyMap<number, string | null>;
@@ -952,8 +952,6 @@ export function persistDraftsToQueue(input: {
         // was read of it to hold its draft to.
         const started = input.revisions?.get(index);
         if (!draft.sent && started !== undefined && channelOf(current.channel) === "email") {
-          if ((current.revision ?? 0) !== started)
-            return refuse(`The row changed while its draft was being written. ${RERUN}`);
           const rowOffer = storedPayload(current.payload_json)["offer"];
           const rowKey = ledger.offerVersionKey(
             isJsonContainer(rowOffer) ? (rowOffer as Record<string, unknown>) : null,

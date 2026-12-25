@@ -125,6 +125,8 @@ it("a /run draft finished after its row's offer was edited is refused; with no e
   const revisions = queueRevisionsFor("stack-consolidation", body);
   const edit = { id: edited, patch: { offer: { offer: "new" } } };
   expect(ledger.patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(true);
+  // Research landing on the other row changes it, not its offer.
+  expect(ledger.patchLiveQueuePayload({ id: kept, patch: { companyResearch: "late" } })).toBe(true);
   const refused = persistDraftsToQueue({
     playName: "stack-consolidation",
     drafted: [
@@ -137,9 +139,10 @@ it("a /run draft finished after its row's offer was edited is refused; with no e
       [1, "kept"],
     ]),
     revisions,
+    submittedOffers: queueOffersFor(body),
   });
   expect(refused).toEqual([
-    { index: 0, reason: `The row changed while its draft was being written. ${RERUN}` },
+    { index: 0, reason: `The row's offer changed after this page loaded it. ${RERUN}` },
   ]);
   expect(draftOf(edited)).toBeNull();
   expect(draftOf(kept)).toMatchObject({ body: "written from the old offer" });

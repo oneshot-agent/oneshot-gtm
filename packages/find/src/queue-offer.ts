@@ -399,17 +399,12 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   }
 }
 
-/**
- * `resolveQueueTarget` for a row about to be drafted: its offer made current
- * first. `onPrepared` is handed the row the target was resolved from.
- */
+/** `resolveQueueTarget` for a row about to be drafted: its offer made current first. */
 export async function resolveQueueTargetWithOffer(
   row: QueueRow,
-  opts: Pick<QueueRowOfferOpts, "noResearch"> & { onPrepared?: (row: QueueRow) => void } = {},
+  opts: Pick<QueueRowOfferOpts, "noResearch"> = {},
 ): Promise<unknown> {
-  const prepared = await ensureQueueRowOffer(row, opts);
-  opts.onPrepared?.(prepared);
-  return resolveQueueTarget(prepared);
+  return resolveQueueTarget(await ensureQueueRowOffer(row, opts));
 }
 
 /**
