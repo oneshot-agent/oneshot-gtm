@@ -13,6 +13,8 @@ import type { SetupStatus } from "../components/setup/types.ts";
 /** The Calls section's draft, flattened to primitives (numbers and arm list as text). */
 export type CallSectionValues = {
   enabled: boolean;
+  /** `calls.firstTouch` is `call`: a row with a phone starts as a first call. */
+  firstTouchCall: boolean;
   /** The call step in new email cadences: off, or at a position. */
   stepOn: boolean;
   position: string;
@@ -33,6 +35,7 @@ export type CallSectionValues = {
 /** What `POST /api/setup` merges under `calls`. Only edited bridge preferences are sent. */
 export interface CallsSettingsPatch {
   enabled: boolean;
+  firstTouch?: "email" | "call";
   cadenceStep: { position: number; delayDays: number; holdDays: number } | null;
   window: { start: string; end: string; weekdays: boolean };
   record?: "ask" | "always" | false;
@@ -73,6 +76,7 @@ export function callsSettings(status: Pick<SetupStatus, "calls" | "cfg">): Calls
     bridge: raw.bridge ?? null,
     scriptStyle: isCallScriptStyle(raw.scriptStyle) ? raw.scriptStyle : "split",
     scriptArms: normalizeScriptArms(raw.scriptArms),
+    ...(raw.firstTouch === "call" ? { firstTouch: "call" as const } : {}),
   };
 }
 
@@ -83,6 +87,7 @@ export function callSectionValues(
   const step = calls.cadenceStep;
   return {
     enabled: calls.enabled,
+    firstTouchCall: calls.firstTouch === "call",
     stepOn: step != null,
     position: String(step?.position ?? DEFAULT_CALL_STEP.position),
     delayDays: String(step?.delayDays ?? DEFAULT_CALL_STEP.delayDays),
@@ -112,6 +117,9 @@ export function callSectionRequest(
     ...lookup,
     calls: {
       enabled: values.enabled,
+      ...(sent.firstTouchCall !== undefined
+        ? { firstTouch: values.firstTouchCall ? ("call" as const) : ("email" as const) }
+        : {}),
       ...(sent.record !== undefined ? { record: sent.record === "off" ? false : sent.record } : {}),
       ...(sent.maxMinutes !== undefined ? { maxMinutes: Number(sent.maxMinutes) } : {}),
       ...(sent.scriptStyle !== undefined ? { scriptStyle: values.scriptStyle } : {}),

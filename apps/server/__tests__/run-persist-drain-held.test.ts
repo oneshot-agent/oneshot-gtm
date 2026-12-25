@@ -79,3 +79,31 @@ it("the marker comes from the draft being replaced, not an earlier read of the r
   expect(saved["body"]).toBe("new body");
   expect("drainHeld" in saved).toBe(false);
 });
+
+it("a real run's unsent draft is written only to a row that still carries the run's claim", () => {
+  rowWithDraft("claimed", false);
+  const ledger = getLedger();
+  const id = ledger.getQueueRowByDedupe("stack-consolidation", "claimed")!.id;
+  const marker = "2026-12-24T10:00:00.000Z";
+  const write = () =>
+    persistDraftsToQueue({
+      playName: "stack-consolidation",
+      drafted: [{ subject: "(error)", body: "", flags: ["error: x"], receiptIds: [], sent: false }],
+      dryRun: false,
+      indexToDedupeKey: new Map([[0, "claimed"]]),
+      marker,
+    });
+  const subject = () =>
+    (JSON.parse(ledger.getQueueRow(id)!.last_draft_json!) as { subject: string }).subject;
+  // Another sender took the row over: its draft is theirs.
+  expect(ledger.claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:20:00.000Z" })).toBe(
+    true,
+  );
+  write();
+  expect(subject()).toBe("hi");
+  // Still the run's row: the draft is written as before.
+  ledger.clearQueueSendingMarker(id);
+  expect(ledger.claimQueueSendingMarker({ id, startedAtIso: marker })).toBe(true);
+  write();
+  expect(subject()).toBe("(error)");
+});

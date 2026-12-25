@@ -345,6 +345,7 @@ function queueListWhere(opts: QueueListFilters): { where: string[]; args: unknow
     where.push("status = ?");
     args.push(opts.status);
   }
+  if (opts.excludeCalls) where.push("channel IS NOT 'call'");
   for (const clause of [
     opts.offerSkip ? offerSkipClause(opts.offerSkip) : null,
     opts.show ? showWhere(opts.show) : null,
@@ -897,6 +898,50 @@ export class QueueStore {
     return [...linked, ...unlinked].toSorted((a, b) =>
       a.found_at < b.found_at ? 1 : a.found_at > b.found_at ? -1 : b.id - a.id,
     );
+  }
+
+  /**
+   * The newest unsent row (pending or approved) linked to a prospect, of
+   * `playName` when one is named: where their offer is kept before any
+   * cadence exists. Null when none.
+   */
+  unsentQueueRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return (
+      (this.db
+        .query(
+          `SELECT * FROM target_queue
+            WHERE prospect_id = ?1 AND status IN ('pending', 'approved') AND sent_at IS NULL
+              AND (?2 IS NULL OR play_name = ?2)
+            ORDER BY id DESC LIMIT 1`,
+        )
+        .get(prospectId, playName ?? null) as QueueRow) ?? null
+    );
+  }
+
+  /** The newest row a first call closed for this prospect (and play): never a row sent by email. */
+  callClosedRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return (
+      (this.db
+        .query(
+          `SELECT q.* FROM target_queue q
+            WHERE q.prospect_id = ?1 AND q.status = 'sent' AND q.channel = 'call'
+              AND EXISTS (SELECT 1 FROM queue_call_reached r WHERE r.queue_id = q.id)
+              AND (?2 IS NULL OR q.play_name = ?2)
+            ORDER BY q.id DESC LIMIT 1`,
+        )
+        .get(prospectId, playName ?? null) as QueueRow) ?? null
+    );
+  }
+
+  /** A prospect's approved rows waiting for their first call (channel `call`, unsent). */
+  firstCallRowsFor(prospectId: number): QueueRow[] {
+    return this.db
+      .query(
+        `SELECT * FROM target_queue
+          WHERE prospect_id = ? AND status = 'approved' AND sent_at IS NULL AND channel = 'call'
+          ORDER BY id DESC`,
+      )
+      .all(prospectId) as QueueRow[];
   }
 
   /**
@@ -1522,7 +1567,8 @@ export class QueueStore {
   /**
    * Atomic claim-and-return: SELECT + `drain_claimed_at` UPDATE in one
    * transaction so concurrent drains can't overlap. 15-min lease self-heals a
-   * crashed drain; held/error rows back off for the lease duration.
+   * crashed drain; held/error rows back off for the lease duration. A row
+   * waiting for its first call (channel `call`) is never claimed.
    */
   dequeueApproved(opts: { playName: string; limit?: number; leaseSeconds?: number }): QueueRow[] {
     // Never longer than the shared lease: the payload and channel writers
@@ -1536,6 +1582,7 @@ export class QueueStore {
         .query(
           `SELECT * FROM target_queue
            WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
+             AND channel IS NOT 'call'
              AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
              AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
            ORDER BY found_at ASC, id ASC
@@ -1603,11 +1650,12 @@ export class QueueStore {
    * any status/play filter the caller is showing: /queue's drain button needs
    * to know a play has drainable rows even when the visible page is filtered
    * to `pending`. Plays with zero approved rows are absent from the map.
+   * Rows waiting for a first call are left out: a drain never takes them.
    */
   approvedCountsByPlay(): Record<string, number> {
     const rows = this.db
       .query(
-        "SELECT play_name, COUNT(*) AS n FROM target_queue WHERE status = 'approved' GROUP BY play_name",
+        "SELECT play_name, COUNT(*) AS n FROM target_queue WHERE status = 'approved' AND channel IS NOT 'call' GROUP BY play_name",
       )
       .all() as Array<{ play_name: string; n: number }>;
     const out: Record<string, number> = {};
@@ -1849,7 +1897,8 @@ export class QueueStore {
   setQueueChannel(
     id: number,
     channel: OutreachChannel,
-    opts: { leaseSeconds?: number } = {},
+    /** `from`: move the row only while it is still on that channel (`busy` otherwise). */
+    opts: { leaseSeconds?: number; from?: OutreachChannel } = {},
   ): "changed" | "sent" | "busy" {
     // A row a send or a live drain lease holds keeps its channel: the send
     // already read it, and switching would drop the draft it is shipping.
@@ -1867,6 +1916,7 @@ export class QueueStore {
           sent_at: string | null;
         } | null;
         if (!current || current.status === "sent" || current.sent_at) return "sent";
+        if (opts.from !== undefined && current.channel !== opts.from) return "busy";
         // Already on this channel: nothing to switch, and its draft stays.
         if (current.channel === channel) return "changed";
         this.stepRevision();
@@ -1874,14 +1924,24 @@ export class QueueStore {
           .prepare(
             `UPDATE target_queue SET channel = ?, last_draft_json = NULL, last_drafted_at = NULL, revision = ${NEXT_REVISION}
              WHERE id = ? AND status != 'sent' AND sent_at IS NULL AND send_started_at IS NULL
-               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)`,
+               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+               AND (?4 IS NULL OR channel = ?4)`,
           )
-          .run(channel, id, cutoff).changes;
+          .run(channel, id, cutoff, opts.from ?? null).changes;
         if (changed === 0) {
           const row = this.db
             .query(`SELECT status, sent_at FROM target_queue WHERE id = ?`)
             .get(id) as { status: string; sent_at: string | null } | null;
           return !row || row.status === "sent" || row.sent_at ? "sent" : "busy";
+        }
+        // Off the call channel, the row is no unlogged call's to settle any
+        // more: back on it, it is a new assignment.
+        if (current.channel === "call") {
+          this.db
+            .prepare(
+              "UPDATE calls SET first_touch_choice = 0 WHERE first_touch_choice = ? AND outcome IS NULL",
+            )
+            .run(id);
         }
         // Approval of a manual DM cannot authorize a newly generated email.
         if (current.play_name === "influencer" && current.status === "approved") {
