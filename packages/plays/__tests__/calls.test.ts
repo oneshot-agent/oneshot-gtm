@@ -2742,6 +2742,11 @@ describe("the call guide on a named offer and approved terms", () => {
     const bare = "A pilot at $2,000";
     expect(saysUnapprovedPrice(`${bare} to start.`, [bare])).toBe(false);
     expect(saysUnapprovedPrice(`${bare} per month.`, [bare])).toBe(true);
+    // A currency code or word with a billing unit after it is one price.
+    expect(saysUnapprovedPrice("It's 100 USD to start.", ["100 USD"])).toBe(false);
+    expect(saysUnapprovedPrice("It's 100 USD per month.", ["100 USD"])).toBe(true);
+    expect(saysUnapprovedPrice("So 2,000 dollars a year.", ["2,000 dollars"])).toBe(true);
+    expect(saysUnapprovedPrice("So 2,000 dollars a year.", ["2,000 dollars a year"])).toBe(false);
     // One approved term inside another, in either order: the longer one is still exempt whole.
     const inner = "one agreed batch at $2,000";
     for (const terms of [

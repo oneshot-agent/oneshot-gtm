@@ -116,6 +116,28 @@ describe("Ledger.patchLiveQueuePayload compare-and-set", () => {
   });
 });
 
+describe("Ledger.patchLiveQueuePayload expectStatus", () => {
+  it("writes only while the row is still in the review state the caller read", () => {
+    const id = enqueue({ name: "A", offer: { offer: "reviewed" } });
+    const refit = { offer: { offer: "written meanwhile" } };
+    // Read while pending, approved before the write: nothing lands on the approval.
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectStatus: "pending" })).toBe(false);
+    expect(payloadOf(id)).toEqual({ name: "A", offer: { offer: "reviewed" } });
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+    // The state unchanged: an approved row is still refreshed, as a pending one is.
+    expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectStatus: "approved" })).toBe(true);
+    expect(payloadOf(id)["offer"]).toEqual({ offer: "written meanwhile" });
+    const pending = enqueue({ name: "B" });
+    expect(
+      ledger.patchLiveQueuePayload({ id: pending, patch: refit, expectStatus: "approved" }),
+    ).toBe(false);
+    expect(
+      ledger.patchLiveQueuePayload({ id: pending, patch: refit, expectStatus: "pending" }),
+    ).toBe(true);
+  });
+});
+
 describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
   const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
   const first = { offer: "first", steps: "a, b", return: "r", relevance: "weak" };

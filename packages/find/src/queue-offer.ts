@@ -104,7 +104,7 @@ export interface QueueRowOfferOpts {
 }
 
 type OfferableRow = Pick<QueueRow, "id" | "play_name" | "payload_json"> &
-  Partial<Pick<QueueRow, "source" | "notes">>;
+  Partial<Pick<QueueRow, "source" | "notes" | "status">>;
 
 function companyName(payload: JsonRecord): string | null {
   for (const key of ["company", "newCompany", "guestCompany"]) {
@@ -395,20 +395,27 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       path: `$.offer.${key}`,
       value: guarded(payload["offer"], key),
     }));
+    // And to the review state it read: a refit never lands on a row approved meanwhile.
+    const reviewed = row.status === "pending" || row.status === "approved" ? row.status : null;
     const written = ledger.patchLiveQueuePayload({
       id: row.id,
       patch: change.patch,
       expect: guards,
+      ...(reviewed ? { expectStatus: reviewed } : {}),
     });
     const fresh = ledger.getQueueRow(row.id);
     if (written) {
       return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(change.fallback) };
     }
-    // Refused because the offer moved: the draft in hand reads what the member
-    // saved. Refused otherwise (sending, no longer live): the offer it was written for.
+    // Refused because the offer moved, or the row was approved or sent back
+    // meanwhile: the draft in hand reads the row as it is. Refused otherwise
+    // (sending, no longer live): the offer it was written for.
     const live = fresh ? parsePayload(fresh)?.["offer"] : undefined;
+    const stillLive = fresh?.status === "pending" || fresh?.status === "approved";
     const moved =
-      !!fresh && guards.some((g) => guarded(live, g.path.slice("$.offer.".length)) !== g.value);
+      !!fresh &&
+      ((!!reviewed && stillLive && fresh.status !== reviewed) ||
+        guards.some((g) => guarded(live, g.path.slice("$.offer.".length)) !== g.value));
     return { ...row, payload_json: moved ? fresh.payload_json : JSON.stringify(change.fallback) };
   } catch (err) {
     logEvent(

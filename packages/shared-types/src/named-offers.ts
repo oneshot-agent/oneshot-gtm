@@ -71,7 +71,8 @@ const PRICE_SAID: readonly RegExp[] = [
   /[\p{Sc}\u{1F4B2}]\s?\d/u,
   /\d\s?[km]?\s?[\p{Sc}\u{1F4B2}]/iu,
   /\b(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?)\s?\d/i,
-  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?|bucks)\b/i,
+  // With its billing unit when one follows, so "100 USD per month" is one price.
+  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?|bucks)\b(?:\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|mo|year|yr|week|wk|day|hour|hr|seat|user)\b)?/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|mo|year|yr|week|wk|day|hour|hr|seat|user)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}(?:monthly|yearly|annually|weekly|daily|hourly)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}flat\b/i,

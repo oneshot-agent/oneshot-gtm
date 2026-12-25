@@ -182,6 +182,38 @@ describe("prospect offer in a play run", () => {
     expect(await run("pending")).toBe(true);
   });
 
+  it("holds an approved row whose writer skip predates a named-offer change, without asking again", async () => {
+    const { offerProductHash, OFFER_PROMPT_VERSION } = await import("../src/_prospect-offer.ts");
+    const offerSkip = {
+      why: "nothing in the research supports an offer",
+      version: OFFER_PROMPT_VERSION,
+      inputHash: "h",
+      productHash: offerProductHash({
+        productOneLiner: "thing",
+        productBrief: "Thing drafts quotes, checks price lists and sends them for approval.",
+        pilotOffer: "a month on one team",
+      }),
+      skippedAt: "2026-12-01T00:00:00.000Z",
+    };
+    calls.offers = [
+      { id: "quotes", name: "Quotes", problem: "p", question: "q?", work: "w", verify: "v" },
+    ];
+    const run = async (rowStatus: string) => {
+      calls.inputs = [];
+      calls.rowStatus = rowStatus;
+      const asDrain = { dryRun: true, targets: [{ ...base, offerSkip }], queueId: 9 };
+      const out = await runDesignPartnerLoi(asDrain);
+      return {
+        asked: calls.inputs.some((i) => i.startsWith("prospect-offer")),
+        flags: out.drafted[0]!.flags,
+      };
+    };
+    // Approved: no writer call, and the draft is held for want of an offer.
+    expect(await run("approved")).toEqual({ asked: false, flags: ["no-offer"] });
+    // Still in review, the writer is asked again.
+    expect((await run("pending")).asked).toBe(true);
+  });
+
   it("records the offer on the first send", async () => {
     await runDesignPartnerLoi({ dryRun: false, targets: [{ ...base }] });
     const step0 =

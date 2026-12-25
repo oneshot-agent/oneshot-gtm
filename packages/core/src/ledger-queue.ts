@@ -2314,6 +2314,8 @@ export class QueueStore {
     id: number;
     patch: Record<string, unknown>;
     expect?: Array<{ path: string; value: string | null }>;
+    /** The row's review state as the caller read it: a row approved or sent back since is left alone. */
+    expectStatus?: "pending" | "approved";
     expectPayloadJson?: string;
     discardDraft?: boolean;
     discardDraftOnOfferChange?: boolean;
@@ -2358,7 +2360,7 @@ export class QueueStore {
               AND sent_at IS NULL
               AND send_started_at IS NULL
               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?${lease ? " OR drain_claimed_at = ?" : ""})
-              AND json_valid(payload_json)${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
+              AND json_valid(payload_json)${input.expectStatus ? "\n              AND status = ?" : ""}${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
           patch,
@@ -2366,6 +2368,7 @@ export class QueueStore {
           input.id,
           cutoff,
           ...(lease ? [lease] : []),
+          ...(input.expectStatus ? [input.expectStatus] : []),
           ...(whole ? [input.expectPayloadJson!] : []),
           ...guards.flatMap((g) => [g.path, g.value]),
         );

@@ -313,6 +313,8 @@ export function offerSkipIsCurrent(
     offers?: unknown;
     approvedTerms?: unknown;
   },
+  /** `DeriveOfferInput.approved`: a changed named-offer setup alone does not make it stale. */
+  approved = false,
 ): stored is OfferSkip {
   return (
     isOfferSkip(stored) &&
@@ -320,7 +322,7 @@ export function offerSkipIsCurrent(
     stored.inputHash === inputHash &&
     skipWriterIsCurrent(stored, cfg) &&
     offerExclusionsCurrent(stored, cfg) &&
-    offerSetupCurrent(stored, cfg)
+    (approved || offerSetupCurrent(stored, cfg))
   );
 }
 
@@ -1199,9 +1201,10 @@ export interface DeriveOfferInput {
   /** For a touch after the first: checked with `playMakesSequenceOffer`. */
   sequence?: boolean;
   /**
-   * The queue row is approved and about to be sent: its offer stands when
-   * only the named offers or approved terms changed since it was written, so
-   * nothing goes out that was not reviewed. Anything else still rewrites it.
+   * The queue row is approved and about to be sent: its offer, or the
+   * writer's skip, stands when only the named offers or approved terms
+   * changed since, so nothing goes out that was not reviewed. Anything else
+   * still rewrites it.
    */
   approved?: boolean;
 }
@@ -2760,7 +2763,7 @@ export async function ensureOfferSet(
     return { offer, candidates, changed: offer !== stored };
   }
   const skip = t["offerSkip"];
-  if (cfg.productBrief?.trim() && offerSkipIsCurrent(skip, inputHash, cfg)) {
+  if (cfg.productBrief?.trim() && offerSkipIsCurrent(skip, inputHash, cfg, input.approved)) {
     return { skipped: skip, changed: false };
   }
   const fresh = await deriveOfferSet({ ...input, cfg });
@@ -2834,7 +2837,7 @@ export async function offerSetForDraft(
     skip.productHash === offerProductHash(cfg) &&
     skipWriterIsCurrent(skip, cfg) &&
     offerExclusionsCurrent(skip, cfg) &&
-    offerSetupCurrent(skip, cfg)
+    (input.approved || offerSetupCurrent(skip, cfg))
   ) {
     return { skipped: skip, derived: false };
   }
