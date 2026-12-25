@@ -809,10 +809,13 @@ export function DialPanel({
                 })}
               </div>
             )}
-            {/* Shown with the script it sits above: before dialling, never in privacy mode. */}
-            {brief.data && !brief.error && !regenerate.isPending && !talking && !masked && (
-              <BeforeDial brief={brief.data} who={row} />
-            )}
+            {/* Before dialling only: not during a call, not on one being logged or corrected. */}
+            {brief.data &&
+              !brief.error &&
+              !regenerate.isPending &&
+              !talking &&
+              !review &&
+              !masked && <BeforeDial brief={brief.data} who={row} />}
             {brief.isLoading || regenerate.isPending ? (
               <div className="flex items-center gap-2 text-[12px] text-ink-muted">
                 <Loader2 size={12} className="animate-spin" />{" "}
