@@ -803,9 +803,6 @@ function recordIntroQueueRow(input: {
       if (!existing) return null;
       id = existing.id;
       sent = existing.status === "sent";
-      // Emailed by hand while the row waited for a first call: the email was
-      // the first touch, so the row leaves First calls and is recorded as sent.
-      if (!sent && channelOf(existing.channel) === "call") ledger.setQueueChannel(id, "email");
       if (!sent) {
         let payload: Record<string, unknown> = { ...input.target };
         try {
@@ -833,6 +830,10 @@ function recordIntroQueueRow(input: {
       }
     }
     if (!sent) {
+      // The email was the first touch: a row on the call channel, new or
+      // waiting there already, leaves First calls and is recorded as sent.
+      if (channelOf(ledger.getQueueRow(id)?.channel) === "call")
+        ledger.setQueueChannel(id, "email");
       ledger.setQueueDraft({
         id,
         draft: { ...input.draft, flags: [], sent: true, dryRun: false },

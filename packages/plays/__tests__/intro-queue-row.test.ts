@@ -186,6 +186,20 @@ describe("an intro sent from no queue row", () => {
     expect(row.prospect_id).toBe(ledger.findProspectByEmail(t.email)!.id);
   });
 
+  it("records a new row as sent by email when the row it adds would start on the call channel", async () => {
+    const t = { ...target(), phone: "+12025550144" };
+    // A workspace that starts rows with a phone on Call.
+    const add = ledger.enqueueTarget.bind(ledger);
+    vi.spyOn(ledger, "enqueueTarget").mockImplementationOnce((row) =>
+      add({ ...row, channel: "call" }),
+    );
+    await runDesignPartnerLoi({ dryRun: false, targets: [t] });
+
+    const row = ledger.getQueueRowByDedupe(PLAY, introQueueDedupeKey(t.email))!;
+    expect(row).toMatchObject({ status: "sent", channel: "email" });
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({ sent: true });
+  });
+
   it("records the intro on an unsent row whose payload write is refused, and says so", async () => {
     const t = target();
     const id = ledger.enqueueTarget({

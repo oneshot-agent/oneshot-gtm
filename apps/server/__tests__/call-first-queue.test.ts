@@ -658,11 +658,11 @@ describe("review fixes", () => {
       return (await res.json()) as { rows: Array<{ id: number }>; total?: number };
     };
     // Which row lists first depends on the clock tick each was found in, so
-    // both directions are read: in one of them the call row comes first.
-    const firsts = [await list("limit=1&dir=asc"), await list("limit=1&dir=desc")];
+    // both orders are read: in one of them the call row comes first.
+    const firsts = [await list("limit=1&order=oldest"), await list("limit=1&order=newest")];
     expect(firsts.flatMap((l) => l.rows.map((r) => r.id))).toContain(call);
-    for (const dir of ["asc", "desc"]) {
-      const forRun = await list(`forRun=1&limit=1&dir=${dir}`);
+    for (const order of ["oldest", "newest"]) {
+      const forRun = await list(`forRun=1&limit=1&order=${order}`);
       expect(forRun.rows.map((r) => r.id)).toEqual([email]);
       expect(forRun.total).toBe(1);
     }
