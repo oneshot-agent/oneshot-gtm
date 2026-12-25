@@ -384,12 +384,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     // stored text to detect a concurrent change, so it must be the DB's own.
     const written = ledger.patchLiveQueuePayload({ id: row.id, patch: change.patch });
     const fresh = written ? ledger.getQueueRow(row.id) : null;
-    return {
-      ...row,
-      payload_json: fresh?.payload_json ?? JSON.stringify(change.fallback),
-      // This write moved the row: a draft from this payload is fenced on what it left.
-      ...(fresh ? { revision: fresh.revision } : {}),
-    };
+    return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(change.fallback) };
   } catch (err) {
     logEvent(
       "error.swallowed",
@@ -406,8 +401,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
 
 /**
  * `resolveQueueTarget` for a row about to be drafted: its offer made current
- * first. `onPrepared` is handed the row the target was resolved from, with
- * the revision this call's own offer write left it at.
+ * first. `onPrepared` is handed the row the target was resolved from.
  */
 export async function resolveQueueTargetWithOffer(
   row: QueueRow,

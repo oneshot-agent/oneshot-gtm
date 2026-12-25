@@ -468,13 +468,33 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     });
     const dry = await drainQueue({ playName: PLAY, dryRun: true });
     expect(dry.errors).toEqual([
-      { id, message: "the row changed during this dry run; its draft was not kept" },
+      {
+        id,
+        message: "the row's offer or draft changed during this dry run; its draft was not kept",
+      },
     ]);
     expect(getLedger().getQueueRow(id)!.last_draft_json).toBeNull();
 
     // The next pass drafts from the row as it is, and nothing changes under it.
     vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
     runMock.mockResolvedValueOnce(drafted([]));
+    expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([]);
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toMatchObject({
+      body: "body",
+      dryRun: true,
+    });
+  });
+
+  it("a dry run keeps its draft when the row changed but its offer did not", async () => {
+    const id = approve();
+    runMock.mockImplementationOnce(async () => {
+      // Research lands on the row while the draft is being written.
+      vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+      expect(
+        getLedger().patchLiveQueuePayload({ id, patch: { companyResearch: "landed late" } }),
+      ).toBe(true);
+      return drafted([]);
+    });
     expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([]);
     expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toMatchObject({
       body: "body",
@@ -510,7 +530,10 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     });
     vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
     expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([
-      { id: other, message: "the row changed during this dry run; its draft was not kept" },
+      {
+        id: other,
+        message: "the row's offer or draft changed during this dry run; its draft was not kept",
+      },
     ]);
     expect(getLedger().getQueueRow(other)!.last_draft_json).toBeNull();
   });
@@ -585,7 +608,10 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     const dry = await drainQueue({ playName: PLAY, dryRun: true });
 
     expect(dry.errors).toEqual([
-      { id, message: "the row changed during this dry run; its draft was not kept" },
+      {
+        id,
+        message: "the row's offer or draft changed during this dry run; its draft was not kept",
+      },
     ]);
     const saved = JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!);
     expect(saved.body).toBe("regenerated");

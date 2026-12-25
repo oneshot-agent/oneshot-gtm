@@ -25,6 +25,7 @@ import {
   liveCadenceElsewhere,
   recentTouchElsewhere,
   recordContactTouch,
+  safeParseJsonRecord,
   titleCompanyHold,
 } from "@oneshot-gtm/core";
 import {
@@ -78,8 +79,8 @@ export interface DrainOpts {
 /** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
-  /** The row's revision after the drain's own offer write, when it made one: what the draft was written from. */
-  readRevision?: number | null;
+  /** The version key of the offer the draft was written from: the row's, after the drain's own offer write. */
+  readOffer?: string | null;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
@@ -391,13 +392,12 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         try {
           const persist = (): boolean => {
             // A dry run holds no claim: never overwrite a draft saved since its
-            // read, nor keep an email written from a row changed since (an offer edit).
+            // read, nor keep an email written from an offer the row no longer has.
             if (!draft.sent) {
               const now = opts.dryRun ? ledger.getQueueRow(row.id) : null;
               const current = opts.dryRun
                 ? now?.last_draft_json === row.last_draft_json &&
-                  (channelOf(row.channel) !== "email" ||
-                    (now.revision ?? null) === (draft.readRevision ?? row.revision ?? null))
+                  (channelOf(row.channel) !== "email" || rowOfferKey(now) === draft.readOffer)
                 : stillClaimed(row.id, claimedAt);
               if (!current) return false;
             }
@@ -525,7 +525,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               id: row.id,
               message: opts.dryRun
                 ? channelOf(row.channel) === "email"
-                  ? "the row changed during this dry run; its draft was not kept"
+                  ? "the row's offer or draft changed during this dry run; its draft was not kept"
                   : "the row's draft changed during this dry run; its draft was not kept"
                 : "another sender took the row over; this drain's draft was not kept",
             });
@@ -673,7 +673,9 @@ async function dispatchOneTarget(
   });
   const drafted: DrainDraft = {
     ...firstDraft(result.drafted),
-    ...(prepared.revision !== row.revision ? { readRevision: prepared.revision ?? null } : {}),
+    ...(opts.dryRun && channelOf(row.channel) === "email"
+      ? { readOffer: rowOfferKey(prepared) }
+      : {}),
   };
   // The send gate held it for its offer (a weak one, or none written), its
   // address (at none of their current companies), their title (at another
@@ -961,4 +963,14 @@ async function dispatchLinkedIn(
     };
   }
   return { ...base, sent: true, prospectId: sent.prospectId };
+}
+
+/** The version key of the offer a queue row's payload holds; null for none. */
+function rowOfferKey(row: Pick<QueueRow, "payload_json">): string | null {
+  const offer = safeParseJsonRecord(row.payload_json)?.["offer"];
+  return getLedger().offerVersionKey(
+    offer && typeof offer === "object" && !Array.isArray(offer)
+      ? (offer as Record<string, unknown>)
+      : null,
+  );
 }
