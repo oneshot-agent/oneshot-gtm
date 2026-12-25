@@ -278,7 +278,7 @@ export function cadenceOfferKeyOf(db: Database, offer: Record<string, unknown>):
 }
 
 /**
- * One short key per offer version, for a brief, a call and a queue draft: a
+ * One short key per offer version, for a brief and a call: a
  * hash of `cadenceOfferKeyOf`, so two offers share it exactly when a draft
  * restates the same text, steps and return. Null without an offer text.
  */

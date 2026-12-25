@@ -1724,6 +1724,7 @@ export function QueueRow({
                   rowId={row.id}
                   payload={row.payload}
                   skip={row.offerSkip ?? null}
+                  draftDropped={row.channel === "email"}
                   editable={
                     (row.status === "pending" || row.status === "approved") &&
                     !row.lastDraft?.sent &&
@@ -2187,35 +2188,23 @@ export function DraftSection({
       : (pstr("tweetUrl") ?? pstr("twitterUrl") ?? "");
   // Same review gate as the send button: a rejected (or still-pending) row
   // must not offer Mark sent. The server refuses non-approved rows too.
-  // The offer changed after this draft was written: it is not the text to
-  // copy now. Mark sent records it if it already went out; else Regenerate.
-  const outdatedDraft = draft?.offerChanged != null;
   const manualButtons =
     isManualPlay && draft != null && draft.body.trim() && status === "approved" && !draft.sent ? (
       <>
-        {outdatedDraft ? (
-          <span className="text-[11.5px] text-ink-spend-2">
-            The offer changed after this draft was written. Already sent it? Mark it. If not,
-            regenerate.
-          </span>
-        ) : (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard.writeText(draft.body);
-              toast.success(
-                community
-                  ? "copied — paste your reply into the thread"
-                  : "copied — paste it into X",
-              );
-            }}
-            title={community ? "Copy your public reply" : "Copy the draft text to paste into X"}
-          >
-            <Copy size={11} /> {community ? "Copy reply" : "Copy text"}
-          </Button>
-        )}
-        {!outdatedDraft && openOnXUrl && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            void navigator.clipboard.writeText(draft.body);
+            toast.success(
+              community ? "copied — paste your reply into the thread" : "copied — paste it into X",
+            );
+          }}
+          title={community ? "Copy your public reply" : "Copy the draft text to paste into X"}
+        >
+          <Copy size={11} /> {community ? "Copy reply" : "Copy text"}
+        </Button>
+        {openOnXUrl && (
           <a
             href={openOnXUrl}
             target="_blank"
@@ -2268,8 +2257,7 @@ export function DraftSection({
   // dedup flags block (regenerate until clean, then send); soft review flags
   // (e.g. stale-event) don't. This button IS their review-then-send override.
   const blocking = draft ? blockingFlags(draft.flags) : [];
-  const cleanDraft =
-    draft != null && blocking.length === 0 && !draft.sent && !sendHold && !outdatedDraft;
+  const cleanDraft = draft != null && blocking.length === 0 && !draft.sent && !sendHold;
   // Soft-flagged but otherwise sendable: held for review, founder is overriding.
   const softHold = cleanDraft && draft != null && draft.flags.length > 0;
   // Drafted under an older setup: Send ships it as written only when clicked as Send anyway.
@@ -2332,19 +2320,17 @@ export function DraftSection({
       title={
         sendHold
           ? holdTitle
-          : outdatedDraft
-            ? "The offer changed after this draft was written: regenerate it before sending"
-            : softHold
-              ? softHoldDetail
-              : cleanDraft && staleDraft
-                ? "Stale — drafted under an older setup. Regenerate the draft, or send it as written."
-                : cleanDraft
-                  ? knownConnection
-                    ? "Already connected: no request goes out; the first message comes up on /cadences"
-                    : "Send this prospect now — sends the reviewed draft, as-is"
-                  : draft == null
-                    ? "Generate a draft first, then send it"
-                    : `held · ${draftHeld?.next ?? "regenerate the draft"}`
+          : softHold
+            ? softHoldDetail
+            : cleanDraft && staleDraft
+              ? "Stale — drafted under an older setup. Regenerate the draft, or send it as written."
+              : cleanDraft
+                ? knownConnection
+                  ? "Already connected: no request goes out; the first message comes up on /cadences"
+                  : "Send this prospect now — sends the reviewed draft, as-is"
+                : draft == null
+                  ? "Generate a draft first, then send it"
+                  : `held · ${draftHeld?.next ?? "regenerate the draft"}`
       }
     >
       {sending ? <Loader2 size={11} className="animate-spin" /> : <Send size={11} />}

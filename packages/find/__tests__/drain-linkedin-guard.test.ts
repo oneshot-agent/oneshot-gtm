@@ -90,40 +90,6 @@ describe("drainQueue reaches the LinkedIn invite guard", () => {
     }
   });
 
-  it("an offer edit on an approved row holds the replacement note for review, and sends nothing", async () => {
-    const id = approve(
-      {
-        name: "Kim Oh",
-        company: "Acme",
-        email: "kim@acme.example",
-        linkedinUrl: "https://www.linkedin.com/in/kim-oh",
-        offer: { offer: "Audit your renewals", steps: "a list in a week" },
-      },
-      "k-offer",
-    );
-    const ledger = getLedger();
-    const edit = { id, patch: { offer: { offer: "Clean your pipeline" } } };
-    expect(ledger.patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(true);
-    // The reviewed note stays, marked as written for an offer the row no longer has.
-    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved" });
-    expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!)).toMatchObject({
-      body: "hello there",
-      offerChanged: {},
-    });
-
-    await drainQueue({ playName: "luma-events", dryRun: false, linkedIn: sender });
-
-    // No invite for them; the note written now waits for the founder.
-    const invited = calls.filter((c) => JSON.stringify(c).includes("kim-oh"));
-    expect(invited.filter((c) => c["kind"] === "invite")).toEqual([]);
-    const row = ledger.getQueueRow(id)!;
-    expect(row.status).toBe("pending");
-    const held = JSON.parse(row.last_draft_json!) as { sent: boolean; body: string };
-    expect(held.sent).toBe(false);
-    expect(held.body.trim()).not.toBe("");
-    expect(held).not.toHaveProperty("offerChanged");
-  });
-
   it("an invite still running at the deadline keeps its reviewed draft and stays approved", async () => {
     _setLinkedInJobTimingForTests({ deadlineMs: 0, pauseMs: 0 });
     try {

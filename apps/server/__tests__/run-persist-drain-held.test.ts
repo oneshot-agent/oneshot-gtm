@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { getLedger } from "@oneshot-gtm/core";
-import { persistDraftsToQueue, queueRevisionsFor } from "../src/api/run.ts";
+import { persistDraftsToQueue, queueOffersFor, queueRevisionsFor } from "../src/api/run.ts";
 
 // A /run preview replaces an approved row's draft; the drain's live-refusal
 // marker must survive it, or each preview would hand the row another redraft.
@@ -80,27 +80,56 @@ it("the marker comes from the draft being replaced, not an earlier read of the r
   expect("drainHeld" in saved).toBe(false);
 });
 
-it("a /run draft finished after its row's offer was edited is not stored; with no edit it is", () => {
+const OLD = {
+  offer: "old",
+  steps: "a",
+  evidence: [],
+  stage: "startup",
+  level: "role" as const,
+  version: "offer-v1",
+  inputHash: "h",
+  derivedAt: "2026-12-01T00:00:00.000Z",
+};
+const NEW = { ...OLD, offer: "new" };
+const RERUN = "Reload the queue rows and run this row again.";
+
+function queued(key: string, offer: typeof OLD | null, channel?: "linkedin" | "x"): number {
+  return getLedger().enqueueTarget({
+    playName: "stack-consolidation",
+    payload: {
+      name: "Sam",
+      email: `${key}@acme.example`,
+      handle: key,
+      ...(offer ? { offer } : {}),
+    },
+    dedupeKey: key,
+    source: "test",
+    ...(channel ? { channel } : {}),
+  })!;
+}
+const draftOf = (id: number) => {
+  const json = getLedger().getQueueRow(id)!.last_draft_json;
+  return json ? (JSON.parse(json) as Record<string, unknown>) : null;
+};
+const drafted = { subject: "hi", body: "written from the old offer", flags: [], receiptIds: [] };
+
+it("a /run draft finished after its row's offer was edited is refused; with no edit it is stored", () => {
   const ledger = getLedger();
-  const queued = (key: string) =>
-    ledger.enqueueTarget({
-      playName: "stack-consolidation",
-      payload: { name: "Sam", email: `${key}@acme.example`, offer: { offer: "old", steps: "a" } },
-      dedupeKey: key,
-      source: "test",
-    })!;
-  const [edited, kept] = [queued("edited"), queued("kept")];
-  const body = { dryRun: true, targets: [{}, {}], dedupeKeys: ["edited", "kept"] };
+  const [edited, kept] = [queued("edited", OLD), queued("kept", OLD)];
+  const body = {
+    dryRun: true,
+    targets: [{ offer: OLD }, { offer: OLD }],
+    dedupeKeys: ["edited", "kept"],
+  };
   // Read when drafting starts; the offer of one row is edited before its draft comes back.
   const revisions = queueRevisionsFor("stack-consolidation", body);
   const edit = { id: edited, patch: { offer: { offer: "new" } } };
   expect(ledger.patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(true);
-  const draft = { subject: "hi", body: "from the old offer", flags: [], receiptIds: [] };
-  persistDraftsToQueue({
+  const refused = persistDraftsToQueue({
     playName: "stack-consolidation",
     drafted: [
-      { ...draft, sent: false },
-      { ...draft, sent: false },
+      { ...drafted, sent: false },
+      { ...drafted, sent: false },
     ],
     dryRun: true,
     indexToDedupeKey: new Map([
@@ -109,50 +138,79 @@ it("a /run draft finished after its row's offer was edited is not stored; with n
     ]),
     revisions,
   });
-  expect(ledger.getQueueRow(edited)!.last_draft_json).toBeNull();
-  expect(JSON.parse(ledger.getQueueRow(kept)!.last_draft_json!)).toMatchObject({
-    body: "from the old offer",
-  });
+  expect(refused).toEqual([
+    { index: 0, reason: `The row changed while its draft was being written. ${RERUN}` },
+  ]);
+  expect(draftOf(edited)).toBeNull();
+  expect(draftOf(kept)).toMatchObject({ body: "written from the old offer" });
 });
 
-it("a /run draft written from an offer its row no longer has is not stored; from the current one it is", () => {
-  const ledger = getLedger();
-  const old = {
-    offer: "old",
-    steps: "a",
-    evidence: [],
-    stage: "startup",
-    level: "role" as const,
-    version: "offer-v1",
-    inputHash: "h",
-    derivedAt: "2026-12-01T00:00:00.000Z",
-  };
-  const now = { ...old, offer: "new" };
-  // The grid was loaded with the old offer; the row's was edited before the run was sent.
-  const id = ledger.enqueueTarget({
-    playName: "stack-consolidation",
-    payload: { name: "Sam", email: "grid@acme.example", offer: now },
-    dedupeKey: "grid",
-    source: "test",
-  })!;
-  const body = { dryRun: true, targets: [{}], dedupeKeys: ["grid"] };
-  const store = (offer: typeof old, text: string) =>
-    persistDraftsToQueue({
+it("a /run submitted from a page loaded before the offer changed is refused, whatever the play wrote", () => {
+  // The row's offer was edited after the page loaded; the run is sent with the old one.
+  const stale = queued("stale-grid", NEW);
+  const current = queued("current-grid", NEW);
+  const store = (key: string, submitted: unknown, written: typeof OLD) => {
+    const sent = { dryRun: true, targets: [{ offer: submitted }], dedupeKeys: [key] };
+    return persistDraftsToQueue({
       playName: "stack-consolidation",
-      drafted: [{ subject: "hi", body: text, flags: [], receiptIds: [], sent: false, offer }],
+      drafted: [{ ...drafted, sent: false, offer: written }],
       dryRun: true,
-      indexToDedupeKey: new Map([[0, "grid"]]),
+      indexToDedupeKey: new Map([[0, key]]),
       // Unchanged since the run was sent: the revision check alone lets it through.
-      revisions: queueRevisionsFor("stack-consolidation", body),
+      revisions: queueRevisionsFor("stack-consolidation", sent),
+      submittedOffers: queueOffersFor(sent),
     });
-  store(old, "from the old offer");
-  expect(ledger.getQueueRow(id)!.last_draft_json).toBeNull();
-  store(now, "from the current offer");
-  expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!)).toMatchObject({
-    body: "from the current offer",
-    offerKey: ledger.offerVersionKey(now),
+  };
+  const reason = `The row's offer changed after this page loaded it. ${RERUN}`;
+  // The page sends objects as JSON text; the play even wrote from the row's current offer.
+  expect(store("stale-grid", JSON.stringify(OLD), NEW)).toEqual([{ index: 0, reason }]);
+  expect(draftOf(stale)).toBeNull();
+  // No offer on the page while the row has one: the same.
+  expect(store("stale-grid", "", NEW)).toEqual([{ index: 0, reason }]);
+  expect(draftOf(stale)).toBeNull();
+  expect(store("current-grid", NEW, NEW)).toEqual([]);
+  expect(draftOf(current)).toMatchObject({ body: "written from the old offer" });
+});
+
+it("a /run that wrote a fresh offer stores it on the row with the draft written from it", () => {
+  const ledger = getLedger();
+  const id = queued("refreshed", OLD);
+  const sent = { dryRun: true, targets: [{ offer: OLD }], dedupeKeys: ["refreshed"] };
+  const refused = persistDraftsToQueue({
+    playName: "stack-consolidation",
+    // The page's offer was the row's; the play replaced it and drafted from the new one.
+    drafted: [{ ...drafted, sent: false, offer: NEW, offerCandidates: [NEW, OLD] }],
+    dryRun: true,
+    indexToDedupeKey: new Map([[0, "refreshed"]]),
+    revisions: queueRevisionsFor("stack-consolidation", sent),
+    submittedOffers: queueOffersFor(sent),
   });
-  // And it never replaces a draft the row already has.
-  store(old, "from the old offer");
-  expect(JSON.parse(ledger.getQueueRow(id)!.last_draft_json!).body).toBe("from the current offer");
+  expect(refused).toEqual([]);
+  const payload = JSON.parse(ledger.getQueueRow(id)!.payload_json) as {
+    offer: { offer: string };
+    offerCandidates: Array<{ offer: string }>;
+  };
+  expect(payload.offer.offer).toBe("new");
+  expect(payload.offerCandidates.map((o) => o.offer)).toEqual(["new", "old"]);
+  expect(draftOf(id)).toMatchObject({ body: "written from the old offer", dryRun: true });
+});
+
+it("a /run draft for a row on another channel is stored as before, whatever its offer", () => {
+  const id = queued("on-linkedin", NEW, "linkedin");
+  const sent = { dryRun: true, targets: [{ offer: OLD }], dedupeKeys: ["on-linkedin"] };
+  const revisions = queueRevisionsFor("stack-consolidation", sent);
+  getLedger().patchLiveQueuePayload({ id, patch: { offer: { steps: "b" } } });
+  const refused = persistDraftsToQueue({
+    playName: "stack-consolidation",
+    drafted: [{ ...drafted, sent: false, offer: OLD }],
+    dryRun: true,
+    indexToDedupeKey: new Map([[0, "on-linkedin"]]),
+    revisions,
+    submittedOffers: queueOffersFor(sent),
+  });
+  expect(refused).toEqual([]);
+  expect(draftOf(id)).toMatchObject({ body: "written from the old offer" });
+  expect(
+    (JSON.parse(getLedger().getQueueRow(id)!.payload_json) as (typeof sent.targets)[0]).offer,
+  ).toMatchObject({ offer: "new" });
 });

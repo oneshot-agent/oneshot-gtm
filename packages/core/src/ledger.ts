@@ -3144,8 +3144,6 @@ export class Ledger {
       formatKey?: string | null;
       /** The `influencer` play only: which configured ask the draft makes. */
       askKey?: string | null;
-      /** The offer version the draft was written from (`LastDraft.offerKey`), when its writer recorded it. */
-      offerKey?: string;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };
@@ -3259,7 +3257,7 @@ export class Ledger {
     expectPayloadJson?: string;
     /** Drop the stored draft in the same write (its open version closes as a redraft). */
     discardDraft?: boolean;
-    /** Drop it only when the patch changes the offer a draft restates (`offerVersionKey`). */
+    /** Drop it only on an email row, when the patch changes the offer a draft restates (`offerVersionKey`). */
     discardDraftOnOfferChange?: boolean;
     /** The caller's own drain lease: it may write the row it is about to send, only with `expectPayloadJson`. */
     leaseHeldAt?: string;

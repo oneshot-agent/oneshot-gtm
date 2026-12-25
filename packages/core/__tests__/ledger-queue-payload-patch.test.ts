@@ -127,6 +127,26 @@ describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
   const patch = (id: number, offer: Record<string, unknown>) =>
     ledger.patchLiveQueuePayload({ id, patch: { offer }, discardDraftOnOfferChange: true });
 
+  it("leaves the draft of a row on another channel alone, pending or approved", () => {
+    for (const channel of ["linkedin", "x"] as const) {
+      for (const status of ["pending", "approved"] as const) {
+        const id = ledger.enqueueTarget({
+          playName: "show-hn",
+          channel,
+          payload: { name: "A", handle: "a_b", offer: first },
+          dedupeKey: `other-${channel}-${status}`,
+          source: "find:show-hn",
+        })!;
+        if (status === "approved") ledger.setQueueStatus({ id, status });
+        ledger.setQueueDraft({ id, draft });
+        const before = ledger.getQueueRow(id)!.last_draft_json;
+        expect(patch(id, { offer: "second" })).toBe(true);
+        expect(ledger.getQueueRow(id)).toMatchObject({ channel, status, last_draft_json: before });
+        expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["open"]);
+      }
+    }
+  });
+
   it("keeps the draft when the write leaves the offer's text, steps and return alone", () => {
     const id = drafted();
     expect(patch(id, { weakApprovedAt: "t1", relevance: "relevant" })).toBe(true);

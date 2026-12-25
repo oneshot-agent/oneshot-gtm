@@ -12,13 +12,7 @@ import {
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
-import {
-  channelOf,
-  firstTouchSender,
-  OUTREACH_CHANNELS,
-  type OutreachChannel,
-  rowChannelFor,
-} from "./channels.ts";
+import { channelOf, OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import { titleCompanyHold, withTitleConflictNote } from "./title-employer.ts";
@@ -1731,8 +1725,6 @@ export class QueueStore {
       formatKey?: string | null;
       /** The `influencer` play only: which configured ask the draft makes. */
       askKey?: string | null;
-      /** The offer version the draft was written from (`LastDraft.offerKey`), when its writer recorded it. */
-      offerKey?: string;
       evidenceClause?: boolean;
       /** LinkedIn only: the row is a known connection, so no note was drafted. */
       knownConnection?: { readAt: string };
@@ -2203,12 +2195,11 @@ export class QueueStore {
    * something that replaced it.
    *
    * `discardDraft` drops the stored draft in the same write;
-   * `discardDraftOnOfferChange` only when the patch changes the offer the
-   * draft restates (`offerKeySql`), so an approval stamp keeps it: a row left
-   * approved has no draft to send as reviewed. An approved hand-sent row's
-   * draft may already have gone out, and an approved LinkedIn row's note was
-   * reviewed: either is kept, stamped `offerChanged` with the offer key the
-   * draft itself carries (`LastDraft.offerKey`) or none, never the row's own.
+   * `discardDraftOnOfferChange` only on an email row, and only when the patch
+   * changes the offer the draft restates (`offerKeySql`), so an approval
+   * stamp keeps it. A row left approved then has no draft to send as
+   * reviewed: the next one is written from the new offer. A LinkedIn or
+   * hand-sent row keeps its draft: an offer edit leaves it as it was.
    */
   patchLiveQueuePayload(input: {
     id: number;
@@ -2234,44 +2225,18 @@ export class QueueStore {
         input.discardDraftOnOfferChange === true
           ? (this.db
               .query(
-                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed,
-                        channel, status,
-                        CASE WHEN json_valid(d)
-                             THEN trim(COALESCE(json_extract(d, '$.body'), '')) <> ''
-                                  AND json_extract(d, '$.sent') IS NOT 1 END AS usable
-                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n,
-                                channel, status, last_draft_json AS d
+                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed, channel
+                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n, channel
                            FROM target_queue WHERE id = ? AND json_valid(payload_json))`,
               )
-              .get(patch, input.id) as {
-              changed: number;
-              channel: string;
-              status: string;
-              usable: number | null;
-            } | null)
+              .get(patch, input.id) as { changed: number; channel: string } | null)
           : null;
-      const changed = read?.changed === 1;
-      const keep =
-        !input.discardDraft &&
-        changed &&
-        read.usable === 1 &&
-        read.status === "approved" &&
-        // Hand-sent, or a LinkedIn note: reviewed text the drain must not replace and send unseen.
-        (firstTouchSender(channelOf(read.channel)) === "manual" ||
-          channelOf(read.channel) === "linkedin");
-      const discard = input.discardDraft || (changed && !keep);
-      const stamp = keep
-        ? `, last_draft_json = CASE WHEN json_type(last_draft_json, '$.offerChanged') IS NULL
-               THEN json_set(last_draft_json, '$.offerChanged', json(
-                      CASE WHEN json_type(last_draft_json, '$.offerKey') = 'text'
-                           THEN json_object('offerKey', json_extract(last_draft_json, '$.offerKey'))
-                           ELSE '{}' END))
-               ELSE last_draft_json END`
-        : "";
+      const discard =
+        input.discardDraft || (read?.changed === 1 && channelOf(read.channel) === "email");
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = NULL, last_drafted_at = NULL" : stamp}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL

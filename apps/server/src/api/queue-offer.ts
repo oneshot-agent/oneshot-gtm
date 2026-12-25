@@ -50,9 +50,9 @@ import {
  *   ones starts without it. 400 when the active offer is not held as weak.
  *
  * A change to what a draft restates (the offer's text, steps or return)
- * drops the row's stored draft in the same write, so a draft written for the
- * previous offer can never be sent, on an approved row either; an approval
- * stamp keeps it. The caller regenerates the draft next, so the letter opens
+ * drops an email row's stored draft in the same write, so an email written
+ * for the previous offer can never be sent, on an approved row either; an
+ * approval stamp keeps it, and so does a row on any other channel. The caller regenerates the draft next, so the letter opens
  * with the offer on screen. Only a live row (pending or approved, not
  * sending) is changed.
  */

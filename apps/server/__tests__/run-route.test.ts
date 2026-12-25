@@ -355,6 +355,53 @@ describe("runPlay — verify-then-dispatch", () => {
     });
   });
 
+  it("says which queue row's draft was not saved when its offer changed after the page loaded", async () => {
+    const old = { offer: "old", steps: "a" };
+    const ledger = getLedger();
+    const keys = ["queue-stale-offer", "queue-current-offer"];
+    const targets = keys.map((key) => ({ founderEmail: `${key}@x.dev` }));
+    // The page sends each object field as JSON text.
+    const sent = keys.map((key) => ({ founderEmail: `${key}@x.dev`, offer: JSON.stringify(old) }));
+    keys.forEach((dedupeKey, i) =>
+      ledger.enqueueTarget({
+        playName: "show-hn",
+        payload: { ...targets[i], offer: old },
+        dedupeKey,
+        source: "test",
+        initialStatus: "approved",
+      }),
+    );
+    // The page was loaded here; then the first row's offer is edited.
+    const stale = ledger.getQueueRowByDedupe("show-hn", keys[0]!)!;
+    const edit = { id: stale.id, patch: { offer: { offer: "new" } } };
+    expect(ledger.patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(true);
+    const res = await runPlay(
+      makeRequest("show-hn", {
+        targets: sent,
+        dedupeKeys: keys,
+        dryRun: true,
+      }),
+      { playName: "show-hn" },
+    );
+    const frames = await readSseFrames(res.body);
+    expect(frames.filter((f) => f.kind === "error")).toEqual([
+      {
+        kind: "error",
+        index: 0,
+        message:
+          "target 1: its draft was not saved to the queue. The row's offer changed after this page loaded it. Reload the queue rows and run this row again.",
+      },
+    ]);
+    expect(frames.filter((f) => f.kind === "draft")).toHaveLength(2);
+    expect(ledger.getQueueRowByDedupe("show-hn", keys[0]!)!.last_draft_json).toBeNull();
+    const kept = ledger.getQueueRowByDedupe("show-hn", keys[1]!)!;
+    expect(JSON.parse(kept.last_draft_json!)).toMatchObject({ body: "body-1" });
+    // Counted on the run, so the page stays on it instead of announcing drafts ready.
+    const started = frames.find((f) => f.kind === "runStarted");
+    const runId = started?.kind === "runStarted" ? started.runId : -1;
+    expect(ledger.getRun(runId)).toMatchObject({ errorCount: 1, draftedCount: 2 });
+  });
+
   it("reports a real error as an error even when the client already disconnected", async () => {
     // Disconnect fires the run's abort, but what actually ended the run was an
     // SDK failure. It must land as `error`, not get relabelled a cancellation.

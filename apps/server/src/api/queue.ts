@@ -383,9 +383,6 @@ export function toView(
             ? { evidenceClause: parsed.evidenceClause }
             : {}),
           ...(parsed.enrichmentFailed === true ? { enrichmentFailed: true } : {}),
-          ...(parsed.offerChanged && typeof parsed.offerChanged === "object"
-            ? { offerChanged: formerOffer(parsed) }
-            : {}),
           ...(typeof parsed.knownConnection?.readAt === "string"
             ? { knownConnection: { readAt: parsed.knownConnection.readAt } }
             : {}),
@@ -442,12 +439,6 @@ export function toView(
     ...(offerSkip ? { offerSkip } : {}),
     ...(linkedinInvite && row.status === "sent" ? { linkedinInvite } : {}),
   };
-}
-
-/** The offer a hand-sent draft says it was written from, once the row's offer changed; empty: not known. */
-function formerOffer(draft: Partial<LastDraft>): { offerKey?: string } {
-  const key = draft.offerChanged?.offerKey;
-  return typeof key === "string" && key ? { offerKey: key } : {};
 }
 
 /**
@@ -2657,7 +2648,6 @@ async function regenerateDraftInner(
     ...(draft.formatKey ? { formatKey: draft.formatKey } : {}),
     // The ask it makes, so reply rates split by ask.
     ...(draft.askKey ? { askKey: draft.askKey } : {}),
-    ...(draft.offerKey ? { offerKey: draft.offerKey } : {}),
     ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
     ...(draft.writer ? { writer: draft.writer } : {}),
     ...(draft.knownConnection ? { knownConnection: draft.knownConnection } : {}),
@@ -2779,12 +2769,6 @@ export async function markSentRoute(
         body,
         // The row's offer and the draft's angle, as a sent email records them.
         ...reviewedIntroMetadata(row.play_name, payload, draft),
-        // The offer the draft itself names, if any: as stamped when the row's offer changed since.
-        ...(draft.offerChanged
-          ? formerOffer(draft)
-          : typeof draft.offerKey === "string" && draft.offerKey
-            ? { offerKey: draft.offerKey }
-            : {}),
         ...(thread
           ? { postUrl: thread.postUrl, threadId: thread.threadId, platform: thread.platform }
           : {}),
@@ -2968,13 +2952,6 @@ export async function sendDraftRoute(
     );
   }
   if (parsed.sent === true) return jsonResponse({ error: "draft already sent" }, 400, req);
-  if (parsed.offerChanged) {
-    return jsonResponse(
-      { error: "the offer changed after this draft was written; regenerate it before sending" },
-      409,
-      req,
-    );
-  }
   // Written under another config than today's: the founder confirms, or
   // regenerates. A known connection sends no text, whatever the draft says.
   if (
