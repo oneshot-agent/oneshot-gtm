@@ -6,6 +6,7 @@ export * from "./ledger-drafts.ts";
 export * from "./ledger-prospects.ts";
 export { backfillDecisionProvenance, LEDGER_SCHEMA_VERSION } from "./ledger-schema.ts";
 export type { PendingQueueMove } from "./ledger-queue.ts";
+export { queueDraftAbsent } from "./ledger-queue.ts";
 export {
   assertSendClaim,
   currentSendClaim,

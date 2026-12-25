@@ -1,4 +1,4 @@
-import { demoMode, getLedger, logEvent, type QueueRow } from "@oneshot-gtm/core";
+import { demoMode, getLedger, logEvent, queueDraftAbsent, type QueueRow } from "@oneshot-gtm/core";
 import {
   applyPersonResearch,
   linkedinSessionState,
@@ -130,8 +130,10 @@ async function readRowProfile(row: QueueRow): Promise<ReadProfileResult> {
   const fresh = ledger.getQueueRow(row.id);
   const roleChanged =
     applied.outcome !== "skipped" && changedRole(before, roleOf(parsePayload(fresh?.payload_json)));
-  const redrafted =
-    roleChanged && applied.outcome === "patched" && fresh ? await redraftForRole(fresh) : false;
+  const { redrafted, draftRemoved } =
+    roleChanged && applied.outcome === "patched" && fresh
+      ? await redraftForRole(fresh)
+      : { redrafted: false, draftRemoved: false };
   // The gate's own words; the row's reject note (`auto: role — …`) when it has none.
   const verdictReason = applied.patch["icpVerdictReason"];
   const reason =
@@ -153,6 +155,7 @@ async function readRowProfile(row: QueueRow): Promise<ReadProfileResult> {
     skipped: skip,
     roleChanged,
     redrafted,
+    ...(draftRemoved ? { draftRemoved: true } : {}),
     outcome: applied.outcome,
     ...(reason ? { reason } : {}),
   };
@@ -190,19 +193,29 @@ function changedRole(
 /**
  * Rewrite the offer, then the draft, after a read moved the person's role.
  * A founder-written offer is theirs: neither is touched. The draft is only
- * rewritten when the row has one. A failure is logged and leaves the row as
- * the read left it; the read itself stands.
+ * rewritten when the row has one. A failure is logged and the read itself
+ * stands; `draftRemoved` says the offer rewrite took the row's draft with
+ * it and no new one could be written.
  */
-async function redraftForRole(row: QueueRow): Promise<boolean> {
+async function redraftForRole(
+  row: QueueRow,
+): Promise<{ redrafted: boolean; draftRemoved: boolean }> {
+  const none = { redrafted: false, draftRemoved: false };
   const payload = parsePayload(row.payload_json);
   const offer = payload["offer"];
   if (isRecord(offer) && typeof offer["editedBy"] === "string" && !!offer["editedBy"]?.trim())
-    return false;
+    return none;
+  const lostDraft = (): { redrafted: boolean; draftRemoved: boolean } => ({
+    redrafted: false,
+    draftRemoved:
+      !queueDraftAbsent(row.last_draft_json) &&
+      queueDraftAbsent(getLedger().getQueueRow(row.id)?.last_draft_json ?? null),
+  });
   try {
     let offerWritten = false;
     if (playMakesOffer(row.play_name)) {
-      const out = await regenerateQueueRowOffer(row);
-      if (out === "not-live") return false;
+      const out = await regenerateQueueRowOffer(row, { unlessFounderWrote: true });
+      if (out === "not-live") return none;
       // A writer skip is kept on the row (its why shows there) but writes no offer.
       offerWritten = typeof out !== "string" && !("skipped" in out);
       if (!offerWritten) {
@@ -216,7 +229,8 @@ async function redraftForRole(row: QueueRow): Promise<boolean> {
     // `redrafted` tells the founder the offer was rewritten too: an offer
     // play whose offer could not be rewritten never reports it.
     const offerOk = !playMakesOffer(row.play_name) || offerWritten;
-    if (!row.last_draft_json) return offerWritten;
+    if (queueDraftAbsent(row.last_draft_json))
+      return { redrafted: offerWritten, draftRemoved: false };
     const drafted = await regenerateQueueDraft(row.id, { discardReason: "redraft" });
     if (drafted.status !== 200) {
       const error = "error" in drafted.body ? drafted.body.error : `status ${drafted.status}`;
@@ -225,9 +239,9 @@ async function redraftForRole(row: QueueRow): Promise<boolean> {
         { queue_id: row.id, status: drafted.status, message_120: error.slice(0, 120) },
         "warn",
       );
-      return false;
+      return lostDraft();
     }
-    return offerOk;
+    return { redrafted: offerOk, draftRemoved: false };
   } catch (err) {
     logEvent(
       "error.swallowed",
@@ -238,6 +252,10 @@ async function redraftForRole(row: QueueRow): Promise<boolean> {
       },
       "warn",
     );
-    return false;
+    try {
+      return lostDraft();
+    } catch {
+      return none;
+    }
   }
 }

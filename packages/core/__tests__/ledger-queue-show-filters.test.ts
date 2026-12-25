@@ -89,6 +89,16 @@ describe("listQueue show filters", () => {
     const noOffer = row({ draft: DRAFT });
     const sentDraft = row({ payload: { offer: OFFER }, draft: { ...DRAFT, sent: true } });
     const badDraft = row({ payload: { offer: OFFER }, draft: "{not json" });
+    // What an offer change leaves of a draft the drain was pacing: its markers, no copy.
+    const markers = row({
+      payload: { offer: OFFER },
+      draft: {
+        flags: ["contacted-elsewhere"],
+        sent: false,
+        drainHeld: true,
+        angle: { text: "first", origin: "configured" },
+      },
+    });
 
     const expected: Record<QueueShow, number[]> = {
       "offer-ready": [
@@ -100,14 +110,26 @@ describe("listQueue show filters", () => {
         survey,
         sentDraft,
         badDraft,
+        markers,
       ],
       "has-draft": [ready, flagged, weak, survey, noOffer],
-      "no-draft": [noDraft, weakApproved, founderWeak],
+      "no-draft": [noDraft, weakApproved, founderWeak, markers],
       // A clean draft with its offer ready; the route then drops JS holds.
       ready: [ready, survey],
       // A flagged draft, or an unsent email row whose payload may hold the
       // send (here none carries a fit verdict, so every unsent row may).
-      held: [ready, flagged, noDraft, weak, weakApproved, founderWeak, survey, noOffer, badDraft],
+      held: [
+        ready,
+        flagged,
+        noDraft,
+        weak,
+        weakApproved,
+        founderWeak,
+        survey,
+        noOffer,
+        badDraft,
+        markers,
+      ],
     };
     for (const show of Object.keys(expected) as QueueShow[]) {
       expect(byId(shown(show)), show).toEqual(expected[show]);

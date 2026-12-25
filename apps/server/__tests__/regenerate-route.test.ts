@@ -286,6 +286,45 @@ it("rotation passes the next angle explicitly to the writer", async () => {
   expect(setQueueDraftCalls.at(-1)?.discardReason).toBe("rotate");
 });
 
+it("rotation after an offer edit steps on from the angle the discarded draft was written on", async () => {
+  const { draftControlState } = await import("../../../packages/core/src/ledger-queue.ts");
+  row.payload_json = JSON.stringify({
+    email: "a@b.dev",
+    yourEdge:
+      "first // second // third // fourth // fifth // sixth // seventh // eighth // ninth // tenth // eleventh // twelfth",
+  });
+  // What the offer edit left of the draft: no copy, its angle.
+  const left = draftControlState(
+    JSON.stringify({
+      subject: "s",
+      body: "old draft",
+      flags: [],
+      sent: false,
+      angle: {
+        text: "first",
+        origin: "configured",
+        index: 0,
+        count: 3,
+        fingerprint: "older positioning",
+        history: [],
+      },
+    }),
+  );
+  expect(left).not.toBeNull();
+  expect(left).not.toContain("old draft");
+  row.last_draft_json = left!;
+  const response = await regenerateDraftRoute(
+    new Request("http://x/api/queue/1/regenerate", {
+      method: "POST",
+      body: JSON.stringify({ rotateAngle: true }),
+    }),
+    { id: "1" },
+  );
+  expect(response.status).toBe(200);
+  expect((await response.json()).angle).toMatchObject({ text: "second", index: 1 });
+  expect(dispatchAngles).toEqual(["second"]);
+});
+
 it("stamps the config read before the offer pass: a setup saved meanwhile leaves the draft stale", async () => {
   const { loadConfig, saveConfig } = await import("@oneshot-gtm/core");
   const { draftIsStale, queueDraftConfigKey } = await import("@oneshot-gtm/plays");
