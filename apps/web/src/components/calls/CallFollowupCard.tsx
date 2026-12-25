@@ -39,7 +39,7 @@ export function bodyRows(body: string): number {
 /** Why Send is off for this draft, in the founder's words; null when it may go. */
 export function sendBlocked(followup: CallFollowupView, dirty: boolean): string | null {
   if (followup.sentAt) return "This follow-up was already sent";
-  if (followup.sendStartedAt) return "A send was already started; it is not sent again";
+  if (followup.sendStartedAt) return "A send was already started and is not confirmed yet";
   if (dirty) return "Save your edit first";
   if (followup.stale) return followup.stale.reason;
   if (followup.flags.length > 0)
@@ -79,13 +79,18 @@ function FollowupCard({ call }: { call: FollowupCall }) {
   const read = useQuery({
     queryKey: key,
     queryFn: () => api.callFollowup(call.id),
+    // Read again each time History opens: the offer and the call's notes change elsewhere.
+    staleTime: 0,
+    refetchOnMount: "always",
     retry: false,
   });
   const [refusal, setRefusal] = useState<string | null>(null);
   const act = useMutation({
     mutationFn: (run: () => Promise<CallFollowupResponse>) => run(),
     onMutate: () => setRefusal(null),
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
+      // A read still in flight must not write the older draft back over this answer.
+      await qc.cancelQueries({ queryKey: key, exact: true });
       qc.setQueryData(key, res);
       if (res.followup?.sentAt)
         void qc.invalidateQueries({ queryKey: ["person", call.prospectId] });
@@ -168,7 +173,13 @@ export function FollowupDraft({
   const blocked = sendBlocked(followup, dirty);
   const label = "block font-mono text-[11px] text-ink-muted";
   return (
-    <div className="space-y-2">
+    // Ctrl/Cmd+Enter here is not the call log's save: it stays in this editor.
+    <div
+      className="space-y-2"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.stopPropagation();
+      }}
+    >
       {followup.threaded ? (
         <div>
           <span className={label}>Subject</span>
@@ -205,8 +216,15 @@ export function FollowupDraft({
       )}
       {held && (
         <div className="text-[11.5px] text-ink-spend-2" role="status">
-          A send was started {timeAgo(followup.sendStartedAt!)} and its outcome is not confirmed.
-          Check the mailbox's Sent folder: this follow-up will not be sent again.
+          A send was started {timeAgo(followup.sendStartedAt!)} and its outcome is not confirmed
+          yet. Check the mailbox's Sent folder. With no word of it, the draft unlocks 15 minutes
+          after that send started.
+        </div>
+      )}
+      {followup.unconfirmedSend && !held && (
+        <div className="text-[11.5px] text-ink-spend-2" role="status">
+          An earlier send of this follow-up was not confirmed. Check the mailbox's Sent folder
+          before sending again.
         </div>
       )}
       <div className="flex flex-wrap items-center gap-1.5">

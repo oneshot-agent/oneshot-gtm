@@ -1,7 +1,11 @@
+// @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CallFollowupView, CallRecordView, CurrentMember } from "@oneshot-gtm/shared-types";
+import { api } from "../src/api/client.ts";
 import {
   bodyRows,
   callFollowupKey,
@@ -126,16 +130,25 @@ describe("the follow-up draft", () => {
       "This follow-up was already sent",
     );
     const held = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
-    expect(titleOf(held, "Send")).toBe("A send was already started; it is not sent again");
+    expect(titleOf(held, "Send")).toBe("A send was already started and is not confirmed yet");
   });
 
-  it("locks everything once a send was started and is not confirmed", () => {
+  it("locks everything while a started send is not confirmed, and says when it unlocks", () => {
     const html = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
-    expect(html).toContain("its outcome is not confirmed");
-    expect(html).toContain("this follow-up will not be sent again");
+    expect(html).toContain("its outcome is not confirmed yet");
+    expect(html).toContain("the draft unlocks 15 minutes after that send started");
     for (const label of ["Send", "Save edit", "Regenerate"])
       expect(disabled(html, label)).toBe(true);
     expect(html).toMatch(/<textarea[^>]*disabled=""/);
+  });
+
+  it("warns on a draft unlocked after an unconfirmed send, and leaves it sendable", () => {
+    const html = draft({ unconfirmedSend: true });
+    expect(html).toContain(
+      "An earlier send of this follow-up was not confirmed. Check the mailbox&#x27;s Sent folder before sending again.",
+    );
+    expect(disabled(html, "Send")).toBe(false);
+    expect(draft()).not.toContain("An earlier send of this follow-up");
   });
 
   it("shows a reply's subject as fixed text with a note, not as a field", () => {
@@ -161,5 +174,70 @@ describe("the save toast", () => {
       );
     for (const outcome of ["no_answer", "voicemail", "not_interested", "do_not_contact"] as const)
       expect(followupHint(outcome)).toBe("");
+  });
+});
+
+describe("the follow-up card in the page", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  async function mounted(node: React.ReactElement) {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(node));
+    return { host, unmount: () => act(async () => root.unmount()) };
+  }
+
+  it("keeps Ctrl/Cmd+Enter in its editor, away from the call log's shortcut", async () => {
+    const pageKeys = vi.fn();
+    document.addEventListener("keydown", pageKeys);
+    const { host, unmount } = await mounted(
+      <FollowupDraft
+        followup={followup()}
+        busy={false}
+        onSave={noop}
+        onRegenerate={noop}
+        onSend={noop}
+      />,
+    );
+    const body = host.querySelector("textarea")!;
+    const press = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      body.dispatchEvent(event);
+      return event;
+    };
+    press({ ctrlKey: true });
+    press({ metaKey: true });
+    expect(pageKeys).not.toHaveBeenCalled();
+    // A plain Enter is the body's own: a new line, nothing prevented.
+    expect(press({}).defaultPrevented).toBe(false);
+    expect(pageKeys).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", pageKeys);
+    await unmount();
+  });
+
+  it("reads the follow-up again each time it is shown, whatever is cached", async () => {
+    const reads = vi
+      .spyOn(api, "callFollowup")
+      .mockResolvedValue({ followup: followup({ stale: { reason: "The offer changed." } }) });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+    client.setQueryData(callFollowupKey(4), { followup: followup() });
+    const card = (
+      <QueryClientProvider client={client}>
+        <CallFollowupCard call={call()} me={jo} />
+      </QueryClientProvider>
+    );
+    const first = await mounted(card);
+    await vi.waitFor(() => expect(first.host.textContent).toContain("The offer changed."));
+    await first.unmount();
+    const again = await mounted(card);
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    await again.unmount();
+    reads.mockRestore();
   });
 });

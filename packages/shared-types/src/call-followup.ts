@@ -27,6 +27,8 @@ export interface CallFollowupView {
   /** A send was started and is not confirmed. It is never started again. */
   sendStartedAt?: string;
   sentAt?: string;
+  /** An earlier send of it was given up as unconfirmed: it may have gone out. */
+  unconfirmedSend?: true;
 }
 
 /** `GET /api/calls/:id/followup`, and the answer of each write. */

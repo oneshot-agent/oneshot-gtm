@@ -19,6 +19,8 @@ export interface CallFollowupRow {
   createdAt: string;
   sendStartedAt: string | null;
   sentAt: string | null;
+  /** When the send began that was given up as unconfirmed; cleared by a new draft. */
+  unconfirmedAt: string | null;
 }
 
 interface Row {
@@ -30,6 +32,7 @@ interface Row {
   created_at: string;
   send_started_at: string | null;
   sent_at: string | null;
+  unconfirmed_at: string | null;
 }
 
 function toRow(row: Row): CallFollowupRow {
@@ -50,6 +53,7 @@ function toRow(row: Row): CallFollowupRow {
     createdAt: row.created_at,
     sendStartedAt: row.send_started_at,
     sentAt: row.sent_at,
+    unconfirmedAt: row.unconfirmed_at,
   };
 }
 
@@ -93,7 +97,7 @@ export class CallFollowupStore {
       .query<{ revision: number }, [string, string | null, string, string, number, number]>(
         `UPDATE call_followups
             SET draft_json = ?, offer_key = ?, context_key = ?, created_at = ?,
-                revision = revision + 1
+                unconfirmed_at = NULL, revision = revision + 1
           WHERE ${OPEN} RETURNING revision`,
       )
       .get(json, input.offerKey, input.contextKey, input.at, input.callId, input.read);
@@ -134,8 +138,22 @@ export class CallFollowupStore {
   }
 
   /**
-   * Record the accepted send of the claim taken at `at`, keeping `draft` as
-   * the email that went out. False when that claim no longer holds the row.
+   * Give up a claim whose send was never confirmed: the draft is open again,
+   * and the row remembers that send (`unconfirmedAt`).
+   */
+  releaseUnconfirmed(input: { callId: number; at: string }): void {
+    this.db
+      .prepare(
+        `UPDATE call_followups SET unconfirmed_at = send_started_at, send_started_at = NULL
+          WHERE call_id = ? AND send_started_at = ? AND sent_at IS NULL`,
+      )
+      .run(input.callId, input.at);
+  }
+
+  /**
+   * Record an accepted send that began at `at`, keeping `draft` as the email
+   * that went out, whoever holds the row by now: the email exists. False
+   * when the follow-up was already recorded as sent.
    */
   markSent(input: {
     callId: number;
@@ -146,10 +164,11 @@ export class CallFollowupStore {
     return (
       this.db
         .prepare(
-          `UPDATE call_followups SET sent_at = ?, draft_json = ?
-            WHERE call_id = ? AND send_started_at = ? AND sent_at IS NULL`,
+          `UPDATE call_followups
+              SET sent_at = ?, draft_json = ?, send_started_at = COALESCE(send_started_at, ?)
+            WHERE call_id = ? AND sent_at IS NULL`,
         )
-        .run(input.sentAt, JSON.stringify(input.draft), input.callId, input.at).changes > 0
+        .run(input.sentAt, JSON.stringify(input.draft), input.at, input.callId).changes > 0
     );
   }
 }

@@ -964,6 +964,20 @@ describe("evidence-aware prompts (#790)", () => {
     expect(modelInputs[0]).toContain("EVIDENCE_CLAUSE: were running Playwright");
   });
 
+  it("the connection request does not count a call follow-up as an unanswered email", async () => {
+    firstTouch({});
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: PLAY,
+      stepIndex: -1,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "the outline", body: "as promised", label: "call follow-up" },
+    });
+    await previewPayload();
+    expect(modelInputs[0]).toMatch(/emailed 1 time on this and did not reply/);
+  });
+
   it("a first call and a call follow-up emailed since are not an unanswered email", async () => {
     sql(`UPDATE prospects SET title = 'CEO', company = 'Tavora', email = 'dana@usetavora.example'`);
     firstTouch({ buyerType: "startup" });

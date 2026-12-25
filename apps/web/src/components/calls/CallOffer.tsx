@@ -45,6 +45,7 @@ export function CallOffer({ row, disabled = false }: { row: Row; disabled?: bool
       await qc.invalidateQueries({ queryKey: callOfferKey(row) });
       void qc.invalidateQueries({ queryKey: ["queue"] });
       void qc.invalidateQueries({ queryKey: ["cadences"] });
+      void qc.invalidateQueries({ queryKey: ["call-followup"] });
       toast.success("offer switched · writing the brief for it");
     },
     onError: (err) => {

@@ -477,6 +477,7 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["queue"] });
       void qc.invalidateQueries({ queryKey: ["person", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
+      void qc.invalidateQueries({ queryKey: ["call-followup"] });
       // A logged call leaves the live bar.
       void qc.invalidateQueries({ queryKey: liveCallsKey });
       if (!already)
