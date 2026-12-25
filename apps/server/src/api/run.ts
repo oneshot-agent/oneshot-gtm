@@ -656,7 +656,10 @@ export function targetMatchesQueueRow(
  * Each target's queue row as one read finds it, by target index: null for no
  * row then, whatever exists a moment later. Exported for its test.
  */
-export function queueRowsAtIntake(playName: string, body: RunPlayRequest): Array<QueueRow | null> {
+export function queueRowsAtIntake(
+  playName: string,
+  body: RunPlayRequest,
+): Array<QueueRow | null> | undefined {
   const keys = Array.isArray(body.dedupeKeys) ? body.dedupeKeys : [];
   const ledger = getLedger();
   const read = (): Array<QueueRow | null> =>
@@ -669,7 +672,8 @@ export function queueRowsAtIntake(playName: string, body: RunPlayRequest): Array
   try {
     return ledger.inTransaction(read);
   } catch {
-    return body.targets.map(() => null);
+    // No snapshot: each check reads its row itself, as before.
+    return undefined;
   }
 }
 

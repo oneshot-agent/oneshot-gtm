@@ -1,6 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { getLedger } from "@oneshot-gtm/core";
-import { persistDraftsToQueue, queueOffersFor, queueRevisionsFor } from "../src/api/run.ts";
+import {
+  mismatchedQueueTargets,
+  persistDraftsToQueue,
+  queueOffersFor,
+  queueRevisionsFor,
+  queueRowsAtIntake,
+} from "../src/api/run.ts";
 
 // A /run preview replaces an approved row's draft; the drain's live-refusal
 // marker must survive it, or each preview would hand the row another redraft.
@@ -291,4 +297,20 @@ it("a /run never writes an offer onto a row that did not exist when it was check
   expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({
     offer: { offer: "old" },
   });
+});
+
+it("a /run whose one read of its rows fails still checks each row against its target", () => {
+  queued("paired", OLD);
+  const body = {
+    dryRun: true,
+    targets: [{ name: "Someone Else", email: "other@acme.example", handle: "other" }],
+    dedupeKeys: ["paired"],
+  };
+  const failed = vi.spyOn(getLedger(), "inTransaction").mockImplementationOnce(() => {
+    throw new Error("database is locked");
+  });
+  const intake = queueRowsAtIntake("stack-consolidation", body);
+  failed.mockRestore();
+  expect(intake).toBeUndefined();
+  expect(mismatchedQueueTargets("stack-consolidation", body, intake)).toEqual([0]);
 });

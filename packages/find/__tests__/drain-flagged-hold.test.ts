@@ -499,6 +499,27 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(getLedger().getQueueRow(id)!.payload_json).toBe(before);
   });
 
+  it("a dry run drops a draft written from the offer the row held before an edit made while it was prepared", async () => {
+    // The offer is edited after the drain took the row and before its target is built from it.
+    prepare = (row) => {
+      vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+      const edit = { id: row.id, patch: { offer: { offer: "edited while preparing" } } };
+      expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
+        true,
+      );
+      return row;
+    };
+    const id = approve();
+    runMock.mockResolvedValueOnce(drafted([]));
+    expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([
+      {
+        id,
+        message: "the row's offer or draft changed during this dry run; its draft was not kept",
+      },
+    ]);
+    expect(getLedger().getQueueRow(id)!.last_draft_json).toBeNull();
+  });
+
   it("a dry run keeps its draft when the row changed but its offer did not", async () => {
     const id = approve();
     runMock.mockImplementationOnce(async () => {
