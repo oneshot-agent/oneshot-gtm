@@ -1370,12 +1370,11 @@ export function firstCallPlayMismatch(rowPlay: string, named: string): string {
 
 /**
  * The queue row a call settles (docs/calls.md), by one rule. A call already
- * bound keeps its row. Otherwise a first log binds the row named for it, and
- * only while that row is this prospect's and still waits for its first call;
- * a named row that no longer does answers with a `notice`. The row is named
- * by the request (`firstTouchQueueId`), or, for a bridged call, by its start
- * alone (`callFirstTouchChoice`): the page that saves it cannot change it.
- * Any other call, and a correction of an unbound one, has no row.
+ * bound keeps its row. Otherwise a first log binds the row named for it, only
+ * while that row is this prospect's and still waits for its first call; one
+ * that no longer does answers with a `notice`. The request names the row
+ * (`firstTouchQueueId`); for a bridged call only its start does
+ * (`callFirstTouchChoice`). Any other call has no row.
  */
 function firstTouchRow(
   prospectId: number,
