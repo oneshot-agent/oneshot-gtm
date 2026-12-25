@@ -1,26 +1,31 @@
 import type { Database } from "bun:sqlite";
+import type { DealOutcome } from "@oneshot-gtm/shared-types";
+import { prospectOfferStamp } from "./ledger-offer-stats.ts";
 import { toSqliteUtc } from "./time.ts";
 
 /**
  * Deal-outcome (`deal_outcomes`) persistence over a raw Database handle: the
- * founder-recorded meeting/SQL/deal-won/deal-lost/ghosted funnel, independent
- * of the calendar-driven meeting outcomes in `ledger-meetings.ts`. Extracted
+ * founder-recorded meeting/SQL/paid-pilot/deal-won/deal-lost/ghosted funnel,
+ * independent of the calendar-driven meeting outcomes in `ledger-meetings.ts`. Extracted
  * from `Ledger` (issue #751); `Ledger` delegates every method here unchanged.
  */
 
+/** Record a deal outcome, under the offer the prospect has at this moment (`prospectOfferStamp`). */
 export function recordOutcome(
   db: Database,
   input: {
     prospectId: number;
     playName?: string;
-    outcome: "meeting_booked" | "sql_qualified" | "deal_won" | "deal_lost" | "ghosted";
+    outcome: DealOutcome;
     amountUsd?: number;
     notes?: string;
   },
 ): number {
+  const offer = prospectOfferStamp(db, input);
   const stmt = db.prepare(`
-    INSERT INTO deal_outcomes(prospect_id, play_name, outcome, amount_usd, notes)
-    VALUES(?, ?, ?, ?, ?)
+    INSERT INTO deal_outcomes(prospect_id, play_name, outcome, amount_usd, notes,
+                              named_offer_id, named_offer_version, offer_key)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
     input.prospectId,
@@ -28,6 +33,9 @@ export function recordOutcome(
     input.outcome,
     input.amountUsd ?? null,
     input.notes ?? null,
+    offer.named?.id ?? null,
+    offer.named?.version ?? null,
+    offer.offerKey,
   );
   return Number(result.lastInsertRowid);
 }

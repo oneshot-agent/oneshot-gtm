@@ -110,6 +110,25 @@ A field counts as suggested while its text started from the transcript, even aft
 
 **What later outreach reads.** Follow-up emails and the next call brief read your saved note, these three fields and your confirmed commitments, from the latest three conversations. They never read the transcript's suggestion. Calls that reached nobody (no answer, voicemail, gatekeeper) are listed apart as attempts, the latest three, with the instruction that no conversation happened and none may be mentioned or implied. A call that reached the wrong person or number is left out.
 
+## Results by offer
+
+**Measure → Offers** shows what each version of a named offer led to: one row per version, and one for calls and deals made with no named offer. A call counts under the version it kept, and a deal under the version it was recorded under, so editing a named offer starts a new row and leaves the old one as it was. The time range picked on Measure applies.
+
+| Column                  | What it counts                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Attempts                | Logged calls made with that version, whatever the outcome.                                                    |
+| Conversations           | Those where you spoke with the prospect.                                                                      |
+| Objections, next steps  | What you saved in those two fields, grouped ignoring capitals, the five most frequent.                        |
+| Paid pilots             | Prospects with a paid pilot recorded.                                                                         |
+| Open pilots             | Of those, the ones with nothing recorded since as won, lost or ghosted. An open pilot is never a loss.        |
+| Contracts               | Prospects with a won deal.                                                                                    |
+| Losses                  | Prospects recorded as lost or ghosted.                                                                        |
+| Median days to contract | From the prospect's first logged call with that version to the won deal. No other column is computed from it. |
+
+Objections and next steps are read only from what you confirmed. The transcript's suggestion is never counted.
+
+**Recording a paid pilot.** Log the outcome `pilot_paid` for the prospect: the trophy button on their row in **Cadences**, or **Log outcome** under an email reply. `deal_won` records the contract, and `deal_lost` or `ghosted` a loss. An outcome is recorded under the offer of the prospect's latest call where you spoke. With no such call, or one that kept no offer, it is the offer their sequence carries. An outcome with no offer on record counts in the row for no named offer.
+
 ## Ringing your phone (bridged calls)
 
 OneShot rings you first. After you answer, the dashboard checks the prospect's eligibility again, then asks OneShot to connect you. The prospect sees your verified number. With no verified phone, **Call** opens a `tel:` link for manual dialing.

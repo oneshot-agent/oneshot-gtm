@@ -79,6 +79,7 @@ import type {
   LogMeetingOutcomeRequest,
   MeetingsResult,
   NavSummary,
+  OfferMeasureView,
   OutcomeByPlay,
   OutcomeRequest,
   PackApplyResult,
@@ -453,6 +454,10 @@ export const api = {
     const qs = q.toString();
     return getJson<CallTechniqueMeasureView>(`/measure/calls${qs ? `?${qs}` : ""}`);
   },
+  measureOffers: (sinceDays?: number) =>
+    getJson<OfferMeasureView>(
+      `/measure/offers${sinceDays != null ? `?sinceDays=${sinceDays}` : ""}`,
+    ),
   measureSpendSeries: (sinceDays?: number) =>
     getJson<SpendSeries>(
       `/measure/spend-series${sinceDays != null ? `?sinceDays=${sinceDays}` : ""}`,

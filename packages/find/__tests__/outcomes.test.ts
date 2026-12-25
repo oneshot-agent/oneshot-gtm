@@ -53,8 +53,10 @@ describe("labelSentRow", () => {
     expect(labelSentRow(raw({ first_channel_reply_at: "x" }), "none", NOW).outcome).toBe("reply");
     expect(labelSentRow(raw({ deal_rank: 2 }), "none", NOW).outcome).toBe("meeting");
     expect(
-      labelSentRow(raw({ first_email_reply_at: "x", deal_rank: 4 }), "none", NOW).outcome,
+      labelSentRow(raw({ first_email_reply_at: "x", deal_rank: 5 }), "none", NOW).outcome,
     ).toBe("revenue");
+    // A paid pilot (4) is positive, and never revenue.
+    expect(labelSentRow(raw({ deal_rank: 4 }), "none", NOW).outcome).toBe("qualified");
     expect(labelSentRow(raw(), "qualified", NOW).outcome).toBe("qualified");
   });
 

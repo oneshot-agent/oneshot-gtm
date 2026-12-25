@@ -5,18 +5,21 @@ import {
   getLedger,
   loadConfig,
   logEvent,
+  namedOffersOf,
   outcomeToValueTag,
   readLinkedInMeasure,
   tagOutcomeValue,
   volumeGoalPerDayOf,
   workspaceNameForHome,
 } from "@oneshot-gtm/core";
+import { DEAL_OUTCOMES } from "@oneshot-gtm/shared-types";
 import type {
   CallTechniqueMeasureView,
   EventsByPlay,
   FunnelDay,
   FunnelFinderDay,
   FunnelView,
+  OfferMeasureView,
   OutcomeByPlay,
   OutcomeRequest,
   RocsGoalView,
@@ -116,11 +119,8 @@ export function measureLinkedIn(req: Request): Response {
   return jsonResponse(view, 200, req);
 }
 
-/**
- * Call funnel split by script technique (`GET /api/measure/calls`).
- * Filters: `sinceDays`, `play`.
- */
-export function measureCalls(req: Request): Response {
+/** The `sinceDays` and `play` filters of the call panels, or the 400 that refuses them. */
+function readCallFilters(req: Request): { sinceIso?: string; playName?: string } | Response {
   const url = new URL(req.url);
   const sinceDays = readPeriodDays(req);
   if (sinceDays != null && sinceDays <= 0) {
@@ -135,10 +135,33 @@ export function measureCalls(req: Request): Response {
     sinceIso = sinceDate.toISOString();
   }
   const playName = url.searchParams.get("play")?.trim() || undefined;
-  const stats = getLedger().callTechniqueStats({
-    ...(sinceIso ? { sinceIso } : {}),
-    ...(playName ? { playName } : {}),
-  });
+  return { ...(sinceIso ? { sinceIso } : {}), ...(playName ? { playName } : {}) };
+}
+
+/**
+ * Results by named offer version (`GET /api/measure/offers`), each with the
+ * offer's name as configured now. Filters: `sinceDays`, `play`.
+ */
+export function measureOffers(req: Request): Response {
+  const filters = readCallFilters(req);
+  if (filters instanceof Response) return filters;
+  const names = new Map(namedOffersOf(loadConfig()).map((o) => [o.id, o.name]));
+  const payload: OfferMeasureView = {
+    offers: getLedger()
+      .offerVersionStats(filters)
+      .map((row) => Object.assign(row, { name: (row.named && names.get(row.named.id)) || null })),
+  };
+  return jsonResponse(payload, 200, req);
+}
+
+/**
+ * Call funnel split by script technique (`GET /api/measure/calls`).
+ * Filters: `sinceDays`, `play`.
+ */
+export function measureCalls(req: Request): Response {
+  const filters = readCallFilters(req);
+  if (filters instanceof Response) return filters;
+  const stats = getLedger().callTechniqueStats(filters);
   let workspace = DEFAULT_WORKSPACE;
   try {
     workspace = workspaceNameForHome(configDir()) ?? DEFAULT_WORKSPACE;
@@ -311,9 +334,8 @@ export function measureFunnel(req: Request): Response {
 
 export async function recordOutcome(req: Request): Promise<Response> {
   const body = (await req.json()) as OutcomeRequest;
-  const allowed = ["meeting_booked", "sql_qualified", "deal_won", "deal_lost", "ghosted"];
-  if (!allowed.includes(body.outcome)) {
-    return jsonResponse({ error: `outcome must be one of: ${allowed.join(", ")}` }, 400, req);
+  if (!DEAL_OUTCOMES.includes(body.outcome)) {
+    return jsonResponse({ error: `outcome must be one of: ${DEAL_OUTCOMES.join(", ")}` }, 400, req);
   }
   const ledger = getLedger();
   const prospect = ledger.findProspectByEmail(body.email);

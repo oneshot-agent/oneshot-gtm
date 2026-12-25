@@ -2492,9 +2492,20 @@ export type StrategistFrame =
   | { kind: "done" }
   | { kind: "error"; message: string };
 
+/** What a founder records of a deal, in funnel order: a paid pilot sits between qualified and won. */
+export const DEAL_OUTCOMES = [
+  "meeting_booked",
+  "sql_qualified",
+  "pilot_paid",
+  "deal_won",
+  "deal_lost",
+  "ghosted",
+] as const;
+export type DealOutcome = (typeof DEAL_OUTCOMES)[number];
+
 export interface OutcomeRequest {
   email: string;
-  outcome: "meeting_booked" | "sql_qualified" | "deal_won" | "deal_lost" | "ghosted";
+  outcome: DealOutcome;
   playName?: string;
   amountUsd?: number;
   notes?: string;
@@ -2780,6 +2791,7 @@ export * from "./offer-similarity.ts";
 export * from "./linkedin-template.ts";
 export * from "./calls.ts";
 export * from "./named-offers.ts";
+export * from "./offer-stats.ts";
 export * from "./prospect-metrics.ts";
 
 /** GET /api/linkedin/invites: LinkedIn invites left today (workspace share and account). */

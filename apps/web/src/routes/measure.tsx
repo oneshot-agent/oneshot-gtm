@@ -1,5 +1,6 @@
 import { Explain } from "../components/primitives/Explain.tsx";
 import { CallTechniqueSection } from "../components/CallTechniqueSection.tsx";
+import { OfferResultsSection } from "../components/OfferResultsSection.tsx";
 import { LinkedInFunnelSection } from "../components/LinkedInFunnelSection.tsx";
 import { ProspectsPerDaySection } from "../components/ProspectsPerDaySection.tsx";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -414,6 +415,7 @@ function MeasurePage() {
       </section>
 
       <CallTechniqueSection sinceDays={sinceDays} />
+      <OfferResultsSection sinceDays={sinceDays} />
       <LinkedInFunnelSection sinceDays={sinceDays} />
     </div>
   );

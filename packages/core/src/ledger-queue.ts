@@ -2828,6 +2828,7 @@ export class QueueStore {
    * else an email join (LOWER/TRIM defeats the index: acceptable, this is an
    * offline report path over hundreds of rows). `COALESCE(kind,'human')` is
    * mandatory: pre-v23 replies have NULL kind and read as human everywhere.
+   * A paid pilot ranks between qualified and won.
    * `deal_lost`/`ghosted` map to no rank on purpose: deal_outcomes is
    * positives-only by construction (the cadences modal offers only the three
    * positive states), so its absence is never evidence of failure.
@@ -2855,7 +2856,8 @@ export class QueueStore {
                 (SELECT MIN(ce.occurred_at) FROM channel_events ce
                   WHERE ce.prospect_id = COALESCE(q.prospect_id, p.id)
                     AND ce.event_type = 'reply') AS first_channel_reply_at,
-                (SELECT MAX(CASE d.outcome WHEN 'deal_won' THEN 4
+                (SELECT MAX(CASE d.outcome WHEN 'deal_won' THEN 5
+                                           WHEN 'pilot_paid' THEN 4
                                            WHEN 'sql_qualified' THEN 3
                                            WHEN 'meeting_booked' THEN 2
                                            ELSE NULL END)
