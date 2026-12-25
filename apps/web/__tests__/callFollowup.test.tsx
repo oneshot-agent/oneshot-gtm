@@ -83,8 +83,8 @@ describe("the follow-up draft", () => {
     });
     expect(stale).toContain("The offer changed since this call.");
     expect(disabled(stale, "Send")).toBe(true);
-    // The offer made on the call is all a new draft could restate.
-    expect(disabled(stale, "Regenerate")).toBe(true);
+    // Either kind of stale draft is written again with Regenerate.
+    expect(disabled(stale, "Regenerate")).toBe(false);
     const notes = draft({ stale: { cause: "notes", reason: "Your notes changed." } });
     expect(disabled(notes, "Send")).toBe(true);
     expect(disabled(notes, "Regenerate")).toBe(false);
@@ -93,10 +93,12 @@ describe("the follow-up draft", () => {
     expect(disabled(flagged, "Send")).toBe(true);
   });
 
-  it("locks everything while a send is unconfirmed", () => {
+  it("locks the text while a send is being confirmed, and leaves Send to try it again", () => {
     const html = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
-    expect(html).toContain("is not confirmed");
-    for (const label of ["Send", "Save", "Regenerate"]) expect(disabled(html, label)).toBe(true);
+    expect(html).toContain("is being confirmed");
+    for (const label of ["Save", "Regenerate"]) expect(disabled(html, label)).toBe(true);
+    expect(disabled(html, "Send")).toBe(false);
+    expect(html).toMatch(/<textarea[^>]*disabled=""/);
   });
 
   it("keeps a threaded subject fixed, and shows a sent follow-up as read-only", () => {

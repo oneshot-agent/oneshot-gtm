@@ -63,6 +63,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
 
 const { Ledger } = await import("../../core/src/ledger.ts");
 const { outboundSendKey, sendEmail } = await import("../../core/src/oneshot.ts");
+const { offerSnapshotRef } = await import("../../core/src/ledger-calls.ts");
 const { recordCall } = await import("../src/_calls.ts");
 const {
   CALL_FOLLOWUP_STEP,
@@ -70,8 +71,14 @@ const {
   callFollowupFor,
   draftCallFollowup,
   saveCallFollowup,
-  sendCallFollowup,
+  sendCallFollowup: sendFollowup,
 } = await import("../src/_call-followup.ts");
+const { voiceBlock } = await import("../src/_lib.ts");
+
+/** How long a started send holds a follow-up here, as the route passes it. */
+const STALE_MS = 15 * 60_000;
+const sendCallFollowup = (input: Omit<Parameters<typeof sendFollowup>[0], "staleMs">) =>
+  sendFollowup({ ...input, staleMs: STALE_MS });
 
 let ledger: InstanceType<typeof Ledger>;
 /** Payment holds and contact touches are kept per send key outside the ledger: fresh for each test. */
@@ -283,6 +290,29 @@ describe("drafting a call follow-up", () => {
     expect(prompt).not.toMatch(/SUGGESTED-|TRANSCRIPT-LINE|EARLIER-CALL/);
     // No earlier email: nothing to recap.
     expect(prompt).not.toContain("PRIOR EMAILS (already sent");
+    // The whole input, byte for byte: the offer the call kept is still theirs, so it is one block.
+    const input = [
+      "FOUNDER: Sam Vale",
+      "PRODUCT: Renewal tracking for operations teams",
+      "PROSPECT: Dana Reyes",
+      "ROLE: Chief Operating Officer",
+      "COMPANY: Acme Freight",
+      "",
+      `CALL (${ledger.getCall(callId)!.startedAt.slice(0, 10)}, logged: Interested; what the founder confirmed):`,
+      `Note: ${NOTES.note}`,
+      `Objection: ${NOTES.objection}`,
+      `Current process: ${NOTES.currentProcess}`,
+      `Next step: ${NOTES.nextStep}`,
+      "",
+      `CALL OFFER (what the founder offered on the call): ${OFFER.offer}`,
+      `RETURN (what they get back): ${OFFER.return}`,
+      `HOW (how the product delivers it): ${OFFER.steps}`,
+      "",
+      voiceBlock("followup").text,
+      "",
+      "PROSPECT_FIRST_NAME: Dana",
+    ].join("\n");
+    expect(prompt.endsWith(`\n${input}`)).toBe(true);
   });
 
   it("holds a draft that states a price, until the founder edits it out", async () => {
@@ -317,14 +347,10 @@ describe("drafting a call follow-up", () => {
 });
 
 describe("a stale call follow-up", () => {
-  it("goes stale when the prospect's offer is switched, and is not sent or redrafted", async () => {
+  it("goes stale when the prospect's offer is switched, and a regeneration writes toward the new one", async () => {
     const { prospectId, callId } = await drafted("not_now");
-    ledger.setCadenceOffer({
-      prospectId,
-      playName: PLAY,
-      offer: { ...OFFER, offer: "Cut one vendor this quarter" },
-      origin: "derived",
-    });
+    const switched = { ...OFFER, offer: "Cut one vendor this quarter" };
+    ledger.setCadenceOffer({ prospectId, playName: PLAY, offer: switched, origin: "derived" });
     const stale = callFollowupFor(callId, OWNER)!;
     expect(stale.stale).toMatchObject({ cause: "offer" });
     const refused = await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }));
@@ -333,10 +359,51 @@ describe("a stale call follow-up", () => {
     // The refusal gave the claim back, and the call still has the offer it was made with.
     expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sendStartedAt");
     expect(ledger.getCall(callId)!.offer).toMatchObject({ offer: OFFER.offer });
-    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual(
-      refused,
+    responses.push(DRAFT);
+    const again = await draftCallFollowup({ callId, actor: OWNER, revision: 1 });
+    expect(again).toMatchObject({ revision: 2 });
+    expect(again).not.toHaveProperty("stale");
+    expect(ledger.callFollowups.get(callId)!.offerKey).toBe(ledger.offerVersionKey(switched));
+    // Both offers, each under its own label, and the rule that keeps them apart.
+    const prompt = prompts[1]!;
+    expect(prompt).toContain(`CALL OFFER (what the founder offered on the call): ${OFFER.offer}`);
+    expect(prompt).toContain(
+      "CURRENT OFFER (the founder's offer for this firm now; it replaced CALL OFFER after the call): Cut one vendor this quarter",
     );
-    expect(prompts).toHaveLength(1);
+    expect(prompt).toContain(`CURRENT RETURN (what they get back): ${OFFER.return}`);
+    expect(prompt).toContain(
+      "Never say or imply it was discussed, offered or agreed on the call unless a CALL line says so.",
+    );
+    expect(prompts[0]).not.toContain("CURRENT OFFER (the founder's offer");
+    expect((await sendCallFollowup({ callId, actor: OWNER, revision: 2 })).sentAt).toBeTruthy();
+    expect(emailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("with no offer today, writes from the one the call kept, or from the notes alone", async () => {
+    const kept = { key: "0123456789abcdef", ...OFFER };
+    const person = (email: string) => ledger.upsertProspect({ name: "Lee Park", email });
+    const call = (prospectId: number, offer?: typeof kept) =>
+      ledger.insertCall({
+        prospectId,
+        startedAt: "2026-03-02T10:00:00.000Z",
+        outcome: "interested",
+        note: "Wants the outline.",
+        ...(offer ? { offer: { ...offer, ref: offerSnapshotRef(offer) } } : {}),
+      });
+    const withOffer = call(person("lee@acme.test"), kept);
+    const bare = call(person("kim@acme.test"));
+    responses.push(DRAFT, DRAFT);
+    for (const callId of [withOffer, bare]) {
+      const followup = await draftCallFollowup({ callId, actor: OWNER });
+      expect(followup).not.toHaveProperty("stale");
+      expect(ledger.callFollowups.get(callId)!.offerKey).toBeNull();
+    }
+    expect(prompts[0]).toContain(
+      `CALL OFFER (what the founder offered on the call): ${OFFER.offer}`,
+    );
+    expect(prompts[1]).not.toContain("CALL OFFER (what the founder offered");
+    for (const prompt of prompts)
+      expect(prompt).not.toContain("CURRENT OFFER (the founder's offer");
   });
 
   it("goes stale when the confirmed notes change, and a regeneration replaces it", async () => {
@@ -605,26 +672,30 @@ describe("sending a call follow-up", () => {
     expect(followupEvents(prospectId)).toHaveLength(1);
   });
 
+  const T0 = new Date("2026-03-02T10:00:00.000Z");
+  const after = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
+  const sendKey = (callId: number) =>
+    outboundSendKey({ play: "call-followup", who: `call:${callId}`, step: "sent" });
+  const held = expect.stringContaining(
+    "a send of this follow-up was started and is being confirmed",
+  );
+  const retryAfter = expect.stringContaining("Send can be tried again 15 minutes after it started");
+
   it("keeps the claim when the send's outcome is unknown, and says so", async () => {
     const { prospectId, callId } = await drafted();
     emailMock.mockRejectedValueOnce(
       Object.assign(new Error("polling timed out"), { name: "JobTimeoutError", jobId: "job-1" }),
     );
-    const unknown = await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }));
-    expect(unknown.status).toBe(409);
+    const send = (now: Date) => sendCallFollowup({ callId, actor: OWNER, revision: 1, now });
+    const unknown = await refusal(() => send(T0));
+    expect(unknown).toMatchObject({ status: 409, message: retryAfter });
     expect(unknown.message).toContain("may have gone out");
-    expect(unknown.message).toContain("it is not sent again from here");
-    expect(callFollowupFor(callId, OWNER)!.sendStartedAt).toBeTruthy();
+    expect(callFollowupFor(callId, OWNER)!.sendStartedAt).toBe(T0.toISOString());
     expect(followupEvents(prospectId)).toEqual([]);
-    const held = expect.stringContaining(
-      "a send of this follow-up was started and is not confirmed",
-    );
-    expect(
-      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
-    ).toMatchObject({
-      status: 409,
-      message: held,
-    });
+    // Inside the window nothing takes the follow-up over, and nothing changes it.
+    const second = await refusal(() => send(after(14)));
+    expect(second).toMatchObject({ status: 409, message: held });
+    expect(second).toMatchObject({ message: retryAfter });
     expect(
       await refusal(() =>
         saveCallFollowup({ callId, actor: OWNER, revision: 1, subject: "s", body: "b" }),
@@ -632,12 +703,64 @@ describe("sending a call follow-up", () => {
     ).toMatchObject({ status: 409, message: held });
     expect(
       await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 })),
-    ).toMatchObject({
-      status: 409,
-      message: held,
-    });
+    ).toMatchObject({ status: 409, message: held });
+    expect(callFollowupFor(callId, OWNER)!.sendStartedAt).toBe(T0.toISOString());
+    // Past it, a retry takes the claim; the send is still unresolved, so nothing is dispatched.
+    expect(await refusal(() => send(after(16)))).toMatchObject({ status: 409, message: held });
+    expect(callFollowupFor(callId, OWNER)!.sendStartedAt).toBe(after(16).toISOString());
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    // The Sent check found it accepted: the next retry records it without sending again.
+    ledger.outboundSends.mark(sendKey(callId), "confirmed", { messageId: "mail-late" });
+    const sent = await send(after(40));
+    expect(sent.sentAt).toBeTruthy();
+    expect(sent).not.toHaveProperty("sendStartedAt");
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ messageRef: "mail-late" });
+    expect(followupEvents(prospectId)).toHaveLength(1);
     expect(emailMock).toHaveBeenCalledTimes(1);
     expect(prompts).toHaveLength(1);
+  });
+
+  it("records a send that went out and was never recorded, without sending it again", async () => {
+    const { prospectId, callId } = await drafted();
+    const send = (now: Date) => sendCallFollowup({ callId, actor: OWNER, revision: 1, now });
+    // The provider accepts the email, then the process stops before the touch is written.
+    const record = vi.spyOn(ledger, "recordSequenceEvent").mockImplementationOnce(() => {
+      throw new Error("stopped before the record");
+    });
+    await expect(send(T0)).rejects.toThrow("stopped before the record");
+    record.mockRestore();
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(followupEvents(prospectId)).toEqual([]);
+    expect(callFollowupFor(callId, OWNER)).toMatchObject({ sendStartedAt: T0.toISOString() });
+    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sentAt");
+    expect(await refusal(() => send(after(5)))).toMatchObject({ status: 409, message: held });
+    // The notes change meanwhile. The email is out, so its record is not held back as stale.
+    recordCall(
+      prospectId,
+      {
+        outcome: "interested",
+        callId,
+        nextStep: "Call again on Monday.",
+        read: { outcome: "interested", nextStep: NOTES.nextStep },
+      },
+      new Date(),
+      null,
+      "owner",
+    );
+    expect(callFollowupFor(callId, OWNER)!.stale).toMatchObject({ cause: "notes" });
+    const sent = await send(after(16));
+    expect(sent.sentAt).toBeTruthy();
+    expect(sent).not.toHaveProperty("stale");
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ messageRef: "req-followup" });
+    expect(followupEvents(prospectId)).toHaveLength(1);
+    expect(JSON.parse(followupEvents(prospectId)[0]!.metadata_json!).body).toBe(
+      JSON.parse(DRAFT).body,
+    );
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(await refusal(() => send(after(60)))).toMatchObject({
+      status: 409,
+      message: "this follow-up was sent; it can't be changed or sent again",
+    });
   });
 
   it("refuses an edit and a regeneration while a send is in flight", async () => {

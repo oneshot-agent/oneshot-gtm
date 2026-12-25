@@ -28,6 +28,7 @@ import {
   sendEmail,
   sliceText,
   trackSend,
+  transportAccepted,
   type CallFollowupRow,
   type EmailThread,
   type ProspectRecord,
@@ -56,12 +57,15 @@ const NO_PLAY = "call-followup";
 export const CALL_FOLLOWUP_STEP = -1;
 
 const OFFER_CHANGED =
-  "The prospect's offer changed since this call. A follow-up is written from the offer made on the call, so this one is not sent.";
+  "The prospect's offer changed after this was drafted. Regenerate it to write toward the offer they have now.";
 const NOTES_CHANGED =
   "What you saved for this call changed after this was drafted. Regenerate it to use the call as it stands.";
 const CHANGED_ELSEWHERE = "this follow-up was changed elsewhere; reload it and try again";
 const SEND_HELD =
-  "a send of this follow-up was started and is not confirmed: it is under way, or its outcome is unknown. Check the Sent folder; it is not sent again from here.";
+  "a send of this follow-up was started and is being confirmed: it is under way, or its outcome is unknown. Check the Sent folder before writing to them another way.";
+/** What a refused Send adds: when the held send can be tried again. */
+const retryHint = (staleMs: number) =>
+  ` Send can be tried again ${Math.round(staleMs / 60_000)} minutes after it started; an email already accepted is recorded, not sent twice.`;
 
 /** Thrown for a request refused here; the route answers with its status and message. */
 export class CallFollowupError extends Error {
@@ -154,10 +158,10 @@ function playOf(call: CallRecordView): string | null {
   return briefPlay(call.prospectId, call.playName);
 }
 
-/** The version key of the prospect's offer today, read as the call brief reads it; null for none. */
-function currentOfferKey(call: CallRecordView, prospect: ProspectRecord): string | null {
+/** The prospect's offer today, read as the call brief reads it; null for none. */
+function currentOffer(call: CallRecordView, prospect: ProspectRecord): CallOfferSnapshot | null {
   const playName = playOf(call);
-  return (playName ? offerSnapshotOf(sequenceOffer(prospect, playName))?.key : null) ?? null;
+  return playName ? offerSnapshotOf(sequenceOffer(prospect, playName)) : null;
 }
 
 function staleOf(
@@ -165,7 +169,7 @@ function staleOf(
   prospect: ProspectRecord,
   row: Pick<CallFollowupRow, "offerKey" | "contextKey">,
 ): CallFollowupView["stale"] {
-  if (currentOfferKey(call, prospect) !== row.offerKey)
+  if ((currentOffer(call, prospect)?.key ?? null) !== row.offerKey)
     return { cause: "offer", reason: OFFER_CHANGED };
   if (contextKeyOf(call) !== row.contextKey) return { cause: "notes", reason: NOTES_CHANGED };
   return undefined;
@@ -219,11 +223,11 @@ export function callFollowupFor(callId: number, actor: CallFollowupActor): CallF
   return row ? viewOf(call, prospect, row) : null;
 }
 
-/** Why a write against `read` was refused, for the row as it stands now. */
-function writeRefusal(callId: number): never {
+/** Why a write against `read` was refused, for the row as it stands now. `hint` ends a held send's reason. */
+function writeRefusal(callId: number, hint = ""): never {
   const row = getLedger().callFollowups.get(callId);
   if (row?.sentAt) return refuse("this follow-up was sent; it can't be changed or sent again");
-  if (row?.sendStartedAt) return refuse(SEND_HELD);
+  if (row?.sendStartedAt) return refuse(SEND_HELD + hint);
   return refuse(CHANGED_ELSEWHERE, CALL_CHANGED_CODE);
 }
 
@@ -231,11 +235,14 @@ function writeRefusal(callId: number): never {
 export function callFollowupPrompt(input: {
   call: CallRecordView;
   prospect: ProspectRecord;
+  /** The offer the call kept. */
   offer: CallOfferSnapshot | null;
+  /** The prospect's offer now, when it is not the one the call kept: the email is written toward it. */
+  current?: CallOfferSnapshot | null;
   /** The emails already in the thread the follow-up replies in. */
   thread: { subject: string; body: string }[];
 }): { system: string; user: string } {
-  const { call, prospect, offer } = input;
+  const { call, prospect, offer, current } = input;
   const cfg = loadConfig();
   const outcome = CALL_OUTCOMES.find((o) => o.outcome === call.outcome)?.title ?? "";
   const firstName = firstNameFrom(prospect.name);
@@ -254,6 +261,18 @@ export function callFollowupPrompt(input: {
           `CALL OFFER (what the founder offered on the call): ${offer.offer}`,
           ...(offer.return?.trim() ? [`RETURN (what they get back): ${offer.return.trim()}`] : []),
           ...(offer.steps.trim() ? [`HOW (how the product delivers it): ${offer.steps}`] : []),
+        ]
+      : []),
+    ...(current
+      ? [
+          "",
+          `CURRENT OFFER (the founder's offer for this firm now; ${offer ? "it replaced CALL OFFER after the call" : "none was made on the call"}): ${current.offer}`,
+          ...(current.return?.trim()
+            ? [`CURRENT RETURN (what they get back): ${current.return.trim()}`]
+            : []),
+          ...(current.steps.trim()
+            ? [`CURRENT HOW (how the product delivers it): ${current.steps}`]
+            : []),
         ]
       : []),
     ...(input.thread.length > 0
@@ -301,8 +320,10 @@ function threadEmails(prospectId: number, playName: string): { subject: string; 
 /**
  * Draft the call's follow-up, or write an unsent one again. `revision` names
  * the draft being replaced (none for the first). Refused for a call that was
- * no conversation, one with nothing confirmed, and one whose offer is no
- * longer the prospect's: its draft could only be stale.
+ * no conversation and one with nothing confirmed. It is written toward the
+ * prospect's offer today and keeps that offer's key, so a later switch makes
+ * it stale and writing it again clears that. With no offer today it is
+ * written from the one the call kept.
  */
 export async function draftCallFollowup(input: {
   callId: number;
@@ -323,13 +344,18 @@ export async function draftCallFollowup(input: {
   if (confirmedOf(call).length === 0)
     refuse("save your notes on this call first: a follow-up is written from what you confirmed");
   const offer = ledger.getCallOffer(call.id);
-  const offerKey = offer?.key ?? null;
-  if (currentOfferKey(call, prospect) !== offerKey) refuse(OFFER_CHANGED);
+  const current = currentOffer(call, prospect);
   const contextKey = contextKeyOf(call);
   const play = playOf(call);
   const intro = await introOf(prospect, play);
   const thread = intro ? threadEmails(prospect.id, play!) : [];
-  const { system, user } = callFollowupPrompt({ call, prospect, offer, thread });
+  const { system, user } = callFollowupPrompt({
+    call,
+    prospect,
+    offer,
+    current: current && current.key !== offer?.key ? current : null,
+    thread,
+  });
   const messages: Parameters<typeof repairWritingLints>[0] = [
     { role: "system", content: system },
     { role: "user", content: user },
@@ -357,7 +383,7 @@ export async function draftCallFollowup(input: {
   const revision = ledger.callFollowups.write({
     callId: call.id,
     draft: { ...draft },
-    offerKey,
+    offerKey: current?.key ?? null,
     contextKey,
     read,
     at: (input.now ?? new Date()).toISOString(),
@@ -393,31 +419,38 @@ export function saveCallFollowup(input: {
 }
 
 /**
- * Send the reviewed draft, once. The row is claimed first, in one statement,
- * and everything the send depends on is read again under the claim. The email
- * goes through `sendEmail`, which refuses a suppressed or do-not-contact
- * recipient and keys the send so a retry never dispatches twice. A send that
- * certainly did not go out gives the claim back; one whose outcome is unknown
- * keeps it, and so does one that went out and could not be recorded.
+ * Send the reviewed draft, once. The row is claimed in one statement and what
+ * the send depends on is read again under the claim. `sendEmail` refuses a
+ * suppressed or do-not-contact recipient and keys the send. A send that
+ * certainly did not go out gives the claim back; an unknown outcome, or one
+ * that went out unrecorded, keeps it. A claim older than `staleMs` is taken
+ * over: under the same key the retry records an accepted email, never resends.
  */
 export async function sendCallFollowup(input: {
   callId: number;
   actor: CallFollowupActor;
   revision: number;
+  /** How long a started send holds the follow-up before another Send may take it over. */
+  staleMs: number;
   now?: Date;
 }): Promise<CallFollowupView> {
   const ledger = getLedger();
   const callId = callFor(input.callId, input.actor).call.id;
   if (!ledger.callFollowups.get(callId))
     throw new CallFollowupError("no follow-up drafted for this call", 404);
-  const at = (input.now ?? new Date()).toISOString();
-  if (!ledger.callFollowups.claimSend({ callId, revision: input.revision, at }))
-    writeRefusal(callId);
+  const now = input.now ?? new Date();
+  const at = now.toISOString();
+  const staleBefore = new Date(now.getTime() - input.staleMs).toISOString();
+  const hint = retryHint(input.staleMs);
+  // One email per call, whatever play it is recorded under: a retry keeps the key.
+  const key = outboundSendKey({ play: NO_PLAY, who: `call:${callId}`, step: "sent" });
+  if (!ledger.callFollowups.claimSend({ callId, revision: input.revision, at, staleBefore }))
+    writeRefusal(callId, hint);
   const release = () => ledger.callFollowups.releaseSend({ callId, at });
   await trackSend(async () => {
     let ready: Awaited<ReturnType<typeof readyToSend>>;
     try {
-      ready = await readyToSend(callId, input.actor);
+      ready = await readyToSend(callId, input.actor, key);
     } catch (err) {
       release();
       throw err;
@@ -430,8 +463,7 @@ export async function sendCallFollowup(input: {
           to,
           subject,
           body,
-          // One email per call, whatever play it is recorded under: a retry keeps the key.
-          idempotencyKey: outboundSendKey({ play: NO_PLAY, who: `call:${callId}`, step: "sent" }),
+          idempotencyKey: key,
           ...(thread ? { thread } : {}),
         },
         {
@@ -444,13 +476,21 @@ export async function sendCallFollowup(input: {
       const message = (err as Error)?.message ?? "send failed";
       if ((err as Error)?.name === "UncertainSendError") {
         logEvent("call.followup.send_unconfirmed", { call_id: callId }, "warn");
-        refuse(`${message}. ${SEND_HELD}`);
+        refuse(`${message}. ${SEND_HELD}${hint}`);
       }
       release();
       if (isSuppressedRecipient(err) || isRecentlyContacted(err)) refuse(message);
       throw new CallFollowupError(message, isSendDeferred(err) ? 429 : 502);
     }
     ledger.inTransaction(() => {
+      const stamped = ledger.callFollowups.markSent({
+        callId,
+        at,
+        sentAt: new Date().toISOString(),
+        messageRef: String(sent.result.request_id ?? sent.receiptId),
+      });
+      // Taken over meanwhile: that send records the one touch.
+      if (!stamped) return;
       ledger.recordSequenceEvent({
         prospectId: prospect.id,
         playName,
@@ -458,13 +498,13 @@ export async function sendCallFollowup(input: {
         channel: "email",
         status: "sent",
         receiptId: sent.receiptId,
-        metadata: { subject: sent.subject ?? subject, body, label: "call follow-up", callId },
-      });
-      ledger.callFollowups.markSent({
-        callId,
-        at,
-        sentAt: new Date().toISOString(),
-        messageRef: String(sent.result.request_id ?? sent.receiptId),
+        // What went out: a retry of an accepted send records that email, not the draft since.
+        metadata: {
+          subject: sent.subject ?? subject,
+          body: ledger.outboundSends.get(key)?.body ?? body,
+          label: "call follow-up",
+          callId,
+        },
       });
     });
   });
@@ -472,17 +512,27 @@ export async function sendCallFollowup(input: {
   return callFollowupFor(callId, input.actor)!;
 }
 
-/** The claimed draft as it goes out, read again under the claim; throws the refusal when it may not. */
-async function readyToSend(callId: number, actor: CallFollowupActor) {
+/**
+ * The claimed draft as it goes out, read again under the claim; throws the
+ * refusal when it may not. An email a transport already accepted under `key`
+ * is out: nothing about the draft holds its record back.
+ */
+async function readyToSend(callId: number, actor: CallFollowupActor, key: string) {
+  const ledger = getLedger();
   const { call, prospect } = callFor(callId, actor);
-  const row = getLedger().callFollowups.get(callId)!;
+  const row = ledger.callFollowups.get(callId)!;
   const draft = draftOf(row);
   const flags = flagsOf(draft);
+  const prior = ledger.outboundSends.get(key);
   const refusal =
-    outcomeRefusal(call) ??
     (prospect.email?.trim() ? null : "this prospect has no email address") ??
-    staleOf(call, prospect, row)?.reason ??
-    (flags.length > 0 ? `draft held by lint (${flags.join(", ")}): edit it or regenerate` : null);
+    (prior && transportAccepted(prior)
+      ? null
+      : (outcomeRefusal(call) ??
+        staleOf(call, prospect, row)?.reason ??
+        (flags.length > 0
+          ? `draft held by lint (${flags.join(", ")}): edit it or regenerate`
+          : null)));
   if (refusal) refuse(refusal);
   const play = playOf(call);
   const intro = await introOf(prospect, play);

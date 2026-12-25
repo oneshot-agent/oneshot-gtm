@@ -130,6 +130,7 @@ export function FollowupDraft({
         <p className="whitespace-pre-wrap">{followup.body}</p>
       </div>
     );
+  // Held by a started send: nothing changes it, and only Send may try that send again.
   const held = followup.sendStartedAt != null;
   const dirty = subject !== followup.subject || body !== followup.body;
   const locked = busy || held;
@@ -161,8 +162,9 @@ export function FollowupDraft({
       )}
       {held && (
         <div className="text-[11.5px] text-ink-spend-2" role="status">
-          A send was started {timeAgo(followup.sendStartedAt!)} and is not confirmed. Check the Sent
-          folder; it is not sent again from here.
+          A send was started {timeAgo(followup.sendStartedAt!)} and is being confirmed. Check the
+          Sent folder before writing to them another way. Send tries it again once it has had time
+          to settle, and never sends an accepted email twice.
         </div>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -178,7 +180,7 @@ export function FollowupDraft({
         <Button
           size="sm"
           variant="ghost"
-          disabled={locked || followup.stale?.cause === "offer"}
+          disabled={locked}
           onClick={onRegenerate}
           title="Write it again from the saved notes (an LLM call); your edits are replaced"
           {...readOnly}
@@ -187,7 +189,7 @@ export function FollowupDraft({
         </Button>
         <Button
           size="sm"
-          disabled={locked || dirty || !!followup.stale || followup.flags.length > 0}
+          disabled={busy || dirty || !!followup.stale || followup.flags.length > 0}
           onClick={onSend}
           title={dirty ? "Save your edit first" : "Send this email to the prospect"}
           {...readOnly}

@@ -15,6 +15,7 @@ import {
 import type { CallFollowupResponse, CallFollowupView } from "@oneshot-gtm/shared-types";
 import { currentMember } from "../members.ts";
 import { jsonResponse } from "../server.ts";
+import { SEND_STALE_MS } from "./queue.ts";
 
 const MAX_SUBJECT_CHARS = 200;
 const MAX_BODY_CHARS = 5000;
@@ -133,6 +134,6 @@ export async function sendCallFollowupRoute(req: Request, params: Params): Promi
   if (!isRevision(revision))
     return jsonResponse({ error: "revision must be the draft's revision" }, 400, req);
   return answer(req, "sending the follow-up failed", () =>
-    sendCallFollowup({ callId, actor, revision }),
+    sendCallFollowup({ callId, actor, revision, staleMs: SEND_STALE_MS }),
   );
 }

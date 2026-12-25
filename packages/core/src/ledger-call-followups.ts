@@ -114,12 +114,25 @@ export class CallFollowupStore {
     return row?.revision ?? null;
   }
 
-  /** Take the send of this revision. False when another send holds it, it was sent, or it changed. */
-  claimSend(input: { callId: number; revision: number; at: string }): boolean {
+  /**
+   * Take the send of this revision. False when another send holds it, it was
+   * sent, or it changed. A claim started before `staleBefore` is a stopped
+   * sender's and is taken over; without it only a free row is claimed.
+   */
+  claimSend(input: {
+    callId: number;
+    revision: number;
+    at: string;
+    staleBefore?: string;
+  }): boolean {
     return (
       this.db
-        .prepare(`UPDATE call_followups SET send_started_at = ? WHERE ${OPEN}`)
-        .run(input.at, input.callId, input.revision).changes > 0
+        .prepare(
+          `UPDATE call_followups SET send_started_at = ?
+            WHERE call_id = ? AND revision = ? AND sent_at IS NULL
+              AND (send_started_at IS NULL OR send_started_at < ?)`,
+        )
+        .run(input.at, input.callId, input.revision, input.staleBefore ?? "").changes > 0
     );
   }
 

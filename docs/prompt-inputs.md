@@ -151,7 +151,7 @@ A row whose active offer has angles uses those five in place of the trigger's ed
 
 ## The call follow-up
 
-The email drafted after a logged conversation ([Calls](./calls.md#following-up-after-a-conversation)) reads less than a cadence follow-up, on purpose. It gets `founderName`, `productOneLiner`, the voice card with `founderGreeting` and `subjectCase`, the signature, the prospect's name, title and company, what you saved on that one call, the offer the call kept, and the emails already sent in the thread it replies in. It gets no `productBrief`, no `pilotOffer`, no angle, no learned guidance, and nothing from a transcript or from any other call.
+The email drafted after a logged conversation ([Calls](./calls.md#following-up-after-a-conversation)) reads less than a cadence follow-up, on purpose. It gets `founderName`, `productOneLiner`, the voice card with `founderGreeting` and `subjectCase`, the signature, the prospect's name, title and company, what you saved on that one call, the offer the call kept (and the prospect's offer today when it is a different one, which the email is then written toward), and the emails already sent in the thread it replies in. It gets no `productBrief`, no `pilotOffer`, no angle, no learned guidance, and nothing from a transcript or from any other call.
 
 ## First-touch format
 

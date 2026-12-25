@@ -109,6 +109,22 @@ describe("call follow-up send claim", () => {
     expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3" })).toBe(true);
   });
 
+  it("lets a later send take over a claim older than the stale cutoff, never a fresh or sent one", () => {
+    first();
+    const claim = (at: string, staleBefore: string) =>
+      ledger.callFollowups.claimSend({ callId, revision: 1, at, staleBefore });
+    expect(claim("2026-03-02T10:00:00.000Z", "2026-03-02T09:45:00.000Z")).toBe(true);
+    expect(claim("2026-03-02T10:10:00.000Z", "2026-03-02T09:55:00.000Z")).toBe(false);
+    expect(claim("2026-03-02T10:16:00.000Z", "2026-03-02T10:01:00.000Z")).toBe(true);
+    // The sender it was taken from can no longer stamp or release it.
+    const sent = { callId, sentAt: "2026-03-02T10:17:00.000Z", messageRef: "msg-1" };
+    expect(ledger.callFollowups.markSent({ ...sent, at: "2026-03-02T10:00:00.000Z" })).toBe(false);
+    ledger.callFollowups.releaseSend({ callId, at: "2026-03-02T10:00:00.000Z" });
+    expect(ledger.callFollowups.get(callId)?.sendStartedAt).toBe("2026-03-02T10:16:00.000Z");
+    expect(ledger.callFollowups.markSent({ ...sent, at: "2026-03-02T10:16:00.000Z" })).toBe(true);
+    expect(claim("2026-03-02T11:00:00.000Z", "2026-03-02T10:45:00.000Z")).toBe(false);
+  });
+
   it("a sent follow-up is never written, claimed or released again", () => {
     first();
     ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" });
