@@ -25,6 +25,9 @@ export interface OfferEditBody {
   approveWeak?: unknown;
 }
 
+/** A queue row's offer write drops an email row's stored draft when it changes what a draft restates. */
+export const STALE_DRAFT = { discardDraftOnOfferChange: true } as const;
+
 /** A refused change: the message and its HTTP status. */
 export interface OfferEditError {
   error: string;

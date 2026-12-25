@@ -213,7 +213,7 @@ export function CallsView({
     <div>
       <h1 className="ln-eyebrow mb-1">Calls</h1>
       <p className="text-[13px] text-ink-muted">
-        Due cadence calls first, then everyone else with a number.
+        Due cadence calls first, then first calls, then everyone else with a number.
         {data?.enabled &&
           ` Calls go out ${data.window.start}–${data.window.end} their time${data.window.weekdays ? ", weekdays" : ""}.`}
       </p>
@@ -337,6 +337,13 @@ export function CallsView({
               : filtered
                 ? "No cadence calls due in this filter."
                 : "No cadence calls due.",
+          )}
+          {/* Approved queue rows whose first touch is this call; the section shows only when there are any. */}
+          {(data.first?.length ?? 0) > 0 && section("First calls", data.first ?? [], "")}
+          {data.firstScanCapped && !updating && (
+            <div className="-mt-6 text-[12px] text-ink-faint">
+              Only the first rows waiting for a call were checked: there may be more first calls.
+            </div>
           )}
           {section(
             "Call list",

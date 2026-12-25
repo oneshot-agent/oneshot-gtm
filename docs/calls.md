@@ -8,6 +8,7 @@ You call prospects yourself, from the dashboard. Nothing here dials unattended a
 
 ```sh
 oneshot-gtm config calls on
+oneshot-gtm config calls first call   # a row with a phone starts with a call instead of the intro email
 oneshot-gtm config calls step 3 5     # a call at position 3 of new email cadences, 5 days after the touch before it
 oneshot-gtm config calls window 09:00-17:00 weekdays
 oneshot-gtm config calls script split # randomize across script techniques (or pin dos|pbo|context|value|question|callout)
@@ -17,6 +18,7 @@ oneshot-gtm config calls arms dos,pbo,context,value,question,callout
 | Setting                | Default               | What it does                                                                                                  |
 | ---------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `enabled`              | off                   | Shows the Calls page and allows the call step.                                                                |
+| `firstTouch`           | `email`               | `call` starts a row that has a phone with [a call](#a-call-as-the-first-touch) instead of the intro email.    |
 | `cadenceStep`          | none                  | Puts a call in **new** email cadences. Positions count the first email as 1.                                  |
 | `cadenceStep.holdDays` | 3                     | Days a due call waits for you before it is skipped and the emails carry on.                                   |
 | `window`               | 09:00–17:00, weekdays | The prospect's local hours. Outside them the Call button is hidden and the row says when it opens.            |
@@ -27,16 +29,45 @@ A cadence that is already running keeps its plan: turning calls on never adds a 
 
 ## The Calls page
 
-Two lists:
+Three lists:
 
 - **Due**: cadences whose next step is a call. A due call with no number says so and links to the prospect's queue row. The dialler never buys a number itself. When the cadence reaches a call and no usable number is stored, the step is skipped at once so the emails keep going.
+- **First calls**: approved queue rows whose [first touch is a call](#a-call-as-the-first-touch), highest queue score first. The section shows only when there are any.
 - **Call list**: everyone else with a number, best first: a positive latest answer (by email or on a call; a later "not interested" ends it) with no meeting yet, then people connected on LinkedIn, then people in a live cadence by their priority score, then the rest.
 
-Both lists apply the same gates as sending: the company do-not-contact list, an opt-out on any channel, an ICP reject and a meeting already held. A bounced email does not stop a call.
+Every list applies the same gates as sending: the company do-not-contact list, an opt-out on any channel, an ICP reject and a meeting already held. A bounced email does not stop a call.
 
-**Role** and **Size** above the lists narrow both, the same way as on the Queue: role from the person's title, size from the staff count research found or the locations the finder counted. A filtered Call list still fills up to 200 people; it checks the first 10,000 people with a number and says so if it stopped there. The Due list has neither limit. Each row shows the staff and location counts when known.
+**Role** and **Size** above the lists narrow all of them, the same way as on the Queue: role from the person's title, size from the staff count research found or the locations the finder counted. A filtered Call list still fills up to 200 people; it checks the first 10,000 people with a number and says so if it stopped there. The Due list has neither limit. Each row shows the staff and location counts when known.
 
 The local time comes from the number's prefix (libphonenumber's time-zone data). People keep their numbers when they move, so treat it as a hint. A number that could be in several zones must be inside the window in all of them; when they never share an hour of it, the row stays outside the window.
+
+## A call as the first touch
+
+A queue row can start with a call you make instead of the intro email. The row needs a phone number, and calls must be on.
+
+- **One row.** Pick **Call** in the row's channel picker on the Queue. A row with no phone, or a workspace with calls off, is refused.
+- **Every row with a phone.** Set `calls.firstTouch` to `call` (**Setup → Calls**, or `oneshot-gtm config calls first call`). A new email row that has a phone starts on the call channel. A row that gets its phone later, from a [phone lookup](./sending.md#phone-numbers), moves to it then, and a draft it had is dropped. Rows with no phone, and rows on LinkedIn or X, start as usual. A person who was already emailed or called is never moved.
+
+Approve the row as usual. Approving a call row sends nothing: no draft is written, no email goes out and no cadence starts. A call row that names nobody (no name, email address or profile URL) is not approved, and says why. The row waits under **First calls** on the Calls page, and the Queue shows it as waiting for its call with a link there. A drain, a run and **Send** leave it alone. A target you type into a run by hand is your own decision: the run emails it even when that person has a row waiting there, and a waiting row for that address in the same play is then recorded as sent by email. A run emails a queue row only once it is approved. You can move it back to email in the channel picker at any time before the call.
+
+With calls switched off, rows already on the call channel wait: nothing lists or sends them. Each says so on the Queue, where its channel picker moves it to email.
+
+A call settles a row only when you make it from that row under **First calls**, and only while the row still waits there. The call is logged for the row's play; a save that names another play is refused. A bridged call keeps the row it was placed from, whichever page saves its outcome, and one placed from Due or the Call list settles no row. A row that left Call, or was approved for a call again, after the bridged call was placed is not that call's to settle, even back on Call. What you log then decides what happens to the row:
+
+| Outcome                                             | What happens to the row                                                                                     |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| No answer, voicemail, gatekeeper, wrong person      | It goes back to the queue as a pending email row. You review the intro email and approve it again.          |
+| Wrong number                                        | As above, and the number you dialled is cleared and never offered again.                                    |
+| Interested, meeting booked, not now, not interested | It is marked sent, with the call recorded as its first touch. No intro email follows and no cadence starts. |
+| Do not contact                                      | It is rejected, and the person is never contacted again on any channel.                                     |
+
+The outcome's other effects are the ones in [Outcomes](#outcomes): a meeting is recorded, a reply is counted.
+
+**After a missed call.** The row is pending again, on the email channel, and the Queue says the first call reached nobody. Nothing is sent until you approve it. The intro is an ordinary cold intro: its writer is given nothing about the call, so it never mentions one. A row with no email address has nothing else to send: it stays under First calls, and after a wrong number it is listed without one so you can look up another. While it waits there the person is not on the Call list, so ring them again from First calls. The row is never put back on the call channel automatically. To ring again first, move it back to **Call** in the channel picker.
+
+**If you reach them later.** With the row back in review, the person is on the Call list, and a call from there, or from Due, changes no queue row: the row the missed call sent back stays in review whatever that call's outcome. Reject it in the queue if you no longer want the intro to go out. A row with no email address never went back to review: it still waits under First calls, the person is not on the Call list, and the next call you make from the row settles it by the table above. A call saved from a panel still open on the row is saved without it, and the panel says where the row is now. A bridged call whose row left Call while it rang is saved without it too, with nothing said. Do not contact rejects only the row the call was made from; the opt-out itself covers every channel.
+
+**Correcting a call.** Only a call's first logged outcome settles the row it was made from. Saving the call again with a different outcome changes the call, and what that outcome does for the person everywhere (a not-now hold, an opt-out), and never the queue row. The panel says the row was left as the first outcome left it: change the row in the queue if it should be different. A call corrected to do not contact leaves the row too; the opt-out itself blocks every channel when anything would be sent.
 
 ## The brief
 
@@ -58,9 +89,9 @@ With [named offers or approved terms](./prompt-inputs.md#the-prospect-offer) in 
 - **Not a problem** is a graceful exit when they don't have it or already handle it: it asks what they do today and makes no second pitch.
 - **Price** is what to say if they ask about price: one of your approved terms, exactly as you wrote it. The model only picks which one; with no pick, it is the term the offer names. When the offer names none, or you have no approved terms, it is a fixed line that defers until the work is scoped and names no number.
 
-A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, seat or user, an amount "flat", a percentage off, a discount, a free trial or a free month.
+A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, week, day, hour, seat or user, an amount "flat", a percentage off, a discount, a free trial or a free month. The check is a list of written forms of a price and is advisory: it does not catch every way a price can be said.
 
-The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
+The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. When that version is not in this workspace's ledger, the guide is written without the named offer's wording rather than with today's. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
 
 ### Comparing script techniques
 
@@ -73,6 +104,8 @@ oneshot-gtm measure calls [--since-days 30] [--play NAME] [--json]
 Once you see what converts best for your audience, pin a winner in **Setup → Calls** or with `oneshot-gtm config calls script <technique>`.
 
 **Research** shows the saved evidence, including human email and LinkedIn replies, the offer and any supporting excerpt from the product brief. A hypothesis is a question to check. **History** shows prior touches, calls, confirmed commitments and available transcripts. Opening a row buys no new research.
+
+Above the script, **Offer** shows the offer the call is made with and the other offers written for the person. **Use this** on another one switches to it before you dial, and the brief is written again for it. The offer is the cadence's own once the person has a cadence; before that it is the one on their queue row, so a first call starts from the same offers the intro email would. After a first call that reached them, the next brief keeps the offer of the row that call closed. An offer a first email already carried cannot be switched, and neither can the offer on a row a call closed.
 
 Writing a brief uses one paid completion. The next open reuses it while the prompt and relevant evidence stay the same. A due call shares its preview with Cadences. A brief is written from the prospect's current offer and keeps a copy of it, so changing the offer writes a new brief on the next open. So does a change to your approved terms, and a conversation you confirm. Older briefs keep their original offer check until you log a call with the prospect or choose **Regenerate**; either one writes the brief again in the new format. Wording flags are advisory.
 
@@ -95,6 +128,8 @@ Analysis uses one model completion per 16,000-character part, split at sentence 
 | Do not contact                                 | Every cadence stops and the person is never contacted again on any channel. |
 
 Replies and the funnel count a call the way they count an email reply. Do not contact is final: a call logged with it cannot be changed to another outcome.
+
+When the call is the person's [first touch](#a-call-as-the-first-touch), the outcome also settles their queue row.
 
 ## What a call keeps
 

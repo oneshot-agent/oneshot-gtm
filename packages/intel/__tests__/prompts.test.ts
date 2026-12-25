@@ -2,14 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 
 // Pass-through node:fs mock that counts readFileSync calls so the
 // memoization tests can observe cache hits vs. disk reads.
-const fsReads = vi.hoisted(() => ({ count: 0 }));
+const fsReads = vi.hoisted(() => ({ count: 0, crlf: false }));
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
   return {
     ...actual,
     readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
       fsReads.count++;
-      return actual.readFileSync(...args);
+      const read = actual.readFileSync(...args);
+      // A checkout that converted line endings, for the one test that sets it.
+      return fsReads.crlf && typeof read === "string" ? read.replace(/\r?\n/g, "\r\n") : read;
     }) as typeof actual.readFileSync,
   };
 });
@@ -127,6 +129,9 @@ describe("loadPrompt — per-prompt memoization", () => {
   });
 });
 
+/** Every line ending as CRLF, whatever the checkout's own endings are. */
+const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
+
 describe("loadPrompt — optional sections", () => {
   const SECTIONED = [
     ["prospect-offer", "named-offers", "## With NAMED OFFERS or APPROVED TERMS"],
@@ -143,18 +148,33 @@ describe("loadPrompt — optional sections", () => {
         "utf8",
       );
       // The file with each marked block cut out whole, by other means than the loader's.
-      const without = raw.replace(/<!-- when:[a-z-]+ -->\n[^]*?<!-- end -->\n/g, "");
+      const without = raw.replace(/<!-- when:[a-z-]+ -->\r?\n[^]*?<!-- end -->\r?\n/g, "");
       expect(without).not.toContain(marker);
       expect(loadPrompt(name)).toBe(without);
       const withSection = loadPrompt(name, { sections: [section] });
       expect(withSection).toContain(marker);
       // The whole file, less only its marker lines.
-      expect(withSection).toBe(raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\n/gm, ""));
+      expect(withSection).toBe(raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\r?\n/gm, ""));
       // Cached apart: asking for the section never changes the plain read.
       expect(loadPrompt(name)).toBe(without);
       expect(loadPrompt(name, { sections: ["no-such-section"] })).toBe(without);
     });
   }
+
+  it("reads the section markers of a file saved with CRLF line endings", () => {
+    const plain = loadPrompt("call-brief");
+    const guided = loadPrompt("call-brief", { sections: ["call-guide"] });
+    fsReads.crlf = true;
+    _resetPromptCache();
+    try {
+      // The section stays out unless asked for, no marker is left, and kept lines keep their endings.
+      expect(loadPrompt("call-brief")).toBe(crlf(plain));
+      expect(loadPrompt("call-brief", { sections: ["call-guide"] })).toBe(crlf(guided));
+    } finally {
+      fsReads.crlf = false;
+      _resetPromptCache();
+    }
+  });
 
   it("a prompt with no sections reads the same with or without the option", () => {
     expect(loadPrompt("vendor-stack-extract", { sections: ["named-offers"] })).toBe(

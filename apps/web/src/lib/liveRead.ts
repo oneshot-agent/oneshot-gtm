@@ -115,6 +115,8 @@ export function liveReadSkipCopy(skipped: LiveReadSkipView | null): string | nul
 export interface LiveReadNotice {
   tone: "muted" | "blocked";
   text: string;
+  /** What privacy mode shows instead, when `text` can name the person or the company. */
+  masked?: string;
 }
 
 /** What the case says once a read settles; null when it says nothing. */
@@ -125,12 +127,19 @@ export function liveReadNotice(result: ReadProfileResult): LiveReadNotice | null
       text: result.reason
         ? `Rejected after the LinkedIn read: ${result.reason}`
         : "Rejected after the LinkedIn read: off-ICP",
+      masked: "Rejected after the LinkedIn read.",
     };
   }
   if (result.redrafted) {
     return {
       tone: "muted",
       text: "LinkedIn shows a new role · offer and draft rewritten, not sent",
+    };
+  }
+  if (result.draftRemoved) {
+    return {
+      tone: "blocked",
+      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Generate draft.",
     };
   }
   if (result.read) return null;

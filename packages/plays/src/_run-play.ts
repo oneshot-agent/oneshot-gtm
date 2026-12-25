@@ -2,6 +2,7 @@ import type { DraftAngle } from "@oneshot-gtm/shared-types";
 import { icpFromTarget } from "./_email-first-touch.ts";
 import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
 import {
+  channelOf,
   deepResearch,
   getLedger,
   hasDossierSignal,
@@ -22,6 +23,7 @@ import {
   angleBlockFromJson,
   overlayOfferAngles,
   titleCompanyHold,
+  withSendFence,
 } from "@oneshot-gtm/core";
 import {
   draftEmailFromPrompt,
@@ -74,6 +76,16 @@ import {
 } from "./_first-touch.ts";
 
 type AppConfig = ReturnType<typeof loadConfig>;
+
+/** True when the queue row a target was drawn from is approved (`DeriveOfferInput.approved`). */
+function queueRowApproved(id: number | null | undefined): boolean {
+  if (id == null) return false;
+  try {
+    return getLedger().getQueueRow(id)?.status === "approved";
+  } catch {
+    return false;
+  }
+}
 
 /** Cap on the dossier persisted onto a prospect: matches the slice the
  *  finders already apply to a queued dossier (x-reposters, add-prospect). */
@@ -269,6 +281,11 @@ export async function runEmailPlay<T, X = Record<string, never>>(
     queueId?: number | null;
     /** Per target, the id of the queue row it was drawn from, aligned with `queueSources`. */
     queueIds?: ReadonlyArray<number | null | undefined>;
+    /**
+     * The sending marker a real /run batch claimed its `queueIds` rows with:
+     * each of those targets is sent only while its row still carries it.
+     */
+    sendMarker?: string;
   },
 ): Promise<{ drafted: Array<PlayDraft<T, X>> }> {
   const cfg = loadConfig();
@@ -396,6 +413,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           dossier: prep.dossier,
           playName: def.playName,
           cfg,
+          ...(queueRowApproved(opts.queueIds?.[index] ?? opts.queueId) ? { approved: true } : {}),
         });
         const offerSet = offerLookup && !isOfferSkipped(offerLookup) ? offerLookup : null;
         const offer = offerSet?.offer ?? null;
@@ -534,7 +552,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
 
         // Check cancellation before the send, which bills and contacts the prospect.
         throwIfCancelled(opts.signal, `${def.playName} send`);
-        const send = await sendDraftedEmail({
+        const sendInput: Parameters<typeof sendDraftedEmail>[0] = {
           playName: def.playName,
           to: def.toEmail(target),
           draft,
@@ -587,7 +605,18 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           // A title that names another employer than their company.
           ...(titleCompanyHold(target) ? { titleConflict: true } : {}),
           dryRun: opts.dryRun,
-        });
+        };
+        // The provider is called only while the run still holds the row's claim.
+        const marker = opts.sendMarker;
+        const claimed = marker ? (opts.queueIds?.[index] ?? null) : null;
+        const send =
+          marker && claimed != null
+            ? await withSendFence(
+                { ledger: getLedger().ledgerFile(), queueId: claimed, marker },
+                () => sendDraftedEmail(sendInput),
+                () => getLedger().getQueueRow(claimed)?.send_started_at === marker,
+              )
+            : await sendDraftedEmail(sendInput);
 
         // The pool was the offer's own angles when the edge it was picked
         // from is them (the queue overlays them, `overlayOfferAngles`).
@@ -812,12 +841,20 @@ function recordIntroQueueRow(input: {
       }
     }
     if (!sent) {
-      ledger.setQueueDraft({
-        id,
-        draft: { ...input.draft, flags: [], sent: true, dryRun: false },
-        sentBy: "machine",
+      const row = id;
+      // The email was the first touch: a row on the call channel, new or
+      // waiting there already, leaves First calls and is recorded as sent.
+      // One write, so the row is never left off Call and still unsent.
+      ledger.inTransaction(() => {
+        if (channelOf(ledger.getQueueRow(row)?.channel) === "call")
+          ledger.setQueueChannel(row, "email");
+        ledger.setQueueDraft({
+          id: row,
+          draft: { ...input.draft, flags: [], sent: true, dryRun: false },
+          sentBy: "machine",
+        });
+        ledger.setQueueStatus({ id: row, status: "sent" });
       });
-      ledger.setQueueStatus({ id, status: "sent" });
     }
     const prospect = ledger.findProspectByEmail(email);
     if (prospect) ledger.setQueueProspectId(id, prospect.id);

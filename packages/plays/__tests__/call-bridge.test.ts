@@ -458,6 +458,131 @@ describe("startBridgedCall", () => {
   });
 });
 
+describe("a bridged call placed from a first-call row", () => {
+  /** An approved queue row on the call channel linked to the prospect. */
+  function waitingRow(prospectId: number, dedupeKey: string): number {
+    const id = ledger.enqueueTarget({
+      playName: "renewals",
+      payload: { name: "Dana", phone: PROSPECT },
+      dedupeKey,
+      source: "test",
+    })!;
+    ledger.setQueueChannel(id, "call");
+    // Approved a minute before the calls below are placed (`IN_WINDOW`).
+    vi.useFakeTimers({ toFake: ["Date"], now: IN_WINDOW.getTime() - 60_000 });
+    ledger.setQueueStatus({ id, status: "approved" });
+    vi.useRealTimers();
+    ledger.setQueueProspectId(id, prospectId);
+    return id;
+  }
+
+  it("records the row it was placed from in the call's own write, and its log settles that row", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const shown = waitingRow(prospectId, "shown");
+    const other = waitingRow(prospectId, "other");
+    const insert = vi.spyOn(ledger, "insertCall");
+    const bind = vi.spyOn(ledger, "setCallFirstTouchRow");
+    const call = await startBridgedCall({
+      prospectId,
+      member: null,
+      now: IN_WINDOW,
+      bridge: fakeBridge(),
+      firstTouchQueueId: shown,
+    });
+    // One write holds the provider's call and the choice: nothing is added to it afterwards.
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(insert.mock.calls[0]![0]).toMatchObject({ firstTouchChoice: shown, callRef: "CA1" });
+    expect(bind).not.toHaveBeenCalled();
+    expect(ledger.callFirstTouchChoice(call.id)).toBe(shown);
+    // A choice is not a settlement, and the call is the row's play's.
+    expect(call.firstTouchQueueId).toBeUndefined();
+    expect(call.playName).toBe("renewals");
+    // Saved from a panel that names another row: the start's choice stands.
+    const saved = recordCall(prospectId, {
+      outcome: "interested",
+      callId: call.id,
+      firstTouchQueueId: other,
+    });
+    expect(saved.firstTouchQueueId).toBe(shown);
+    expect(ledger.getQueueRow(shown)!.status).toBe("sent");
+    expect(ledger.getQueueRow(other)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("records that it was placed from no row, and when the start did not say", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const waiting = waitingRow(prospectId, "waiting");
+    for (const [firstTouchQueueId, choice] of [
+      [null, null],
+      [undefined, undefined],
+    ] as const) {
+      const call = await startBridgedCall({
+        prospectId,
+        member: null,
+        now: IN_WINDOW,
+        bridge: fakeBridge(),
+        ...(firstTouchQueueId === null ? { firstTouchQueueId } : {}),
+      });
+      expect(ledger.callFirstTouchChoice(call.id)).toBe(choice);
+      // Saved from a first-call panel: the request's row is not this call's.
+      const saved = recordCall(prospectId, {
+        outcome: "no_answer",
+        callId: call.id,
+        firstTouchQueueId: waiting,
+      });
+      expect(saved.firstTouchQueueId).toBeUndefined();
+      expect(saved).not.toHaveProperty("notice");
+      // Over, so the member can place the next one.
+      ledger.updateBridgedCall(call.id, { status: "ended" });
+    }
+    expect(ledger.getQueueRow(waiting)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("records no row when the one named is not this prospect's", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const stranger = prospect({ name: "Lee Park", email: "lee@acme.test" });
+    const theirs = waitingRow(stranger, "theirs");
+    const call = await startBridgedCall({
+      prospectId,
+      playName: "other-play",
+      member: null,
+      now: IN_WINDOW,
+      bridge: fakeBridge(),
+      firstTouchQueueId: theirs,
+    });
+    expect(ledger.callFirstTouchChoice(call.id)).toBeNull();
+    expect(call.playName).toBe("other-play");
+    const saved = recordCall(prospectId, { outcome: "interested", callId: call.id });
+    expect(saved.firstTouchQueueId).toBeUndefined();
+    expect(ledger.getQueueRow(theirs)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("refuses a start that names one of their rows and another play, before anything is dialled", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const shown = waitingRow(prospectId, "shown");
+    const bridge = fakeBridge();
+    await expect(
+      startBridgedCall({
+        prospectId,
+        playName: "other-play",
+        member: null,
+        now: IN_WINDOW,
+        bridge,
+        firstTouchQueueId: shown,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "This call was opened from their renewals row: it belongs to that play, not other-play.",
+    });
+    expect(bridge.start).not.toHaveBeenCalled();
+    expect(ledger.listCallsForProspect(prospectId)).toEqual([]);
+  });
+});
+
 describe("the hold before the prospect is dialled", () => {
   async function held(bridge: Fake): Promise<number> {
     verifyOwner();

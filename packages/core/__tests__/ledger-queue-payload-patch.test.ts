@@ -116,6 +116,164 @@ describe("Ledger.patchLiveQueuePayload compare-and-set", () => {
   });
 });
 
+describe("Ledger.patchLiveQueuePayload expectStatus", () => {
+  it("writes only while the row is still in the review state the caller read", () => {
+    const id = enqueue({ name: "A", offer: { offer: "reviewed" } });
+    const refit = { offer: { offer: "written meanwhile" } };
+    // Read while pending, approved before the write: nothing lands on the approval.
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectStatus: "pending" })).toBe(false);
+    expect(payloadOf(id)).toEqual({ name: "A", offer: { offer: "reviewed" } });
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+    // The state unchanged: an approved row is still refreshed, as a pending one is.
+    expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectStatus: "approved" })).toBe(true);
+    expect(payloadOf(id)["offer"]).toEqual({ offer: "written meanwhile" });
+    const pending = enqueue({ name: "B" });
+    expect(
+      ledger.patchLiveQueuePayload({ id: pending, patch: refit, expectStatus: "approved" }),
+    ).toBe(false);
+    expect(
+      ledger.patchLiveQueuePayload({ id: pending, patch: refit, expectStatus: "pending" }),
+    ).toBe(true);
+  });
+});
+
+describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
+  const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
+  const first = { offer: "first", steps: "a, b", return: "r", relevance: "weak" };
+  const drafted = (status?: "approved") => {
+    const id = enqueue({ name: "A", offer: first }, status);
+    ledger.setQueueDraft({ id, draft });
+    return id;
+  };
+  const patch = (id: number, offer: Record<string, unknown>) =>
+    ledger.patchLiveQueuePayload({ id, patch: { offer }, discardDraftOnOfferChange: true });
+
+  it("leaves the draft of a row on another channel alone, pending or approved", () => {
+    for (const channel of ["linkedin", "x"] as const) {
+      for (const status of ["pending", "approved"] as const) {
+        const id = ledger.enqueueTarget({
+          playName: "show-hn",
+          channel,
+          payload: { name: "A", handle: "a_b", offer: first },
+          dedupeKey: `other-${channel}-${status}`,
+          source: "find:show-hn",
+        })!;
+        if (status === "approved") ledger.setQueueStatus({ id, status });
+        ledger.setQueueDraft({ id, draft });
+        const before = ledger.getQueueRow(id)!.last_draft_json;
+        expect(patch(id, { offer: "second" })).toBe(true);
+        expect(ledger.getQueueRow(id)).toMatchObject({ channel, status, last_draft_json: before });
+        expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["open"]);
+      }
+    }
+  });
+
+  it("drops the copy and keeps what the drain reads off the draft to pace itself", () => {
+    const leftBy = (extra: Record<string, unknown>) => {
+      const id = enqueue({ name: "A", offer: first }, "approved");
+      ledger.setQueueDraft({ id, draft: { ...draft, configKey: "cfg", ...extra } });
+      expect(patch(id, { offer: "second" })).toBe(true);
+      const row = ledger.getQueueRow(id)!;
+      expect(row.last_drafted_at).toBeNull();
+      expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["discarded"]);
+      return row.last_draft_json;
+    };
+    // Waiting out another workspace's contact, and a live drain's one redraft already spent.
+    expect(leftBy({ flags: ["contacted-elsewhere", "ai-vocab"], drainHeld: true })).toBe(
+      '{"flags":["contacted-elsewhere"],"sent":false,"drainHeld":true}',
+    );
+    expect(leftBy({ flags: ["contacted-elsewhere"] })).toBe(
+      '{"flags":["contacted-elsewhere"],"sent":false}',
+    );
+    expect(leftBy({ flags: ["ai-vocab"], drainHeld: true })).toBe(
+      '{"flags":[],"sent":false,"drainHeld":true}',
+    );
+    // Its angle, for the next draft to be written from or rotated away from.
+    const angle = { text: "first", origin: "configured", index: 0, count: 3 };
+    expect(leftBy({ angle })).toBe(`{"flags":[],"sent":false,"angle":${JSON.stringify(angle)}}`);
+    // None of the three: nothing is left.
+    expect(leftBy({ flags: ["ai-vocab"] })).toBeNull();
+  });
+
+  it("records a draft that never had a version before discarding it", () => {
+    const id = enqueue({ name: "A", offer: first });
+    // Stored before drafts were versioned: on the row, with nothing in the history.
+    const db = (
+      ledger as unknown as {
+        db: { exec(sql: string): void; prepare(sql: string): { run(...args: unknown[]): unknown } };
+      }
+    ).db;
+    db.exec("UPDATE queue_revision SET seq = seq + 1 WHERE id = 1");
+    db.prepare(
+      `UPDATE target_queue SET last_draft_json = ?,
+         revision = (SELECT seq FROM queue_revision WHERE id = 1) WHERE id = ?`,
+    ).run(JSON.stringify({ ...draft, body: "written before versions" }), id);
+    expect(ledger.draftVersionsFor({ queueId: id })).toEqual([]);
+    expect(patch(id, { offer: "second" })).toBe(true);
+    expect(ledger.getQueueRow(id)!.last_draft_json).toBeNull();
+    expect(ledger.draftVersionsFor({ queueId: id })).toMatchObject([
+      { body: "written before versions", outcome: "discarded", discard_reason: "redraft" },
+    ]);
+  });
+
+  it("keeps the draft when the write leaves the offer's text, steps and return alone", () => {
+    const id = drafted();
+    expect(patch(id, { weakApprovedAt: "t1", relevance: "relevant" })).toBe(true);
+    expect(patch(id, { offer: "first" })).toBe(true);
+    expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+    expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["open"]);
+  });
+
+  it("drops the draft when the text, the steps or the return changes", () => {
+    for (const change of [{ offer: "second" }, { steps: "c" }, { return: null }]) {
+      const id = drafted();
+      expect(patch(id, change)).toBe(true);
+      const row = ledger.getQueueRow(id)!;
+      expect(row.last_draft_json).toBeNull();
+      expect(row.last_drafted_at).toBeNull();
+      expect(ledger.draftVersionsFor({ queueId: id })).toMatchObject([
+        { outcome: "discarded", discard_reason: "redraft" },
+      ]);
+    }
+  });
+
+  it("drops it when the offer is removed, and for a row with no offer that gets one", () => {
+    const removed = drafted();
+    expect(
+      ledger.patchLiveQueuePayload({
+        id: removed,
+        patch: { offer: null },
+        discardDraftOnOfferChange: true,
+      }),
+    ).toBe(true);
+    expect(ledger.getQueueRow(removed)!.last_draft_json).toBeNull();
+    const bare = enqueue({ name: "B" });
+    ledger.setQueueDraft({ id: bare, draft });
+    expect(patch(bare, { offer: "new", steps: "" })).toBe(true);
+    expect(ledger.getQueueRow(bare)!.last_draft_json).toBeNull();
+  });
+
+  it("leaves an approved row approved with no draft to send", () => {
+    const id = drafted("approved");
+    const before = ledger.getQueueRow(id)!;
+    expect(patch(id, { offer: "second" })).toBe(true);
+    const row = ledger.getQueueRow(id)!;
+    expect(row.status).toBe("approved");
+    expect(row.last_draft_json).toBeNull();
+    expect(row.revision).toBeGreaterThan(before.revision!);
+  });
+
+  it("without the option an offer change keeps the draft, and a refused write drops nothing", () => {
+    const id = drafted();
+    expect(ledger.patchLiveQueuePayload({ id, patch: { offer: { offer: "second" } } })).toBe(true);
+    expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+    ledger.setQueueStatus({ id, status: "sent" });
+    expect(patch(id, { offer: "third" })).toBe(false);
+    expect(ledger.getQueueRow(id)!.last_draft_json).not.toBeNull();
+  });
+});
+
 describe("atomic queue draft generation", () => {
   const draft = {
     subject: "s",

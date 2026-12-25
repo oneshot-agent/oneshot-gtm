@@ -53,6 +53,7 @@ import {
 import { cadenceOfferRoute } from "./api/cadence-offer.ts";
 import {
   callBriefRoute,
+  callOfferRoute,
   callsMeRoute,
   liveCallsRoute,
   checkPhoneRoute,
@@ -245,6 +246,7 @@ const routes: RouteEntry[] = [
   route("POST", "/api/calls/:id/discard-recording", discardRecordingRoute),
   route("POST", "/api/prospects/:id/call", logCallRoute),
   route("GET", "/api/prospects/:id/calls", prospectCallsRoute),
+  route("GET", "/api/prospects/:id/call-offer", callOfferRoute),
   route("GET", "/api/person", personRoute),
   route("POST", "/api/prospects/:id/linkedin-reply", markLinkedInReplyRoute),
   route("GET", "/api/prospects/:id/linkedin-friend", linkedInFriendRoute),

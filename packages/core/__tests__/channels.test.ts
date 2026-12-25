@@ -250,6 +250,8 @@ describe("queue channel column", () => {
     db.exec("DROP TRIGGER queue_pending_revision; DROP TRIGGER queue_pending_revision_direct");
     db.exec("DROP TRIGGER queue_legacy_write; DROP TRIGGER queue_legacy_write_direct");
     db.exec("DROP TRIGGER queue_approval_outlived");
+    db.exec("DROP TRIGGER queue_call_claim; DROP TRIGGER queue_call_draft");
+    db.exec("DROP TRIGGER queue_call_sent");
     db.exec("ALTER TABLE target_queue DROP COLUMN channel");
     db.exec("ALTER TABLE draft_versions DROP COLUMN channel");
     db.exec(

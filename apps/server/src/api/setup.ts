@@ -1050,8 +1050,9 @@ const whole = (v: unknown, min: number, max = Number.MAX_SAFE_INTEGER) =>
  * `bridge` survives a Setup save; only `record` and `maxMinutes` change the bridge,
  * and a bridge off in config.json stays off. `cadenceStep: null` removes the
  * step. A position under 2 (the first email is 1), a delay outside 0 to
- * `MAX_CALL_STEP_DAYS` days or a hold outside 1 to it, or a window not two
- * HH:MM times with the start first, is a 400.
+ * `MAX_CALL_STEP_DAYS` days or a hold outside 1 to it, a window not two
+ * HH:MM times with the start first, or a `firstTouch` other than `email` or
+ * `call`, is a 400.
  */
 export function mergeCalls(
   incoming: SetupRequest["calls"],
@@ -1068,6 +1069,11 @@ export function mergeCalls(
     if (typeof incoming.enabled !== "boolean")
       throw new SetupValidationError("calls.enabled must be true or false");
     next.enabled = incoming.enabled;
+  }
+  if (incoming.firstTouch !== undefined) {
+    if (incoming.firstTouch !== "email" && incoming.firstTouch !== "call")
+      throw new SetupValidationError("calls.firstTouch must be email or call");
+    next.firstTouch = incoming.firstTouch;
   }
   if (incoming.cadenceStep !== undefined) {
     const step = incoming.cadenceStep;
