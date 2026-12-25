@@ -37,6 +37,7 @@ const SHARED = [
   "profile-intro-email",
   "profile-extract",
   "learning-style",
+  "learning-offer",
 ];
 const PRODUCT_RULES = [
   /self-serve/i,

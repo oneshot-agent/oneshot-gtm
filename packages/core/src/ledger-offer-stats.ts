@@ -92,7 +92,7 @@ interface OutcomeRow {
   named_offer_version: number | null;
 }
 
-type Notes = Map<string, OfferNoteCount & { last: string }>;
+export type Notes = Map<string, OfferNoteCount & { last: string }>;
 
 interface Bucket {
   named: NamedOfferRef | null;
@@ -110,7 +110,7 @@ interface Bucket {
 const keyOf = (named: NamedOfferRef | null): string =>
   named ? `${named.id}\n${named.version}` : "";
 
-function addNote(notes: Notes, raw: string | null, at: string): void {
+export function addNote(notes: Notes, raw: string | null, at: string): void {
   const text = raw?.trim();
   if (!text) return;
   const key = text.toLowerCase();
@@ -118,10 +118,10 @@ function addNote(notes: Notes, raw: string | null, at: string): void {
   notes.set(key, { text, count: (notes.get(key)?.count ?? 0) + 1, last: at });
 }
 
-function topNotes(notes: Notes): OfferNoteCount[] {
+export function topNotes(notes: Notes, kept = NOTES_KEPT): OfferNoteCount[] {
   return [...notes.values()]
     .toSorted((a, b) => b.count - a.count || b.last.localeCompare(a.last))
-    .slice(0, NOTES_KEPT)
+    .slice(0, kept)
     .map(({ text, count }) => ({ text, count }));
 }
 

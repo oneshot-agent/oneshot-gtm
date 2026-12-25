@@ -114,6 +114,7 @@ export {
 } from "./ledger-calls.ts";
 export {
   namedOfferBody,
+  namedOfferBodyHash,
   type NamedOfferBody,
   type NamedOfferVersion,
 } from "./ledger-named-offers.ts";
@@ -127,6 +128,7 @@ export * from "./accelerator-names.ts";
 export * from "./community.ts";
 
 export * from "./learning-decisions.ts";
+export * from "./ledger-offer-evidence.ts";
 export * from "./draft-learning.ts";
 
 export * from "./payment-holds.ts";

@@ -108,7 +108,11 @@ export type LearningStaleReason = "superseded" | "expired" | "sequence-ended" | 
  * one replaces the one waiting. Campaign angles are asked for by the founder
  * and the ICP has its own once-a-day job, so neither competes this way.
  */
-const SUPERSEDING_KINDS: ReadonlySet<LearningKind> = new Set(["preference", "prospect_angle"]);
+const SUPERSEDING_KINDS: ReadonlySet<LearningKind> = new Set([
+  "preference",
+  "prospect_angle",
+  "offer",
+]);
 
 /** The sweep's UPDATE of pending rows to `stale` for one reason; callers add the WHERE terms. */
 const staleUpdate = (reason: LearningStaleReason) =>
@@ -149,6 +153,8 @@ export function learningScopeKey(kind: LearningKind, scope: LearningScope): stri
       return `pref:${scope.channel ?? "any"}:${scope.stage ?? "any"}${scope.basis === "replies" ? ":replies" : ""}`;
     case "icp":
       return "";
+    case "offer":
+      return scope.offerId ? `offer:${scope.offerId}` : "";
   }
 }
 
