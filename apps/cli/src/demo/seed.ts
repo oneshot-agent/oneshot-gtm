@@ -45,6 +45,7 @@ const SEEDED_TABLES = [
   // only the calls calls.ts seeds.
   "draft_versions",
   "call_briefs",
+  "call_offers_shown",
   "learning_proposals",
   "learning_guidance",
   "learning_state",

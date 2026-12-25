@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../../packages/core/src/ledger.ts";
+import { offerSnapshotRef } from "../../../packages/core/src/ledger-calls.ts";
 
 // The dialler's routes on a real in-memory ledger, the Setup merge of
 // `calls`, and the cadence routes on a call step. Nothing paid: a brief is
@@ -18,7 +19,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
   return { ...actual, previewCadenceStep: (input: unknown) => previewMock(input) };
 });
 
-const { listCallsRoute, callBriefRoute, logCallRoute, prospectCallsRoute } =
+const { getCallRoute, listCallsRoute, callBriefRoute, logCallRoute, prospectCallsRoute } =
   await import("../src/api/calls.ts");
 const { previewCadenceStepRoute, sendCadenceStepRoute } = await import("../src/api/cadences.ts");
 const { mergeCalls, SetupValidationError } = await import("../src/api/setup.ts");
@@ -32,10 +33,18 @@ const BRIEF = {
   gatekeeper: null,
 };
 
+/** A cadence's stored offer, as `enrollCadence` takes it. */
+const storedOffer = (text: string) => ({
+  offer: { offer: text, steps: "a list in a week", return: "renewals on time", evidence: [] },
+  candidates: [],
+  origin: "derived" as const,
+});
+
 function post(path: string, body?: unknown): Request {
   return new Request(`http://localhost${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    // On the host machine: the install's local owner.
+    headers: { host: "localhost", "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
@@ -177,6 +186,244 @@ describe("POST /api/prospects/:id/call", () => {
     expect(
       (await logCallRoute(post(`/x`, { outcome: "voicemail", currentStep: -1 }), params)).status,
     ).toBe(400);
+  });
+});
+
+describe("POST /api/prospects/:id/call: the offer and the confirmed notes", () => {
+  const log = async (id: number, body: Record<string, unknown>) => {
+    const res = await logCallRoute(post("/x", body), { id: String(id) });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+  const keyOf = (text: string) => ledger.offerVersionKey(storedOffer(text).offer)!;
+
+  it("validates the offer key and each confirmed note", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    for (const bad of [
+      { offerKey: "not-a-key" },
+      { offerKey: 7 },
+      { offerRef: "0123456789ABCDEF" },
+      { offerRef: 7 },
+      { objection: 7 },
+      { currentProcess: ["x"] },
+      { nextStep: "x".repeat(1001) },
+      { suggestedNotes: "objection" },
+      { suggestedNotes: ["objection", "note"] },
+      { noOffer: "yes" },
+      { noOffer: true, offerKey: "0123456789abcdef" },
+      { noOffer: true, offerRef: "0123456789abcdef" },
+      { offerUnrecorded: "yes" },
+      { offerUnrecorded: true, offerKey: "0123456789abcdef" },
+      { offerUnrecorded: true, noOffer: true },
+      { noteSuggested: "yes" },
+      { read: ["objection"] },
+      { read: { outcome: "maybe" } },
+      { read: { objection: 7 } },
+      { read: { note: 7 } },
+      { read: { commitments: "Send terms" } },
+      { read: { holdUntil: 7 } },
+      { read: { hold: "x" } },
+    ])
+      expect((await log(id, { outcome: "interested", ...bad })).status).toBe(400);
+    expect(ledger.listCallsForProspect(id)).toEqual([]);
+    expect((await log(id, { outcome: "interested", nextStep: "x".repeat(1000) })).status).toBe(200);
+  });
+
+  it("returns the offer the call was made with: the shown brief's, else the current one", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: "p",
+      nextDueAt: "2026-11-20T10:00:00Z",
+      offer: storedOffer("Cut one vendor"),
+    });
+    // The brief on screen was written from an earlier offer.
+    const kept = {
+      key: keyOf("Audit your renewals"),
+      ...storedOffer("Audit your renewals").offer,
+    };
+    const shown = { ...kept, ref: offerSnapshotRef(kept) };
+    ledger.saveCallBrief({
+      prospectId: id,
+      playName: "p",
+      brief: { ...BRIEF, offerSnapshot: shown },
+    });
+    const body = { outcome: "no_answer", playName: "p" };
+    const matching = await log(id, { ...body, offerKey: shown.key });
+    expect(matching.body.call.offer).toEqual({ key: shown.key, offer: "Audit your renewals" });
+    const current = { key: keyOf("Cut one vendor"), offer: "Cut one vendor" };
+    // A brief nothing kept: the current offer, said to be only that.
+    expect(
+      (await log(id, { ...body, offerRef: "e".repeat(16), offerKey: "f".repeat(16) })).body.call
+        .offer,
+    ).toEqual({ ...current, unverified: true });
+    // No brief named at all: the same.
+    expect((await log(id, body)).body.call.offer).toEqual({ ...current, unverified: true });
+    // The ref names one brief among those shown, whatever the key says.
+    const earlier = { ...kept, evidence: ["31 vendors"] };
+    const earlierShown = { ...earlier, ref: offerSnapshotRef(earlier) };
+    ledger.recordOfferShown({ prospectId: id, playName: "p", offer: earlierShown });
+    const byRef = await log(id, { ...body, offerRef: earlierShown.ref, offerKey: shown.key });
+    expect(ledger.getCallOffer(byRef.body.call.id)).toEqual(earlierShown);
+    // A later switch leaves every logged call as it was.
+    ledger.setCadenceOffer({ prospectId: id, playName: "p", offer: storedOffer("Third").offer });
+    const list = await (
+      await prospectCallsRoute(new Request("http://localhost/x"), { id: String(id) })
+    ).json();
+    expect(list.calls.map((c: { offer: { offer: string } }) => c.offer.offer)).toEqual([
+      "Audit your renewals",
+      "Cut one vendor",
+      "Cut one vendor",
+      "Audit your renewals",
+    ]);
+    const bare = ledger.upsertProspect({ name: "Lee", email: "l@b.test" });
+    expect((await log(bare, { outcome: "no_answer" })).body.call).not.toHaveProperty("offer");
+  });
+
+  it("saves the confirmed notes trimmed and returns them on the call and in the history", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    const { status, body } = await log(id, {
+      outcome: "not_now",
+      objection: "  Budget is frozen ",
+      currentProcess: "A shared spreadsheet",
+      nextStep: " ",
+    });
+    expect(status).toBe(200);
+    const notes = { objection: "Budget is frozen", currentProcess: "A shared spreadsheet" };
+    expect(body.call).toMatchObject(notes);
+    expect(body.call).not.toHaveProperty("nextStep");
+    const list = await (
+      await prospectCallsRoute(new Request("http://localhost/x"), { id: String(id) })
+    ).json();
+    expect(list.calls).toMatchObject([notes]);
+    // A missed call carries none, whatever the request says.
+    const missed = await log(id, { outcome: "voicemail", objection: "Too busy" });
+    expect(missed.body.call).not.toHaveProperty("objection");
+  });
+
+  it("a later save clears a note sent null or blank, and keeps one it leaves out", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    const first = await log(id, {
+      outcome: "not_now",
+      objection: "Budget is frozen",
+      currentProcess: "A shared spreadsheet",
+      nextStep: "Call again in March",
+    });
+    const callId = first.body.call.id as number;
+    const clear = { outcome: "not_now", callId, objection: null, currentProcess: "  " };
+    // A page that never read those notes is told to reload, and nothing is cleared.
+    const unread = await log(id, clear);
+    expect(unread.status).toBe(409);
+    expect(unread.body).toEqual({
+      error: "this call has saved notes this page has not loaded; reload the page and save again",
+      code: "call_read_required",
+    });
+    expect((await log(id, { outcome: "no_answer", callId })).body.code).toBe("call_read_required");
+    expect(ledger.getCall(callId)).toMatchObject({
+      outcome: "not_now",
+      objection: "Budget is frozen",
+    });
+    const again = await log(id, {
+      ...clear,
+      read: { objection: "Budget is frozen", currentProcess: "A shared spreadsheet" },
+    });
+    expect(again.status).toBe(200);
+    expect(again.body.call).toMatchObject({ nextStep: "Call again in March" });
+    expect(again.body.call).not.toHaveProperty("objection");
+    expect(again.body.call).not.toHaveProperty("currentProcess");
+  });
+
+  it("keeps no offer when the brief read had none, and refuses a save over a changed call", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: "p",
+      nextDueAt: "2026-11-20T10:00:00Z",
+      offer: storedOffer("Cut one vendor"),
+    });
+    const first = await log(id, { outcome: "interested", playName: "p", noOffer: true });
+    expect(first.status).toBe(200);
+    expect(first.body.call).not.toHaveProperty("offer");
+    const older = await log(id, { outcome: "no_answer", playName: "p", offerUnrecorded: true });
+    expect(older.body.call.offer).toMatchObject({ offer: "Cut one vendor", unverified: true });
+    const callId = first.body.call.id as number;
+    await log(id, { outcome: "interested", callId, objection: "Timing" });
+    // A panel that read the call before that change.
+    const stale = await log(id, {
+      outcome: "interested",
+      callId,
+      objection: "Price",
+      read: { outcome: "interested", objection: null },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body).toEqual({
+      error: "this call was changed elsewhere; reload it and save again",
+      code: "call_changed",
+    });
+    expect(ledger.getCall(callId)!.objection).toBe("Timing");
+    const reread = await log(id, {
+      outcome: "interested",
+      callId,
+      objection: "Price",
+      read: { outcome: "interested", objection: "Timing" },
+    });
+    expect(reread.body.call.objection).toBe("Price");
+    // The free-text note is under the same check once the save says what it read of it.
+    const note = { outcome: "interested", callId, note: "Mine" };
+    expect((await log(id, { ...note, note: "Theirs" })).body.call.note).toBe("Theirs");
+    const staleNote = await log(id, { ...note, read: { note: null } });
+    expect(staleNote.status).toBe(409);
+    expect(staleNote.body.code).toBe("call_changed");
+    expect(ledger.getCall(callId)!.note).toBe("Theirs");
+    expect((await log(id, { ...note, read: { note: "Theirs" } })).body.call.note).toBe("Mine");
+  });
+
+  it("a not-now save and the call's own read both carry the hold it left", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    ledger.enrollCadence({ prospectId: id, playName: "p", nextDueAt: new Date().toISOString() });
+    const day = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    const saved = await log(id, { outcome: "not_now", playName: "p", holdUntil: day });
+    expect(saved.body.call.holdUntil).toBe(`${day}T00:00:00.000Z`);
+    const read = await getCallRoute(post("/x"), { id: String(saved.body.call.id) });
+    expect(((await read.json()) as { holdUntil?: string }).holdUntil).toBe(`${day}T00:00:00.000Z`);
+    // Sent again, the same date passes; another date over a hold it did not read is refused.
+    const stale = await log(id, {
+      outcome: "not_now",
+      callId: saved.body.call.id,
+      holdUntil: day,
+      read: { holdUntil: null },
+    });
+    expect(stale.status).toBe(200);
+    const later = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+    const refused = await log(id, {
+      outcome: "not_now",
+      callId: saved.body.call.id,
+      holdUntil: later,
+      read: { holdUntil: null },
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("call_changed");
+  });
+
+  it("does not write a suggested note once the call's recording was deleted", async () => {
+    const id = ledger.upsertProspect({ name: "Dana", email: "d@a.test" });
+    const callId = ledger.insertCall({
+      prospectId: id,
+      startedAt: "2026-11-18T10:00:00Z",
+      provider: "oneshot",
+      callRef: "CA1",
+      status: "ended",
+    });
+    ledger.markRecordingDiscard(callId);
+    const { status, body } = await log(id, {
+      outcome: "interested",
+      callId,
+      objection: "Read off the transcript",
+      nextStep: "Typed by the member",
+      suggestedNotes: ["objection", "objection"],
+    });
+    expect(status).toBe(200);
+    expect(body.call).toMatchObject({ nextStep: "Typed by the member" });
+    expect(body.call).not.toHaveProperty("objection");
   });
 });
 

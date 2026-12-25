@@ -25,12 +25,16 @@ import {
   startBridgedRecording,
   setBridgedRecordingPaused,
   verifyMemberPhone,
+  withCallHold,
 } from "@oneshot-gtm/plays";
 import {
+  CALL_CONFIRMED_NOTES,
   isCallOutcome,
   isCallTechnique,
   isRoleGroup,
   isSizeBucket,
+  type CallConfirmedNote,
+  type CallReadState,
   type LogCallRequest,
   type ProspectMetricFilter,
 } from "@oneshot-gtm/shared-types";
@@ -46,6 +50,11 @@ const MAX_COMMITMENT_CHARS = 300;
 const MAX_PHONE_CHARS = 64;
 /** A save's id from the dashboard. */
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** Longest objection, current process or next step kept on a call. */
+const MAX_CONFIRMED_CHARS = 1000;
+const CONFIRMED_NOTES = CALL_CONFIRMED_NOTES.map((n) => n.field);
+/** An offer version key or snapshot ref (`CallBrief.offerSnapshot.key`, `.ref`). */
+const OFFER_KEY_RE = /^[0-9a-f]{16}$/;
 
 /** `?role=` and `?size=`; an unknown value is an error, as on the queue list. */
 function metricFilters(url: URL): ProspectMetricFilter | { error: string } {
@@ -84,6 +93,66 @@ async function jsonBody(req: Request): Promise<Record<string, unknown> | Respons
   } catch {
     return jsonResponse({ error: "body must be JSON" }, 400, req);
   }
+}
+
+function isOfferKey(value: unknown): value is string {
+  return typeof value === "string" && OFFER_KEY_RE.test(value);
+}
+
+function isConfirmedNote(value: unknown): value is CallConfirmedNote {
+  return CONFIRMED_NOTES.some((field) => field === value);
+}
+
+/**
+ * `noOffer` and `offerUnrecorded`: what the brief read says of its offer
+ * when it names none. Each a flag, sent alone: never both, never beside
+ * `offerRef` or `offerKey`.
+ */
+function offerFlagsOf(
+  body: Record<string, unknown>,
+): { noOffer?: true; offerUnrecorded?: true } | { error: string } {
+  const flags: { noOffer?: true; offerUnrecorded?: true } = {};
+  for (const flag of ["noOffer", "offerUnrecorded"] as const) {
+    const value = body[flag];
+    if (value === undefined || value === null || value === false) continue;
+    if (value !== true) return { error: `${flag} must be true or false` };
+    flags[flag] = true;
+  }
+  const said = Object.keys(flags);
+  const named = body["offerRef"] != null || body["offerKey"] != null;
+  return said.length > 1 || (said.length === 1 && named)
+    ? { error: "noOffer, offerUnrecorded and a named offer cannot be sent together" }
+    : flags;
+}
+
+/** `read`: the outcome and notes the dashboard had read of the call (`CallReadState`). */
+function readStateOf(value: unknown): CallReadState | null | { error: string } {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return { error: "read must be an object" };
+  const read: CallReadState = {};
+  for (const [key, was] of Object.entries(value)) {
+    if (key === "outcome") {
+      if (was !== null && !isCallOutcome(was)) return { error: "read.outcome is not an outcome" };
+      read.outcome = was;
+    } else if (key === "commitments") {
+      if (!Array.isArray(was) || was.some((c) => typeof c !== "string"))
+        return { error: "read.commitments must be a list of text" };
+      read.commitments = was as string[];
+    } else if (key === "holdUntil") {
+      if (was !== null && (typeof was !== "string" || was.length > 40))
+        return { error: "read.holdUntil must be a date or null" };
+      read.holdUntil = was;
+    } else if (key === "note") {
+      if (was !== null && (typeof was !== "string" || was.length > MAX_NOTE_CHARS))
+        return { error: "read.note must be text or null" };
+      read.note = was;
+    } else if (isConfirmedNote(key)) {
+      if (was !== null && (typeof was !== "string" || was.length > MAX_CONFIRMED_CHARS))
+        return { error: `read.${key} must be text or null` };
+      read[key] = was;
+    } else return { error: "read names something a call does not keep" };
+  }
+  return read;
 }
 
 function prospectIdOf(value: unknown): number | null {
@@ -206,6 +275,45 @@ export async function logCallRoute(
     !isCallTechnique(scriptTechnique)
   )
     return jsonResponse({ error: "unknown scriptTechnique" }, 400, req);
+  const offerKey = body["offerKey"];
+  if (offerKey !== undefined && offerKey !== null && !isOfferKey(offerKey))
+    return jsonResponse({ error: "offerKey must be a brief's offer key" }, 400, req);
+  const offerRef = body["offerRef"];
+  if (offerRef !== undefined && offerRef !== null && !isOfferKey(offerRef))
+    return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
+  // Absent keeps what the call has; null or blank clears it; text sets it.
+  const confirmed: Partial<Record<CallConfirmedNote, string | null>> = {};
+  for (const field of CONFIRMED_NOTES) {
+    const value = body[field];
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== "string")
+      return jsonResponse({ error: `${field} must be text` }, 400, req);
+    if (value !== null && value.length > MAX_CONFIRMED_CHARS)
+      return jsonResponse(
+        { error: `${field} must be under ${MAX_CONFIRMED_CHARS} characters` },
+        400,
+        req,
+      );
+    confirmed[field] = value?.trim() || null;
+  }
+  const offerFlags = offerFlagsOf(body);
+  if ("error" in offerFlags) return jsonResponse(offerFlags, 400, req);
+  const read = readStateOf(body["read"]);
+  if (read && "error" in read) return jsonResponse(read, 400, req);
+  const noteSuggested = body["noteSuggested"];
+  if (noteSuggested != null && typeof noteSuggested !== "boolean")
+    return jsonResponse({ error: "noteSuggested must be true or false" }, 400, req);
+  const suggestedNotes = body["suggestedNotes"];
+  if (
+    suggestedNotes !== undefined &&
+    suggestedNotes !== null &&
+    !(Array.isArray(suggestedNotes) && suggestedNotes.every(isConfirmedNote))
+  )
+    return jsonResponse(
+      { error: `suggestedNotes must be a list of ${CONFIRMED_NOTES.join(", ")}` },
+      400,
+      req,
+    );
   const request: LogCallRequest = {
     outcome: body["outcome"],
     ...(typeof note === "string" ? { note } : {}),
@@ -221,13 +329,33 @@ export async function logCallRoute(
     ...(typeof enrolledAt === "string" ? { enrolledAt } : {}),
     ...(typeof clientKey === "string" ? { clientKey } : {}),
     ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
+    ...(isOfferKey(offerKey) ? { offerKey } : {}),
+    ...(isOfferKey(offerRef) ? { offerRef } : {}),
+    ...offerFlags,
+    ...(noteSuggested === true ? { noteSuggested: true as const } : {}),
+    ...(read ? { read } : {}),
+    ...confirmed,
+    ...(Array.isArray(suggestedNotes) && suggestedNotes.length > 0
+      ? { suggestedNotes: [...new Set(suggestedNotes as CallConfirmedNote[])] }
+      : {}),
   };
   try {
-    const member = currentMember(req)?.email ?? null;
-    const call = recordCall(prospectId, request, new Date(), member);
+    const actor = currentMember(req);
+    const call = recordCall(
+      prospectId,
+      request,
+      new Date(),
+      actor?.email ?? null,
+      actor?.role ?? "member",
+    );
     return jsonResponse({ call }, 200, req);
   } catch (err) {
-    if (err instanceof CallLogError) return jsonResponse({ error: err.message }, err.status, req);
+    if (err instanceof CallLogError)
+      return jsonResponse(
+        { error: err.message, ...(err.code ? { code: err.code } : {}) },
+        err.status,
+        req,
+      );
     return jsonResponse({ error: (err as Error).message ?? "logging the call failed" }, 500, req);
   }
 }
@@ -316,12 +444,23 @@ export async function startCallRoute(req: Request): Promise<Response> {
     !isCallTechnique(scriptTechnique)
   )
     return jsonResponse({ error: "unknown scriptTechnique" }, 400, req);
+  const offerKey = body["offerKey"];
+  if (offerKey !== undefined && offerKey !== null && !isOfferKey(offerKey))
+    return jsonResponse({ error: "offerKey must be a brief's offer key" }, 400, req);
+  const offerRef = body["offerRef"];
+  if (offerRef !== undefined && offerRef !== null && !isOfferKey(offerRef))
+    return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
+  const offerFlags = offerFlagsOf(body);
+  if ("error" in offerFlags) return jsonResponse(offerFlags, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
       playName: typeof playName === "string" ? playName : null,
       member: member.email,
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),
+      ...(isOfferKey(offerKey) ? { offerKey } : {}),
+      ...(isOfferKey(offerRef) ? { offerRef } : {}),
+      ...offerFlags,
     });
     return jsonResponse(call, 200, req);
   } catch (err) {
@@ -353,7 +492,7 @@ export async function getCallRoute(
   const id = prospectIdOf(params["id"]);
   if (id == null) return jsonResponse({ error: "bad id" }, 400, req);
   try {
-    return jsonResponse(await refreshBridgedCall(id), 200, req);
+    return jsonResponse(withCallHold(await refreshBridgedCall(id)), 200, req);
   } catch (err) {
     return bridgeError(req, err, "reading the call failed");
   }

@@ -35,8 +35,10 @@ import {
   sameRow,
   sectionRows,
   timersAfterLog,
+  timersWithOfferRead,
   windowHint,
   type CallTimer,
+  type DialledOffer,
   type RowKey,
 } from "../lib/dialler.ts";
 import { liveCallFor, rowLiveLine, callBlock } from "../lib/liveCall.ts";
@@ -179,6 +181,7 @@ export function CallsView({
     row: CallListRow,
     phone: string | null,
     scriptTechnique?: CallTechnique | null,
+    offer?: DialledOffer,
   ) => {
     saveKeys.current.delete(rowId(row));
     setStarted((s) => ({
@@ -190,6 +193,7 @@ export function CallsView({
         currentStep: row.currentStep,
         enrolledAt: row.enrolledAt,
         ...(scriptTechnique ? { scriptTechnique } : {}),
+        ...(offer !== undefined ? { offer } : {}),
       },
     }));
   };
@@ -380,7 +384,10 @@ export function CallsView({
               onRefresh={refresh}
               started={started[rowId(row)] ?? null}
               saveKey={saveKeyOf(saveKeys.current, row)}
-              onStart={(phone, scriptTechnique) => start(row, phone, scriptTechnique)}
+              onStart={(phone, scriptTechnique, offer) => start(row, phone, scriptTechnique, offer)}
+              onOfferRead={(at, offer) =>
+                setStarted((s) => timersWithOfferRead(s, { row, at, offer }))
+              }
               onLogged={(logged, at, key) => {
                 setStarted((s) => timersAfterLog(s, { row: logged, at }));
                 if (saveKeys.current.get(rowId(logged)) === key)

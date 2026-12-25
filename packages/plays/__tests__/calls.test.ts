@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../core/src/ledger.ts";
+import { offerSnapshotRef } from "../../core/src/ledger-calls.ts";
 
 // The dialler on a real in-memory ledger: the call step in a cadence, what
 // the unattended runner does with it, logging outcomes, the Calls page's
@@ -1017,7 +1019,7 @@ describe("review fixes", () => {
     expect(cadence(id).current_step).toBe(1);
   });
 
-  it("a save retried with its key writes one call; a changed outcome on the retry is applied", () => {
+  it("a save retried with its key writes one call, and the retry changes nothing", () => {
     callsOn();
     const id = enroll();
     atCallStep(id);
@@ -1027,8 +1029,9 @@ describe("review fixes", () => {
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
     expect(callEvents(id)).toHaveLength(1);
     expect(cadence(id).current_step).toBe(2);
+    // The call landed: a different outcome under the same key is not a correction.
     expect(recordCall(id, { outcome: "voicemail", clientKey: "k-0123456789" }).outcome).toBe(
-      "voicemail",
+      "no_answer",
     );
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
     const other = ledger.upsertProspect({ name: "E", email: "e@x.test", phone: "+15126531188" });
@@ -1061,7 +1064,7 @@ describe("review fixes", () => {
     expect(prompts).toHaveLength(2);
   });
 
-  it("a retried not_now keeps its hold deadline; a new date moves it", () => {
+  it("a retried not_now keeps its hold deadline; a new date moves it only as a correction", () => {
     callsOn();
     const id = enroll();
     atCallStep(id);
@@ -1075,9 +1078,120 @@ describe("review fixes", () => {
       new Date(logged.getTime() + DAY),
     );
     expect(heldUntil()).toBe(first);
+    // The same save sent again is not a correction: a date on it moves nothing.
     const later = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
-    recordCall(id, { outcome: "not_now", clientKey: "k-notnow-0001", holdUntil: later });
+    const replayed = recordCall(id, {
+      outcome: "not_now",
+      clientKey: "k-notnow-0001",
+      holdUntil: later,
+    });
+    expect(heldUntil()).toBe(first);
+    // A correction, by the call's id, moves it.
+    recordCall(id, { outcome: "not_now", callId: replayed.id, holdUntil: later });
     expect(heldUntil().slice(0, 10)).toBe(later);
+    expect(ledger.listCallsForProspect(id)).toHaveLength(1);
+  });
+
+  it("a create sent again after a correction does not put its notes or hold back", () => {
+    callsOn();
+    const id = enroll();
+    const heldUntil = () => (cadence(id) as unknown as { held_until: string }).held_until;
+    const create = {
+      outcome: "not_now" as const,
+      clientKey: "k-create-0001",
+      note: "First note",
+      objection: "Price",
+      nextStep: "Send terms",
+      holdUntil: new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10),
+    };
+    const call = recordCall(id, create);
+    // Its answer was lost. Meanwhile the call is corrected from its history.
+    const corrected = new Date(Date.now() + 40 * DAY).toISOString().slice(0, 10);
+    recordCall(id, {
+      outcome: "not_now",
+      callId: call.id,
+      note: "Corrected note",
+      objection: "Timing",
+      nextStep: null,
+      holdUntil: corrected,
+      read: { objection: "Price", nextStep: "Send terms" },
+    });
+    const again = recordCall(id, create);
+    expect(again.id).toBe(call.id);
+    expect(again).toMatchObject({
+      outcome: "not_now",
+      note: "Corrected note",
+      objection: "Timing",
+    });
+    expect(again).not.toHaveProperty("nextStep");
+    expect(heldUntil().slice(0, 10)).toBe(corrected);
+    expect(ledger.listCallsForProspect(id)).toHaveLength(1);
+  });
+
+  it("a correction that keeps the outcome touches the call alone; a changed outcome still acts", () => {
+    callsOn();
+    const id = enroll();
+    const old = recordCall(id, { outcome: "interested", playName: PLAY, note: "First note" });
+    expect(cadence(id).status).not.toBe("active");
+    // Later, a new cadence for the same person, nothing to do with that call.
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: OTHER_PLAY,
+      nextDueAt: new Date(Date.now() + DAY).toISOString(),
+    });
+    const state = () => ({
+      cadences: ledger.listCadencesForProspect(id),
+      events: ledger.listSequenceEventsForProspectPlay(id, PLAY),
+      touches: ledger.listChannelEventsForProspect(id),
+    });
+    const before = state();
+    expect(ledger.getCadence(id, OTHER_PLAY)!.status).toBe("active");
+    // The old call's note and next step are corrected; its outcome is sent back as loaded.
+    const fixed = recordCall(
+      id,
+      { outcome: "interested", callId: old.id, note: "Corrected note", nextStep: "Send terms" },
+      new Date(Date.now() + 2 * DAY),
+    );
+    expect(fixed).toMatchObject({ note: "Corrected note", nextStep: "Send terms" });
+    expect(state()).toEqual(before);
+    // The outcome itself corrected: that still stops what is live, as a reply would.
+    recordCall(id, { outcome: "not_interested", callId: old.id });
+    expect(ledger.getCadence(id, OTHER_PLAY)!.status).not.toBe("active");
+  });
+
+  it("a create sent again does not put its outcome back over a correction", () => {
+    callsOn();
+    const id = enroll();
+    atCallStep(id);
+    const create = { outcome: "no_answer" as const, playName: PLAY, clientKey: "k-create-0002" };
+    const call = recordCall(id, create);
+    expect(cadence(id).current_step).toBe(2);
+    // Its answer was lost. They did pick up after all: corrected, with what was said.
+    recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      note: "Wants a pilot",
+      objection: "Timing",
+      nextStep: "Send terms",
+    });
+    const state = () => ({
+      cadence: cadence(id),
+      events: ledger.listSequenceEventsForProspectPlay(id, PLAY),
+      touches: ledger.listChannelEventsForProspect(id),
+    });
+    const before = state();
+    // The first save arrives again, a day later, with a longer call time.
+    const again = recordCall(id, { ...create, durationSec: 600 }, new Date(Date.now() + DAY));
+    expect(again).toMatchObject({
+      id: call.id,
+      outcome: "interested",
+      note: "Wants a pilot",
+      objection: "Timing",
+      nextStep: "Send terms",
+      durationSec: call.durationSec,
+    });
+    // Nothing else moved: not the cadence, its step record or the touch.
+    expect(state()).toEqual(before);
     expect(ledger.listCallsForProspect(id)).toHaveLength(1);
   });
 
@@ -1282,6 +1396,920 @@ describe("review fixes", () => {
     expect(batch).toHaveBeenCalledTimes(1);
     expect(perRow).not.toHaveBeenCalled();
     expect(getCadence).not.toHaveBeenCalled();
+  });
+});
+
+describe("the offer a call keeps", () => {
+  const STEPS = "a list in a week";
+  const RETURN = "renewals signed on time";
+  const EVIDENCE = ["40 vendors renew yearly"];
+  const offer = (id: number, text: string, evidence = EVIDENCE) =>
+    ledger.setCadenceOffer({
+      prospectId: id,
+      playName: PLAY,
+      offer: { offer: text, steps: STEPS, return: RETURN, evidence },
+      origin: "derived",
+    });
+  const snapshot = (text: string, evidence = EVIDENCE) => {
+    const kept = {
+      key: ledger.offerVersionKey({ offer: text, steps: STEPS, return: RETURN })!,
+      offer: text,
+      steps: STEPS,
+      return: RETURN,
+      evidence,
+    };
+    return { ...kept, ref: offerSnapshotRef(kept) };
+  };
+  /** The hash a brief stored before offer snapshots carries. */
+  const legacyKey = (text: string) =>
+    createHash("sha256").update(`${text}\n${STEPS}`).digest("hex").slice(0, 16);
+
+  it("a brief carries the offer it was written from, on demand and as a call step's preview", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    responses.push(BRIEF_JSON, BRIEF_JSON, BRIEF_JSON);
+    const onDemand = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(onDemand.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    expect(ledger.getCallBrief(id)!.brief.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    atCallStep(id);
+    const due = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(due.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    const stored = ledger.getCadenceDraft({ prospectId: id, playName: PLAY })!.payload as {
+      brief: { offerSnapshot?: unknown };
+      offerKey?: string;
+    };
+    expect(stored.brief.offerSnapshot).toEqual(snapshot("Audit your renewals"));
+    expect(stored).not.toHaveProperty("offerKey");
+    // Someone with no offer: the brief says so, where an older brief says nothing.
+    const bare = ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" });
+    expect((await callBriefFor({ prospectId: bare })).offerSnapshot).toBeNull();
+  });
+
+  it("a call made from a brief written with no offer keeps none, whatever is added since", async () => {
+    callsOn();
+    const id = enroll();
+    responses.push(BRIEF_JSON);
+    const read = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(read.offerSnapshot).toBeNull();
+    // An offer is written for them while the call is on.
+    offer(id, "Audit your renewals");
+    const call = recordCall(id, { outcome: "voicemail", playName: PLAY, noOffer: true });
+    expect(call).not.toHaveProperty("offer");
+    expect(ledger.getCallOffer(call.id)).toBeNull();
+    // A log that names no brief at all (an older dashboard, no brief loaded)
+    // takes the offer in force too, marked: there is no brief to check it against.
+    const unnamed = recordCall(id, { outcome: "voicemail", playName: PLAY });
+    expect(ledger.getCallOffer(unnamed.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
+    // The brief read kept no record of its offer: the one in force, marked as only that.
+    const older = recordCall(id, { outcome: "voicemail", playName: PLAY, offerUnrecorded: true });
+    expect(ledger.getCallOffer(older.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
+  });
+
+  it("a logged call takes the offer of the brief the dashboard showed, else the current one", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    responses.push(BRIEF_JSON);
+    const shown = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    // The offer is switched while the panel still shows the brief written from the first.
+    offer(id, "Cut one vendor this quarter");
+    const current = snapshot("Cut one vendor this quarter");
+    const matching = recordCall(id, { outcome: "no_answer", playName: PLAY, offerKey: shown.key });
+    expect(matching.offer).toEqual({ key: shown.key, offer: "Audit your renewals" });
+    expect(ledger.getCallOffer(matching.id)).toEqual(snapshot("Audit your renewals"));
+    // A key no brief of theirs carried: the current offer, marked as only that.
+    const mismatching = recordCall(id, {
+      outcome: "no_answer",
+      playName: PLAY,
+      offerKey: "f".repeat(16),
+    });
+    expect(ledger.getCallOffer(mismatching.id)).toEqual({ ...current, unverified: true });
+    expect(mismatching.offer).toEqual({
+      key: current.key,
+      offer: current.offer,
+      unverified: true,
+    });
+    // No brief named at all: the current offer, said to be only that.
+    const absent = recordCall(id, { outcome: "voicemail", playName: PLAY });
+    expect(absent.offer).toEqual({ key: current.key, offer: current.offer, unverified: true });
+    // The current offer named before any brief showed it is still that offer.
+    const unshown = recordCall(id, {
+      outcome: "voicemail",
+      playName: PLAY,
+      offerRef: current.ref,
+      offerKey: current.key,
+    });
+    expect(ledger.getCallOffer(unshown.id)).toEqual(current);
+    // No play named: the live cadence's offer, as the brief reads it.
+    expect(ledger.getCallOffer(recordCall(id, { outcome: "no_answer" }).id)).toEqual({
+      ...current,
+      unverified: true,
+    });
+    // Nobody's brief and no offer of their own: none is recorded.
+    const bare = ledger.upsertProspect({ name: "Lee Park", email: "lee@acme.test" });
+    const none = recordCall(bare, { outcome: "no_answer", offerKey: shown.key });
+    expect(none).not.toHaveProperty("offer");
+    expect(ledger.getCallOffer(none.id)).toBeNull();
+  });
+
+  it("a call takes the offer its caller read after an offer edit dropped that brief", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    atCallStep(id);
+    responses.push(BRIEF_JSON);
+    const read = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    expect(read).toEqual(snapshot("Audit your renewals"));
+    // Edited while the call is on: the step's stored brief goes with the old offer.
+    offer(id, "Cut one vendor this quarter");
+    expect(ledger.getCadenceDraft({ prospectId: id, playName: PLAY })).toBeNull();
+    expect(ledger.getCallBrief(id)).toBeNull();
+    const logged = recordCall(id, {
+      outcome: "no_answer",
+      playName: PLAY,
+      currentStep: null,
+      offerRef: read.ref,
+      offerKey: read.key,
+    });
+    expect(ledger.getCallOffer(logged.id)).toEqual(read);
+    // The key alone still finds it (a dashboard that sends no ref).
+    const byKey = recordCall(id, {
+      outcome: "no_answer",
+      playName: PLAY,
+      currentStep: null,
+      offerKey: read.key,
+    });
+    expect(ledger.getCallOffer(byKey.id)).toEqual(read);
+  });
+
+  it("tells two briefs of one offer apart by their evidence", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    responses.push(BRIEF_JSON, BRIEF_JSON);
+    const first = (await callBriefFor({ prospectId: id, playName: PLAY })).offerSnapshot!;
+    // The same offer, steps and return, written again from other evidence.
+    offer(id, "Audit your renewals", ["12 vendors lapsed last year"]);
+    const second = (await callBriefFor({ prospectId: id, playName: PLAY, regenerate: true }))
+      .offerSnapshot!;
+    expect(second).toEqual(snapshot("Audit your renewals", ["12 vendors lapsed last year"]));
+    expect(second.key).toBe(first.key);
+    expect(second.ref).not.toBe(first.ref);
+    // The caller read the first brief: its evidence is what the call keeps.
+    const call = recordCall(id, {
+      outcome: "voicemail",
+      playName: PLAY,
+      offerRef: first.ref,
+      offerKey: first.key,
+    });
+    expect(ledger.getCallOffer(call.id)).toEqual(first);
+    // A key with no ref means the latest brief of that offer.
+    const latest = recordCall(id, { outcome: "voicemail", playName: PLAY, offerKey: first.key });
+    expect(ledger.getCallOffer(latest.id)).toEqual(second);
+  });
+
+  it("looks for the exact brief everywhere before settling for another brief of the same offer", () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    // The brief the caller read is still stored, but its shown-offer row is
+    // gone (pruned); a later brief of the same offer, other evidence, is kept.
+    const read = snapshot("Audit your renewals", ["12 vendors lapsed last year"]);
+    const later = snapshot("Audit your renewals");
+    expect(later.key).toBe(read.key);
+    ledger.saveCallBrief({
+      prospectId: id,
+      playName: PLAY,
+      brief: { ...JSON.parse(BRIEF_JSON), offerSnapshot: read },
+    });
+    ledger.recordOfferShown({ prospectId: id, playName: PLAY, offer: later });
+    const named = { outcome: "voicemail" as const, playName: PLAY, offerKey: read.key };
+    const call = recordCall(id, { ...named, offerRef: read.ref });
+    expect(ledger.getCallOffer(call.id)).toEqual(read);
+    // The same from a due call step's stored preview.
+    atCallStep(id);
+    const preview = snapshot("Audit your renewals", ["7 vendors auto-renewed"]);
+    const payload = {
+      kind: "call",
+      toPhone: "+15126531187",
+      brief: { ...JSON.parse(BRIEF_JSON), offerSnapshot: preview },
+    };
+    ledger.setCadenceDraft({
+      prospectId: id,
+      playName: PLAY,
+      draft: { subject: "Call brief", body: "b", flags: [], payload },
+    });
+    const due = recordCall(id, { ...named, currentStep: null, offerRef: preview.ref });
+    expect(ledger.getCallOffer(due.id)).toEqual(preview);
+    // A ref found nowhere falls back to the key: the shown rows first.
+    const byKey = recordCall(id, { ...named, currentStep: null, offerRef: "f".repeat(16) });
+    expect(ledger.getCallOffer(byKey.id)).toEqual(later);
+  });
+
+  it("a save retry keeps the offer the call already has", () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    const save = { outcome: "voicemail" as const, playName: PLAY, clientKey: "save-key-0001" };
+    const first = recordCall(id, save);
+    offer(id, "Cut one vendor this quarter");
+    const retried = recordCall(id, { ...save, offerKey: "f".repeat(16) });
+    expect(retried.id).toBe(first.id);
+    expect(ledger.getCallOffer(first.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
+  });
+
+  it("an offer switch after the call never changes what the call recorded", () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    const call = recordCall(id, { outcome: "not_now", playName: PLAY });
+    expect(offer(id, "Cut one vendor this quarter")).toBe(true);
+    // Logged again, naming the new offer: the call keeps the one it was made with.
+    const again = recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      offerKey: snapshot("Cut one vendor this quarter").key,
+    });
+    expect(again.offer).toEqual({
+      key: snapshot("Audit your renewals").key,
+      offer: "Audit your renewals",
+      unverified: true,
+    });
+    expect(ledger.getCallOffer(call.id)).toEqual({
+      ...snapshot("Audit your renewals"),
+      unverified: true,
+    });
+  });
+
+  it("a brief stored under the older offer hash stays valid until its offer changes", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    ledger.saveCallBrief({
+      prospectId: id,
+      playName: PLAY,
+      brief: { ...JSON.parse(BRIEF_JSON), offerKey: legacyKey("Audit your renewals") },
+    });
+    const served = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts).toHaveLength(0);
+    expect(served).not.toHaveProperty("offerSnapshot");
+    // It names no offer to the dashboard, so a call logged from it takes the current one.
+    const call = recordCall(id, { outcome: "no_answer", playName: PLAY });
+    expect(call.offer?.offer).toBe("Audit your renewals");
+    offer(id, "Cut one vendor this quarter");
+    responses.push(BRIEF_JSON);
+    const rewritten = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts).toHaveLength(1);
+    expect(rewritten.offerSnapshot).toEqual(snapshot("Cut one vendor this quarter"));
+  });
+
+  it("a brief stored under the older hash is rewritten once a call was logged", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    const legacy = { ...JSON.parse(BRIEF_JSON), offerKey: legacyKey("Audit your renewals") };
+    ledger.saveCallBrief({ prospectId: id, playName: PLAY, brief: legacy });
+    expect(await callBriefFor({ prospectId: id, playName: PLAY })).not.toHaveProperty("contextKey");
+    // It was written before this call: served again, it would never mention it.
+    recordCall(id, { outcome: "voicemail", playName: PLAY, note: "Left a message about renewals" });
+    responses.push(BRIEF_JSON, BRIEF_JSON);
+    const onDemand = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Left a message about renewals");
+    expect(onDemand.contextKey).toBeTruthy();
+    // The same for a due call step's stored preview.
+    atCallStep(id);
+    const payload = { kind: "call", toPhone: "+15126531187", brief: JSON.parse(BRIEF_JSON) };
+    expect(
+      ledger.setCadenceDraft({
+        prospectId: id,
+        playName: PLAY,
+        draft: {
+          subject: "Call brief",
+          body: "b",
+          flags: [],
+          payload: { ...payload, offerKey: legacyKey("Audit your renewals") },
+        },
+      }),
+    ).toBe(true);
+    const due = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("Left a message about renewals");
+    expect(due.contextKey).toBeTruthy();
+  });
+
+  it("a due call step's brief stored under the older hash is served as it is", async () => {
+    callsOn();
+    const id = enroll();
+    offer(id, "Audit your renewals");
+    atCallStep(id);
+    const brief = JSON.parse(BRIEF_JSON);
+    const payload = {
+      kind: "call",
+      toPhone: "+15126531187",
+      brief,
+      offerKey: legacyKey("Audit your renewals"),
+    };
+    expect(
+      ledger.setCadenceDraft({
+        prospectId: id,
+        playName: PLAY,
+        draft: { subject: "Call brief", body: "b", flags: [], payload },
+      }),
+    ).toBe(true);
+    expect(await callBriefFor({ prospectId: id, playName: PLAY })).toEqual(brief);
+    expect(prompts).toHaveLength(0);
+  });
+});
+
+describe("confirmed call notes", () => {
+  it("saves the founder's objection, current process and next step with the outcome", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const call = recordCall(id, {
+      outcome: "not_interested",
+      objection: "  They built it\tin-house ",
+      currentProcess: "A weekly export",
+      nextStep: "  ",
+    });
+    expect(call).toMatchObject({
+      objection: "They built it\tin-house",
+      currentProcess: "A weekly export",
+    });
+    expect(call).not.toHaveProperty("nextStep");
+    expect(ledger.listCallsForProspect(id)[0]).toMatchObject({
+      objection: "They built it\tin-house",
+    });
+  });
+
+  it("a later save clears a note sent null or blank and keeps one it does not send", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const call = recordCall(id, {
+      outcome: "interested",
+      objection: "Price",
+      currentProcess: "A spreadsheet",
+      nextStep: "Send two examples",
+    });
+    const saved = recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      objection: null,
+      currentProcess: "   ",
+      read: { objection: "Price", currentProcess: "A spreadsheet" },
+    });
+    expect(saved).toMatchObject({ nextStep: "Send two examples" });
+    expect(saved).not.toHaveProperty("objection");
+    expect(saved).not.toHaveProperty("currentProcess");
+    // Text replaces what is there.
+    const replaced = recordCall(id, {
+      outcome: "interested",
+      callId: call.id,
+      nextStep: "Call",
+      read: { nextStep: "Send two examples" },
+    });
+    expect(replaced.nextStep).toBe("Call");
+  });
+
+  it("drops a suggested note that arrives after the recording was deleted", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const bridged = ledger.insertCall({
+      prospectId: id,
+      startedAt: "2026-11-17T10:00:00Z",
+      provider: "oneshot",
+      callRef: "CA1",
+      status: "ended",
+    });
+    ledger.markRecordingDiscard(bridged);
+    // A panel opened before the deletion still holds the transcript's words.
+    const saved = recordCall(id, {
+      outcome: "not_now",
+      callId: bridged,
+      objection: "Read off the transcript",
+      currentProcess: "Suggested, then edited",
+      nextStep: "Typed by the member",
+      suggestedNotes: ["objection", "currentProcess"],
+    });
+    expect(saved).toMatchObject({ outcome: "not_now", nextStep: "Typed by the member" });
+    expect(saved).not.toHaveProperty("objection");
+    expect(saved).not.toHaveProperty("currentProcess");
+  });
+
+  it("drops a note the transcript wrote when it arrives after the recording was deleted", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const bridged = (ref: string) =>
+      ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-17T10:00:00Z",
+        provider: "oneshot",
+        callRef: ref,
+        status: "ended",
+        note: "Typed while they talked",
+      });
+    const save = { outcome: "not_now" as const, note: "Summary read off the transcript" };
+    const deleted = bridged("CA1");
+    ledger.markRecordingDiscard(deleted);
+    expect(recordCall(id, { ...save, callId: deleted, noteSuggested: true }).note).toBe(
+      "Typed while they talked",
+    );
+    // The member's own note is still saved, and a suggested one while the recording stands.
+    expect(recordCall(id, { ...save, callId: deleted, note: "Mine" }).note).toBe("Mine");
+    const kept = bridged("CA2");
+    expect(recordCall(id, { ...save, callId: kept, noteSuggested: true }).note).toBe(save.note);
+  });
+
+  describe("a save over a call changed since it was read", () => {
+    const logged = (id: number) =>
+      recordCall(id, { outcome: "interested", objection: "Price", nextStep: "Send terms" });
+    const refused = (id: number, req: Parameters<typeof recordCall>[1]) => {
+      try {
+        recordCall(id, req);
+      } catch (err) {
+        return err as { message: string; status: number; code?: string };
+      }
+      return null;
+    };
+
+    it("is refused whole when a note it changes was changed elsewhere", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      // Another panel rewrote the objection after this one read "Price".
+      recordCall(id, {
+        outcome: "interested",
+        callId: call.id,
+        objection: "Timing",
+        read: { objection: "Price" },
+      });
+      const stale = {
+        outcome: "meeting_booked" as const,
+        callId: call.id,
+        note: "From the stale panel",
+        objection: "Price, mostly",
+        currentProcess: "A spreadsheet",
+        read: { outcome: "interested" as const, objection: "Price", currentProcess: null },
+      };
+      expect(refused(id, stale)).toMatchObject({
+        status: 409,
+        code: "call_changed",
+        message: "this call was changed elsewhere; reload it and save again",
+      });
+      // Nothing of it landed: not the outcome, the note or the field that did not conflict.
+      const after = ledger.getCall(call.id)!;
+      expect(after).toMatchObject({ outcome: "interested", objection: "Timing", note: null });
+      expect(after).not.toHaveProperty("currentProcess");
+      // Read again, the same save goes through.
+      const reread = { ...stale, read: { ...stale.read, objection: "Timing" } };
+      expect(recordCall(id, reread)).toMatchObject({
+        outcome: "meeting_booked",
+        objection: "Price, mostly",
+        currentProcess: "A spreadsheet",
+        nextStep: "Send terms",
+      });
+    });
+
+    it("passes a retry of a save that landed, a note it does not change, and a save that read nothing", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      const save = {
+        outcome: "not_now" as const,
+        callId: call.id,
+        objection: null,
+        nextStep: "Call in March",
+        read: { outcome: "interested" as const, objection: "Price", nextStep: "Send terms" },
+      };
+      expect(recordCall(id, save)).toMatchObject({ outcome: "not_now", nextStep: "Call in March" });
+      // The answer was lost and the dashboard sends it again: it finds its own values.
+      expect(refused(id, save)).toBeNull();
+      // The objection changed elsewhere, but this save only touches the next step.
+      recordCall(id, { outcome: "not_now", callId: call.id, objection: "Budget" });
+      const other = {
+        outcome: "not_now" as const,
+        callId: call.id,
+        nextStep: "Call in April",
+        read: { outcome: "not_now" as const, nextStep: "Call in March" },
+      };
+      expect(recordCall(id, other)).toMatchObject({
+        objection: "Budget",
+        nextStep: "Call in April",
+      });
+      // No `read` (an older dashboard), on a note the call has none of: written as before.
+      expect(
+        recordCall(id, { outcome: "not_now", callId: call.id, currentProcess: "Old" })
+          .currentProcess,
+      ).toBe("Old");
+    });
+
+    it("checks only what it will write: not a suggested note after the recording was deleted", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const bridged = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-17T10:00:00Z",
+        provider: "oneshot",
+        callRef: "CA1",
+        status: "ended",
+      });
+      recordCall(id, { outcome: "interested", callId: bridged, objection: "Timing" });
+      ledger.markRecordingDiscard(bridged);
+      // A panel that read no objection holds a suggested one, and the member's own next step.
+      const stale = {
+        outcome: "interested" as const,
+        callId: bridged,
+        objection: "Read off the transcript",
+        nextStep: "Send terms",
+        suggestedNotes: ["objection" as const],
+        read: { outcome: null, objection: null, nextStep: null },
+      };
+      // The objection will not be written, so its change elsewhere refuses nothing.
+      expect(
+        recordCall(id, { ...stale, read: { ...stale.read, outcome: "interested" } }),
+      ).toMatchObject({
+        objection: "Timing",
+        nextStep: "Send terms",
+      });
+      // Cleared by an outcome where nobody spoke, it is written, and so checked.
+      expect(
+        refused(id, {
+          ...stale,
+          outcome: "voicemail",
+          read: { ...stale.read, outcome: "interested" },
+        }),
+      ).toMatchObject({ status: 409, code: "call_changed" });
+    });
+
+    it("is refused when it would clear or replace a saved note it sent no read for", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      const required = {
+        status: 409,
+        code: "call_read_required",
+        message:
+          "this call has saved notes this page has not loaded; reload the page and save again",
+      };
+      // An older page that never loaded the notes corrects the outcome to one that clears them.
+      expect(refused(id, { outcome: "no_answer", callId: call.id })).toMatchObject(required);
+      // It replaces one, or nulls one: the same.
+      const edit = { outcome: "interested" as const, callId: call.id };
+      expect(refused(id, { ...edit, objection: "Budget" })).toMatchObject(required);
+      expect(refused(id, { ...edit, nextStep: null })).toMatchObject(required);
+      // Two notes touched, only one of them read.
+      const both = { ...edit, objection: "Budget", nextStep: null };
+      expect(refused(id, { ...both, read: { objection: "Price" } })).toMatchObject(required);
+      expect(ledger.getCall(call.id)).toMatchObject({
+        outcome: "interested",
+        objection: "Price",
+        nextStep: "Send terms",
+      });
+      // What touches no saved note needs none: another outcome where they spoke,
+      // a note the call has none of, the value it already has.
+      expect(refused(id, { outcome: "meeting_booked", callId: call.id })).toBeNull();
+      const untouched = { outcome: "meeting_booked" as const, callId: call.id };
+      expect(refused(id, { ...untouched, currentProcess: "A CRM", objection: "Price" })).toBeNull();
+      // Read in full, the edit goes through.
+      const read = { objection: "Price", nextStep: "Send terms" };
+      expect(recordCall(id, { ...both, outcome: "meeting_booked", read })).toMatchObject({
+        objection: "Budget",
+        currentProcess: "A CRM",
+      });
+      // A call with no saved notes is corrected as before, with no read at all.
+      const bare = recordCall(id, { outcome: "interested", note: "Only a note" });
+      expect(recordCall(id, { outcome: "no_answer", callId: bare.id }).outcome).toBe("no_answer");
+    });
+
+    it("covers the free-text note once the save says what it read of it", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = recordCall(id, { outcome: "interested", note: "First" });
+      const noted = () => ledger.getCall(call.id)!.note;
+      // A teammate rewrites the note after this panel read "First".
+      recordCall(id, { outcome: "interested", callId: call.id, note: "Second" });
+      const mine = { outcome: "interested" as const, callId: call.id, note: "Mine" };
+      expect(refused(id, { ...mine, read: { note: "First" } })).toMatchObject({
+        status: 409,
+        code: "call_changed",
+      });
+      expect(noted()).toBe("Second");
+      // A save that sends no note never trips on it, whatever it read.
+      expect(refused(id, { outcome: "interested", callId: call.id, read: { note: "First" } })).toBe(
+        null,
+      );
+      expect(noted()).toBe("Second");
+      // Read again, it is written; sent again after it landed, it passes.
+      expect(recordCall(id, { ...mine, read: { note: "Second" } }).note).toBe("Mine");
+      expect(refused(id, { ...mine, read: { note: "Second" } })).toBeNull();
+      // An older client says nothing of what it read: its note is written, as before.
+      expect(recordCall(id, { ...mine, note: "Older client" }).note).toBe("Older client");
+      expect(recordCall(id, { ...mine, note: "With other reads", read: {} }).note).toBe(
+        "With other reads",
+      );
+    });
+
+    it("covers the confirmed promises once the save says what it read of them", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const callId = ledger.insertCall({
+        prospectId: id,
+        startedAt: "2026-11-01T10:00:00Z",
+        provider: "oneshot",
+        callRef: "CA-promises",
+        status: "ended",
+      });
+      const promised = () => ledger.getCall(callId)!.commitments;
+      const both = ["Send terms", "Call Friday"];
+      const save = { outcome: "interested" as const, callId };
+      recordCall(id, { ...save, commitments: both });
+      // A correction of a field sends no promises: the stored ones stay.
+      recordCall(id, { ...save, objection: "Price" });
+      expect(promised()).toEqual(both);
+      // A teammate drops one after this panel read both; this panel drops the other.
+      recordCall(id, { ...save, commitments: ["Send terms"] });
+      const mine = { ...save, commitments: ["Call Friday"] };
+      expect(refused(id, { ...mine, read: { commitments: both } })).toMatchObject({
+        status: 409,
+        code: "call_changed",
+      });
+      expect(promised()).toEqual(["Send terms"]);
+      // Read again, it is written; sent again after it landed, it passes.
+      expect(
+        recordCall(id, { ...mine, read: { commitments: ["Send terms"] } }).commitments,
+      ).toEqual(["Call Friday"]);
+      expect(refused(id, { ...mine, read: { commitments: ["Send terms"] } })).toBeNull();
+      // An older client says nothing of what it read: its list is written, as before.
+      expect(recordCall(id, { ...save, commitments: [] }).commitments).toEqual([]);
+    });
+
+    it("answers with the hold a not-now call left, and covers it once the save says what it read", () => {
+      callsOn();
+      const id = enroll();
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const create = { outcome: "not_now" as const, clientKey: "k-hold-0001", holdUntil: day(10) };
+      const call = recordCall(id, create);
+      expect(call.holdUntil).toBe(iso(10));
+      // Corrected elsewhere to a later date; the first save, sent again, is answered with that one.
+      const save = { outcome: "not_now" as const, callId: call.id };
+      recordCall(id, { ...save, holdUntil: day(40) });
+      expect(recordCall(id, create).holdUntil).toBe(iso(40));
+      // A date set over a hold changed since it was read is refused.
+      const stale = { ...save, holdUntil: day(60), read: { holdUntil: iso(10) } };
+      expect(refused(id, stale)).toMatchObject({ status: 409, code: "call_changed" });
+      expect(recordCall(id, { ...save }).holdUntil).toBe(iso(40));
+      // Read again, it is set; an older client's date is set as before.
+      expect(recordCall(id, { ...stale, read: { holdUntil: iso(40) } }).holdUntil).toBe(iso(60));
+      expect(recordCall(id, { ...save, holdUntil: day(70) }).holdUntil).toBe(iso(70));
+      // A call that is not held says nothing of a hold.
+      expect(recordCall(id, { outcome: "voicemail" })).not.toHaveProperty("holdUntil");
+    });
+
+    it("a new date on a logged call moves the hold of the call's own cadence alone, once it says what it read", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string }).held_until;
+      // The first log holds every active cadence the person is in.
+      const call = recordCall(id, { outcome: "not_now", playName: PLAY, holdUntil: day(10) });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(10), iso(10)]);
+      const save = { outcome: "not_now" as const, callId: call.id };
+      // A correction that read the call's hold moves that one: the answer and the check name it.
+      const moved = recordCall(id, { ...save, holdUntil: day(40), read: { holdUntil: iso(10) } });
+      expect(moved.holdUntil).toBe(iso(40));
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(40), iso(10)]);
+      // An older-shape correction, with nothing read, holds every one as before.
+      recordCall(id, { ...save, holdUntil: day(50) });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(50), iso(50)]);
+
+      // A call with no cadence of its own answers with the longest not-now hold
+      // the person has, and a correction moves that cadence.
+      const bare = recordCall(id, { outcome: "not_now", holdUntil: day(55) });
+      expect(bare.playName).toBeNull();
+      expect(bare.holdUntil).toBe(iso(55));
+      recordCall(id, { ...save, holdUntil: day(60), read: { holdUntil: iso(55) } });
+      const read = { holdUntil: iso(60) };
+      const edit = { outcome: "not_now" as const, callId: bare.id, holdUntil: day(70), read };
+      expect(recordCall(id, edit).holdUntil).toBe(iso(70));
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(70), iso(55)]);
+    });
+
+    it("a new date on a call whose own cadence has ended is set nowhere, and the answer says so", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string | null }).held_until;
+      const call = recordCall(id, { outcome: "not_now", playName: PLAY, holdUntil: day(10) });
+      const save = { outcome: "not_now" as const, callId: call.id };
+      const moved = recordCall(id, { ...save, holdUntil: day(20), read: { holdUntil: iso(10) } });
+      expect(moved).not.toHaveProperty("holdNotSet");
+      // The call's cadence ends; the person is still in another one.
+      ledger.setCadenceStatus({ prospectId: id, playName: PLAY, status: "completed" });
+      const read = { holdUntil: recordCall(id, save).holdUntil ?? null };
+      const unset = recordCall(id, { ...save, holdUntil: day(40), read });
+      expect(unset.holdNotSet).toEqual({ elsewhere: true });
+      expect(held(OTHER_PLAY)).toBe(iso(10));
+      expect(held(PLAY)).not.toBe(iso(40));
+      // With no other active cadence it says that too.
+      ledger.setCadenceStatus({ prospectId: id, playName: OTHER_PLAY, status: "completed" });
+      expect(recordCall(id, { ...save, holdUntil: day(50), read }).holdNotSet).toEqual({
+        elsewhere: false,
+      });
+    });
+
+    it("a call with no cadence of its own holds an active one, never one that has ended", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string | null }).held_until;
+      const bare = recordCall(id, { outcome: "not_now", holdUntil: day(10) });
+      expect(bare.playName).toBeNull();
+      // The other cadence is held longer, then ends: it is no longer the one a correction moves.
+      const longer = { prospectId: id, playName: OTHER_PLAY, until: iso(50), reason: "not-now" };
+      ledger.holdCadence(longer);
+      const save = { outcome: "not_now" as const, callId: bare.id };
+      expect(recordCall(id, save).holdUntil).toBe(iso(50));
+      ledger.setCadenceStatus({ prospectId: id, playName: OTHER_PLAY, status: "completed" });
+      expect(recordCall(id, save).holdUntil).toBe(iso(10));
+      const moved = recordCall(id, { ...save, holdUntil: day(30), read: { holdUntil: iso(10) } });
+      expect(moved).toMatchObject({ holdUntil: iso(30) });
+      expect(moved).not.toHaveProperty("holdNotSet");
+      expect(held(PLAY)).toBe(iso(30));
+    });
+
+    it("an outcome corrected to not now holds every active cadence, as a first log does", () => {
+      callsOn();
+      const id = enroll();
+      enrollInCadence({ prospectId: id, playName: OTHER_PLAY });
+      const day = (n: number) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      const iso = (n: number) => `${day(n)}T00:00:00.000Z`;
+      const held = (play: string) =>
+        (ledger.getCadence(id, play) as unknown as { held_until: string | null }).held_until;
+      const missed = recordCall(id, { outcome: "voicemail", playName: PLAY });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([null, null]);
+      // A new decision about the person, whatever the save read of the hold.
+      const corrected = recordCall(id, {
+        outcome: "not_now",
+        callId: missed.id,
+        holdUntil: day(20),
+        read: { outcome: "voicemail", holdUntil: null },
+      });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(20), iso(20)]);
+      // The answer names the call's own cadence's hold; a later date on it moves that one alone.
+      expect(corrected.holdUntil).toBe(iso(20));
+      const save = { outcome: "not_now" as const, callId: missed.id };
+      recordCall(id, { ...save, holdUntil: day(30), read: { holdUntil: iso(20) } });
+      expect([held(PLAY), held(OTHER_PLAY)]).toEqual([iso(30), iso(20)]);
+    });
+
+    it("is refused when the outcome it replaces is not the one it read", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      recordCall(id, { outcome: "not_interested", callId: call.id });
+      // A panel still showing "interested" saves a note: it would put the old outcome back.
+      const stale = {
+        outcome: "interested" as const,
+        callId: call.id,
+        read: { outcome: "interested" as const },
+      };
+      expect(refused(id, stale)).toMatchObject({ status: 409, code: "call_changed" });
+      expect(ledger.getCall(call.id)!.outcome).toBe("not_interested");
+      // Picking the stored outcome is no conflict.
+      expect(refused(id, { ...stale, outcome: "not_interested" })).toBeNull();
+    });
+
+    it("is refused when it would clear, by its outcome, a note changed since it was read", () => {
+      const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+      const call = logged(id);
+      recordCall(id, {
+        outcome: "interested",
+        callId: call.id,
+        nextStep: "Call Friday",
+        read: { nextStep: "Send terms" },
+      });
+      // Corrected to a voicemail from a panel that read the older next step.
+      const read = { outcome: "interested" as const, objection: "Price", currentProcess: null };
+      const stale = { outcome: "voicemail" as const, callId: call.id };
+      expect(refused(id, { ...stale, read: { ...read, nextStep: "Send terms" } })).toMatchObject({
+        status: 409,
+        code: "call_changed",
+      });
+      expect(ledger.getCall(call.id)).toMatchObject({
+        outcome: "interested",
+        nextStep: "Call Friday",
+      });
+      const cleared = recordCall(id, { ...stale, read: { ...read, nextStep: "Call Friday" } });
+      expect(cleared.outcome).toBe("voicemail");
+      expect(cleared).not.toHaveProperty("nextStep");
+    });
+  });
+
+  it("only the member who placed a call, or an owner, writes its confirmed notes", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const at = new Date();
+    const jo = recordCall(id, { outcome: "interested", objection: "Price" }, at, "jo@acme.test");
+    const asSam = (req: Parameters<typeof recordCall>[1]) => {
+      try {
+        recordCall(id, req, at, "sam@acme.test");
+      } catch (err) {
+        return err as { message: string; status: number };
+      }
+      return null;
+    };
+    const edit = { outcome: "interested" as const, callId: jo.id, read: { objection: "Price" } };
+    // A teammate sets, replaces or clears none of them, by the field or by an outcome where nobody spoke.
+    for (const req of [
+      { ...edit, nextStep: "Send terms" },
+      { ...edit, objection: "Budget" },
+      { ...edit, objection: null },
+      { ...edit, outcome: "no_answer" as const },
+    ])
+      expect(asSam(req)).toMatchObject({
+        status: 403,
+        message:
+          "only the member who placed this call, or an owner, can change its objection, current process or next step",
+      });
+    expect(ledger.getCall(jo.id)).toMatchObject({ outcome: "interested", objection: "Price" });
+    expect(ledger.getCall(jo.id)).not.toHaveProperty("nextStep");
+    // The outcome and the note stay a teammate's to correct, and a note sent as it stands.
+    expect(asSam({ ...edit, outcome: "meeting_booked", note: "Booked", objection: "Price" })).toBe(
+      null,
+    );
+    expect(ledger.getCall(jo.id)).toMatchObject({
+      outcome: "meeting_booked",
+      note: "Booked",
+      objection: "Price",
+    });
+    // The caller, however their email is cased, and an owner may.
+    const own = { ...edit, outcome: "meeting_booked" as const, objection: "Budget" };
+    expect(recordCall(id, own, at, "Jo@Acme.test").objection).toBe("Budget");
+    const byOwner = { outcome: "meeting_booked" as const, callId: jo.id, nextStep: "Call" };
+    expect(recordCall(id, byOwner, at, "ann@acme.test", "owner").nextStep).toBe("Call");
+  });
+
+  it("a call with no recorded member is the owner's: a member writes none of its confirmed notes", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const at = new Date();
+    // The local owner's own log: a single-user install, or before members were added.
+    const own = recordCall(id, { outcome: "interested", objection: "Price" });
+    expect(ledger.getCall(own.id)!.member ?? null).toBeNull();
+    const edit = { outcome: "interested" as const, callId: own.id, read: { objection: "Price" } };
+    for (const req of [
+      { ...edit, nextStep: "Send terms" },
+      { ...edit, objection: "Budget" },
+      { ...edit, objection: null },
+      { ...edit, outcome: "no_answer" as const },
+    ])
+      expect(() => recordCall(id, req, at, "sam@acme.test")).toThrow(
+        expect.objectContaining({
+          status: 403,
+          message:
+            "only the member who placed this call, or an owner, can change its objection, current process or next step",
+        }),
+      );
+    expect(ledger.getCall(own.id)).toMatchObject({ outcome: "interested", objection: "Price" });
+    // The outcome is still a member's to correct.
+    expect(
+      recordCall(id, { ...edit, outcome: "meeting_booked" }, at, "sam@acme.test").outcome,
+    ).toBe("meeting_booked");
+    // The local owner, with no members configured, edits as before; so does a listed owner.
+    const mine = { ...edit, outcome: "meeting_booked" as const };
+    expect(recordCall(id, { ...mine, objection: "Budget" }).objection).toBe("Budget");
+    expect(
+      recordCall(id, { ...mine, read: {}, nextStep: "Call" }, at, "ann@acme.test", "owner")
+        .nextStep,
+    ).toBe("Call");
+    expect(
+      recordCall(id, {
+        outcome: "no_answer",
+        callId: own.id,
+        read: { objection: "Budget", nextStep: "Call" },
+      }),
+    ).not.toHaveProperty("objection");
+  });
+
+  it("keeps none for a call where nobody was reached", () => {
+    const id = ledger.upsertProspect({ name: "Dana Smith", email: "dana@acme.test" });
+    const missed = recordCall(id, { outcome: "no_answer", objection: "Too busy" });
+    expect(missed).not.toHaveProperty("objection");
+    const spoke = recordCall(id, { outcome: "interested", nextStep: "Send two examples" });
+    // Corrected to a voicemail: what was confirmed of a conversation goes.
+    const corrected = recordCall(id, {
+      outcome: "voicemail",
+      callId: spoke.id,
+      read: { nextStep: "Send two examples" },
+    });
+    expect(corrected).not.toHaveProperty("nextStep");
   });
 });
 

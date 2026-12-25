@@ -4,12 +4,19 @@
  */
 import { createHash } from "node:crypto";
 import {
+  CALL_CHANGED_CODE,
+  CALL_CONFIRMED_NOTES,
+  CALL_READ_REQUIRED_CODE,
   CALL_OUTCOMES,
+  isCallConversation,
   isCallTechnique,
   type CallBrief,
+  type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
+  type CallOfferSnapshot,
   type CallOutcome,
+  type CallReadState,
   type CallRecordView,
   type CallTechnique,
   type CompanySize,
@@ -29,7 +36,9 @@ import {
   getLedger,
   loadConfig,
   logEvent,
+  memberPhoneKey,
   normalizePhone,
+  offerSnapshotRef,
   phoneLocalTime,
   pickCallPhone,
   productBriefText,
@@ -88,13 +97,52 @@ function trimEndDots(text: string): string {
   return text.slice(0, end);
 }
 
-/** A short fingerprint of the offer a brief restates; null for none. */
-function offerKeyOf(offer: SequenceOfferValue | null): string | null {
+/**
+ * The offer fingerprint a brief stored before `offerSnapshot` carries
+ * (`offerKey`). Read only for a brief with no `contextKey`, so such a brief
+ * stays valid until its offer changes; nothing writes it any more.
+ */
+function legacyOfferKey(offer: SequenceOfferValue | null): string | null {
   if (!offer?.offer) return null;
   return createHash("sha256")
     .update(`${offer.offer}\n${offer.steps ?? ""}`)
     .digest("hex")
     .slice(0, 16);
+}
+
+/** The offer as a brief and a call keep it, under its version key; null for none. */
+export function offerSnapshotOf(offer: SequenceOfferValue | null): CallOfferSnapshot | null {
+  const key = getLedger().offerVersionKey(offer);
+  if (!offer || !key) return null;
+  const snapshot = {
+    key,
+    offer: offer.offer,
+    steps: offer.steps ?? "",
+    ...(typeof offer.return === "string" && offer.return ? { return: offer.return } : {}),
+    // Stored JSON: an offer kept from the intro's send record has no evidence.
+    evidence: Array.isArray(offer.evidence)
+      ? offer.evidence.filter((e) => typeof e === "string")
+      : [],
+  };
+  return { ...snapshot, ref: offerSnapshotRef(snapshot) };
+}
+
+/**
+ * Whether a brief stored before fingerprints (`legacyOfferKey`) still
+ * stands: its offer is unchanged and no call was logged. It cannot tell
+ * what a call said, so the first logged call has the next open rewrite it.
+ */
+function legacyBriefStands(
+  prospectId: number,
+  storedKey: string | null | undefined,
+  offer: SequenceOfferValue | null,
+): boolean {
+  return (
+    (storedKey ?? null) === legacyOfferKey(offer) &&
+    !getLedger()
+      .listCallsForProspect(prospectId)
+      .some((c) => c.outcome != null)
+  );
 }
 
 /** The brief as one block of text: the stored preview's body, and what the lint reads. */
@@ -454,12 +502,22 @@ export async function buildCallBrief(
     proofSource: cfg.productBrief,
     emailed: prior.length > 0,
   });
+  const offerSnapshot = offerSnapshotOf(offer);
+  // Kept apart from the brief: a call names this offer after the brief is rewritten.
+  if (offerSnapshot)
+    getLedger().recordOfferShown({
+      prospectId: prospect.id,
+      playName: input.playName,
+      offer: offerSnapshot,
+    });
   return {
     ...brief,
     technique,
     ...(techniqueOverride ? { techniqueOverride: true } : {}),
     context,
     contextKey,
+    // Null says it was written with no offer; a call logged from it keeps none.
+    offerSnapshot,
     flags: callBriefFlags(brief),
   };
 }
@@ -483,6 +541,71 @@ export function cachedBriefTechnique(
     : null;
 }
 
+/** The play a brief outside a call step is written for: the one named, else their live or last one. */
+function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
+  const ledger = getLedger();
+  return (
+    playName ||
+    ledger.listCadencesForProspect(prospectId).find((c) => c.status === "active")?.play_name ||
+    ledger.latestSentPlayForProspect(prospectId) ||
+    null
+  );
+}
+
+/**
+ * The offer a call is made with. `offerRef` and `offerKey` name the brief
+ * the caller read. The exact snapshot first: `offerRef` among the shown
+ * offers (`recordOfferShown`), then in a stored brief (the cadence's
+ * preview, the on-demand one). Only then `offerKey`, in the same two places.
+ * Otherwise the prospect's current offer, `unverified` unless it is the one
+ * the caller named (naming none checks nothing); null for none, or `noOffer`.
+ */
+export function callOfferFor(input: {
+  prospectId: number;
+  playName?: string | null;
+  offerRef?: string | null;
+  offerKey?: string | null;
+  /** The brief read was written with no offer: an offer added since is not this call's. */
+  noOffer?: boolean;
+  /** The brief read kept no record of its offer: the current one is not known to be it. */
+  offerUnrecorded?: boolean;
+}): CallOfferSnapshot | null {
+  if (input.noOffer) return null;
+  const ledger = getLedger();
+  const { offerRef, offerKey } = input;
+  const named = !!(offerRef || offerKey || input.offerUnrecorded);
+  if (named) {
+    const { prospectId } = input;
+    const draft = input.playName
+      ? (ledger.getCadenceDraft({ prospectId, playName: input.playName })?.payload as
+          | StepPayload
+          | undefined)
+      : undefined;
+    const briefs = [
+      draft?.kind === "call" ? draft.brief?.offerSnapshot : undefined,
+      ledger.getCallBrief(prospectId)?.brief.offerSnapshot,
+    ];
+    // A key matches every brief of one offer, whatever its evidence: it is
+    // tried only once the ref has been looked for everywhere.
+    const read =
+      (offerRef &&
+        (ledger.offerShown({ prospectId, ref: offerRef }) ??
+          briefs.find((o) => o?.ref === offerRef))) ||
+      (offerKey &&
+        (ledger.offerShown({ prospectId, key: offerKey }) ??
+          briefs.find((o) => o?.key === offerKey)));
+    if (read) return read;
+  }
+  const prospect = ledger.getProspectById(input.prospectId);
+  const playName = briefPlay(input.prospectId, input.playName);
+  const current = prospect && playName ? offerSnapshotOf(sequenceOffer(prospect, playName)) : null;
+  if (!current) return null;
+  // Nothing kept matches what the caller named. The same offer still in
+  // force is that offer; anything else is only what stood at logging.
+  const same = offerRef ? current.ref === offerRef : !!offerKey && current.key === offerKey;
+  return same ? current : { ...current, unverified: true };
+}
+
 /** The call step's builder: the brief, the number and their local time now. */
 export async function callStepPayload(ctx: CadenceContext, playName: string): Promise<StepPayload> {
   const offer =
@@ -495,7 +618,6 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
     ...(ctx.callTechnique ? { technique: ctx.callTechnique } : {}),
     ...(ctx.callTechniqueOverride != null ? { techniqueOverride: ctx.callTechniqueOverride } : {}),
   });
-  const offerKey = offerKeyOf(offer);
   const phone = phoneForCall(ctx.prospect.id, ctx.cfg).phone;
   const local = phone ? phoneLocalTime(phone, callsOf(ctx.cfg).window) : null;
   return {
@@ -503,7 +625,6 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
     toPhone: phone ?? "",
     brief,
     ...(local?.localTime ? { localTime: local.localTime } : {}),
-    ...(offerKey ? { offerKey } : {}),
   };
 }
 
@@ -511,7 +632,8 @@ export async function callStepPayload(ctx: CadenceContext, playName: string): Pr
  * The brief the dial panel shows. For a cadence whose next step is a call,
  * its stored preview (written through the preview path when there is none,
  * when requested or when its inputs change). Legacy previews without a
- * fingerprint use their original offer check until explicitly regenerated.
+ * fingerprint use their original offer check until a call is logged or
+ * they are explicitly regenerated (`legacyBriefStands`).
  */
 export async function callBriefFor(input: {
   prospectId: number;
@@ -552,7 +674,7 @@ export async function callBriefFor(input: {
             ...(inheritedOverride ? { techniqueOverride: true } : {}),
           }).contextKey
         : !input.technique &&
-          (stored.offerKey ?? null) === offerKeyOf(sequenceOffer(prospect, step)))
+          legacyBriefStands(prospect.id, stored.offerKey, sequenceOffer(prospect, step)))
     )
       return stored.brief;
     // The demo serves what was saved, stale or not, and never writes a new one.
@@ -573,18 +695,12 @@ export async function callBriefFor(input: {
   }
   // The play the brief is written for, decided before the cache is read: a
   // brief cached for another play (or for none) is not this one's.
-  const playName =
-    input.playName ||
-    ledger.listCadencesForProspect(input.prospectId).find((c) => c.status === "active")
-      ?.play_name ||
-    ledger.latestSentPlayForProspect(input.prospectId) ||
-    null;
+  const playName = briefPlay(input.prospectId, input.playName);
   const prospect = ledger.getProspectById(input.prospectId);
   if (!prospect) throw new Error("prospect not found");
   // The offer it restates, read as the brief reads it: an offer changed on
   // the cadence or its queue row since makes the cached brief stale.
   const offer = playName ? sequenceOffer(prospect, playName) : null;
-  const offerKey = offerKeyOf(offer);
   const cached = ledger.getCallBrief(input.prospectId);
   const inheritedTechnique =
     !input.technique &&
@@ -612,7 +728,7 @@ export async function callBriefFor(input: {
       (!input.technique || cached.brief.technique === input.technique) &&
       (cached.brief.contextKey
         ? cached.brief.contextKey === prepared.contextKey
-        : !input.technique && cached.offerKey === offerKey)
+        : !input.technique && legacyBriefStands(prospect.id, cached.offerKey, offer))
     )
       return cached.brief;
   }
@@ -622,7 +738,7 @@ export async function callBriefFor(input: {
     throw new Error("No saved call brief in this demo.");
   }
   const brief = await buildCallBrief(request, prepared);
-  ledger.saveCallBrief({ prospectId: input.prospectId, playName, brief, offerKey });
+  ledger.saveCallBrief({ prospectId: input.prospectId, playName, brief });
   return brief;
 }
 
@@ -705,7 +821,9 @@ function holdUntilIso(raw: string | undefined, now: Date): string {
 export class CallLogError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 403 | 404 | 409,
+    /** A machine-readable reason the route passes on, when the dashboard acts on it. */
+    readonly code?: string,
   ) {
     super(message);
     this.name = "CallLogError";
@@ -718,13 +836,19 @@ export class CallLogError extends Error {
  * a reply would (docs/calls.md). do_not_contact is final (a change is a 409).
  * A new call records `req.phone`, the number dialled, so a wrong_number lands
  * on it even if the stored one changed; one that does not parse is a 400. A
- * save whose `clientKey` was written already is a log on that call.
+ * save whose `clientKey` was written already changes nothing more. A new
+ * call also keeps the offer it was made with (`callOfferFor`); a call
+ * already written keeps the one it has. The objection, current process and
+ * next step are the founder's own words, saved with the outcome: each one
+ * absent keeps what the call has, null or blank clears it, text sets it.
  */
 export function recordCall(
   prospectId: number,
   req: LogCallRequest,
   now: Date = new Date(),
   member: string | null = null,
+  /** The acting member's role; no member is the install's local owner. */
+  role: "owner" | "member" = member == null ? "owner" : "member",
 ): CallRecordView {
   const ledger = getLedger();
   const outcome: CallOutcome = req.outcome;
@@ -733,6 +857,11 @@ export function recordCall(
   if (!ledger.getProspectById(prospectId)) throw new CallLogError("prospect not found", 404);
   const cfg = loadConfig();
   const note = req.note?.trim() || null;
+  const confirmed: ConfirmedNotes = {};
+  for (const { field } of CALL_CONFIRMED_NOTES) {
+    const value = req[field];
+    if (value !== undefined) confirmed[field] = value?.trim() || null;
+  }
   const durationSec =
     typeof req.durationSec === "number" && Number.isFinite(req.durationSec) && req.durationSec >= 0
       ? Math.round(req.durationSec)
@@ -741,11 +870,140 @@ export function recordCall(
   if (req.phone?.trim() && !phone) throw new CallLogError("phone is not a number to dial", 400);
   // One transaction: the call row, its touch and what the outcome does to
   // the cadences land together, or none of them does.
-  const { callId, stepPlay } = ledger.inTransaction(() =>
-    applyCallOutcome(prospectId, req, { outcome, note, durationSec, phone, cfg, now, member }),
+  const { callId, stepPlay, replay, holdNotSet } = ledger.inTransaction(() =>
+    applyCallOutcome(prospectId, req, {
+      outcome,
+      note,
+      confirmed,
+      durationSec,
+      phone,
+      cfg,
+      now,
+      member,
+      role,
+    }),
   );
-  logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
-  return ledger.getCall(callId)!;
+  if (!replay)
+    logEvent("call.logged", { prospect_id: prospectId, outcome, cadence_step: stepPlay != null });
+  const call = withCallHold(ledger.getCall(callId)!);
+  return holdNotSet ? { ...call, holdNotSet } : call;
+}
+
+/**
+ * The cadence a call's hold is on: its own play's; for a call with none, the
+ * prospect's active cadence held not-now the longest. Null when there is neither.
+ */
+function callCadence(call: Pick<CallRecordView, "prospectId" | "playName">) {
+  const cadences = getLedger().listCadencesForProspect(call.prospectId);
+  const own = call.playName ? cadences.find((c) => c.play_name === call.playName) : null;
+  if (own) return own;
+  const held = cadences.filter(
+    (c) => c.status === "active" && c.hold_reason === "not-now" && c.held_until,
+  );
+  return held.toSorted((a, b) => a.held_until!.localeCompare(b.held_until!)).at(-1) ?? null;
+}
+
+/** When the not-now hold on a call's cadence (`callCadence`) ends; null for a call not logged not now, or no hold. */
+function callHoldUntil(
+  call: Pick<CallRecordView, "prospectId" | "playName" | "outcome">,
+): string | null {
+  if (call.outcome !== "not_now") return null;
+  const cadence = callCadence(call);
+  return cadence?.hold_reason === "not-now" ? (cadence.held_until ?? null) : null;
+}
+
+/** The call with `holdUntil`, as a single read and a save's answer carry it. */
+export function withCallHold(call: CallRecordView): CallRecordView {
+  const holdUntil = callHoldUntil(call);
+  return holdUntil ? { ...call, holdUntil } : call;
+}
+
+/** The founder's confirmed notes as a save carries them: trimmed, null to clear, absent to keep. */
+type ConfirmedNotes = Partial<Record<CallConfirmedNote, string | null>>;
+
+/**
+ * Why a save over a stored call is refused, if it is. Changed: the outcome
+ * or a note it writes was read as one value and is stored as another (a
+ * retry of a save that landed finds its own values, and passes). Read
+ * required: a correction (`byId`) of a logged call would clear or replace a
+ * saved note it sent no `read` for, so a caller that never loaded the notes
+ * cannot erase them. An outcome where nobody spoke writes all three empty.
+ */
+function saveRefusal(
+  stored: CallRecordView,
+  read: CallReadState | undefined,
+  sent: {
+    outcome: CallOutcome;
+    note?: string | null;
+    noteSuggested?: boolean;
+    /** The promises it will store; absent keeps the stored ones. */
+    commitments?: string[];
+    /** The hold it will set (ISO), when it sets one. */
+    holdUntil?: string;
+  } & ConfirmedNotes,
+  suggested: readonly CallConfirmedNote[],
+  byId: boolean,
+): typeof CALL_CHANGED_CODE | typeof CALL_READ_REQUIRED_CODE | null {
+  if (
+    read?.outcome !== undefined &&
+    stored.outcome !== read.outcome &&
+    stored.outcome !== sent.outcome
+  )
+    return CALL_CHANGED_CODE;
+  // The free-text note, only when the save says what it read of it and will
+  // write one (`setCallOutcome` keeps the stored note for none, or a fenced one).
+  const note = stored.note?.trim() || null;
+  const writesNote = !!sent.note && !(sent.noteSuggested && stored.discard != null);
+  if (
+    read?.note !== undefined &&
+    writesNote &&
+    note !== sent.note &&
+    note !== (read.note?.trim() || null)
+  )
+    return CALL_CHANGED_CODE;
+  // The promises (not written once the recording is discarded) and the hold, the same way.
+  const promises = JSON.stringify(stored.commitments ?? []);
+  if (
+    read?.commitments !== undefined &&
+    sent.commitments !== undefined &&
+    stored.discard == null &&
+    promises !== JSON.stringify(sent.commitments) &&
+    promises !== JSON.stringify(read.commitments)
+  )
+    return CALL_CHANGED_CODE;
+  const held = callHoldUntil(stored);
+  if (
+    read?.holdUntil !== undefined &&
+    sent.holdUntil !== undefined &&
+    held !== sent.holdUntil &&
+    held !== (read.holdUntil ?? null)
+  )
+    return CALL_CHANGED_CODE;
+  for (const { field, now } of notesChanged(stored, sent, suggested)) {
+    const was = read?.[field];
+    if (was === undefined) {
+      if (byId && stored.outcome != null && now) return CALL_READ_REQUIRED_CODE;
+    } else if (now !== (was?.trim() || null)) return CALL_CHANGED_CODE;
+  }
+  return null;
+}
+
+/** The confirmed notes a save would set, replace or clear, each with what is stored now. */
+function notesChanged(
+  stored: CallRecordView,
+  sent: { outcome: CallOutcome } & ConfirmedNotes,
+  suggested: readonly CallConfirmedNote[],
+): Array<{ field: CallConfirmedNote; now: string | null }> {
+  const clears = !isCallConversation(sent.outcome);
+  const changed: Array<{ field: CallConfirmedNote; now: string | null }> = [];
+  for (const { field } of CALL_CONFIRMED_NOTES) {
+    const now = stored[field]?.trim() || null;
+    // As `setCallOutcome` writes: a suggested note is left alone once the recording is discarded.
+    const fenced = stored.discard != null && suggested.includes(field);
+    const written = clears ? null : fenced ? undefined : sent[field];
+    if (written !== undefined && now !== written) changed.push({ field, now });
+  }
+  return changed;
 }
 
 /** `recordCall`'s writes, run inside its transaction. */
@@ -755,20 +1013,31 @@ function applyCallOutcome(
   ctx: {
     outcome: CallOutcome;
     note: string | null;
+    confirmed: ConfirmedNotes;
     durationSec: number | null;
     /** `req.phone` as E.164; null when it was not sent. */
     phone: string | null;
     cfg: OneShotConfig;
     now: Date;
     member: string | null;
+    role: "owner" | "member";
   },
-): { callId: number; stepPlay: string | null } {
+): {
+  callId: number;
+  stepPlay: string | null;
+  replay?: true;
+  holdNotSet?: NonNullable<CallRecordView["holdNotSet"]>;
+} {
   const ledger = getLedger();
-  const { outcome, note, durationSec, cfg, now, member } = ctx;
+  const { outcome, note, confirmed, durationSec, cfg, now, member } = ctx;
   const replayed =
     req.callId == null && req.clientKey ? ledger.callByClientKey(req.clientKey) : null;
   if (replayed && replayed.prospectId !== prospectId)
     throw new CallLogError("that save belongs to another prospect's call", 409);
+  // A create that landed, sent again (its answer was lost): the call stands
+  // as stored. Everything it did was written with it; a correction since
+  // is not this request's to undo.
+  if (replayed?.outcome != null) return { callId: replayed.id, stepPlay: null, replay: true };
   const existingId = req.callId ?? replayed?.id ?? null;
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
@@ -778,11 +1047,59 @@ function applyCallOutcome(
     throw new CallLogError("only a bridged call has promises to confirm", 400);
   if (existing?.outcome === "do_not_contact" && outcome !== "do_not_contact")
     throw new CallLogError("this call was logged do not contact; that stays", 409);
+  // What the caller confirmed is theirs: only the member who placed the call
+  // or an owner writes it, as with deleting its recording. A call with no
+  // recorded member is the local owner's.
+  const placedBy = existing?.member ? memberPhoneKey(existing.member) : null;
+  if (
+    existing &&
+    ctx.role !== "owner" &&
+    (placedBy == null || placedBy !== memberPhoneKey(member)) &&
+    notesChanged(existing, { outcome, ...confirmed }, req.suggestedNotes ?? []).length > 0
+  )
+    throw new CallLogError(
+      "only the member who placed this call, or an owner, can change its objection, current process or next step",
+      403,
+    );
+  // A repeat of a not_now (a retried save) with no date keeps the deadline
+  // the first set: the default counts from when it was logged, not retried.
+  const hold =
+    outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)
+      ? holdUntilIso(req.holdUntil, now)
+      : null;
+  const refusal = existing
+    ? saveRefusal(
+        existing,
+        req.read,
+        {
+          outcome,
+          note,
+          noteSuggested: req.noteSuggested === true,
+          ...(req.commitments ? { commitments: req.commitments } : {}),
+          ...(hold && req.holdUntil !== undefined ? { holdUntil: hold } : {}),
+          ...confirmed,
+        },
+        req.suggestedNotes ?? [],
+        req.callId != null,
+      )
+    : null;
+  if (refusal)
+    throw new CallLogError(
+      refusal === CALL_CHANGED_CODE
+        ? "this call was changed elsewhere; reload it and save again"
+        : "this call has saved notes this page has not loaded; reload the page and save again",
+      409,
+      refusal,
+    );
   // An existing call's own cadence, when it recorded one: never another
   // cadence whose next step happens to be a call, and only the step it was
   // made for: the one its row was opened on, when the request names it.
   const nextCall = callStepPlay(prospectId, existing?.playName ?? req.playName);
+  // A correction that leaves the outcome as logged touches the call alone:
+  // what the outcome does to cadences ran then, on the cadences of then.
+  const sameOutcome = req.callId != null && existing?.outcome === outcome;
   const stepPlay =
+    !sameOutcome &&
     nextCall &&
     (!existing || callOwnsCurrentStep(existing, nextCall)) &&
     openedOnStep(prospectId, req, nextCall)
@@ -810,6 +1127,9 @@ function applyCallOutcome(
         playName,
         ...(req.commitments ? { commitments: req.commitments } : {}),
         scriptTechnique,
+        ...confirmed,
+        ...(req.suggestedNotes ? { suggestedNotes: req.suggestedNotes } : {}),
+        ...(req.noteSuggested ? { noteSuggested: true } : {}),
       })
     )
       throw new CallLogError("call not found", 404);
@@ -830,10 +1150,20 @@ function applyCallOutcome(
       commitments: req.commitments ?? null,
       clientKey: req.clientKey ?? null,
       scriptTechnique,
+      offer: callOfferFor({
+        prospectId,
+        playName,
+        offerRef: req.offerRef,
+        offerKey: req.offerKey,
+        noOffer: req.noOffer === true,
+        offerUnrecorded: req.offerUnrecorded === true,
+      }),
+      ...confirmed,
     });
   }
   const nowIso = now.toISOString();
-  ledger.recordCallChannelEvent({ callId, prospectId, outcome, occurredAt: nowIso });
+  if (!sameOutcome)
+    ledger.recordCallChannelEvent({ callId, prospectId, outcome, occurredAt: nowIso });
   const stepMeta = { outcome, callId, ...(note ? { note } : {}) };
   const replied = CALL_REPLY_OUTCOMES.has(outcome);
   if (stepPlay) {
@@ -845,16 +1175,27 @@ function applyCallOutcome(
     });
   }
   // Only the number that rang the wrong person: a replacement stays.
-  if (outcome === "wrong_number") ledger.clearProspectPhone(prospectId, dialled, country);
-  // A repeat of a not_now (a retried save) with no date keeps the deadline
-  // the first set: the default counts from when it was logged, not retried.
-  if (outcome === "not_now" && !(existing?.outcome === "not_now" && req.holdUntil === undefined)) {
-    const until = holdUntilIso(req.holdUntil, now);
-    for (const c of ledger.listCadencesForProspect(prospectId)) {
-      if (c.status !== "active") continue;
-      ledger.holdCadence({ prospectId, playName: c.play_name, until, reason: "not-now" });
+  if (outcome === "wrong_number" && !sameOutcome)
+    ledger.clearProspectPhone(prospectId, dialled, country);
+  if (hold) {
+    // A new date on a call already logged not now, from a save that says what
+    // hold it read, moves that cadence's alone: the one compared above and
+    // answered with. A new not-now decision (a first log, or another outcome
+    // corrected to it) holds every active cadence, as does a call with none to name.
+    const only =
+      req.callId != null && existing?.outcome === "not_now" && req.read?.holdUntil !== undefined
+        ? callCadence(existing)?.play_name
+        : undefined;
+    const active = ledger.listCadencesForProspect(prospectId).filter((c) => c.status === "active");
+    for (const c of active) {
+      if (only && c.play_name !== only) continue;
+      ledger.holdCadence({ prospectId, playName: c.play_name, until: hold, reason: "not-now" });
     }
+    // That cadence has ended: the date was set nowhere, and the answer says so.
+    if (only && !active.some((c) => c.play_name === only))
+      return { callId, stepPlay, holdNotSet: { elsewhere: active.length > 0 } };
   }
+  if (sameOutcome) return { callId, stepPlay };
   const replyLike =
     outcome === "interested" || outcome === "meeting_booked" || outcome === "not_interested";
   // A call that completed its step earlier (the cadence has moved on since)

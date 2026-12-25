@@ -1,8 +1,13 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  CALL_CHANGED_CODE,
+  CALL_CONFIRMED_NOTES,
+  CALL_READ_REQUIRED_CODE,
   CALL_TECHNIQUES,
   callTechniqueLabel,
+  isCallConversation,
+  type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
   type CallRecordMode,
@@ -14,7 +19,7 @@ import {
 import { Loader2, Phone, PhoneOff, RotateCw, X } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api } from "../../api/client.ts";
+import { api, ApiError } from "../../api/client.ts";
 import { IS_DEMO } from "../../api/demo.ts";
 import {
   bridgePollMs,
@@ -25,31 +30,40 @@ import {
   CONSENT_LINE,
   firstName,
   discardToast,
+  hiddenNotes,
   isLive,
   isOwnCall,
   keptCommitments,
   panelCallId,
   recordingDeletable,
   visibleDraft,
+  savedAsSent,
   saveHeld,
+  storedNotes,
+  suggestedNotes,
   suggestedPick,
 } from "../../lib/bridgeCall.ts";
 import { cn, timeAgo } from "../../lib/cn.ts";
 import {
   canDial,
   defaultHoldUntil,
+  dialledOffer,
   dialKeyAction,
   dialReducer,
   formatDuration,
+  holdKept,
   logCallRequest,
   OUTCOME_KEYS,
   beginCall,
   localTimeNow,
   outcomeTitle,
   bridgedStep,
+  offerOfLog,
   stepOfLog,
   windowHint,
   type CallTimer,
+  type DialledOffer,
+  type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
 import { CallScript, CallContext } from "./CallScript.tsx";
@@ -129,6 +143,7 @@ export function DialPanel({
   started,
   saveKey,
   onStart,
+  onOfferRead,
   onLogged,
   onOpen,
   isOpen,
@@ -148,7 +163,17 @@ export function DialPanel({
   started: CallTimer | null;
   /** This row's next save id, held by the page: a retry, even from a remounted panel, sends the same. */
   saveKey: string;
-  onStart: (phone: string | null, scriptTechnique?: CallTechnique | null) => void;
+  /** `offer`: the one on the brief read as Call was pressed (`CallTimer.offer`). */
+  onStart: (
+    phone: string | null,
+    scriptTechnique?: CallTechnique | null,
+    offer?: DialledOffer,
+  ) => void;
+  /**
+   * The first brief settled on screen for a call dialled with none read yet
+   * (`started.offer` absent): its offer, for the call started at `at`.
+   */
+  onOfferRead: (at: number, offer: DialledOffer) => void;
   /**
    * A call was logged for this row: the timer (`startedAt` then) and the
    * save id it was submitted with are spent, so a later log reuses neither.
@@ -196,6 +221,19 @@ export function DialPanel({
     onError: (err) => toast.error(`couldn't write the brief · ${err.message}`),
   });
   const pendingTechnique = regenerate.isPending ? regenerate.variables?.technique : undefined;
+  // The brief on screen, as the Script tab renders it: none while one loads
+  // or is being rewritten. A cached one still refetching is on screen.
+  const shownBrief =
+    brief.isLoading || regenerate.isPending || brief.error ? undefined : brief.data;
+  // Dialled from the list: the panel did not see the press. The call takes
+  // the brief on screen now, else the first to appear.
+  const unread = started != null && started.offer === undefined ? started.at : null;
+  const onScreen = dialledOffer(shownBrief);
+  useEffect(() => {
+    if (unread != null && onScreen !== undefined) onOfferRead(unread, onScreen);
+    // Once per call: the page keeps the first one, so a later brief is not offered.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unread, onScreen === undefined]);
   const history = useQuery({
     queryKey: ["prospect-calls", row.prospectId],
     queryFn: () => api.prospectCalls(row.prospectId),
@@ -246,7 +284,7 @@ export function DialPanel({
       setPinnedId(null);
       dispatch({ kind: "reset", holdUntil: defaultHoldUntil() });
     }
-    onStart(phone, brief.data?.technique ?? null);
+    onStart(phone, brief.data?.technique ?? null, dialledOffer(shownBrief));
   };
   const callLive = isLive(call);
   // The server's connect time, the same clock the live bar shows; the
@@ -265,6 +303,7 @@ export function DialPanel({
         prospectId: row.prospectId,
         ...(row.playName ? { playName: row.playName } : {}),
         ...(brief.data?.technique ? { scriptTechnique: brief.data.technique } : {}),
+        ...offerOfLog(null, shownBrief),
       });
       qc.setQueryData(callKey(c.id), c);
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -335,36 +374,87 @@ export function DialPanel({
     if (call?.status === "ended" || call?.status === "failed")
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
   }, [call?.status, qc, row.prospectId]);
+  // The panel reads the call it logs against: its outcome and saved notes
+  // show, and a save says what it read. Before the suggestion: saved words
+  // win. Read again whenever what is stored changes.
+  const callRead = call
+    ? {
+        callId: call.id,
+        outcome: call.outcome,
+        notes: storedNotes(call),
+        note: call.note?.trim() || null,
+        // Only the call's own read carries its hold; the history's row says nothing of it.
+        ...(call === live.data ? { holdUntil: call.holdUntil ?? null } : {}),
+      }
+    : null;
+  const callReadKey = callRead ? JSON.stringify(callRead) : null;
+  useEffect(() => {
+    if (callRead) dispatch({ kind: "loaded", ...callRead });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callReadKey]);
   const suggestedFor = useRef<number | null>(null);
   const suggestion = suggestedPick(call?.suggestion ?? null);
-  // The suggested promises the member removed before saving, for this call only.
-  const [removed, setRemoved] = useState<{ callId: number; indices: number[] } | null>(null);
-  const commitments = keptCommitments(
-    call?.suggestion ?? null,
-    removed && removed.callId === call?.id ? removed.indices : [],
-  );
+  // The promises the member removed before saving, for this call only. A
+  // logged call lists the ones it has stored, as they stood at the first
+  // removal (`from`): that is what a save says it read. Before that, the
+  // transcript's.
+  const [removed, setRemoved] = useState<{
+    callId: number;
+    indices: number[];
+    from: string[];
+  } | null>(null);
+  const removedHere = removed && removed.callId === call?.id ? removed : null;
+  const loggedCall = call != null && call.outcome != null;
+  const promises = loggedCall
+    ? (removedHere?.from ?? call.commitments ?? [])
+    : (call?.suggestion?.commitments ?? []);
+  const commitments = keptCommitments(promises, removedHere?.indices ?? []);
   const removeCommitment = (index: number) => {
     if (!call) return;
     setRemoved((r) => ({
       callId: call.id,
       indices: [...(r && r.callId === call.id ? r.indices : []), index],
+      from: r && r.callId === call.id ? r.from : promises,
     }));
   };
+  // The recording was discarded, here or elsewhere: what its transcript wrote leaves the panel.
+  const discarded = call?.discard != null;
+  useEffect(() => {
+    if (discarded) dispatch({ kind: "forget-call" });
+  }, [discarded, call?.id]);
   const suggestionCallId = call?.suggestion ? call.id : null;
   useEffect(() => {
     if (suggestionCallId == null || suggestedFor.current === suggestionCallId) return;
     const pick = suggestedPick(call?.suggestion ?? null);
     if (!pick || call?.suggestion?.partial) return;
     suggestedFor.current = suggestionCallId;
-    dispatch({ kind: "suggest", ...pick });
+    dispatch({ kind: "suggest", ...pick, confirmed: suggestedNotes(call?.suggestion ?? null) });
     // Applied once per call, when its suggestion first arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [suggestionCallId]);
 
   const save = useMutation({
-    mutationFn: ({ req }: { req: LogCallRequest; timer: number | null }) =>
-      saveCall(api.logCall, row, req, next, onOpen, isOpen),
-    onSuccess: (_data, { req, timer }) => {
+    mutationFn: async ({ req }: { req: LogCallRequest; timer: number | null }) => {
+      // A save sent again that had already landed is answered with the call
+      // as stored: with another outcome or note, it was corrected since.
+      const got: { already?: CallRecordView } = {};
+      await saveCall(
+        async (prospectId, body) => {
+          const saved = await api.logCall(prospectId, body);
+          // An existing call as it now stands: a panel still open reads it, not what it read before.
+          if (body.callId != null) qc.setQueryData(callKey(saved.call.id), saved.call);
+          if (!savedAsSent(body, saved.call)) got.already = saved.call;
+          return saved;
+        },
+        row,
+        req,
+        next,
+        onOpen,
+        (r) => !got.already && isOpen(r),
+      );
+      return got.already ?? null;
+    },
+    onSuccess: (already, { req, timer }) => {
       onLogged(row, timer, req.clientKey ?? "");
       void qc.invalidateQueries({ queryKey: ["calls"] });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
@@ -373,12 +463,84 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
       // A logged call leaves the live bar.
       void qc.invalidateQueries({ queryKey: liveCallsKey });
-      toast.success(`logged · ${outcomeTitle(req.outcome)}`);
+      if (!already) return void toast.success(`logged · ${outcomeTitle(req.outcome)}`);
+      // The panel stays open on that call, showing what is stored: the next save corrects it.
+      qc.setQueryData(callKey(already.id), already);
+      setPinnedId(already.id);
+      // The stored promises replace the list this panel was editing, as the notes do.
+      setRemoved(null);
+      dispatch({
+        kind: "loaded",
+        callId: already.id,
+        outcome: already.outcome,
+        notes: storedNotes(already),
+        note: already.note?.trim() || null,
+        holdUntil: already.holdUntil ?? null,
+        replace: true,
+      });
+      if (already.holdNotSet) {
+        return void toast.message("the hold date was not set · this call's sequence has ended", {
+          description: already.holdNotSet.elsewhere
+            ? "They are in another active sequence: hold that one from its own call or page."
+            : "They are in no active sequence, so nothing is waiting on a date.",
+        });
+      }
+      const logged = already.outcome ? outcomeTitle(already.outcome) : "no outcome";
+      const held = already.holdUntil?.slice(0, 10);
+      const hold =
+        held && req.holdUntil && held !== req.holdUntil
+          ? `Its hold runs to ${held}, not ${req.holdUntil}. `
+          : "";
+      toast.message(`this call was already logged · ${logged}`, {
+        description: `${hold}It is shown as stored. Pick an outcome and save to correct it.`,
+      });
     },
-    onError: (err) => toast.error(`couldn't log the call · ${err.message}`),
+    onError: (err, { req }) => {
+      toast.error(`couldn't log the call · ${err.message}`);
+      if (req.callId == null) return;
+      // The save may have landed with its answer lost: read the call again.
+      // Refused as changed elsewhere: what is stored now replaces what this
+      // panel was about to write over it.
+      const code = err instanceof ApiError ? err.body["code"] : null;
+      const changed = code === CALL_CHANGED_CODE || code === CALL_READ_REQUIRED_CODE;
+      if (changed) void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
+      void live.refetch().then(({ data: c }) => {
+        if (!c || !changed) return;
+        setRemoved(null);
+        dispatch({
+          kind: "loaded",
+          callId: c.id,
+          outcome: c.outcome,
+          notes: storedNotes(c),
+          note: c.note?.trim() || null,
+          holdUntil: c.holdUntil ?? null,
+          replace: true,
+        });
+      });
+    },
   });
+  // A teammate's call, or the owner's (no member recorded): what they
+  // confirmed is shown, not edited (the server refuses it), and neither is an
+  // outcome that would clear it.
+  const notesLocked =
+    !IS_DEMO &&
+    !!call &&
+    me.data?.role !== "owner" &&
+    !(call.member != null && isOwnCall(call.member, me.data));
+  const clearsLocked =
+    notesLocked &&
+    !!call &&
+    state.outcome != null &&
+    !isCallConversation(state.outcome) &&
+    Object.values(storedNotes(call)).some(Boolean);
+  // A logged call keeps its length: only its first log names one.
   const bridgedOpts = call
-    ? { durationSec: call.durationSec, playName: row.playName, phone: ringPhone, callId: call.id }
+    ? {
+        durationSec: loggedCall ? null : call.durationSec,
+        playName: row.playName,
+        phone: ringPhone,
+        callId: call.id,
+      }
     : null;
   const request = logCallRequest(
     visibleDraft(state, masked),
@@ -388,7 +550,13 @@ export function DialPanel({
           ...(call ? bridgedStep(call, row.playName, started, opened) : {}),
           clientKey: saveKey,
           scriptTechnique: call?.scriptTechnique ?? started?.scriptTechnique ?? null,
-          commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked),
+          // A logged call's promises go only when one was removed here, with the list read.
+          ...(loggedCall
+            ? removedHere && !masked
+              ? { commitments: commitments.map((c) => c.text), readCommitments: removedHere.from }
+              : {}
+            : { commitments: commitmentsToSend(call?.suggestion ?? null, commitments, masked) }),
+          notesLocked,
         }
       : {
           durationSec: startedAt != null ? elapsed : null,
@@ -397,6 +565,7 @@ export function DialPanel({
           ...stepOfLog(started, opened),
           clientKey: saveKey,
           scriptTechnique: started?.scriptTechnique ?? brief.data?.technique ?? null,
+          ...offerOfLog(started, shownBrief),
         },
   );
   // A save before that would log a separate tel: call next to a waiting
@@ -407,12 +576,14 @@ export function DialPanel({
     historyKnown: history.data !== undefined,
     memberKnown: IS_DEMO || me.data !== undefined,
   });
-  const holdSave = saveHeld(call, {
-    starting,
-    discarding: discard.isPending && discard.variables === call?.id,
-    checking,
-    endedByMember: call != null && endedByMember === call.id,
-  });
+  const holdSave =
+    clearsLocked ||
+    saveHeld(call, {
+      starting,
+      discarding: discard.isPending && discard.variables === call?.id,
+      checking,
+      endedByMember: call != null && endedByMember === call.id,
+    });
   const submit = () => {
     if (request && !holdSave && !save.isPending) save.mutate({ req: request, timer: startedAt });
   };
@@ -732,27 +903,42 @@ export function DialPanel({
             <Input
               type="date"
               className="w-auto"
-              value={state.holdUntil}
+              value={holdKept(state, call?.id) ? "" : state.holdUntil}
               onChange={(e) => dispatch({ kind: "hold", holdUntil: e.target.value })}
             />
+            {holdKept(state, call?.id) && (
+              <span>The hold date already set is kept unless you pick a new one.</span>
+            )}
           </label>
         )}
         {!talking && !masked && !noteSuggested && suggestion?.note && (
           <p className="mt-2 text-[13px] text-ink-cream-2">Suggested note · {suggestion.note}</p>
         )}
         {!talking &&
-          (noteSuggested && masked ? (
+          ((noteSuggested || state.noteSaved) && masked ? (
             <div className="mt-3 text-[12px] text-ink-faint">
-              Suggested note hidden while privacy mode is on.
+              {noteSuggested ? "Suggested" : "Saved"} note hidden while privacy mode is on.
             </div>
           ) : (
             notes
           ))}
-        {suggestion && (state.outcome === suggestion.outcome || noteSuggested) && (
-          <div className="mt-1.5 text-[11.5px] text-ink-spend-2">
-            Suggested from the call. Check it, change anything that's wrong, then save.
-          </div>
+        {/* Open during a call dialled by hand: its log is the only save. A bridged call waits for the hang-up. */}
+        {!callLive && (
+          <ConfirmedNotes
+            state={state}
+            masked={masked}
+            locked={notesLocked}
+            onChange={(field, text) => dispatch({ kind: "confirm", field, text })}
+          />
         )}
+        {suggestion &&
+          (state.outcome === suggestion.outcome ||
+            noteSuggested ||
+            !!state.confirmedFromCall?.length) && (
+            <div className="mt-1.5 text-[11.5px] text-ink-spend-2">
+              Suggested from the call. Check it, change anything that's wrong, then save.
+            </div>
+          )}
         <div className="mt-3 flex items-center justify-between gap-3">
           <span className="font-mono text-[11px] text-ink-faint">
             {starting
@@ -761,9 +947,11 @@ export function DialPanel({
                 ? history.error || me.error
                   ? "couldn't check for a call to log against; retry under calls"
                   : "checking for a call to log against…"
-                : holdSave
-                  ? "save once the call ends"
-                  : "1–0 pick · ↵ save · ⌘↵ from the note"}
+                : clearsLocked
+                  ? "only the caller or an owner can pick an outcome that clears the confirmed notes"
+                  : holdSave
+                    ? "save once the call ends"
+                    : "1–0 pick · ↵ save · ⌘↵ from the note"}
           </span>
           <Button
             size="sm"
@@ -780,6 +968,70 @@ export function DialPanel({
     </div>
   );
 }
+
+/**
+ * What the founder confirms of a conversation: the objection, the current
+ * process and the next step, shown once the outcome says they spoke. One the
+ * transcript filled is marked suggested, one the call already has is marked
+ * saved; both are hidden in privacy mode. Nothing here is kept until Save.
+ */
+export function ConfirmedNotes({
+  state,
+  masked,
+  locked = false,
+  onChange,
+}: {
+  state: DialState;
+  masked: boolean;
+  /** A teammate's call: shown, not edited. */
+  locked?: boolean;
+  onChange: (field: CallConfirmedNote, text: string) => void;
+}) {
+  if (!isCallConversation(state.outcome)) return null;
+  const hidden = hiddenNotes(state, masked);
+  return (
+    <div className="mt-2 grid gap-1.5">
+      {CALL_CONFIRMED_NOTES.map(({ field, label }) => {
+        const tag = state.confirmedFromCall?.includes(field)
+          ? "suggested"
+          : state.confirmedSaved?.includes(field)
+            ? "saved"
+            : null;
+        return (
+          <label key={field} className="flex items-center gap-2 text-[12px] text-ink-muted">
+            <span className="w-32 shrink-0">
+              {label}
+              {tag && (
+                <span className="ml-1 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-spend-2">
+                  {tag}
+                </span>
+              )}
+            </span>
+            {hidden.includes(field) ? (
+              <span className="text-ink-faint">hidden while privacy mode is on</span>
+            ) : (
+              <Input
+                aria-label={label}
+                maxLength={1000}
+                value={state[field] ?? ""}
+                disabled={locked}
+                onChange={(e) => onChange(field, e.target.value)}
+              />
+            )}
+          </label>
+        );
+      })}
+      {locked && (
+        <div className="text-[11.5px] text-ink-faint">
+          Only the member who placed this call, or an owner, can change these.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A call whose brief could not be matched: the offer is the one in force when it was logged. */
+const UNVERIFIED_OFFER_LABEL = "Offer when logged (not matched to a brief read)";
 
 /** What privacy mode hides: the brief restates research and the offer. */
 function PrivacyHidden() {
@@ -837,6 +1089,20 @@ export function CallHistory({
               )}
               <span className="text-ink-muted"> · by {shownWho}</span>
               {c.note && !masked && <span className="text-ink-muted"> · {c.note}</span>}
+              {!masked && c.offer && (
+                <div className="ml-4 text-ink-muted">
+                  {c.offer.unverified ? UNVERIFIED_OFFER_LABEL : "Offer"} · {c.offer.offer}
+                </div>
+              )}
+              {!masked &&
+                CALL_CONFIRMED_NOTES.map(({ field, label }) =>
+                  c[field] ? (
+                    <div key={field} className="ml-4">
+                      <span className="text-ink-muted">{label} · </span>
+                      {c[field]}
+                    </div>
+                  ) : null,
+                )}
               {!masked && !!c.commitments?.length && (
                 <ul className="ml-4 list-disc">
                   {c.commitments.map((text) => (

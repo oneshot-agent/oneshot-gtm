@@ -502,6 +502,7 @@ describe("dial keys and Save & next", () => {
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/prospects/1/call");
     expect(init?.method).toBe("POST");
+    // No confirmed note was touched: none is named, so the call keeps what it has.
     expect(JSON.parse(String(init?.body))).toEqual({
       outcome: "not_now",
       playName: "post-funding",

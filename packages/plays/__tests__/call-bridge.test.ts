@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../core/src/ledger.ts";
+import { offerSnapshotRef } from "../../core/src/ledger-calls.ts";
 import {
   CallBridgeError,
   callsOf,
@@ -168,6 +169,15 @@ function prospect(extra: Record<string, unknown> = {}): number {
   });
 }
 
+/** A cadence's stored offer, as `enrollCadence` takes it. */
+const storedOffer = (text: string) => ({
+  offer: { offer: text, steps: "a list in a week", evidence: ["40 vendors"] },
+  candidates: [],
+  origin: "derived" as const,
+});
+/** 10:00 UTC on a day of November 2026. */
+const novemberAt = (day: number) => new Date(Date.UTC(2026, 10, day, 10));
+
 const LINES = [
   { speaker: "founder" as const, text: "Hi Dana, Sam here.", startSec: 0.5 },
   { speaker: "prospect" as const, text: "Send me the details by Friday.", startSec: 3 },
@@ -323,6 +333,104 @@ describe("startBridgedCall", () => {
       phone: PROSPECT,
       memberPhone: MEMBER,
       bridgedAt: null,
+    });
+  });
+
+  it("copies the offer onto the call at the start, and an offer switch leaves it", async () => {
+    verifyOwner();
+    const id = prospect();
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: "renewals",
+      nextDueAt: IN_WINDOW.toISOString(),
+      offer: storedOffer("Audit your renewals"),
+    });
+    const snapshot = (evidence: string[]) => {
+      const kept = {
+        key: ledger.offerVersionKey(storedOffer("Audit your renewals").offer)!,
+        offer: "Audit your renewals",
+        steps: "a list in a week",
+        evidence,
+      };
+      return { ...kept, ref: offerSnapshotRef(kept) };
+    };
+    const first = snapshot(["40 vendors"]);
+    const bridge = fakeBridge();
+    const start = (offerKey?: string, offerRef?: string) =>
+      startBridgedCall({
+        prospectId: id,
+        playName: "renewals",
+        member: null,
+        now: IN_WINDOW,
+        bridge,
+        ...(offerKey ? { offerKey } : {}),
+        ...(offerRef ? { offerRef } : {}),
+      });
+    // Started with no brief named: the offer in force, marked as only that.
+    const call = await start();
+    expect(call.offer).toEqual({ key: first.key, offer: first.offer, unverified: true });
+    ledger.setCadenceOffer({
+      prospectId: id,
+      playName: "renewals",
+      offer: storedOffer("Cut one vendor").offer,
+    });
+    // Logged after the switch: the call still says what it was made with.
+    recordCall(id, { outcome: "interested", callId: call.id });
+    expect(ledger.getCallOffer(call.id)).toEqual({ ...first, unverified: true });
+
+    // The brief the member reads names its offer: the call takes that one.
+    endLiveCalls();
+    ledger.enrollCadence({
+      prospectId: id,
+      playName: "renewals",
+      nextDueAt: IN_WINDOW.toISOString(),
+      offer: storedOffer("Cut one vendor"),
+    });
+    const brief = {
+      opener: "o",
+      offer: "x",
+      questions: [],
+      objections: [],
+      voicemail: "v",
+      gatekeeper: null,
+      offerSnapshot: first,
+    };
+    ledger.saveCallBrief({ prospectId: id, playName: "renewals", brief });
+    expect(ledger.getCallOffer((await start(first.key)).id)).toEqual(first);
+    endLiveCalls();
+    // An earlier brief of that offer, read with other evidence: its ref picks it.
+    const earlier = snapshot(["31 vendors"]);
+    ledger.recordOfferShown({ prospectId: id, playName: "renewals", offer: earlier });
+    expect(ledger.getCallOffer((await start(first.key, earlier.ref)).id)).toEqual(earlier);
+    endLiveCalls();
+    // The brief read was written with no offer: the call keeps none.
+    const none = await startBridgedCall({
+      prospectId: id,
+      playName: "renewals",
+      member: null,
+      now: IN_WINDOW,
+      bridge,
+      noOffer: true,
+    });
+    expect(none).not.toHaveProperty("offer");
+    expect(ledger.getCallOffer(none.id)).toBeNull();
+    endLiveCalls();
+    // The brief read kept no record of its offer: the one in force, marked as only that.
+    const older = await startBridgedCall({
+      prospectId: id,
+      playName: "renewals",
+      member: null,
+      now: IN_WINDOW,
+      bridge,
+      offerUnrecorded: true,
+    });
+    expect(older.offer).toMatchObject({ offer: "Cut one vendor", unverified: true });
+    endLiveCalls();
+    // A brief nothing kept: the offer now in force, marked as only that.
+    expect((await start("f".repeat(16))).offer).toEqual({
+      key: ledger.offerVersionKey(storedOffer("Cut one vendor").offer)!,
+      offer: "Cut one vendor",
+      unverified: true,
     });
   });
 
@@ -1386,12 +1494,98 @@ describe("the next email knows about the call", () => {
     const block = buildPriorCallsBlock(id)!;
     expect(block.split("\n")).toEqual([
       expect.stringMatching(/^PRIOR CALLS \(/),
+      expect.stringMatching(/^Conversations \(they spoke with the caller; this email picks up/),
       "- 2026-11-17: Interested",
       "  Note: Wants a pilot for two teams.",
       "  Promised: send the pilot terms Thursday",
+      expect.stringMatching(/^Attempts with no conversation \(/),
       "- 2026-11-12: Left voicemail",
     ]);
     expect(block).not.toContain("Wrong number");
+  });
+
+  it("gives a conversation its confirmed notes and never the transcript's suggestion", () => {
+    const id = prospect();
+    const bridgedCall = ledger.insertCall({
+      prospectId: id,
+      startedAt: "2026-11-17T10:00:00Z",
+      provider: "oneshot",
+      callRef: "CA1",
+      status: "ended",
+    });
+    ledger.updateBridgedCall(bridgedCall, {
+      suggestion: {
+        outcome: "not_now",
+        note: "n",
+        commitments: [],
+        findings: [
+          { label: "Concern", text: "Suggested concern", line: 0 },
+          { label: "Current solution", text: "Suggested process", line: 1 },
+          { label: "Next step", text: "Suggested step", line: 1 },
+        ],
+      },
+    });
+    // Saved without confirming any of it: nothing reaches the call or the prompt.
+    const unconfirmed = recordCall(id, { outcome: "not_now", callId: bridgedCall });
+    for (const field of ["objection", "currentProcess", "nextStep"])
+      expect(unconfirmed).not.toHaveProperty(field);
+    expect(unconfirmed.suggestion?.findings).toHaveLength(3);
+    for (const surface of ["email", "call"] as const)
+      expect(buildPriorCallsBlock(id, null, surface)).not.toMatch(
+        /Suggested|Objection|Current process|Next step/,
+      );
+    // The founder saves their own words, one field kept as the suggestion had it.
+    recordCall(id, {
+      outcome: "not_now",
+      callId: bridgedCall,
+      objection: "Budget is frozen\nuntil March",
+      currentProcess: "Suggested process",
+      nextStep: "Call again in March",
+    });
+    expect(buildPriorCallsBlock(id)!.split("\n").slice(2)).toEqual([
+      "- 2026-11-17: Not now",
+      "  Objection: Budget is frozen until March",
+      "  Current process: Suggested process",
+      "  Next step: Call again in March",
+    ]);
+  });
+
+  it("lists attempts that reached nobody apart, and never calls them a conversation", () => {
+    const id = prospect();
+    recordCall(id, { outcome: "no_answer" }, novemberAt(10));
+    recordCall(id, { outcome: "gatekeeper", note: "Back on the 14th" }, novemberAt(11));
+    recordCall(id, { outcome: "voicemail" }, novemberAt(12));
+    for (const surface of ["email", "call"] as const) {
+      const lines = buildPriorCallsBlock(id, null, surface)!.split("\n");
+      expect(lines.slice(1)).toEqual([
+        "Attempts with no conversation (nobody spoke with the prospect on these calls: never mention a conversation or imply one happened):",
+        "- 2026-11-12: Left voicemail",
+        "- 2026-11-11: Gatekeeper",
+        "  Note: Back on the 14th",
+        "- 2026-11-10: No answer",
+      ]);
+      // Nothing in the block says they spoke.
+      expect(lines.join("\n")).not.toMatch(/they spoke|picks up|Conversations/);
+    }
+    // A conversation older than three attempts is still read, under its own heading.
+    recordCall(id, { outcome: "interested", objection: "Timing" }, novemberAt(9));
+    recordCall(id, { outcome: "no_answer" }, novemberAt(13));
+    const lines = buildPriorCallsBlock(id)!.split("\n");
+    expect(lines.slice(1, 4)).toEqual([
+      expect.stringMatching(/^Conversations \(/),
+      "- 2026-11-09: Interested",
+      "  Objection: Timing",
+    ]);
+    expect(lines.slice(4)).toEqual([
+      expect.stringMatching(/^Attempts with no conversation \(/),
+      "- 2026-11-13: No answer",
+      "- 2026-11-12: Left voicemail",
+      "- 2026-11-11: Gatekeeper",
+      "  Note: Back on the 14th",
+    ]);
+    expect(buildPriorCallsBlock(id, null, "call")).toContain(
+      "Conversations (they spoke with the caller; pick up from the latest one):",
+    );
   });
 });
 

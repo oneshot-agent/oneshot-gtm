@@ -1,4 +1,11 @@
-import type { CallOutcome, CallRecordView, CurrentMember } from "@oneshot-gtm/shared-types";
+import {
+  CALL_CONFIRMED_NOTES,
+  type CallConfirmedNote,
+  type CallOutcome,
+  type CallRecordView,
+  type LogCallRequest,
+  type CurrentMember,
+} from "@oneshot-gtm/shared-types";
 
 /**
  * A bridged call as the dial panel shows it: Call rings the member's own
@@ -222,21 +229,44 @@ export function discardToast(c: Pick<CallRecordView, "discard">): string {
     : "deletion requested; the provider's copy is removed in the background";
 }
 
-/** The draft Save sends: a transcript-written note privacy mode hides is left out, as nobody checked it. */
-export function visibleDraft<T extends { note: string; noteFromCall?: boolean }>(
-  state: T,
+/** The confirmed notes privacy mode hides: the transcript's, and the call's saved ones not edited here. */
+export function hiddenNotes(
+  state: { confirmedFromCall?: CallConfirmedNote[]; confirmedSaved?: CallConfirmedNote[] },
   masked: boolean,
-): T {
-  return masked && state.noteFromCall ? { ...state, note: "" } : state;
+): CallConfirmedNote[] {
+  return masked ? [...(state.confirmedFromCall ?? []), ...(state.confirmedSaved ?? [])] : [];
 }
 
-/** The suggested promises the member kept: all of them but the ones they removed (by position). */
+/** The draft Save sends: what privacy mode hides is left out, as nobody checked it. */
+export function visibleDraft<
+  T extends {
+    note: string;
+    noteFromCall?: boolean;
+    noteSaved?: boolean;
+    confirmedFromCall?: CallConfirmedNote[];
+    confirmedSaved?: CallConfirmedNote[];
+  },
+>(state: T, masked: boolean): T {
+  const hidden = hiddenNotes(state, masked);
+  const hiddenNote = masked && (!!state.noteFromCall || !!state.noteSaved);
+  if (!hiddenNote && hidden.length === 0) return state;
+  return {
+    ...state,
+    ...(hiddenNote ? { note: "" } : {}),
+    ...Object.fromEntries(hidden.map((f) => [f, ""])),
+  };
+}
+
+/**
+ * The promises the member kept: all of them but the ones they removed (by
+ * position). From the suggestion, or from a logged call's stored list.
+ */
 export function keptCommitments(
-  suggestion: CallRecordView["suggestion"],
+  from: CallRecordView["suggestion"] | readonly string[],
   removed: readonly number[],
 ): { text: string; index: number }[] {
-  return (suggestion?.commitments ?? [])
-    .map((text, index) => ({ text: text.trim(), index }))
+  return (Array.isArray(from) ? from : ((from as CallRecordView["suggestion"])?.commitments ?? []))
+    .map((text: string, index: number) => ({ text: text.trim(), index }))
     .filter((c) => c.text && !removed.includes(c.index));
 }
 
@@ -251,6 +281,58 @@ export function commitmentsToSend(
 ): string[] | null {
   if (masked || !suggestion?.commitments.length) return null;
   return kept.map((c) => c.text);
+}
+
+/**
+ * The suggestion's findings that prefill the confirmed notes (objection,
+ * current process, next step). Only a prefill: the member saves what stands.
+ */
+export function suggestedNotes(
+  suggestion: CallRecordView["suggestion"],
+): Partial<Record<CallConfirmedNote, string>> {
+  const out: Partial<Record<CallConfirmedNote, string>> = {};
+  for (const { field, finding } of CALL_CONFIRMED_NOTES) {
+    const text = suggestion?.findings?.find((f) => f.label === finding)?.text.trim();
+    if (text) out[field] = text;
+  }
+  return out;
+}
+
+/** The confirmed notes a call has stored, null for each it has none of: what a panel opened on it reads. */
+export function storedNotes(
+  call: Pick<CallRecordView, CallConfirmedNote>,
+): Record<CallConfirmedNote, string | null> {
+  return {
+    objection: call.objection?.trim() || null,
+    currentProcess: call.currentProcess?.trim() || null,
+    nextStep: call.nextStep?.trim() || null,
+  };
+}
+
+/**
+ * Whether the call a save was answered with holds what the save sent: its
+ * outcome, its note and each confirmed note it submitted. Suggested text the
+ * server leaves alone once the recording is discarded is not compared.
+ */
+export function savedAsSent(req: LogCallRequest, call: CallRecordView): boolean {
+  if (call.outcome !== req.outcome || call.holdNotSet) return false;
+  // A blank note keeps the stored one: only text is a note to find saved.
+  const note = req.note?.trim() || null;
+  const fenced = call.discard != null && req.noteSuggested === true;
+  if (note && !fenced && note !== (call.note?.trim() || null)) return false;
+  // The hold asked for, when a cadence took one. A date not in the future is
+  // replaced by the server's default, so it is not compared.
+  const held = call.holdUntil?.slice(0, 10);
+  if (req.outcome === "not_now" && req.holdUntil && held && held !== req.holdUntil) {
+    if (Date.parse(`${req.holdUntil}T00:00:00.000Z`) > Date.now()) return false;
+  }
+  const stored = storedNotes(call);
+  return CALL_CONFIRMED_NOTES.every(({ field }) => {
+    const sent = req[field];
+    if (sent === undefined) return true;
+    if (call.discard != null && req.suggestedNotes?.includes(field)) return true;
+    return (sent?.trim() || null) === stored[field];
+  });
 }
 
 /** What the suggestion puts in the panel: its outcome and note, untouched until the member changes them. */

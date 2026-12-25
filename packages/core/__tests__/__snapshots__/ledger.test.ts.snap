@@ -28,6 +28,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_call_offers_shown_key",
+      "sql": "CREATE INDEX idx_call_offers_shown_key
+          ON call_offers_shown(prospect_id, offer_key, shown_at)",
+      "tbl_name": "call_offers_shown",
+      "type": "index",
+    },
+    {
       "name": "idx_calls_bridge_start",
       "sql": "CREATE UNIQUE INDEX idx_calls_bridge_start ON calls(bridge_start_key)
           WHERE bridge_start_key IS NOT NULL",
@@ -616,6 +623,21 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "table",
     },
     {
+      "name": "call_offers_shown",
+      "sql": "CREATE TABLE call_offers_shown (
+          prospect_id    INTEGER NOT NULL,
+          play_name      TEXT NOT NULL,
+          ref            TEXT NOT NULL,
+          offer_key      TEXT NOT NULL,
+          snapshot_json  TEXT NOT NULL,
+          shown_at       TEXT NOT NULL,
+          PRIMARY KEY (prospect_id, play_name, ref),
+          FOREIGN KEY(prospect_id) REFERENCES prospects(id)
+        )",
+      "tbl_name": "call_offers_shown",
+      "type": "table",
+    },
+    {
       "name": "calls",
       "sql": "CREATE TABLE calls (
           id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -634,7 +656,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           transcript_status  TEXT NOT NULL DEFAULT 'none',
           transcript_json    TEXT,
           summary_json       TEXT,
-          created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), member TEXT, status TEXT, transcript_ref TEXT, status_reason TEXT, member_phone TEXT, bridged_at TEXT, commitments_json TEXT, discard_recording INTEGER NOT NULL DEFAULT 0, recording_from TEXT, recording_requested_at TEXT, discard_next_at TEXT, connected_at TEXT, recording_paused INTEGER NOT NULL DEFAULT 0, bridged INTEGER NOT NULL DEFAULT 0, bridge_start_key TEXT, bridge_wallet TEXT, script_technique TEXT,
+          created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), member TEXT, status TEXT, transcript_ref TEXT, status_reason TEXT, member_phone TEXT, bridged_at TEXT, commitments_json TEXT, discard_recording INTEGER NOT NULL DEFAULT 0, recording_from TEXT, recording_requested_at TEXT, discard_next_at TEXT, connected_at TEXT, recording_paused INTEGER NOT NULL DEFAULT 0, bridged INTEGER NOT NULL DEFAULT 0, bridge_start_key TEXT, bridge_wallet TEXT, script_technique TEXT, offer_key TEXT, offer_json TEXT, objection TEXT, current_process TEXT, next_step TEXT,
           FOREIGN KEY(prospect_id) REFERENCES prospects(id)
         )",
       "tbl_name": "calls",
@@ -1435,6 +1457,19 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       )",
       "tbl_name": "x_harvested_tweets",
       "type": "table",
+    },
+    {
+      "name": "calls_refuse_notes_without_conversation",
+      "sql": "CREATE TRIGGER calls_refuse_notes_without_conversation
+          BEFORE UPDATE OF outcome ON calls
+          WHEN (NEW.outcome IS NULL OR NEW.outcome NOT IN ('interested', 'meeting_booked', 'not_now', 'not_interested', 'do_not_contact'))
+            AND (NEW.objection IS NOT NULL OR NEW.current_process IS NOT NULL
+                 OR NEW.next_step IS NOT NULL)
+        BEGIN
+          SELECT RAISE(ABORT, 'this call has confirmed notes: update the server to change it to an outcome where nobody spoke');
+        END",
+      "tbl_name": "calls",
+      "type": "trigger",
     },
     {
       "name": "linkedin_dispatch_legacy_insert",

@@ -41,7 +41,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { phoneForCall } from "./_cadence.ts";
-import { cachedBriefTechnique } from "./_calls.ts";
+import { cachedBriefTechnique, callOfferFor } from "./_calls.ts";
 
 /** A verification nobody finished within this is marked failed on the next check. */
 export const VERIFY_TIMEOUT_MS = 10 * 60_000;
@@ -380,6 +380,14 @@ export async function startBridgedCall(input: {
   /** The member placing it (email); null for the unlisted local owner. */
   member: string | null;
   scriptTechnique?: CallTechnique | null;
+  /** The key of the offer on the brief the member read (`callOfferFor`). */
+  offerKey?: string | null;
+  /** That brief's own snapshot (`CallOfferSnapshot.ref`). */
+  offerRef?: string | null;
+  /** That brief was written with no offer: the call keeps none. */
+  noOffer?: boolean;
+  /** That brief kept no record of its offer (`callOfferFor`). */
+  offerUnrecorded?: boolean;
   now?: Date;
   bridge?: CallBridge | null;
 }): Promise<CallRecordView> {
@@ -523,6 +531,10 @@ async function placeBridgedCall(
     playName?: string | null;
     member: string | null;
     scriptTechnique?: CallTechnique | null;
+    offerKey?: string | null;
+    offerRef?: string | null;
+    noOffer?: boolean;
+    offerUnrecorded?: boolean;
   },
   ctx: {
     calls: ReturnType<typeof callsOf>;
@@ -565,6 +577,15 @@ async function placeBridgedCall(
     // "ask" records nothing until the member presses Record.
     transcriptStatus: calls.bridge.record === "always" ? ("pending" as const) : ("none" as const),
     scriptTechnique,
+    // Copied now: the call keeps this offer whatever the prospect's becomes.
+    offer: callOfferFor({
+      prospectId: input.prospectId,
+      playName,
+      offerRef: input.offerRef,
+      offerKey: input.offerKey,
+      noOffer: input.noOffer === true,
+      offerUnrecorded: input.offerUnrecorded === true,
+    }),
   };
   let callId: string;
   try {

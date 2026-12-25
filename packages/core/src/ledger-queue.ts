@@ -400,6 +400,15 @@ function queueSelectList(columns: readonly string[] | undefined): string {
 /** How long a drain claim (`drain_claimed_at`) holds a row before it counts as expired. */
 const DRAIN_LEASE_SECONDS = 900;
 
+/**
+ * What a draft restates of an offer (text, steps, return) as one comparable
+ * SQL string, read from `holder`: JSON with the offer under `$.offer` (a
+ * cadence's `offer_json`, a queue row's payload).
+ */
+export const offerKeySql = (holder: string): string =>
+  `json_array(json_extract(${holder}, '$.offer.offer'), json_extract(${holder}, '$.offer.steps'),
+              json_extract(${holder}, '$.offer.return'))`;
+
 /** The queue revision as a SQL value: right after `stepRevision`, the one a changed row takes. */
 const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
 /**

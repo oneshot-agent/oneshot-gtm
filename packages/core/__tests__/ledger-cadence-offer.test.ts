@@ -238,6 +238,20 @@ describe("Ledger.setCadenceOffer", () => {
     expect(ledger.cadenceOfferKeyOf({})).toBe("[null,null,null]");
   });
 
+  it("gives one version key to offers a draft restates the same way", () => {
+    const key = ledger.offerVersionKey(offer)!;
+    expect(key).toMatch(/^[0-9a-f]{16}$/);
+    // Judge labels, stamps and evidence are not what a draft restates.
+    expect(
+      ledger.offerVersionKey({ ...offer, relevance: "weak", weakApprovedAt: "now", evidence: [] }),
+    ).toBe(key);
+    expect(ledger.offerVersionKey({ ...offer, steps: "another way" })).not.toBe(key);
+    expect(ledger.offerVersionKey({ ...offer, return: "a day back" })).not.toBe(key);
+    expect(ledger.offerVersionKey(other)).not.toBe(key);
+    for (const none of [null, undefined, {}, { offer: "  " }])
+      expect(ledger.offerVersionKey(none)).toBeNull();
+  });
+
   it("refuses an expect key that is not a plain identifier", () => {
     const c = enrolled({ offer });
     expect(() =>

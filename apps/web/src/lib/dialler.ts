@@ -1,8 +1,13 @@
 import {
+  CALL_CONFIRMED_NOTES,
   CALL_OUTCOMES,
+  isCallConversation,
   matchesProspectMetrics,
+  type CallBrief,
+  type CallConfirmedNote,
   type CallListResponse,
   type CallListRow,
+  type CallOfferSnapshot,
   type CallOutcome,
   type CallTechnique,
   type LogCallRequest,
@@ -181,37 +186,238 @@ export function defaultHoldUntil(now: Date = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** What the panel last read of the call it logs against: `null` for nothing stored. */
+export interface CallRead {
+  callId: number;
+  outcome: CallOutcome | null;
+  notes: Record<CallConfirmedNote, string | null>;
+  /** The call's free-text note; undefined when the read did not carry it. */
+  note?: string | null;
+  /** When its not-now hold ends (`CallRecordView.holdUntil`), null for none; undefined when not carried. */
+  holdUntil?: string | null;
+}
+
 export interface DialState {
   outcome: CallOutcome | null;
+  /** The member picked the outcome here: the call's saved one never replaces it. */
+  outcomePicked?: boolean;
   note: string;
   holdUntil: string;
+  /** The member set the date here: an untouched one is not sent over a hold already saved. */
+  holdPicked?: boolean;
+  /**
+   * The call as last read (`loaded`): what a save says it is changing from,
+   * so the server refuses one made over a change from elsewhere. Absent for
+   * a new call.
+   */
+  read?: CallRead;
   /** The note was filled from the call's transcript; edits keep it so. */
   noteFromCall?: boolean;
+  /** The note shows what the call has saved, not edited here: left out of a save, hidden in privacy mode. */
+  noteSaved?: boolean;
+  /**
+   * What the founder confirms of a conversation; saved only with an outcome
+   * where they spoke. Undefined is untouched: Save leaves it out, so the
+   * call keeps what it has.
+   */
+  objection?: string;
+  currentProcess?: string;
+  nextStep?: string;
+  /** The ones that held text in this panel and were emptied by the member: Save clears them. */
+  confirmedEmptied?: CallConfirmedNote[];
+  /**
+   * The ones showing what the call already has saved, not edited here: left
+   * out of a save, and hidden in privacy mode.
+   */
+  confirmedSaved?: CallConfirmedNote[];
+  /**
+   * The ones filled from the call's transcript: shown as suggested, and named
+   * to the server as such (`LogCallRequest.suggestedNotes`), until emptied.
+   */
+  confirmedFromCall?: CallConfirmedNote[];
 }
 
 export type DialAction =
   | { kind: "pick"; outcome: CallOutcome }
   | { kind: "note"; note: string }
   | { kind: "hold"; holdUntil: string }
-  /** The transcript's suggestion: fills only a panel the member hasn't touched. */
-  | { kind: "suggest"; outcome: CallOutcome; note: string }
+  | { kind: "confirm"; field: CallConfirmedNote; text: string }
+  /**
+   * The transcript's suggestion: the outcome and note fill only a panel the
+   * member hasn't touched; each confirmed note fills only while it is empty
+   * and was not emptied by the member.
+   */
+  | {
+      kind: "suggest";
+      outcome: CallOutcome;
+      note: string;
+      confirmed?: Partial<Record<CallConfirmedNote, string>>;
+    }
+  /**
+   * The call as just read. A note the member has not changed here shows the
+   * stored one; the outcome is taken unless they picked one. A note they did
+   * change keeps their text and what was read before, so the save is refused
+   * rather than merged. `replace`: after such a refusal, stored notes win.
+   */
+  | ({ kind: "loaded"; replace?: boolean } & CallRead)
   /** A new call started: a blank draft for it. */
   | { kind: "reset"; holdUntil: string }
-  /** The prospect declined recording: drop a note the transcript wrote. */
+  /**
+   * The prospect declined recording: drop what the transcript wrote. Each
+   * suggested field goes back to what the call has saved, else to untouched,
+   * so the next Save leaves the stored note alone.
+   */
   | { kind: "forget-call" };
 
+/** The `loaded` action: the stored call laid under what the member has done in the panel. */
+function withCallRead(state: DialState, action: CallRead & { replace?: boolean }): DialState {
+  const before = state.read?.callId === action.callId ? state.read : null;
+  const saved = new Set(state.confirmedSaved);
+  const fromCall = new Set(state.confirmedFromCall);
+  const emptied = new Set(state.confirmedEmptied);
+  const next: DialState = { ...state };
+  const notes = {} as CallRead["notes"];
+  for (const { field } of CALL_CONFIRMED_NOTES) {
+    const stored = action.notes[field]?.trim() || null;
+    const was = before?.notes[field];
+    notes[field] = stored;
+    if (!action.replace) {
+      if (was !== undefined && stored === was) continue;
+      const mine = state[field] !== undefined && !saved.has(field);
+      // Changed here to something else than what is stored now: theirs to
+      // keep, with what was read, so the save is refused. Changed to the
+      // very same (this panel's own save, read back) falls through as saved.
+      // A picked outcome holds every note at what was read when it was picked.
+      const held = mine || (state.outcomePicked && was !== undefined);
+      if (held && (state[field]?.trim() || null) !== stored) {
+        if (was !== undefined) notes[field] = was;
+        continue;
+      }
+    }
+    next[field] = stored ?? undefined;
+    if (stored) saved.add(field);
+    else saved.delete(field);
+    fromCall.delete(field);
+    emptied.delete(field);
+  }
+  // The free-text note, as a confirmed one: the stored text shows unless the
+  // member wrote their own here, which stays with what was read before.
+  let readNote = before?.note;
+  if (action.note !== undefined) {
+    const stored = action.note?.trim() || null;
+    const typed = state.note.trim() && !state.noteSaved ? state.note.trim() : null;
+    if (action.replace || !(before?.note !== undefined && stored === before.note)) {
+      if (action.replace || !typed || typed === stored) {
+        next.note = stored ?? "";
+        next.noteSaved = !!stored;
+        next.noteFromCall = false;
+        readNote = stored;
+      } else if (readNote === undefined) readNote = stored;
+    }
+  }
+  // A refused save puts the stored outcome back too: the member picks again
+  // with the stored notes in view.
+  const restore = action.outcome != null && (action.replace || !state.outcomePicked);
+  // A date or an outcome picked here stays with the hold read before it.
+  const picked = state.holdPicked || state.outcomePicked;
+  const holdRead =
+    action.holdUntil === undefined || (picked && !action.replace && before?.holdUntil !== undefined)
+      ? before?.holdUntil
+      : action.holdUntil;
+  return {
+    ...next,
+    outcome: restore ? action.outcome : state.outcome,
+    outcomePicked: restore ? false : state.outcomePicked,
+    holdPicked: action.replace ? false : state.holdPicked,
+    read: {
+      callId: action.callId,
+      // A picked outcome keeps what was read with it, as a changed note does.
+      outcome:
+        state.outcomePicked && before && !action.replace && state.outcome !== action.outcome
+          ? before.outcome
+          : action.outcome,
+      notes,
+      ...(readNote !== undefined ? { note: readNote } : {}),
+      ...(holdRead !== undefined ? { holdUntil: holdRead } : {}),
+    },
+    confirmedSaved: [...saved],
+    confirmedFromCall: [...fromCall],
+    confirmedEmptied: [...emptied],
+  };
+}
+
 export function dialReducer(state: DialState, action: DialAction): DialState {
-  if (action.kind === "pick") return { ...state, outcome: action.outcome };
-  if (action.kind === "suggest")
-    return state.outcome == null && !state.note.trim()
-      ? { ...state, outcome: action.outcome, note: action.note, noteFromCall: !!action.note }
-      : state;
+  if (action.kind === "pick") {
+    // The outcome the call already has, shown and untouched: picking it changes nothing.
+    const asLogged = state.read?.outcome === action.outcome && state.outcome === action.outcome;
+    if (asLogged && !state.outcomePicked) return state;
+    return { ...state, outcome: action.outcome, outcomePicked: true };
+  }
+  if (action.kind === "suggest") {
+    // A call already logged shows what is stored: no suggestion fills it.
+    if (state.read?.outcome != null) return state;
+    const untouched = state.outcome == null && !state.note.trim();
+    // A field the member emptied stays cleared: the save still sends null.
+    const filled = CALL_CONFIRMED_NOTES.map((n) => n.field).filter(
+      (f) =>
+        !state[f]?.trim() &&
+        !state.confirmedEmptied?.includes(f) &&
+        !!action.confirmed?.[f]?.trim(),
+    );
+    if (!untouched && filled.length === 0) return state;
+    return {
+      ...state,
+      ...(untouched
+        ? { outcome: action.outcome, note: action.note, noteFromCall: !!action.note }
+        : {}),
+      ...Object.fromEntries(filled.map((f) => [f, action.confirmed![f]!.trim()])),
+      ...(filled.length > 0
+        ? { confirmedFromCall: [...(state.confirmedFromCall ?? []), ...filled] }
+        : {}),
+    };
+  }
+  if (action.kind === "loaded") return withCallRead(state, action);
   if (action.kind === "reset") return { outcome: null, note: "", holdUntil: action.holdUntil };
-  if (action.kind === "forget-call")
-    return state.noteFromCall ? { ...state, note: "", noteFromCall: false } : state;
+  if (action.kind === "forget-call") {
+    const fromCall = state.confirmedFromCall ?? [];
+    if (!state.noteFromCall && fromCall.length === 0) return state;
+    const stored = state.read?.notes;
+    return {
+      ...state,
+      ...(state.noteFromCall ? { note: "", noteFromCall: false } : {}),
+      ...Object.fromEntries(fromCall.map((f) => [f, stored?.[f] ?? undefined])),
+      confirmedFromCall: [],
+      confirmedSaved: [...(state.confirmedSaved ?? []), ...fromCall.filter((f) => stored?.[f])],
+    };
+  }
+  if (action.kind === "confirm") {
+    const { field, text } = action;
+    const blank = !text.trim();
+    const without = (list: CallConfirmedNote[]) => list.filter((f) => f !== field);
+    const emptied = state.confirmedEmptied ?? [];
+    // Emptied only if it held text here: a field never filled stays untouched.
+    const nowEmptied = blank && (emptied.includes(field) || !!state[field]?.trim());
+    return {
+      ...state,
+      [field]: text,
+      // As the note: text the transcript wrote stays marked until the field is emptied.
+      ...(blank && state.confirmedFromCall
+        ? { confirmedFromCall: without(state.confirmedFromCall) }
+        : {}),
+      ...(state.confirmedSaved ? { confirmedSaved: without(state.confirmedSaved) } : {}),
+      ...(nowEmptied !== emptied.includes(field)
+        ? { confirmedEmptied: nowEmptied ? [...emptied, field] : without(emptied) }
+        : {}),
+    };
+  }
   if (action.kind === "note")
-    return { ...state, note: action.note, noteFromCall: !!state.noteFromCall && !!action.note };
-  return { ...state, holdUntil: action.holdUntil };
+    return {
+      ...state,
+      note: action.note,
+      noteFromCall: !!state.noteFromCall && !!action.note,
+      noteSaved: false,
+    };
+  return { ...state, holdUntil: action.holdUntil, holdPicked: true };
 }
 
 export interface DialKeyEvent {
@@ -274,7 +480,24 @@ export function dialKeyAction(
   return hit ? { kind: "pick", outcome: hit.outcome } : null;
 }
 
-/** The body Save posts: the note trimmed, the hold date only for Not now. */
+/** The call was read as "not now" and neither that nor its date was set here: Save keeps its hold date. */
+export function holdKept(state: DialState, callId: number | null | undefined): boolean {
+  return (
+    callId != null &&
+    state.read?.callId === callId &&
+    state.read.outcome === "not_now" &&
+    !state.outcomePicked &&
+    !state.holdPicked
+  );
+}
+
+/**
+ * The body Save posts: the note trimmed, the hold date only for Not now. Of
+ * a conversation's confirmed notes, only what the member changed here: text
+ * is sent, one they emptied goes as null (the server clears it), and one
+ * never filled, or still showing what the call has saved, is left out. For
+ * an existing call it also says what was read of each thing it changes.
+ */
 export function logCallRequest(
   state: DialState,
   opts: {
@@ -285,15 +508,45 @@ export function logCallRequest(
     callId?: number | null;
     /** A bridged call: the suggested promises kept; null when there were none to keep. */
     commitments?: string[] | null;
+    /** A logged call: the stored promises `commitments` was edited from, for `read`. */
+    readCommitments?: string[];
     /** The row's `currentStep`: null on the call list, where no step is due. */
     currentStep?: number | null;
     enrolledAt?: string | null;
     clientKey?: string;
     scriptTechnique?: CallTechnique | null;
+    /** The offer on the brief read when the call was dialled (a new call; a bridged one took it at start). */
+    offerKey?: string | null;
+    offerRef?: string | null;
+    /** That brief was written with no offer. */
+    noOffer?: boolean;
+    /** That brief kept no record of its offer. */
+    offerUnrecorded?: boolean;
+    /** A teammate's call: its confirmed notes are not this member's to write, so none is sent. */
+    notesLocked?: boolean;
   },
 ): LogCallRequest | null {
   if (!state.outcome) return null;
-  const note = state.note.trim();
+  // The call's own note, shown and not edited here, is not this save's to send back.
+  const note = state.noteSaved ? "" : state.note.trim();
+  // Confirmed notes are about a conversation: a missed call sends none.
+  const spoke = isCallConversation(state.outcome);
+  const fromCall = spoke ? (state.confirmedFromCall ?? []) : [];
+  const emptied = state.confirmedEmptied ?? [];
+  const confirmed: Array<[CallConfirmedNote, string | null]> = [];
+  for (const { field } of spoke && !opts.notesLocked ? CALL_CONFIRMED_NOTES : []) {
+    // Still what the call has saved: not this save's to send back.
+    if (state.confirmedSaved?.includes(field)) continue;
+    const text = state[field]?.trim();
+    // Blank without being emptied: never filled, or hidden by privacy mode
+    // (`visibleDraft`). Left out, so nothing stored is cleared.
+    if (text) confirmed.push([field, text]);
+    else if (emptied.includes(field)) confirmed.push([field, null]);
+  }
+  const suggested = opts.notesLocked ? [] : fromCall.filter((field) => state[field]?.trim());
+  const was = opts.callId != null && state.read?.callId === opts.callId ? state.read : null;
+  const heldAsRead = holdKept(state, opts.callId);
+  const hold = state.outcome === "not_now" && state.holdUntil && !heldAsRead;
   return {
     outcome: state.outcome,
     ...(opts.callId != null ? { callId: opts.callId } : {}),
@@ -306,7 +559,30 @@ export function logCallRequest(
     ...(opts.enrolledAt ? { enrolledAt: opts.enrolledAt } : {}),
     ...(opts.clientKey ? { clientKey: opts.clientKey } : {}),
     ...(opts.scriptTechnique ? { scriptTechnique: opts.scriptTechnique } : {}),
-    ...(state.outcome === "not_now" && state.holdUntil ? { holdUntil: state.holdUntil } : {}),
+    ...(opts.offerKey ? { offerKey: opts.offerKey } : {}),
+    ...(opts.offerRef ? { offerRef: opts.offerRef } : {}),
+    ...(opts.noOffer ? { noOffer: true as const } : {}),
+    ...(opts.offerUnrecorded ? { offerUnrecorded: true as const } : {}),
+    ...(note && state.noteFromCall ? { noteSuggested: true as const } : {}),
+    ...Object.fromEntries(confirmed),
+    ...(suggested.length > 0 ? { suggestedNotes: suggested } : {}),
+    ...(was
+      ? {
+          read: {
+            outcome: was.outcome,
+            ...(note && was.note !== undefined ? { note: was.note } : {}),
+            ...(opts.commitments && opts.readCommitments
+              ? { commitments: opts.readCommitments }
+              : {}),
+            ...(hold && was.holdUntil !== undefined ? { holdUntil: was.holdUntil } : {}),
+            // An outcome where nobody spoke clears all three: it says what it read of each.
+            ...(spoke
+              ? Object.fromEntries(confirmed.map(([field]) => [field, was.notes[field]]))
+              : was.notes),
+          },
+        }
+      : {}),
+    ...(hold ? { holdUntil: state.holdUntil } : {}),
   };
 }
 
@@ -340,6 +616,63 @@ export interface CallTimer {
   currentStep?: number | null;
   enrolledAt?: string | null;
   scriptTechnique?: CallTechnique | null;
+  /**
+   * The offer on the brief on screen when Call was pressed. Absent while no
+   * brief has been read for this call: the first one to appear fills it
+   * (`timersWithOfferRead`).
+   */
+  offer?: DialledOffer;
+}
+
+/**
+ * What a brief says of its offer, as a call's log names it: its snapshot's
+ * `ref` and `key`; null when it was written with no offer; "unrecorded" for
+ * a brief stored before briefs said either.
+ */
+export type DialledOffer = Pick<CallOfferSnapshot, "ref" | "key"> | null | "unrecorded";
+
+/** The offer on a brief (`DialledOffer`); absent when there is no brief. */
+export function dialledOffer(
+  brief: Pick<CallBrief, "offerSnapshot"> | null | undefined,
+): DialledOffer | undefined {
+  if (!brief) return undefined;
+  const offer = brief.offerSnapshot;
+  if (offer === undefined) return "unrecorded";
+  return offer ? { ref: offer.ref, key: offer.key } : null;
+}
+
+/**
+ * A call dialled from outside the panel (the list's Call) takes the offer
+ * of the brief on screen then, else of the first to appear, once: a later
+ * brief never replaces it, nor one captured at the dial. `at` names the
+ * call, so a brief read for an earlier one is ignored.
+ */
+export function timersWithOfferRead(
+  timers: Readonly<Record<string, CallTimer>>,
+  read: { row: RowKey; at: number; offer: DialledOffer },
+): Record<string, CallTimer> {
+  const id = rowId(read.row);
+  const timer = timers[id];
+  if (!timer || timer.at !== read.at || timer.offer !== undefined)
+    return timers as Record<string, CallTimer>;
+  return { ...timers, [id]: { ...timer, offer: read.offer } };
+}
+
+/**
+ * The offer a call's log names: the one on the brief read at the dial (or
+ * first read after it), whatever brief is on screen at Save; the one shown
+ * only for a log with no Call press. A brief written with no offer says so
+ * (`noOffer`), as does one with no record of its offer (`offerUnrecorded`);
+ * with no brief nothing is named.
+ */
+export function offerOfLog(
+  timer: Pick<CallTimer, "offer"> | null | undefined,
+  shown: Pick<CallBrief, "offerSnapshot"> | null | undefined,
+): { offerRef?: string; offerKey?: string; noOffer?: true; offerUnrecorded?: true } {
+  const offer = timer?.offer !== undefined ? timer.offer : dialledOffer(shown);
+  if (offer === null) return { noOffer: true };
+  if (offer === "unrecorded") return { offerUnrecorded: true };
+  return offer ? { offerRef: offer.ref, offerKey: offer.key } : {};
 }
 
 /**

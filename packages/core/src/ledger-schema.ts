@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { CALL_CONVERSATION_OUTCOMES } from "@oneshot-gtm/shared-types";
 
 /**
  * Ledger schema and migrations over a raw Database handle. Ledger.migrate calls
@@ -1452,6 +1453,46 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     up: (db) => {
       addColumnIfMissing(db, "outbound_sends", "queue_revision", "INTEGER");
       addColumnIfMissing(db, "outbound_sends", "queue_source", "TEXT");
+    },
+  },
+  {
+    version: 69,
+    name: "call-offer-and-confirmed-notes",
+    up: (db) => {
+      // The offer a call was made with, and what the founder confirmed of it.
+      for (const column of ["offer_key", "offer_json", "objection", "current_process", "next_step"])
+        addColumnIfMissing(db, "calls", column, "TEXT");
+      // Every offer a brief was written from, so a call can name the one its
+      // caller read after the brief itself is gone. `ref` hashes the whole
+      // snapshot; `offer_key` is the offer's version.
+      // The trigger: confirmed notes belong to a conversation. `setCallOutcome`
+      // clears them in the statement that sets a missed-call outcome. A writer
+      // that does not know the columns (an older build) is refused: it can
+      // neither erase them nor leave them behind that outcome.
+      const spoke = CALL_CONVERSATION_OUTCOMES.map((o) => `'${o}'`).join(", ");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS call_offers_shown (
+          prospect_id    INTEGER NOT NULL,
+          play_name      TEXT NOT NULL,
+          ref            TEXT NOT NULL,
+          offer_key      TEXT NOT NULL,
+          snapshot_json  TEXT NOT NULL,
+          shown_at       TEXT NOT NULL,
+          PRIMARY KEY (prospect_id, play_name, ref),
+          FOREIGN KEY(prospect_id) REFERENCES prospects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_call_offers_shown_key
+          ON call_offers_shown(prospect_id, offer_key, shown_at);
+        DROP TRIGGER IF EXISTS calls_notes_need_conversation;
+        CREATE TRIGGER IF NOT EXISTS calls_refuse_notes_without_conversation
+          BEFORE UPDATE OF outcome ON calls
+          WHEN (NEW.outcome IS NULL OR NEW.outcome NOT IN (${spoke}))
+            AND (NEW.objection IS NOT NULL OR NEW.current_process IS NOT NULL
+                 OR NEW.next_step IS NOT NULL)
+        BEGIN
+          SELECT RAISE(ABORT, 'this call has confirmed notes: update the server to change it to an outcome where nobody spoke');
+        END;
+      `);
     },
   },
 ];
