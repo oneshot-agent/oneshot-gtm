@@ -455,7 +455,7 @@ export function DialPanel({
           // An existing call as it now stands: a panel still open reads it, not what it read before.
           if (body.callId != null) qc.setQueryData(callKey(saved.call.id), saved.call);
           if (!savedAsSent(body, saved.call)) got.already = saved.call;
-          // What the save could not do (a closed row it cannot reopen), in the server's words.
+          // What the save did not do (a queue row it left as it was), in the server's words.
           if (saved.call.notice) toast.warning(saved.call.notice, { duration: 15_000 });
           return saved;
         },

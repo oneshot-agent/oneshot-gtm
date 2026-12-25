@@ -66,6 +66,8 @@ vi.mock("@oneshot-gtm/core", async () => {
       // The real send's own backstop (`dispatchEmail`): an opted-out address is refused.
       if (db.contactSuppressionFor(input.to))
         throw new actual.SuppressedRecipientError(`${input.to} asked not to be contacted`);
+      // And its question at the provider: does this send still hold its claim.
+      actual.assertSendClaim(`email to ${input.to}`);
       h.sent.push({ to: input.to, subject: input.subject, body: input.body });
       const receiptId = db.recordReceipt({
         playName: "x",
@@ -374,36 +376,37 @@ describe("the outcome of a first call", () => {
     expect(h.sent).toEqual([]);
   });
 
-  it("a conversation corrected to a missed call reopens the row; the route passes a notice on when it cannot", async () => {
+  it("a changed outcome is saved on the call only: the route answers that the row was left", async () => {
+    type Saved = { call: { id: number; outcome: string; notice?: string } };
+    const NOTICE =
+      /saved on the call only: their queue row stays as the call's first outcome left it/;
+    // A conversation corrected to a missed call: the row stays closed.
     const { id, prospectId } = await firstCall();
     const first = (await (
       await log(prospectId, { outcome: "interested", firstTouchQueueId: id })
-    ).json()) as {
-      call: { id: number };
-    };
-    const corrected = await log(prospectId, { outcome: "no_answer", callId: first.call.id });
-    expect(((await corrected.json()) as { call: object }).call).not.toHaveProperty("notice");
-    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
-
-    const kept = await firstCall();
-    const spoke = (await (
-      await log(kept.prospectId, { outcome: "not_now", firstTouchQueueId: kept.id })
-    ).json()) as {
-      call: { id: number };
-    };
-    ledger().recordSequenceEvent({
-      prospectId: kept.prospectId,
-      playName: PLAY,
-      stepIndex: 1,
-      channel: "email",
-      status: "sent",
-    });
-    const refused = await log(kept.prospectId, { outcome: "no_answer", callId: spoke.call.id });
-    expect(refused.status).toBe(200);
-    expect(((await refused.json()) as { call: { notice: string } }).call.notice).toMatch(
-      /no intro email will go out/,
-    );
-    expect(row(kept.id)).toMatchObject({ status: "sent", channel: "call" });
+    ).json()) as Saved;
+    const closed = row(id);
+    expect(closed).toMatchObject({ status: "sent", channel: "call" });
+    const undone = await log(prospectId, { outcome: "no_answer", callId: first.call.id });
+    expect(undone.status).toBe(200);
+    const answer = (await undone.json()) as Saved;
+    expect(answer.call.outcome).toBe("no_answer");
+    expect(answer.call.notice).toMatch(NOTICE);
+    expect(row(id)).toEqual(closed);
+    // A missed call corrected to a conversation: the row stays in review, and nothing is sent.
+    const missed = await firstCall();
+    const miss = (await (
+      await log(missed.prospectId, { outcome: "voicemail", firstTouchQueueId: missed.id })
+    ).json()) as Saved;
+    const pending = row(missed.id);
+    expect(pending).toMatchObject({ status: "pending", channel: "email" });
+    const fixed = (await (
+      await log(missed.prospectId, { outcome: "interested", callId: miss.call.id })
+    ).json()) as Saved;
+    expect(fixed.call.notice).toMatch(NOTICE);
+    expect(row(missed.id)).toEqual(pending);
+    expect(await drain()).toMatchObject({ drained: 0, sent: 0 });
+    expect(h.sent).toEqual([]);
   });
 
   it("interested: the row is sent by the call, and no intro email ever follows", async () => {
@@ -751,64 +754,24 @@ describe("review fixes", () => {
     expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
   });
 
-  it("correcting an earlier call leaves a row that was approved for a call again; the latest call closes it", async () => {
-    const { id, prospectId } = await firstCall();
-    type Saved = { call: { id: number; notice?: string } };
-    const one = (await (
-      await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id })
-    ).json()) as Saved;
-    expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
-    // Back on Call and approved again, then rung again from the row.
-    expect((await toCall(id)).status).toBe(200);
-    expect((await approve(id)).status).toBe(200);
-    const two = (await (
-      await log(prospectId, { outcome: "no_answer", firstTouchQueueId: id })
-    ).json()) as Saved;
-    const before = row(id);
-    const fixed = (await (
-      await log(prospectId, { outcome: "interested", callId: one.call.id })
-    ).json()) as Saved;
-    expect(fixed.call.notice).toMatch(/moved on to a later first-call attempt/);
-    expect(row(id)).toEqual(before);
-    const latest = (await (
-      await log(prospectId, { outcome: "interested", callId: two.call.id })
-    ).json()) as Saved;
-    expect(latest.call).not.toHaveProperty("notice");
-    expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
-    expect(await drain()).toMatchObject({ drained: 0, sent: 0 });
-    expect(h.sent).toEqual([]);
-  });
-
-  it("a missed call corrected to a conversation never takes a row a send holds, and never promises to", async () => {
-    const { id, prospectId } = await firstCall();
-    const missed = (await (
-      await log(prospectId, { outcome: "voicemail", firstTouchQueueId: id })
-    ).json()) as { call: { id: number } };
-    await regenerateDraftRoute(post(`queue/${id}/regenerate`), { id: String(id) });
+  it("a run whose claim on a row was taken while it drafted sends nothing for it and leaves the row alone", async () => {
+    const id = queued();
     await approve(id);
-    ledger().claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" });
-    const res = await log(prospectId, { outcome: "interested", callId: missed.call.id });
-    expect(res.status).toBe(200);
-    const saved = (await res.json()) as { call: { notice: string; outcome: string } };
-    expect(saved.call.outcome).toBe("interested");
-    expect(saved.call.notice).toMatch(
-      /is being sent, or was already sent, and could not be stopped/,
-    );
-    expect(saved.call.notice).not.toMatch(/will not go out/);
-    expect(row(id)).toMatchObject({
-      status: "approved",
-      channel: "email",
-      send_started_at: "2026-12-24T10:00:00.000Z",
-    });
-    expect(row(id).last_draft_json).not.toBeNull();
-    // The same save again (its answer was lost): the same warning, and the row as it was.
-    const held = row(id);
-    const again = await log(prospectId, { outcome: "interested", callId: missed.call.id });
-    expect(((await again.json()) as typeof saved).call.notice).toBe(saved.call.notice);
-    expect(row(id)).toEqual(held);
-    // The send that holds the row goes on as it would have: nothing here stops or closes it.
-    ledger().clearQueueSendingMarker(id);
-    expect(await drain()).toMatchObject({ sent: 1, errors: [] });
-    expect(row(id)).toMatchObject({ status: "sent", channel: "email" });
+    let taken: ReturnType<typeof row> | null = null;
+    h.duringDraft = () => {
+      if (taken) return;
+      // The run's aged claim is cleared, and the row is approved for a call instead.
+      ledger().clearQueueSendingMarker(id);
+      expect(ledger().setQueueChannel(id, "call")).toBe("changed");
+      ledger().setQueueStatus({ id, status: "approved" });
+      taken = row(id);
+    };
+    const events = await run([id]);
+    expect(taken).toMatchObject({ status: "approved", channel: "call" });
+    expect(h.sent).toEqual([]);
+    expect(events.some((e) => e["kind"] === "send")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ kind: "done", sent: 0 });
+    // No draft was put on the row, and it was not marked sent.
+    expect(row(id)).toEqual(taken);
   });
 });

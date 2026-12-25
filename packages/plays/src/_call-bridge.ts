@@ -575,7 +575,7 @@ async function placeBridgedCall(
     : cachedBriefTechnique(input.prospectId, playName);
   const row = {
     // The start's choice, in the call's own write: its first outcome save goes by it.
-    ...(input.firstTouchQueueId !== undefined ? { firstTouchChoice: input.firstTouchQueueId } : {}),
+    ...(input.firstTouchQueueId !== undefined ? { firstTouchChoice: own?.id ?? null } : {}),
     bridgeStartKey,
     bridgeWallet: ctx.bridgeWallet,
     prospectId: input.prospectId,

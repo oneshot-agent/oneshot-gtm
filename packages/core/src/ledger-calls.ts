@@ -964,15 +964,11 @@ export function lastCallsFor(
  * changed outcome (a bridged call first logged no_answer, then interested)
  * rewrites that row's type and keeps when it happened.
  */
-/** A call's one channel event: written at its first log, whose time it keeps. */
-const callEventId = (callId: number) =>
-  createHash("sha256").update(`call:${callId}`).digest("hex").slice(0, 32);
-
 export function recordCallChannelEvent(
   db: Database,
   input: { callId: number; prospectId: number; outcome: CallOutcome; occurredAt: string },
 ): void {
-  const externalId = callEventId(input.callId);
+  const externalId = createHash("sha256").update(`call:${input.callId}`).digest("hex").slice(0, 32);
   db.prepare(
     `INSERT INTO channel_events
        (source, external_event_id, prospect_id, channel, event_type, occurred_at)
@@ -1418,33 +1414,6 @@ export function callFirstTouchChoice(db: Database, callId: number): number | nul
   } | null;
   if (row?.c == null) return undefined;
   return row.c > 0 ? row.c : null;
-}
-
-/**
- * Whether a queue row has moved on from a call linked to it, so a correction
- * of that call leaves the row alone: a later call is linked to the row or is
- * unlogged and placed from it, or the row waits for a first call under an
- * approval made after this call was first logged.
- */
-export function firstCallRowMovedOn(db: Database, callId: number, queueId: number): boolean {
-  const later = db
-    .query(
-      `SELECT 1 FROM calls me JOIN calls c ON c.id != me.id
-          AND (c.first_touch_queue_id = ?2 OR (c.first_touch_choice = ?2 AND c.outcome IS NULL))
-          AND (c.started_at > me.started_at OR (c.started_at = me.started_at AND c.id > me.id))
-        WHERE me.id = ?1 LIMIT 1`,
-    )
-    .get(callId, queueId);
-  if (later) return true;
-  const again = db
-    .query(
-      `SELECT 1 FROM target_queue q
-         JOIN channel_events e ON e.source = 'call' AND e.external_event_id = ?1
-        WHERE q.id = ?2 AND q.status = 'approved' AND q.sent_at IS NULL AND q.channel = 'call'
-          AND julianday(q.reviewed_at) > julianday(e.occurred_at)`,
-    )
-    .get(callEventId(callId), queueId);
-  return !!again;
 }
 
 /** Bind a call to the queue row it settled as its first touch. */

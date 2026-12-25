@@ -94,6 +94,8 @@ export interface PlayRunInput {
   queueId?: number | null;
   /** Per target, the id of its queue row (a /run batch from the queue); see `runEmailPlay`. */
   queueIds?: ReadonlyArray<number | null | undefined>;
+  /** The sending marker a real /run batch claimed those rows with; see `runEmailPlay`. */
+  sendMarker?: string;
 }
 
 export interface PlayDispatch {
@@ -130,6 +132,7 @@ const signalOpt = (
   queueSources?: ReadonlyArray<string | null | undefined>;
   queueId?: number | null;
   queueIds?: ReadonlyArray<number | null | undefined>;
+  sendMarker?: string;
 } => ({
   ...(o.signal ? { signal: o.signal } : {}),
   ...(o.draftAngle ? { draftAngle: o.draftAngle } : {}),
@@ -137,6 +140,7 @@ const signalOpt = (
   ...(o.queueSources ? { queueSources: o.queueSources } : {}),
   ...(o.queueId != null ? { queueId: o.queueId } : {}),
   ...(o.queueIds ? { queueIds: o.queueIds } : {}),
+  ...(o.sendMarker ? { sendMarker: o.sendMarker } : {}),
 });
 
 export const PLAYS: Record<string, PlayDispatch> = {

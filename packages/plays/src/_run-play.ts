@@ -22,6 +22,7 @@ import {
   angleBlockFromJson,
   overlayOfferAngles,
   titleCompanyHold,
+  withSendFence,
 } from "@oneshot-gtm/core";
 import {
   draftEmailFromPrompt,
@@ -269,6 +270,11 @@ export async function runEmailPlay<T, X = Record<string, never>>(
     queueId?: number | null;
     /** Per target, the id of the queue row it was drawn from, aligned with `queueSources`. */
     queueIds?: ReadonlyArray<number | null | undefined>;
+    /**
+     * The sending marker a real /run batch claimed its `queueIds` rows with:
+     * each of those targets is sent only while its row still carries it.
+     */
+    sendMarker?: string;
   },
 ): Promise<{ drafted: Array<PlayDraft<T, X>> }> {
   const cfg = loadConfig();
@@ -534,7 +540,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
 
         // Check cancellation before the send, which bills and contacts the prospect.
         throwIfCancelled(opts.signal, `${def.playName} send`);
-        const send = await sendDraftedEmail({
+        const sendInput: Parameters<typeof sendDraftedEmail>[0] = {
           playName: def.playName,
           to: def.toEmail(target),
           draft,
@@ -587,7 +593,18 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           // A title that names another employer than their company.
           ...(titleCompanyHold(target) ? { titleConflict: true } : {}),
           dryRun: opts.dryRun,
-        });
+        };
+        // The provider is called only while the run still holds the row's claim.
+        const marker = opts.sendMarker;
+        const claimed = marker ? (opts.queueIds?.[index] ?? null) : null;
+        const send =
+          marker && claimed != null
+            ? await withSendFence(
+                { ledger: getLedger().ledgerFile(), queueId: claimed, marker },
+                () => sendDraftedEmail(sendInput),
+                () => getLedger().getQueueRow(claimed)?.send_started_at === marker,
+              )
+            : await sendDraftedEmail(sendInput);
 
         // The pool was the offer's own angles when the edge it was picked
         // from is them (the queue overlays them, `overlayOfferAngles`).

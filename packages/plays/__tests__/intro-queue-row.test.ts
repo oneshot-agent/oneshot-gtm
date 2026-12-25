@@ -13,6 +13,7 @@ import { Ledger } from "../../core/src/ledger.ts";
 let ledger: Ledger;
 const llm = { offers: "" as string, drafts: [] as string[] };
 const events: unknown[][] = [];
+const sentTo: string[] = [];
 const BRIEF = "Thing drafts quotes, checks price lists and sends them for approval.";
 const cfg: Record<string, unknown> = {};
 const OFFER = {
@@ -34,7 +35,10 @@ vi.mock("@oneshot-gtm/core", async () => {
     getCachedNewsfeed: () => null,
     recentTouchElsewhere: () => null,
     enrichProfile: async () => ({ result: { profile: { note: "renewal quotes" } }, receiptId: 0 }),
-    sendEmail: async (input: { subject: string }) => {
+    sendEmail: async (input: { to: string; subject: string }) => {
+      // The real send asks this at the provider, before anything leaves.
+      actual.assertSendClaim(`email to ${input.to}`);
+      sentTo.push(input.to);
       const receiptId = ledger.recordReceipt({
         playName: "x",
         callType: "email.send",
@@ -99,6 +103,7 @@ beforeEach(() => {
   llm.offers = JSON.stringify({ offers: [OFFER] });
   llm.drafts = [];
   events.length = 0;
+  sentTo.length = 0;
   for (const k of Object.keys(cfg)) delete cfg[k];
   Object.assign(cfg, {
     founderName: "Founder",
@@ -274,6 +279,32 @@ describe("an intro drawn from a queue row (the drain, a /run batch from the queu
       const prospect = ledger.findProspectByEmail(t.email)!;
       expect(ledger.getCadence(prospect.id, PLAY)?.queue_id).toBe(ids[i]);
     }
+  });
+
+  it("a run's target whose row lost the run's claim is not sent; the rest of the batch is", async () => {
+    const [a, b] = [target(), target()];
+    const ids = [queuedRow(a), queuedRow(b)];
+    for (const id of ids) ledger.setQueueStatus({ id, status: "approved" });
+    const marker = "2026-12-24T10:00:00.000Z";
+    // The run claimed both rows; another sender has taken the first over since.
+    const taken = { id: ids[0]!, startedAtIso: "2026-12-24T10:20:00.000Z" };
+    expect(ledger.claimQueueSendingMarker(taken)).toBe(true);
+    expect(ledger.claimQueueSendingMarker({ id: ids[1]!, startedAtIso: marker })).toBe(true);
+    const out = await runDesignPartnerLoi({
+      dryRun: false,
+      targets: [a, b],
+      queueSources: ["find:test", "find:test"],
+      queueIds: ids,
+      sendMarker: marker,
+    } as never);
+    // The provider was never called for the first, and the batch went on.
+    expect(sentTo).toEqual([b.email]);
+    expect(out.drafted[0]!.sent).toBe(false);
+    expect(out.drafted[0]!.flags.join(" ")).toMatch(/another sender took this row over/);
+    expect(out.drafted[1]).toMatchObject({ sent: true, flags: [] });
+    const lost = ledger.findProspectByEmail(a.email);
+    expect(lost ? ledger.listSequenceEventsForProspect(lost.id) : []).toEqual([]);
+    expect(ledger.getQueueRow(ids[0]!)!.send_started_at).toBe(taken.startedAtIso);
   });
 
   it("records the intro's angle as the offer's own when its pool was the offer's angles", async () => {

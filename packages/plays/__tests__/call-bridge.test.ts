@@ -468,7 +468,10 @@ describe("a bridged call placed from a first-call row", () => {
       source: "test",
     })!;
     ledger.setQueueChannel(id, "call");
+    // Approved a minute before the calls below are placed (`IN_WINDOW`).
+    vi.useFakeTimers({ toFake: ["Date"], now: IN_WINDOW.getTime() - 60_000 });
     ledger.setQueueStatus({ id, status: "approved" });
+    vi.useRealTimers();
     ledger.setQueueProspectId(id, prospectId);
     return id;
   }
@@ -534,6 +537,26 @@ describe("a bridged call placed from a first-call row", () => {
       ledger.updateBridgedCall(call.id, { status: "ended" });
     }
     expect(ledger.getQueueRow(waiting)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("records no row when the one named is not this prospect's", async () => {
+    verifyOwner();
+    const prospectId = prospect();
+    const stranger = prospect({ name: "Lee Park", email: "lee@acme.test" });
+    const theirs = waitingRow(stranger, "theirs");
+    const call = await startBridgedCall({
+      prospectId,
+      playName: "other-play",
+      member: null,
+      now: IN_WINDOW,
+      bridge: fakeBridge(),
+      firstTouchQueueId: theirs,
+    });
+    expect(ledger.callFirstTouchChoice(call.id)).toBeNull();
+    expect(call.playName).toBe("other-play");
+    const saved = recordCall(prospectId, { outcome: "interested", callId: call.id });
+    expect(saved.firstTouchQueueId).toBeUndefined();
+    expect(ledger.getQueueRow(theirs)).toMatchObject({ status: "approved", channel: "call" });
   });
 
   it("refuses a start that names one of their rows and another play, before anything is dialled", async () => {

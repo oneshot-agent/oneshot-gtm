@@ -65,6 +65,7 @@ export interface InfluencerRunOptions {
   /** The queue row being drafted: its dedupe key decides the ask under `split`. */
   queueId?: number | null;
   queueIds?: ReadonlyArray<number | null | undefined>;
+  sendMarker?: string;
 }
 
 interface InfluencerExtra {
@@ -199,6 +200,7 @@ export async function runInfluencer(
             : {}),
           ...(opts.queueId != null ? { queueId: opts.queueId } : {}),
           ...(opts.queueIds ? { queueIds: emailIdx.map((i) => opts.queueIds![i]) } : {}),
+          ...(opts.sendMarker ? { sendMarker: opts.sendMarker } : {}),
         }).then((run) => run.drafted.forEach((d, j) => (drafted[emailIdx[j]!] = d)));
 
   // No email: an X DM from the same ask. Never sent here, on any run: the

@@ -334,6 +334,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           undefined,
           verifiedSources,
           verifiedIds,
+          claimedRows.length > 0 ? claimedAt : undefined,
         );
         send({ kind: "done", total: drafted.length, sent: sentCount });
         finished = true;
@@ -417,6 +418,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               dryRun: body.dryRun,
               indexToDedupeKey,
               ...(configKeys ? { configKeys } : {}),
+              ...(claimedRows.length > 0 ? { marker: claimedAt } : {}),
             });
           } catch (err) {
             // Guard setup as well as individual writes so terminal status,
@@ -872,6 +874,12 @@ export function persistDraftsToQueue(input: {
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
    */
   configKeys?: ReadonlyMap<string, string>;
+  /**
+   * The sending marker a real run claimed its rows with. An unsent draft is
+   * written only to a row that still carries it: a row another sender took
+   * over since is theirs.
+   */
+  marker?: string;
 }): void {
   const ledger = getLedger();
   for (let i = 0; i < input.drafted.length; i++) {
@@ -888,6 +896,7 @@ export function persistDraftsToQueue(input: {
       // The marker comes from the draft this write replaces, read under the same write lock.
       ledger.inTransaction(() => {
         const current = ledger.getQueueRow(row.id) ?? row;
+        if (input.marker && !draft.sent && current.send_started_at !== input.marker) return;
         ledger.setQueueDraft({
           id: row.id,
           draft: {

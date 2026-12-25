@@ -1944,29 +1944,6 @@ export class QueueStore {
       .immediate();
   }
 
-  /**
-   * Reopen a row a first call had closed as sent, for a call corrected to
-   * one that reached nobody: pending again, on `channel`, for review. Only a
-   * sent row on the call channel is touched: no email ever went out for it.
-   */
-  reopenCallSentRow(id: number, channel: "email" | "call"): boolean {
-    return this.db
-      .transaction((): boolean => {
-        this.stepRevision();
-        return (
-          this.db
-            .prepare(
-              `UPDATE target_queue
-                  SET status = 'pending', sent_at = NULL, sent_by_member = NULL, reviewed_at = NULL,
-                      approved_revision = NULL, channel = ?, revision = ${NEXT_REVISION}
-                WHERE id = ? AND status = 'sent' AND channel = 'call'`,
-            )
-            .run(channel, id).changes > 0
-        );
-      })
-      .immediate();
-  }
-
   /** Slot + identity for a queue row's draft versions; null when the row is gone. */
   private queueVersionKey(id: number): {
     slot: { queueId: number };
