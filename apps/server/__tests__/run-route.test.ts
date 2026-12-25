@@ -446,6 +446,52 @@ describe("runPlay — verify-then-dispatch", () => {
     expect(JSON.parse(row.last_draft_json!)).toMatchObject({ body: "from a new offer" });
   });
 
+  it("never replaces a weak offer approved after the page loaded it", async () => {
+    const weak = { offer: "old", steps: "a", relevance: "weak" };
+    const ledger = getLedger();
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { founderEmail: "approved@x.dev", offer: weak },
+      dedupeKey: "queue-approved-offer",
+      source: "test",
+      initialStatus: "approved",
+    })!;
+    const reviewed = { subject: "s", body: "reviewed draft", flags: [], sent: false };
+    ledger.setQueueDraft({ id, draft: { ...reviewed, receiptIds: [], dryRun: true } });
+    // The page loaded the unapproved offer; then a member approves it in the queue.
+    const stamp = { id, patch: { offer: { weakApprovedAt: "2026-12-25T10:00:00.000Z" } } };
+    expect(ledger.patchLiveQueuePayload({ ...stamp, discardDraftOnOfferChange: true })).toBe(true);
+    const approved = ledger.getQueueRow(id)!;
+    // The play replaces the weak offer it was handed and drafts from the new one.
+    const fresh = { offer: "new", steps: "b", evidence: [], stage: "startup", level: "role" };
+    runOverride = async (input) => {
+      const draft = { subject: "s", body: "from a new offer", flags: [], sent: false };
+      const drafted = { ...draft, receiptIds: [], offer: fresh, offerCandidates: [fresh] };
+      input.onProgress?.(0, drafted);
+      return { drafted: [drafted] };
+    };
+    const res = await runPlay(
+      makeRequest("show-hn", {
+        targets: [{ founderEmail: "approved@x.dev", offer: JSON.stringify(weak) }],
+        dedupeKeys: ["queue-approved-offer"],
+        dryRun: true,
+      }),
+      { playName: "show-hn" },
+    );
+    const frames = await readSseFrames(res.body);
+    expect(frames.filter((f) => f.kind === "error")).toEqual([
+      {
+        kind: "error",
+        index: 0,
+        message:
+          "target 1: its draft was not saved to the queue. The row's offer was approved after this page loaded it. Reload the queue rows and run this row again.",
+      },
+    ]);
+    const row = ledger.getQueueRow(id)!;
+    expect(row.payload_json).toBe(approved.payload_json);
+    expect(row.last_draft_json).toBe(approved.last_draft_json);
+  });
+
   it("reports a real error as an error even when the client already disconnected", async () => {
     // Disconnect fires the run's abort, but what actually ended the run was an
     // SDK failure. It must land as `error`, not get relabelled a cancellation.

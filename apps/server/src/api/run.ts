@@ -76,6 +76,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
   const queueIds = queueIdsFor(playName, body, intake);
   const queueRevisions = queueRevisionsFor(playName, body, intake);
   const queueOffers = queueOffersFor(body);
+  const queueApprovals = queueOfferApprovalsFor(body);
   // The play's own refusal, made before the route's paid verification below:
   // a multiplier run without a member offer bills nothing, not even the check.
   try {
@@ -161,6 +162,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
       // What each verified target was read and submitted with, by the index its draft carries.
       const revisions = new Map<number, number>();
       const submittedOffers = new Map<number, string | null>();
+      const submittedApprovals = new Map<number, string>();
       let verify: Awaited<ReturnType<typeof verifyAndFilterTargets>> = {
         verified: [],
         dropped: [],
@@ -227,6 +229,8 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
             const revision = queueRevisions.get(from);
             if (revision !== undefined) revisions.set(index, revision);
             if (queueOffers.has(from)) submittedOffers.set(index, queueOffers.get(from) ?? null);
+            const approval = queueApprovals.get(from);
+            if (approval) submittedApprovals.set(index, approval);
           });
         }
         if (verify.dropped.length > 0) {
@@ -400,6 +404,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               ...(configKeys ? { configKeys } : {}),
               revisions,
               submittedOffers,
+              submittedApprovals,
             });
             // Every other queue row's draft was stored: these stay on this page alone.
             for (const r of refused) {
@@ -771,9 +776,32 @@ export function queueIdsFor(
  */
 export function queueOffersFor(body: RunPlayRequest): Map<number, string | null> {
   const offers = new Map<number, string | null>();
+  const ledger = getLedger();
+  for (const [i, offer] of submittedOffersOf(body)) offers.set(i, ledger.offerVersionKey(offer));
+  return offers;
+}
+
+/** The weak-offer approval (`weakApprovedAt`) each submitted offer carried, by target index. */
+export function queueOfferApprovalsFor(body: RunPlayRequest): Map<number, string> {
+  const approvals = new Map<number, string>();
+  for (const [i, offer] of submittedOffersOf(body)) {
+    const approval = weakApprovalOf(offer);
+    if (approval) approvals.set(i, approval);
+  }
+  return approvals;
+}
+
+/** The founder's approval of a weak offer as the offer stores it; null for none. */
+function weakApprovalOf(offer: Record<string, unknown> | null): string | null {
+  const at = offer?.["weakApprovedAt"];
+  return typeof at === "string" && at.trim() ? at : null;
+}
+
+/** Each queue target's offer as submitted, by target index: null for one that is no object. */
+function submittedOffersOf(body: RunPlayRequest): Map<number, Record<string, unknown> | null> {
+  const offers = new Map<number, Record<string, unknown> | null>();
   const keys = Array.isArray(body.dedupeKeys) ? body.dedupeKeys : [];
   if (keys.length !== body.targets.length) return offers;
-  const ledger = getLedger();
   keys.forEach((key, i) => {
     if (typeof key !== "string" || key.length === 0) return;
     const target = body.targets[i] as Record<string, unknown> | null | undefined;
@@ -786,10 +814,7 @@ export function queueOffersFor(body: RunPlayRequest): Map<number, string | null>
         offer = null;
       }
     }
-    offers.set(
-      i,
-      ledger.offerVersionKey(isJsonContainer(offer) ? (offer as Record<string, unknown>) : null),
-    );
+    offers.set(i, isJsonContainer(offer) ? (offer as Record<string, unknown>) : null);
   });
   return offers;
 }
@@ -930,6 +955,8 @@ export function persistDraftsToQueue(input: {
   revisions?: ReadonlyMap<number, number>;
   /** By target index: the offer each target named. Another than the row's now refuses its draft. */
   submittedOffers?: ReadonlyMap<number, string | null>;
+  /** By target index: the weak-offer approval that offer carried, when it carried one. */
+  submittedApprovals?: ReadonlyMap<number, string>;
 }): Array<{ index: number; reason: string }> {
   const refused: Array<{ index: number; reason: string }> = [];
   const ledger = getLedger();
@@ -970,6 +997,10 @@ export function persistDraftsToQueue(input: {
           if (draft.offer && ledger.offerVersionKey({ ...draft.offer }) !== rowKey) {
             if (submitted === undefined && rowKey !== null)
               return refuse(`The row has an offer this run did not load. ${RERUN}`);
+            // An approval the page did not hold is a decision it would undo unseen.
+            const approved = weakApprovalOf(rowOffer);
+            if (approved && input.submittedApprovals?.get(index) !== approved)
+              return refuse(`The row's offer was approved after this page loaded it. ${RERUN}`);
             const candidates = draft.offerCandidates ?? offerCandidatesOf(payload);
             const patch = activeOfferPatch(rowOffer, draft.offer, candidates);
             if (!ledger.patchLiveQueuePayload({ id: row.id, patch }))
