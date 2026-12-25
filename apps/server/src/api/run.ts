@@ -67,6 +67,9 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
   const queueSources = queueSourcesFor(playName, body);
   // Their ids: a sequence a send starts links the row it came from.
   const queueIds = queueIdsFor(playName, body);
+  // Their revisions as the batch is drafted from them: a row changed before
+  // its draft is stored keeps what it has.
+  const queueRevisions = queueRevisionsFor(playName, body);
   // The play's own refusal, made before the route's paid verification below:
   // a multiplier run without a member offer bills nothing, not even the check.
   try {
@@ -381,6 +384,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               dryRun: body.dryRun,
               indexToDedupeKey,
               ...(configKeys ? { configKeys } : {}),
+              revisions: queueRevisions,
             });
           } catch (err) {
             // Guard setup as well as individual writes so terminal status,
@@ -697,6 +701,22 @@ export function queueIdsFor(playName: string, body: RunPlayRequest): Array<numbe
   });
 }
 
+/** Each queue row's revision by dedupe key, as read now. Exported for its test. */
+export function queueRevisionsFor(playName: string, body: RunPlayRequest): Map<string, number> {
+  const revisions = new Map<string, number>();
+  const ledger = getLedger();
+  for (const key of Array.isArray(body.dedupeKeys) ? body.dedupeKeys : []) {
+    if (typeof key !== "string" || key.length === 0) continue;
+    try {
+      const row = ledger.getQueueRowByDedupe(playName, key);
+      if (row) revisions.set(key, row.revision ?? 0);
+    } catch {
+      // unread: that row's draft is stored unfenced, as before
+    }
+  }
+  return revisions;
+}
+
 /** A JSON object or array: what a queue payload field holds that the run page edits as text. */
 function isJsonContainer(value: unknown): value is object {
   return value !== null && typeof value === "object";
@@ -789,6 +809,12 @@ export function persistDraftsToQueue(input: {
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
    */
   configKeys?: ReadonlyMap<string, string>;
+  /**
+   * Each row's revision when drafting started (`queueRevisionsFor`): an unsent
+   * draft is dropped when its row changed since (an offer edit), to be
+   * drafted again from the row as it is. Absent: stored whatever the row is.
+   */
+  revisions?: ReadonlyMap<string, number>;
 }): void {
   const ledger = getLedger();
   for (let i = 0; i < input.drafted.length; i++) {
@@ -805,6 +831,8 @@ export function persistDraftsToQueue(input: {
       // The marker comes from the draft this write replaces, read under the same write lock.
       ledger.inTransaction(() => {
         const current = ledger.getQueueRow(row.id) ?? row;
+        const started = input.revisions?.get(dedupeKey);
+        if (!draft.sent && started !== undefined && (current.revision ?? 0) !== started) return;
         ledger.setQueueDraft({
           id: row.id,
           draft: {

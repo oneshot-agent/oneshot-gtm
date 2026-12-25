@@ -60,6 +60,27 @@ describe("draftXDm", () => {
     );
   });
 
+  it("names the offer the writer was given, and keeps the key out of the prompt", async () => {
+    const { getLedger } = await import("@oneshot-gtm/core");
+    const offer = {
+      offer: "Audit your renewals",
+      steps: "a list in a week",
+      evidence: [],
+      stage: "startup",
+      level: "role",
+    };
+    const key = getLedger().offerVersionKey(offer)!;
+    expect(key).toMatch(/^[0-9a-f]{16}$/);
+    expect((await draftXDm(row({ offer }))).offerKey).toBe(key);
+    expect(inputs[0]).toContain("Audit your renewals");
+    expect(inputs[0]).not.toContain(key);
+    // Given no offer, or a play that makes none: it names none.
+    expect(await draftXDm(row())).not.toHaveProperty("offerKey");
+    const interview = { ...row({ offer }), playName: "discovery-interview" };
+    expect(await draftXDm(interview)).not.toHaveProperty("offerKey");
+    expect(inputs[2]).not.toContain("Audit your renewals");
+  });
+
   it("prefers the row's handle over its profile URL", () => {
     expect(xHandleOf({ handle: "@other", twitterUrl: "https://x.com/dana_lee" })).toBe("other");
   });

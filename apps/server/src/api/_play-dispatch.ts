@@ -19,6 +19,8 @@ export interface DraftedView {
   formatKey?: string | null;
   /** The `influencer` play only: which configured ask the draft makes. */
   askKey?: string | null;
+  /** An X DM only: the offer version its writer was given (`draftXDm`). */
+  offerKey?: string;
   /** LinkedIn note only: whether its prompt carried an evidence clause (#792). */
   evidenceClause?: boolean;
   /** LinkedIn note only: who wrote it (`LastDraft.writer`). */

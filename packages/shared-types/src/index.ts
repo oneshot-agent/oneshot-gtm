@@ -1529,6 +1529,15 @@ export interface LastDraft {
    * drafts carried one). Send asks to confirm; regenerate to clear it.
    */
   stale?: boolean;
+  /** The offer version the draft was written from (`offerVersionKey`), when its writer recorded it: an X DM's does. */
+  offerKey?: string;
+  /**
+   * A hand-sent row only: the row's offer changed after this draft was
+   * written. It may already have been sent, so it is kept for Mark sent
+   * alone: never the draft to copy for the new offer. `offerKey` is the
+   * draft's own, when it carried one; absent, its offer is not known.
+   */
+  offerChanged?: { offerKey?: string };
 }
 
 /**
