@@ -148,6 +148,7 @@ import {
   deriveSequenceOffer,
   ensureCloseOffer,
   pickCloseOffer,
+  prospectOfferHome,
   sequenceOfferIsStale,
   sequenceOfferRecord,
   sequenceThread,
@@ -4357,13 +4358,16 @@ export function getStep0MetadataField(
 
 /**
  * The prospect offer a sequence carries, as the cadence stores it
- * (`_sequence-offer.ts`). Null for a sequence that has none yet.
+ * (`_sequence-offer.ts`). Null for a sequence that has none yet. Before any
+ * cadence exists (a first call), the offer on the prospect's unsent queue
+ * row (`prospectOfferHome`).
  */
 export function sequenceOffer(
   prospect: { id: number; email: string | null },
   playName: string,
 ): SequenceOfferValue | null {
-  return sequenceOfferRecord({ prospectId: prospect.id, playName }).offer;
+  const home = prospectOfferHome(prospect.id, playName);
+  return home?.at === "queue" ? home.offer : (home?.record.offer ?? null);
 }
 
 /**

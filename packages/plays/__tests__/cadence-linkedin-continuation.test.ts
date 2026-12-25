@@ -964,6 +964,33 @@ describe("evidence-aware prompts (#790)", () => {
     expect(modelInputs[0]).toContain("EVIDENCE_CLAUSE: were running Playwright");
   });
 
+  it("a first call and a call follow-up emailed since are not an unanswered email", async () => {
+    sql(`UPDATE prospects SET title = 'CEO', company = 'Tavora', email = 'dana@usetavora.example'`);
+    firstTouch({ buyerType: "startup" });
+    // The play's first touch was a call (step 0); the only email is a call follow-up (step -1).
+    sql(
+      `UPDATE sequence_events SET channel = 'call' WHERE prospect_id = ${prospectId} AND step_index = 0`,
+    );
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: PLAY,
+      stepIndex: -1,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "the outline", body: "as promised", label: "call follow-up" },
+    });
+    await sendInvite(inviteOk("already_connected"));
+    await previewPayload(
+      caller({
+        profile: profileReply("CEO at Tavora"),
+        message: () => ({ status: "sent", conversation_id: "conv-1" }),
+      }),
+    );
+    // The call is still the first touch its evidence is read from.
+    expect(modelInputs.at(-1)).toContain("BUYER_TYPE: startup");
+    expect(modelInputs.at(-1)).not.toContain("PRIOR_CONTACT");
+  });
+
   it("message 1 names the company only after a live read agrees, and reads once for message 1 and the close", async () => {
     sql(`UPDATE prospects SET title = 'CEO', company = 'Tavora', email = 'dana@usetavora.example'`);
     firstTouch({ buyerType: "startup" });

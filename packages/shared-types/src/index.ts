@@ -748,10 +748,12 @@ export interface SetupRequest {
    * kept. `record` sets how bridged calls are recorded (`calls.bridge.record`;
    * true reads as "ask"). `maxMinutes` sets the OneShot call duration cap.
    * Positions count the first email as 1 (2 or more); times are HH:MM with
-   * the start first. Anything else is a 400.
+   * the start first. `firstTouch: "call"` starts rows that have a phone on
+   * the call channel. Anything else is a 400.
    */
   calls?: {
     enabled?: boolean;
+    firstTouch?: "email" | "call";
     cadenceStep?: { position: number; delayDays: number; holdDays?: number } | null;
     window?: { start: string; end: string; weekdays?: boolean };
     record?: CallRecordMode | true;
@@ -1086,6 +1088,8 @@ export interface QueueRowView {
    * offer is written; regenerating will not change it.
    */
   offerSkip?: OfferSkipView;
+  /** The latest call that was this row's first touch, when one was logged (the queue list only). */
+  firstCall?: { outcome: CallOutcome | null; at: string };
   /** A sent LinkedIn row's invite as it stands now; absent for a known connection and in older API responses. */
   linkedinInvite?: {
     state: "pending" | "accepted" | "withdrawn" | "ended";
@@ -1093,11 +1097,12 @@ export interface QueueRowView {
   };
   id: number;
   playName: string;
-  /** Outreach channel of the first touch: email, linkedin or x. */
-  channel: "email" | "linkedin" | "x" | "reddit" | "hacker-news";
+  /** Outreach channel of the first touch. `call`: the founder's own call, made from the Calls page. */
+  channel: "email" | "linkedin" | "x" | "reddit" | "hacker-news" | "call";
   /**
    * Who sends it: `api` (Send / drain), `manual` (copy, send by hand, Mark
-   * sent) or `unavailable` (nothing can send on this channel yet).
+   * sent; a `call` row is logged from the Calls page) or `unavailable`
+   * (nothing can send on this channel yet).
    */
   sender: "api" | "manual" | "unavailable";
   payload: unknown;

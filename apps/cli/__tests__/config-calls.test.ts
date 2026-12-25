@@ -107,4 +107,39 @@ describe("config calls", () => {
     await expect(configCalls("arms", ["dos"])).rejects.toThrow(/at least two/);
     await expect(configCalls("arms", ["dos,bogus"])).rejects.toThrow(/unknown technique/);
   });
+
+  it("sets the first touch of rows that have a phone, and shows it", async () => {
+    saveConfig({ ...loadConfig(), calls: { enabled: true } });
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const text = () => out.mock.calls.map((c) => String(c[0])).join("");
+    try {
+      await configCalls();
+      expect(text()).toContain("first touch: the intro email");
+      await configCalls("first", ["call"]);
+      expect(loadConfig().calls).toEqual({ enabled: true, firstTouch: "call" });
+      out.mockClear();
+      await configCalls();
+      expect(text()).toContain("first touch: a call for a row with a phone");
+      await configCalls("first", ["email"]);
+      expect(loadConfig().calls?.firstTouch).toBe("email");
+      for (const bad of [[], ["sms"]])
+        await expect(configCalls("first", bad)).rejects.toThrow(/invalid first touch/);
+      // With calls on, the confirmation names no further step.
+      out.mockClear();
+      await configCalls("first", ["call"]);
+      expect(text()).not.toContain("config calls on");
+      // With calls off or never set, the preference is saved and the message says what activates it.
+      for (const calls of [{ enabled: false }, undefined]) {
+        const { calls: _calls, ...rest } = loadConfig();
+        saveConfig({ ...rest, ...(calls ? { calls } : {}) });
+        out.mockClear();
+        await configCalls("first", ["call"]);
+        expect(loadConfig().calls).toMatchObject({ enabled: false, firstTouch: "call" });
+        expect(text()).toContain("saved");
+        expect(text()).toContain("oneshot-gtm config calls on");
+      }
+    } finally {
+      out.mockRestore();
+    }
+  });
 });

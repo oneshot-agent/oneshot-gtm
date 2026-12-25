@@ -396,6 +396,7 @@ export class ProspectStore {
       const membership = this.findExistingForUpsert(person.id, null);
       if (membership) {
         this.seedBusinessAddress(membership.id, input.businessAddress, input.businessAddressSource);
+        this.seedDossier(membership.id, input.dossier_json);
         return membership.id;
       }
       const { id, ...identity } = person;
@@ -410,6 +411,7 @@ export class ProspectStore {
     if (existing) {
       if (person) this.bindSharedPerson({ ...input, id: existing.id } as ProspectRecord);
       this.seedBusinessAddress(existing.id, input.businessAddress, input.businessAddressSource);
+      this.seedDossier(existing.id, input.dossier_json);
       return existing.id;
     }
     const id = this.insertProspect(input);
@@ -755,6 +757,7 @@ export class ProspectStore {
         const existing = this.findExistingForUpsert(input.shared_person_id, input.email);
         if (existing) {
           this.seedBusinessAddress(existing.id, input.businessAddress, input.businessAddressSource);
+          this.seedDossier(existing.id, input.dossier_json);
           return existing.id;
         }
         const id = this.insertProspect(input);
@@ -762,6 +765,21 @@ export class ProspectStore {
         return id;
       })
       .immediate();
+  }
+
+  /**
+   * Store research on a prospect that has none: a person linked before their
+   * first email (a first call) gets the dossier that email's send carries.
+   * A stored dossier is never replaced.
+   */
+  seedDossier(id: number, dossier: string | null | undefined): void {
+    if (!dossier?.trim()) return;
+    this.db
+      .prepare(
+        // Blank as `String.trim` reads it: SQLite's own trim strips spaces only.
+        "UPDATE prospects SET dossier_json = ? WHERE id = ? AND trim(COALESCE(dossier_json, ''), char(32, 9, 10, 11, 12, 13)) = ''",
+      )
+      .run(dossier, id);
   }
 
   /** Seed a prospect's business mail address if it isn't set yet: best-effort helper for upsertProspect callers. */

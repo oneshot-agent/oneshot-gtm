@@ -66,6 +66,7 @@ const { outboundSendKey, sendEmail } = await import("../../core/src/oneshot.ts")
 const { offerSnapshotRef } = await import("../../core/src/ledger-calls.ts");
 const { callBriefFor, recordCall } = await import("../src/_calls.ts");
 const { enrollInCadence, registerSequence } = await import("../src/_cadence.ts");
+const { linkFirstCallProspect } = await import("../src/_first-call.ts");
 const {
   CALL_FOLLOWUP_STEP,
   CallFollowupError,
@@ -1097,5 +1098,85 @@ describe("a sent follow-up among the play's other events", () => {
       expect(prompts[0]).toContain(`${kept} body`);
     expect(prompts[0]).not.toContain("INTRO body");
     expect(brief.context).toContainEqual({ label: "Last email sent", text: "FOLLOWUP subject" });
+  });
+});
+
+describe("a follow-up after a call that was the first touch", () => {
+  /** An approved queue row on the call channel with its offer, and its linked prospect. */
+  function firstCall() {
+    const id = ledger.enqueueTarget({
+      playName: PLAY,
+      dedupeKey: "first-call-1",
+      source: "test",
+      payload: {
+        name: "Dana Reyes",
+        email: "dana@acme.test",
+        company: "Acme Freight",
+        title: "Chief Operating Officer",
+        phone: "+15126531187",
+        offer: OFFER,
+      },
+    })!;
+    ledger.setQueueChannel(id, "call");
+    ledger.setQueueStatus({ id, status: "approved" });
+    return { id, prospectId: linkFirstCallProspect(id)! };
+  }
+  const log = (prospectId: number, req: LogCallRequest) =>
+    recordCall(prospectId, req, new Date(), null, "owner").id;
+
+  it("is written from the call's own offer and sent as a new thread, starting no cadence", async () => {
+    const { id, prospectId } = firstCall();
+    const offerKey = ledger.offerVersionKey(OFFER)!;
+    const callId = log(prospectId, {
+      outcome: "interested",
+      firstTouchQueueId: id,
+      offerKey,
+      ...NOTES,
+    });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "sent", channel: "call" });
+    responses.push(DRAFT);
+    const followup = await draftCallFollowup({ callId, actor: OWNER });
+    expect(followup).toMatchObject({ subject: "renewals outline", flags: [] });
+    expect(followup).not.toHaveProperty("stale");
+    expect(followup).not.toHaveProperty("threaded");
+    expect(ledger.callFollowups.get(callId)!.offerKey).toBe(offerKey);
+    expect(prompts[0]).toContain(
+      `CALL OFFER (what the founder offered on the call): ${OFFER.offer}`,
+    );
+    expect(prompts[0]).not.toContain("CURRENT OFFER (the founder's offer");
+    expect(prompts[0]).not.toContain("PRIOR EMAILS (already sent");
+    expect((await sendCallFollowup({ callId, actor: OWNER, revision: 1 })).sentAt).toBeTruthy();
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(emailMock.mock.calls[0]![0]).toMatchObject({
+      to: "dana@acme.test",
+      subject: "renewals outline",
+    });
+    expect(emailMock.mock.calls[0]![0]).not.toHaveProperty("reply_to_email_id");
+    // The first call stays the play's step 0; the email is a touch beside it.
+    expect(ledger.listSequenceEventsForProspect(prospectId)).toMatchObject([
+      { step_index: 0, channel: "call", play_name: PLAY },
+      { step_index: CALL_FOLLOWUP_STEP, channel: "email", play_name: PLAY, status: "sent" },
+    ]);
+    expect(ledger.listCadencesForProspect(prospectId)).toEqual([]);
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "sent", channel: "call" });
+  });
+
+  it("is not offered when the first call reached nobody", async () => {
+    const { id, prospectId } = firstCall();
+    const callId = log(prospectId, {
+      outcome: "no_answer",
+      firstTouchQueueId: id,
+      note: "rang out",
+    });
+    // The row is back in review as an email intro.
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "pending", channel: "email" });
+    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER }))).toEqual({
+      status: 409,
+      message:
+        "nobody spoke with the prospect on this call, so there is no conversation to follow up",
+    });
+    expect(callFollowupFor(callId, OWNER)).toBeNull();
+    expect(prompts).toEqual([]);
+    expect(emailMock).not.toHaveBeenCalled();
   });
 });

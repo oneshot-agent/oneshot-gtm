@@ -73,6 +73,26 @@ export interface CallOfferSnapshot {
 }
 
 /**
+ * The offer a call would be made with, the others written for the same
+ * person, and where they are kept: a queue row before any cadence exists
+ * (change it with POST /api/queue/:id/offer), else the cadence (POST
+ * /api/cadences/:id/offer?play=). `fixed`: it can no longer change.
+ */
+export interface CallOfferView {
+  at: "queue" | "cadence";
+  /** The queue row that holds it, when `at` is "queue". */
+  queueId: number | null;
+  playName: string;
+  /** The active offer's version key and text; null when none is written yet. */
+  offer: Pick<CallOfferSnapshot, "key" | "offer" | "steps" | "return"> | null;
+  /** The ranked offers, the active one among them; `{ select: index }` picks one. */
+  candidates: { offer: string; return?: string; active: boolean }[];
+  fixed: boolean;
+  /** The offer is on the queue row their first call closed: read from there, fixed. */
+  closed?: true;
+}
+
+/**
  * Cold-call opener and flow techniques. `split` assigns one deterministically
  * per prospect so `/measure` can compare conversion rates and talk time side by
  * side; a single key pins that style for every call.
@@ -186,8 +206,12 @@ export interface CallListRow {
   currentStep: number | null;
   /** That cadence's enrolment (`enrolled_at`) when the row was read; null on the call list. */
   enrolledAt: string | null;
-  /** "due" = a cadence call step is due now; "list" = anyone else with a number. */
-  section: "due" | "list";
+  /**
+   * "due" = a cadence call step is due now; "first" = an approved queue row
+   * whose first touch is this call (`queueId` names it, `playName` its play);
+   * "list" = anyone else with a number.
+   */
+  section: "due" | "first" | "list";
   /** Why this row ranks where it does ("replied: interested", "LinkedIn connected", …). */
   reason: string;
   /** ISO of the last touch on any channel; null when none. */
@@ -201,9 +225,13 @@ export interface CallListResponse {
   dialMode: "tel" | "bridge";
   window: { start: string; end: string; weekdays: boolean };
   due: CallListRow[];
+  /** First calls: approved queue rows on the call channel, not called yet. Absent from a server without them. */
+  first?: CallListRow[];
   list: CallListRow[];
   /** A role or size filter stopped at its read limit before the candidates ran out: the list may miss later matches. */
   listScanCapped?: boolean;
+  /** The same for `first`: its read stopped at the limit before the first calls ran out. */
+  firstScanCapped?: boolean;
   /** A demo install: Call never dials, whichever build of the dashboard reads this. */
   readOnly?: boolean;
 }
@@ -256,6 +284,8 @@ export interface CallRecordView {
    * the call's own has ended. `elsewhere`: the person is in another active one.
    */
   holdNotSet?: { elsewhere: boolean };
+  /** A save's answer only: what the save did not do, in words for the caller (a queue row it left as it was). */
+  notice?: string;
   /** A bridged call's recording: from the prospect's answer, or from the member's Record press. */
   recordedFrom?: "answer" | "consent";
   /** A recording the prospect declined: still being deleted, or deleted. */
@@ -274,6 +304,8 @@ export interface CallRecordView {
   objection?: string;
   currentProcess?: string;
   nextStep?: string;
+  /** The queue row this call settled as its first touch, when it settled one. */
+  firstTouchQueueId?: number;
   transcriptStatus: "none" | "pending" | "ready" | "failed";
   transcript: { speaker: "founder" | "prospect"; text: string; startSec: number }[] | null;
   /** Phase 2: the model's proposal from the transcript; the founder confirms it. */
@@ -310,6 +342,14 @@ export interface LogCallRequest {
   /** An existing `calls` row (a bridged call) to log against; a new row otherwise. */
   callId?: number;
   playName?: string;
+  /**
+   * The queue row the call was opened from, when it is a first call
+   * (`CallListRow.queueId` of a "first" row): the log settles that row and
+   * no other, and a `playName` other than the row's is refused. Null or
+   * absent: no row. Not read for a bridged call (`callId`): its start said
+   * which row, and only that counts.
+   */
+  firstTouchQueueId?: number | null;
   /** For `not_now`: ISO date the cadence resumes. */
   holdUntil?: string;
   /** The number the founder dialled (a new call): a wrong_number lands on it, not on a number stored since. */
@@ -427,6 +467,8 @@ export interface VerifyPhoneRequest {
 export interface StartCallRequest {
   prospectId: number;
   playName?: string;
+  /** The first-call row the call is placed from, null for none: stored with the call. */
+  firstTouchQueueId?: number | null;
   /** The script technique shown on the brief when Call was pressed. */
   scriptTechnique?: CallTechnique;
   /** The key of that brief's offer (`CallBrief.offerSnapshot.key`). */

@@ -1496,7 +1496,55 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     },
   },
   {
-    // 70 and 71 are left for work already under way on other branches.
+    version: 70,
+    name: "call-first-touch",
+    up: (db) => {
+      // The queue row a call settled as its first touch: a later log of the
+      // call goes by it.
+      addColumnIfMissing(db, "calls", "first_touch_queue_id", "INTEGER");
+      // What a bridged call's start said of it: the first-call row it was
+      // placed from, 0 for none, NULL when the start did not say.
+      addColumnIfMissing(db, "calls", "first_touch_choice", "INTEGER");
+      // A row on the call channel is never claimed, drafted or sent. An older
+      // build reads the channel as email, so the ledger skips its claim, its
+      // sending marker and its draft, and takes the row to sent only once it
+      // is marked reached by a call (`queue_call_reached`), which that build
+      // cannot write.
+      const call = "OLD.channel = 'call' AND NEW.channel = 'call'";
+      const [leased, marked, drafted] = [
+        "drain_claimed_at",
+        "send_started_at",
+        "last_draft_json",
+      ].map((column) => `(NEW.${column} IS NOT NULL AND NEW.${column} IS NOT OLD.${column})`);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS queue_call_reached (queue_id INTEGER PRIMARY KEY);
+        CREATE INDEX IF NOT EXISTS idx_calls_first_touch ON calls(first_touch_queue_id)
+          WHERE first_touch_queue_id IS NOT NULL;
+        DROP TRIGGER IF EXISTS queue_call_claim;
+        CREATE TRIGGER queue_call_claim
+        BEFORE UPDATE OF drain_claimed_at, send_started_at ON target_queue
+        WHEN ${call} AND (${leased} OR ${marked})
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END;
+        DROP TRIGGER IF EXISTS queue_call_draft;
+        CREATE TRIGGER queue_call_draft BEFORE UPDATE OF last_draft_json ON target_queue
+        WHEN ${call} AND ${drafted}
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END;
+        DROP TRIGGER IF EXISTS queue_call_sent;
+        CREATE TRIGGER queue_call_sent BEFORE UPDATE OF status ON target_queue
+        WHEN ${call} AND NEW.status = 'sent' AND OLD.status != 'sent'
+          AND NOT EXISTS (SELECT 1 FROM queue_call_reached r WHERE r.queue_id = OLD.id)
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END;
+      `);
+    },
+  },
+  {
+    // 71 is left for work already under way on another branch.
     version: 72,
     name: "call-followups",
     up: (db) => {

@@ -7,6 +7,7 @@ export {
 export * from "./_cadence.ts";
 export * from "./_calls.ts";
 export * from "./_call-followup.ts";
+export * from "./_first-call.ts";
 export * from "./_call-technique.ts";
 export * from "./_call-bridge.ts";
 export * from "./_auto-reply.ts";

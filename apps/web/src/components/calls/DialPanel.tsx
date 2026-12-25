@@ -52,6 +52,7 @@ import {
   dialReducer,
   formatDuration,
   holdKept,
+  firstTouchRowOf,
   logCallRequest,
   OUTCOME_KEYS,
   beginCall,
@@ -67,6 +68,7 @@ import {
   type RowKey,
 } from "../../lib/dialler.ts";
 import { CallFollowupCard } from "./CallFollowupCard.tsx";
+import { CallOffer, offerSwitchKey } from "./CallOffer.tsx";
 import { CallScript, CallContext } from "./CallScript.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 export { TranscriptView } from "./TranscriptView.tsx";
@@ -92,6 +94,8 @@ export const briefKey = (row: Pick<CallListRow, "prospectId" | "playName">) => [
   row.playName,
 ];
 export const callKey = (id: number | null) => ["call", id];
+/** A brief being written again for this prospect: the offer picker waits for it. */
+export const briefRegenerateKey = (prospectId: number) => ["call-brief-regenerate", prospectId];
 /** A start in flight for this prospect: shared, so a panel opened again meanwhile sees it. */
 const startKey = (prospectId: number) => ["call-start", prospectId];
 
@@ -201,6 +205,8 @@ export function DialPanel({
     currentStep: row.currentStep,
     enrolledAt: row.enrolledAt,
   }));
+  // The first-call row this panel was opened on: its calls settle that row and no other.
+  const [firstTouchQueueId] = useState(() => firstTouchRowOf(row));
   const elapsed = useElapsed(startedAt);
 
   const brief = useQuery({
@@ -212,6 +218,7 @@ export function DialPanel({
     retry: false,
   });
   const regenerate = useMutation({
+    mutationKey: briefRegenerateKey(row.prospectId),
     mutationFn: (opts: { regenerate?: boolean; technique?: CallTechnique } = {}) =>
       api.callBrief(row.prospectId, {
         playName: row.playName,
@@ -222,6 +229,9 @@ export function DialPanel({
     onError: (err) => toast.error(`couldn't write the brief · ${err.message}`),
   });
   const pendingTechnique = regenerate.isPending ? regenerate.variables?.technique : undefined;
+  // An offer switch and a regeneration both rewrite the brief: one at a time.
+  const switchingOffer = useIsMutating({ mutationKey: offerSwitchKey(row.prospectId) }) > 0;
+  const regenerating = useIsMutating({ mutationKey: briefRegenerateKey(row.prospectId) }) > 0;
   // The brief on screen, as the Script tab renders it: none while one loads
   // or is being rewritten. A cached one still refetching is on screen.
   const shownBrief =
@@ -303,6 +313,7 @@ export function DialPanel({
       const c = await api.startCall({
         prospectId: row.prospectId,
         ...(row.playName ? { playName: row.playName } : {}),
+        firstTouchQueueId,
         ...(brief.data?.technique ? { scriptTechnique: brief.data.technique } : {}),
         ...offerOfLog(null, shownBrief),
       });
@@ -445,6 +456,8 @@ export function DialPanel({
           // An existing call as it now stands: a panel still open reads it, not what it read before.
           if (body.callId != null) qc.setQueryData(callKey(saved.call.id), saved.call);
           if (!savedAsSent(body, saved.call)) got.already = saved.call;
+          // What the save did not do (a queue row it left as it was), in the server's words.
+          if (saved.call.notice) toast.warning(saved.call.notice, { duration: 15_000 });
           return saved;
         },
         row,
@@ -460,6 +473,8 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["calls"] });
       void qc.invalidateQueries({ queryKey: ["prospect-calls", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["cadences"] });
+      // A first call settles its queue row (sent, back to email, or rejected).
+      void qc.invalidateQueries({ queryKey: ["queue"] });
       void qc.invalidateQueries({ queryKey: ["person", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
       // A logged call leaves the live bar.
@@ -541,6 +556,7 @@ export function DialPanel({
         playName: row.playName,
         phone: ringPhone,
         callId: call.id,
+        firstTouchQueueId,
       }
     : null;
   const request = logCallRequest(
@@ -562,6 +578,7 @@ export function DialPanel({
       : {
           durationSec: startedAt != null ? elapsed : null,
           playName: row.playName,
+          firstTouchQueueId,
           phone: dialledNumber(startedAt, started?.phone ?? null, row.phone),
           ...stepOfLog(started, opened),
           clientKey: saveKey,
@@ -764,7 +781,7 @@ export function DialPanel({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={brief.isFetching || regenerate.isPending || starting}
+                disabled={brief.isFetching || regenerate.isPending || starting || switchingOffer}
                 onClick={() =>
                   regenerate.mutate({
                     regenerate: true,
@@ -781,6 +798,7 @@ export function DialPanel({
         </div>
         {tab === "Script" && (
           <section className="space-y-3">
+            {!talking && !masked && <CallOffer row={row} disabled={starting || regenerating} />}
             {!talking && !masked && (
               <div
                 className="flex flex-wrap items-center gap-1"
@@ -797,7 +815,9 @@ export function DialPanel({
                       variant={active ? "primary" : "ghost"}
                       aria-pressed={active}
                       title={t.label}
-                      disabled={brief.isFetching || regenerate.isPending || starting}
+                      disabled={
+                        brief.isFetching || regenerate.isPending || starting || switchingOffer
+                      }
                       onClick={() => {
                         if (brief.data?.technique === t.id) return;
                         regenerate.mutate({ technique: t.id });
