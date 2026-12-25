@@ -68,10 +68,12 @@ export function isNamedOfferRef(value: unknown): value is NamedOfferRef {
  * or a year is none of these. Repeats are bounded, so no text makes one slow.
  */
 const PRICE_SAID: readonly RegExp[] = [
-  /\p{Sc}\s?\d/u,
-  /\b(?:usd|eur|gbp|cad|aud|dollars?|euros?|pounds?)\s?\d/i,
-  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|dollars?|euros?|pounds?|bucks)\b/i,
-  /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|year|seat|user)\b/i,
+  /[\p{Sc}\u{1F4B2}]\s?\d/u,
+  /\d\s?[km]?\s?[\p{Sc}\u{1F4B2}]/iu,
+  /\b(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?)\s?\d/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?|bucks)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|mo|year|yr|seat|user)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}(?:monthly|yearly|annually)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}flat\b/i,
   /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}off\b/i,
 ];
@@ -82,7 +84,9 @@ const TERMS_SAID =
 
 /** True when the text names an amount of money (`PRICE_SAID`) or, unless `amountsOnly`, a discount or free period. */
 export function saysPrice(text: string, amountsOnly = false): boolean {
+  // Fullwidth digits and signs read as plain ones, and invisible characters do not split an amount.
+  const plain = text.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
   return (
-    PRICE_SAID.some((pattern) => pattern.test(text)) || (!amountsOnly && TERMS_SAID.test(text))
+    PRICE_SAID.some((pattern) => pattern.test(plain)) || (!amountsOnly && TERMS_SAID.test(plain))
   );
 }

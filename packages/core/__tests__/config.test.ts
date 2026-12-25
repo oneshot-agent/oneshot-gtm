@@ -349,6 +349,12 @@ describe("namedOffersOf and approvedTermsOf", () => {
       { ...offer, id: "monthly", verify: "about 500 a month saved" },
       { ...offer, id: "signed", problem: "deals stall over a $40k threshold" },
       { ...offer, id: "asked", question: "would 20% off change it?" },
+      { ...offer, id: "after", work: "review a batch for 400€" },
+      { ...offer, id: "code", work: "review a batch for 400 CHF" },
+      { ...offer, id: "wide", work: "review a batch for \uFF04\uFF14\uFF10\uFF10" },
+      { ...offer, id: "split", work: "review a batch for $\u200B400" },
+      { ...offer, id: "short", verify: "under 400/mo" },
+      { ...offer, id: "paid", verify: "about 400 monthly" },
     ];
     expect(namedOffersOf({ offers: [...priced, offer] }).map((o) => o.id)).toEqual([
       "stalled-deals",
