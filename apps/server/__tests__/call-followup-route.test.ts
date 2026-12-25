@@ -172,6 +172,7 @@ describe("the call follow-up routes", () => {
     ])
       expect((await save(callId, body)).status).toBe(400);
     expect((await send(callId, {})).status).toBe(400);
+    expect((await send(callId, { revision: 1, acknowledgeUnconfirmed: "yes" })).status).toBe(400);
     expect((await send(loggedCall(), { revision: 1 })).status).toBe(404);
     expect((await ledger.callFollowups.get(callId))?.revision).toBe(1);
     expect(sendMock).not.toHaveBeenCalled();

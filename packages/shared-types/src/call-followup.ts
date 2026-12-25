@@ -11,6 +11,22 @@ export function offersCallFollowup(outcome: CallOutcome | null | undefined): boo
   return CALL_FOLLOWUP_OUTCOMES.some((o) => o === outcome);
 }
 
+/** Answers a save over a call whose follow-up is being sent (409). */
+export const CALL_FOLLOWUP_SENDING =
+  "A follow-up for this call is being sent. Try again once it has gone out or unlocked.";
+
+/** Whether anything is saved on the call that a follow-up can be written from: a note, a confirmed field or a promise. */
+export function callHasConfirmed(call: {
+  note?: string | null;
+  objection?: string | null;
+  currentProcess?: string | null;
+  nextStep?: string | null;
+  commitments?: readonly string[] | null;
+}): boolean {
+  const said = [call.note, call.objection, call.currentProcess, call.nextStep];
+  return [...said, ...(call.commitments ?? [])].some((text) => !!text?.trim());
+}
+
 /** The follow-up email of one logged call (`call_followups`). */
 export interface CallFollowupView {
   callId: number;

@@ -9,6 +9,7 @@ import {
   CALL_CHANGED_CODE,
   CALL_CONFIRMED_NOTES,
   CALL_OUTCOMES,
+  callHasConfirmed,
   isCallConversation,
   offersCallFollowup,
   type CallFollowupView,
@@ -282,16 +283,46 @@ const sending = new Set<number>();
 const sendKeyOf = (callId: number, at: string) =>
   outboundSendKey({ play: NO_PLAY, who: `call:${callId}`, step: at });
 
+/** A mailbox whose sends are keyed in `outbound_sends`: all but a provider's own API. */
+const keyed = (m: ReturnType<typeof resolveIdentities>[number]): boolean =>
+  !(m.provider === "smartlead" && m.sendVia !== "smtp");
+
 /**
- * Whether the mailbox this address is sent from writes its send record
- * before it is called: with no record, nothing was sent.
+ * Whether the mailbox this address will be sent from writes its send record
+ * before it is called: with no record, nothing was sent. Asked when a send
+ * is claimed and kept on the row, so a later change of mailbox says nothing.
  */
-function recordsBeforeSending(email: string | null): boolean {
-  const pinned = email ? getLedger().getSenderAssignment(email) : null;
-  // Routed to no mailbox yet: no transport was reached.
-  if (!pinned) return !!email;
-  const mailbox = resolveIdentities(loadConfig()).find((i) => i.id === pinned);
-  return !!mailbox && !(mailbox.provider === "smartlead" && mailbox.sendVia !== "smtp");
+function recordsBeforeSending(email: string): boolean {
+  const mailboxes = resolveIdentities(loadConfig());
+  const pinned = getLedger().getSenderAssignment(email);
+  // Routed to none yet: whichever takes it must be one that records first.
+  if (!pinned) return mailboxes.every(keyed);
+  const mailbox = mailboxes.find((m) => m.id === pinned);
+  return !!mailbox && keyed(mailbox);
+}
+
+/** One step -1 touch for an email of this call that went out. */
+function recordTouch(
+  call: CallRecordView,
+  sent: { at: string; receiptId: number; email: Draft },
+): void {
+  getLedger().recordSequenceEvent({
+    prospectId: call.prospectId,
+    playName: playOf(call) ?? NO_PLAY,
+    stepIndex: CALL_FOLLOWUP_STEP,
+    channel: "email",
+    status: "sent",
+    receiptId: sent.receiptId,
+    createdAt: sent.at,
+    metadata: {
+      subject: sent.email.subject,
+      body: sent.email.body,
+      label: "call follow-up",
+      callId: call.id,
+      // The thread it replied in, so a later follow-up reads only its own thread's emails.
+      ...(sent.email.thread ? { thread: sent.email.thread } : {}),
+    },
+  });
 }
 
 /** Stamp the follow-up sent by the send begun at `at` and write its one touch, with the email as it went out. */
@@ -311,23 +342,8 @@ function recordSent(input: {
       sentAt: input.sentAt,
       draft: { ...email },
     });
-    // Already recorded as sent: one touch.
-    if (!stamped) return;
-    ledger.recordSequenceEvent({
-      prospectId: call.prospectId,
-      playName: playOf(call) ?? NO_PLAY,
-      stepIndex: CALL_FOLLOWUP_STEP,
-      channel: "email",
-      status: "sent",
-      receiptId: input.receiptId,
-      createdAt: input.sentAt,
-      metadata: {
-        subject: email.subject,
-        body: email.body,
-        label: "call follow-up",
-        callId: call.id,
-      },
-    });
+    // Already recorded as sent: `settleSend` gives this email its touch.
+    if (stamped) recordTouch(call, { at: input.sentAt, receiptId: input.receiptId, email });
   });
   logEvent("call.followup.sent", { call_id: call.id });
 }
@@ -343,7 +359,7 @@ function recordSent(input: {
 function settleSend(call: CallRecordView, prospect: ProspectRecord, now: Date, own = false): void {
   const ledger = getLedger();
   const row = ledger.callFollowups.get(call.id);
-  if (!row || row.sentAt || (!own && sending.has(call.id))) return;
+  if (!row || (!own && sending.has(call.id))) return;
   // Every send this call ever started is keyed under this prefix, separator included.
   const prefix = sendKeyOf(call.id, "");
   const sends = ledger.outboundSends
@@ -352,28 +368,35 @@ function settleSend(call: CallRecordView, prospect: ProspectRecord, now: Date, o
     .map((s) =>
       s.status === "pending" ? ledger.outboundSends.settleStalePending(s.key, now)! : s,
     );
-  const accepted = sends.find((s) => transportAccepted(s));
-  if (accepted) {
+  const touched = new Set(
+    ledger
+      .listSequenceEventsForProspect(call.prospectId)
+      .filter((e) => e.step_index === CALL_FOLLOWUP_STEP)
+      .map((e) => (e as { receipt_id?: number | null }).receipt_id),
+  );
+  for (const accepted of sends.filter((s) => transportAccepted(s))) {
     const playName = playOf(call) ?? NO_PLAY;
-    return recordSent({
-      call,
-      at: accepted.key.slice(prefix.length),
-      sentAt: acceptedSendTime(accepted),
-      receiptId: recoverAcceptedEmailReceipt(accepted.key, accepted.recipient, {
+    const receiptId =
+      accepted.receiptId ??
+      recoverAcceptedEmailReceipt(accepted.key, accepted.recipient, {
         playName,
         memo: `${playName} call follow-up → ${accepted.recipient}`,
         decisionContext: { source: "call-followup", callId: call.id, prospectId: prospect.id },
-      }),
-      email: { ...draftOf(row), subject: accepted.subject, body: accepted.body },
-    });
+      });
+    const sentAt = acceptedSendTime(accepted);
+    const email = { ...draftOf(row), subject: accepted.subject, body: accepted.body };
+    const at = accepted.key.slice(prefix.length);
+    // The first one found stamps the follow-up; another that also went out gets its own touch.
+    if (!ledger.callFollowups.get(call.id)?.sentAt)
+      recordSent({ call, at, sentAt, receiptId, email });
+    else if (!touched.has(receiptId)) recordTouch(call, { at: sentAt, receiptId, email });
+    touched.add(receiptId);
   }
   const at = row.sendStartedAt;
-  if (!at) return;
+  if (!at || ledger.callFollowups.get(call.id)?.sentAt) return;
   const sent = sends.find((s) => s.key === sendKeyOf(call.id, at));
   // A failed attempt that was once unknown is no proof it never went out.
-  const notSent = sent
-    ? sent.status === "failed" && !sent.exactResend
-    : recordsBeforeSending(prospect.email);
+  const notSent = sent ? sent.status === "failed" && !sent.exactResend : row.sendKeyed;
   if (notSent) ledger.callFollowups.releaseSend({ callId: call.id, at });
   else if (now.getTime() - Date.parse(at) >= SEND_UNCONFIRMED_MS)
     ledger.callFollowups.releaseUnconfirmed({ callId: call.id, at });
@@ -449,31 +472,43 @@ export function callFollowupPrompt(input: {
 async function introOf(
   prospect: ProspectRecord,
   playName: string | null,
-): Promise<{ subject: string; thread: EmailThread; ref: string } | null> {
+): Promise<{ subject: string; thread: EmailThread; ref: string; starter: boolean } | null> {
   if (!playName || !prospect.email) return null;
-  const intro =
-    (await introThreadFor(prospect.id, playName)) ??
-    (await introThreadFor(prospect.id, playName, true, CALL_FOLLOWUP_STEP));
+  const first = await introThreadFor(prospect.id, playName);
+  const intro = first ?? (await introThreadFor(prospect.id, playName, true, CALL_FOLLOWUP_STEP));
   if (!intro) return null;
   const { subject, ...thread } = intro;
   const ref =
     thread.oneshotEmailId ?? thread.inReplyTo ?? thread.gmailThreadId ?? thread.identityId;
-  return { subject, thread, ref };
+  // `starter`: the thread is one an earlier call follow-up began.
+  return { subject, thread, ref, starter: !first };
 }
 
 /** The newest emails the play sent them, by when they went out: what a reply in its thread follows. */
-function threadEmails(prospectId: number, playName: string): { subject: string; body: string }[] {
-  return getLedger()
+function threadEmails(
+  prospectId: number,
+  playName: string,
+  intro: { ref: string; starter: boolean },
+): { subject: string; body: string }[] {
+  type Meta = { subject?: string; body?: string; thread?: string };
+  const emails = getLedger()
     .listSequenceEventsForProspectPlay(prospectId, playName)
     .filter((e) => e.channel === "email" && e.status !== "skipped")
-    .toSorted((a, b) => sqliteToIso(a.created_at).localeCompare(sqliteToIso(b.created_at)))
-    .map((e) => tryParseJsonObject<{ subject?: string; body?: string }>(e.metadata_json ?? "", {}))
-    .filter((meta) => typeof meta.body === "string" && meta.body.trim())
-    .slice(-THREAD_EMAILS)
-    .map((meta) => ({
-      subject: typeof meta.subject === "string" ? meta.subject : "(no subject)",
-      body: sliceText(meta.body!, THREAD_BODY_CHARS),
-    }));
+    .map((e) => ({ e, meta: tryParseJsonObject<Meta>(e.metadata_json ?? "", {}) }));
+  const starter = intro.starter && emails.find((x) => x.e.step_index === CALL_FOLLOWUP_STEP)?.e;
+  return (
+    emails
+      // A call follow-up only when it is in this thread: sent as a reply in it, or the one that began it.
+      .filter((x) => x.e.step_index >= 0 || x.meta.thread === intro.ref || x.e === starter)
+      .toSorted((a, b) => sqliteToIso(a.e.created_at).localeCompare(sqliteToIso(b.e.created_at)))
+      .map((x) => x.meta)
+      .filter((meta) => typeof meta.body === "string" && meta.body.trim())
+      .slice(-THREAD_EMAILS)
+      .map((meta) => ({
+        subject: typeof meta.subject === "string" ? meta.subject : "(no subject)",
+        body: sliceText(meta.body!, THREAD_BODY_CHARS),
+      }))
+  );
 }
 
 /**
@@ -502,7 +537,7 @@ export async function draftCallFollowup(input: {
   if (!open) writeRefusal(call.id);
   const refusal = outcomeRefusal(call);
   if (refusal) refuse(refusal);
-  if (confirmedOf(call).length === 0)
+  if (!callHasConfirmed(call))
     refuse("save your notes on this call first: a follow-up is written from what you confirmed");
   const offer = ledger.getCallOffer(call.id);
   const current = currentOffer(call, prospect);
@@ -510,7 +545,7 @@ export async function draftCallFollowup(input: {
   const play = playOf(call);
   // A thread a send found unusable is not written for again: a new email.
   const intro = existing?.noThread ? null : await introOf(prospect, play);
-  const thread = intro ? threadEmails(prospect.id, play!) : [];
+  const thread = intro ? threadEmails(prospect.id, play!, intro) : [];
   const { system, user } = callFollowupPrompt({
     call,
     prospect,
@@ -594,6 +629,8 @@ export async function sendCallFollowup(input: {
   callId: number;
   actor: CallFollowupActor;
   revision: number;
+  /** The founder saw that an earlier send was not confirmed, and sends again anyway. */
+  acknowledgeUnconfirmed?: boolean;
   now?: Date;
 }): Promise<CallFollowupView> {
   const ledger = getLedger();
@@ -606,11 +643,12 @@ export async function sendCallFollowup(input: {
   const settled = ledger.callFollowups.get(callId);
   // An earlier send turned out accepted: it is recorded, and nothing is sent.
   if (!before.sentAt && settled?.sentAt) return callFollowupFor(callId, input.actor, now)!;
-  // Given up just now: the founder has not seen that yet, so this press sends nothing.
-  const givenUp = !settled?.sendStartedAt && settled?.unconfirmedAt === before.sendStartedAt;
-  if (before.sendStartedAt && !before.sentAt && givenUp) refuse(SEND_UNCONFIRMED);
+  // An earlier send may have gone out: only a press made with that warning in view sends again.
+  const open = !settled?.sentAt && !settled?.sendStartedAt;
+  if (settled?.unconfirmedAt && open && !input.acknowledgeUnconfirmed) refuse(SEND_UNCONFIRMED);
   const at = now.toISOString();
-  if (!ledger.callFollowups.claimSend({ callId, revision: input.revision, at }))
+  const keyed = !!prospect.email && recordsBeforeSending(prospect.email);
+  if (!ledger.callFollowups.claimSend({ callId, revision: input.revision, at, keyed }))
     writeRefusal(callId);
   const release = () => ledger.callFollowups.releaseSend({ callId, at });
   sending.add(callId);

@@ -42,11 +42,16 @@ const disabled = (html: string, label: string) =>
 
 const owner: CurrentMember = { email: null, name: null, role: "owner" };
 const jo: CurrentMember = { email: "jo@example.com", name: "Jo", role: "member" };
+/** A logged conversation with a note saved, as the history lists it. */
 const call = (over: Partial<CallRecordView> = {}) =>
-  ({ id: 4, prospectId: 2, member: "jo@example.com", outcome: "interested", ...over }) as Pick<
-    CallRecordView,
-    "id" | "prospectId" | "member" | "outcome"
-  >;
+  ({
+    id: 4,
+    prospectId: 2,
+    member: "jo@example.com",
+    outcome: "interested",
+    note: "Wants the outline.",
+    ...over,
+  }) as CallRecordView;
 
 describe("who sees the follow-up card", () => {
   it("is the call's member or an owner, on a conversation that gets a follow-up", () => {
@@ -72,6 +77,32 @@ describe("who sees the follow-up card", () => {
     expect(card(jo)).toContain("Draft follow-up");
     expect(card(jo)).toContain("Follow-up email");
     expect(card({ ...jo, email: "mia@example.com" })).toBe("");
+  });
+
+  it("offers no draft for a call with nothing saved, as the server would refuse, but still shows one that exists", () => {
+    const client = new QueryClient();
+    const card = (saved: Partial<CallRecordView>) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <CallFollowupCard call={call({ note: "  ", ...saved })} me={jo} />
+        </QueryClientProvider>,
+      );
+    client.setQueryData(callFollowupKey(4), { followup: null });
+    expect(card({})).toBe("");
+    // Any one of the things a follow-up is written from is enough.
+    for (const saved of [
+      { objection: "Too pricey this year" },
+      { currentProcess: "A shared sheet" },
+      { nextStep: "Send the outline" },
+      { commitments: ["send the outline by Friday"] },
+    ])
+      expect(card(saved)).toContain("Draft follow-up");
+    expect(card({ commitments: [" "] })).toBe("");
+    // A follow-up drafted or sent before the notes were emptied is still shown.
+    client.setQueryData(callFollowupKey(4), {
+      followup: followup({ sentAt: "2026-03-02T10:06:00.000Z" }),
+    });
+    expect(card({})).toContain("Follow-up sent");
   });
 });
 
@@ -180,13 +211,17 @@ describe("reading a locked card again", () => {
 });
 
 describe("the save toast", () => {
-  it("says where the follow-up is drafted, only for an outcome that gets one", () => {
+  it("says where the follow-up is drafted, only for a save a follow-up can be drafted from", () => {
     for (const outcome of ["interested", "meeting_booked", "not_now"] as const)
-      expect(followupHint(outcome)).toBe(
+      expect(followupHint({ outcome, note: "Wants the outline." })).toBe(
         " · you can draft a follow-up email under History for this person",
       );
     for (const outcome of ["no_answer", "voicemail", "not_interested", "do_not_contact"] as const)
-      expect(followupHint(outcome)).toBe("");
+      expect(followupHint({ outcome, note: "Wants the outline." })).toBe("");
+    // An outcome that gets one, with nothing saved to write it from.
+    expect(followupHint({ outcome: "interested" })).toBe("");
+    expect(followupHint({ outcome: "interested", note: " ", objection: null })).toBe("");
+    expect(followupHint({ outcome: "interested", nextStep: "Send the outline" })).not.toBe("");
   });
 });
 
@@ -232,6 +267,28 @@ describe("the follow-up card in the page", () => {
     expect(pageKeys).toHaveBeenCalledTimes(1);
     document.removeEventListener("keydown", pageKeys);
     await unmount();
+  });
+
+  it("tells the server the warning was seen only when Send is pressed with it on screen", async () => {
+    const sends = vi.spyOn(api, "sendCallFollowup").mockResolvedValue({ followup: followup() });
+    const press = async (shown: CallFollowupView) => {
+      const reads = vi.spyOn(api, "callFollowup").mockResolvedValue({ followup: shown });
+      const { host, unmount } = await mounted(
+        <QueryClientProvider client={new QueryClient()}>
+          <CallFollowupCard call={call()} me={jo} />
+        </QueryClientProvider>,
+      );
+      await vi.waitFor(() => expect(host.textContent).toContain("Send"));
+      const button = [...host.querySelectorAll("button")].find((b) => b.textContent === " Send")!;
+      await act(async () => button.click());
+      await unmount();
+      reads.mockRestore();
+    };
+    await press(followup({ unconfirmedSend: true }));
+    expect(sends).toHaveBeenLastCalledWith(4, 1, true);
+    await press(followup());
+    expect(sends).toHaveBeenLastCalledWith(4, 1, false);
+    sends.mockRestore();
   });
 
   it("reads the follow-up again each time it is shown, whatever is cached", async () => {

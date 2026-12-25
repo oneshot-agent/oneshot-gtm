@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  callHasConfirmed,
   offersCallFollowup,
   type CallFollowupResponse,
   type CallFollowupView,
@@ -20,11 +21,14 @@ import { Input, Textarea } from "../primitives/Field.tsx";
 
 export const callFollowupKey = (callId: number) => ["call-followup", callId];
 
-/** What the save toast adds for a call that gets a follow-up: where to draft it. */
-export const followupHint = (outcome: CallOutcome): string =>
-  offersCallFollowup(outcome)
-    ? " · you can draft a follow-up email under History for this person"
-    : "";
+/** A call a follow-up can be drafted for: an outcome that gets one, and something saved to write it from. */
+type Draftable = { outcome: CallOutcome | null } & Parameters<typeof callHasConfirmed>[0];
+const canDraft = (call: Draftable): boolean =>
+  offersCallFollowup(call.outcome) && callHasConfirmed(call);
+
+/** What the save toast adds for a call a follow-up can be drafted for: where to draft it. */
+export const followupHint = (saved: Draftable): string =>
+  canDraft(saved) ? " · you can draft a follow-up email under History for this person" : "";
 
 /**
  * How often a card locked on an unconfirmed send reads again, so it unlocks
@@ -63,7 +67,18 @@ export function canWriteFollowup(
   return me?.role === "owner" || (call.member != null && isOwnCall(call.member, me));
 }
 
-type FollowupCall = Pick<CallRecordView, "id" | "prospectId" | "member" | "outcome">;
+type FollowupCall = Pick<
+  CallRecordView,
+  | "id"
+  | "prospectId"
+  | "member"
+  | "outcome"
+  | "note"
+  | "objection"
+  | "currentProcess"
+  | "nextStep"
+  | "commitments"
+>;
 
 /**
  * The follow-up email of one logged conversation: draft it from the saved
@@ -111,6 +126,8 @@ function FollowupCard({ call }: { call: FollowupCall }) {
   });
   if (read.isLoading) return null;
   const followup = read.data?.followup ?? null;
+  // Nothing drafted and nothing saved to draft from: no card.
+  if (!followup && !canDraft(call)) return null;
   return (
     <div className="ml-4 mt-1.5 space-y-2 rounded-[var(--radius-sm)] border border-ink-rule p-2">
       <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-faint">
@@ -127,7 +144,16 @@ function FollowupCard({ call }: { call: FollowupCall }) {
             )
           }
           onRegenerate={() => act.mutate(() => api.draftCallFollowup(call.id, followup.revision))}
-          onSend={() => act.mutate(() => api.sendCallFollowup(call.id, followup.revision))}
+          onSend={() =>
+            act.mutate(() =>
+              // Said only with the warning line on screen: the founder has seen it.
+              api.sendCallFollowup(
+                call.id,
+                followup.revision,
+                followup.unconfirmedSend === true && !followup.sendStartedAt,
+              ),
+            )
+          }
         />
       ) : (
         <Button

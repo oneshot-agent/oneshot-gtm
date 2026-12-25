@@ -481,9 +481,7 @@ export function DialPanel({
       // A logged call leaves the live bar.
       void qc.invalidateQueries({ queryKey: liveCallsKey });
       if (!already)
-        return void toast.success(
-          `logged · ${outcomeTitle(req.outcome)}${followupHint(req.outcome)}`,
-        );
+        return void toast.success(`logged · ${outcomeTitle(req.outcome)}${followupHint(req)}`);
       // The panel stays open on that call, showing what is stored: the next save corrects it.
       qc.setQueryData(callKey(already.id), already);
       setPinnedId(already.id);

@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import {
   CALL_CHANGED_CODE,
+  CALL_FOLLOWUP_SENDING,
   CALL_CONFIRMED_NOTES,
   CALL_READ_REQUIRED_CODE,
   CALL_OUTCOMES,
@@ -1110,6 +1111,8 @@ function applyCallOutcome(
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
     throw new CallLogError("call not found", 404);
+  if (existing && ledger.callFollowups.sendHeld(existing.id))
+    throw new CallLogError(CALL_FOLLOWUP_SENDING, 409);
   // Promises come from a recording's transcript: a tel: call has none to confirm.
   if (req.commitments?.length && (!existing || existing.provider === "tel"))
     throw new CallLogError("only a bridged call has promises to confirm", 400);

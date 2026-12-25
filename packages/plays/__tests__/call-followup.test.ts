@@ -66,6 +66,7 @@ const { outboundSendKey, sendEmail } = await import("../../core/src/oneshot.ts")
 const { offerSnapshotRef } = await import("../../core/src/ledger-calls.ts");
 const { callBriefFor, recordCall } = await import("../src/_calls.ts");
 const { enrollInCadence, registerSequence } = await import("../src/_cadence.ts");
+const { discardBridgedRecording } = await import("../src/_call-bridge.ts");
 const { linkFirstCallProspect } = await import("../src/_first-call.ts");
 const {
   CALL_FOLLOWUP_STEP,
@@ -792,8 +793,9 @@ describe("sending a call follow-up", () => {
   const sendKey = (callId: number, at: Date = T0) =>
     outboundSendKey({ play: "call-followup", who: `call:${callId}`, step: at.toISOString() });
   const held = expect.stringContaining("its outcome is not confirmed yet");
-  const send = (callId: number, now: Date, revision = 1) =>
-    sendCallFollowup({ callId, actor: OWNER, revision, now });
+  /** `seen`: pressed with the unconfirmed-send warning on the card. */
+  const send = (callId: number, now: Date, revision = 1, seen = false) =>
+    sendCallFollowup({ callId, actor: OWNER, revision, now, acknowledgeUnconfirmed: seen });
   const edit = (callId: number, now: Date, revision = 1) =>
     saveCallFollowup({
       callId,
@@ -820,8 +822,9 @@ describe("sending a call follow-up", () => {
       messageId: null,
       sentEvidence: false,
     });
-  const claimAtT0 = (callId: number) =>
-    ledger.callFollowups.claimSend({ callId, revision: 1, at: T0.toISOString() });
+  /** A claim as a send leaves it: `keyed` is whether its mailbox records a send before making it. */
+  const claimAtT0 = (callId: number, keyed = true) =>
+    ledger.callFollowups.claimSend({ callId, revision: 1, at: T0.toISOString(), keyed });
 
   it("keeps an unconfirmed send locked for 15 minutes, then unlocks the draft with a warning", async () => {
     const { prospectId, callId } = await drafted();
@@ -851,29 +854,55 @@ describe("sending a call follow-up", () => {
     expect(followupEvents(prospectId)).toEqual([]);
     // An edit keeps the warning; sending again is a new email, which is the risk taken.
     expect(edit(callId, after(17))).toMatchObject({ unconfirmedSend: true, revision: 2 });
-    const sent = await send(callId, after(18), 2);
+    const sent = await send(callId, after(18), 2, true);
     expect(sent.sentAt).toBeTruthy();
     expect(sent).not.toHaveProperty("unconfirmedSend");
     expect(emailMock).toHaveBeenCalledTimes(2);
     expect(followupEvents(prospectId)).toHaveLength(1);
   });
 
-  it("refuses the Send that itself gives the earlier send up: the warning is seen first", async () => {
+  it("sends again after an unconfirmed send only when the press says the warning was seen", async () => {
     const { prospectId, callId } = await drafted();
     unknownOutcome();
     await refusal(() => send(callId, T0));
-    // A page loaded before the first Send presses it again, past the 15 minutes.
-    expect(await refusal(() => send(callId, after(16)))).toEqual({
+    const warning = {
       status: 409,
       message:
         "An earlier send of this follow-up was not confirmed: check whether it went out (the mailbox's Sent folder, where it has one), then press Send again.",
-    });
+    };
+    // A page loaded before the first Send presses it again, past the 15 minutes.
+    expect(await refusal(() => send(callId, after(16)))).toEqual(warning);
+    // So does one whose claim another tab's read had already given up.
+    expect(read(callId, after(17))).toMatchObject({ unconfirmedSend: true });
+    expect(await refusal(() => send(callId, after(18)))).toEqual(warning);
     expect(emailMock).toHaveBeenCalledTimes(1);
-    expect(read(callId, after(16))).toMatchObject({ unconfirmedSend: true });
-    // The next press, made with the warning on the card, sends.
-    expect((await send(callId, after(17))).sentAt).toBeTruthy();
+    // Pressed with the warning on the card, it sends.
+    expect((await send(callId, after(19), 1, true)).sentAt).toBeTruthy();
     expect(emailMock).toHaveBeenCalledTimes(2);
     expect(followupEvents(prospectId)).toHaveLength(1);
+  });
+
+  it("gives an earlier send that also went out its own touch, without changing what was recorded as sent", async () => {
+    const { prospectId, callId } = await drafted();
+    unknownOutcome();
+    await refusal(() => send(callId, T0));
+    read(callId, after(16));
+    edit(callId, after(17));
+    const sent = await send(callId, after(18), 2, true);
+    expect(sent).toMatchObject({ body: "Hi Dana, edited." });
+    expect(followupEvents(prospectId)).toHaveLength(1);
+    // The first send is found in the mailbox after all: both emails exist.
+    ledger.outboundSends.mark(sendKey(callId, T0), "confirmed", { messageId: "mail-first" });
+    expect(read(callId, after(30))).toMatchObject({
+      body: "Hi Dana, edited.",
+      sentAt: sent.sentAt,
+    });
+    const bodies = followupEvents(prospectId).map((e) => JSON.parse(e.metadata_json!).body);
+    expect(bodies.toSorted()).toEqual(["Hi Dana, edited.", JSON.parse(DRAFT).body].toSorted());
+    // Read again: no third touch.
+    read(callId, after(31));
+    expect(followupEvents(prospectId)).toHaveLength(2);
+    expect(emailMock).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the warning through a regeneration, until the follow-up is sent", async () => {
@@ -884,7 +913,7 @@ describe("sending a call follow-up", () => {
     responses.push(DRAFT);
     const again = await draftCallFollowup({ callId, actor: OWNER, revision: 1, now: after(17) });
     expect(again).toMatchObject({ revision: 2, unconfirmedSend: true });
-    expect(await send(callId, after(18), 2)).not.toHaveProperty("unconfirmedSend");
+    expect(await send(callId, after(18), 2, true)).not.toHaveProperty("unconfirmedSend");
   });
 
   it("records any send given up earlier once its record turns accepted, after a redraft and a second give-up", async () => {
@@ -895,7 +924,7 @@ describe("sending a call follow-up", () => {
     responses.push(DRAFT.replace("by Friday", "on Monday"));
     await draftCallFollowup({ callId, actor: OWNER, revision: 1, now: after(17) });
     unknownOutcome();
-    await refusal(() => send(callId, after(18), 2));
+    await refusal(() => send(callId, after(18), 2, true));
     expect(read(callId, after(40))).toMatchObject({ unconfirmedSend: true, revision: 2 });
     expect(emailMock).toHaveBeenCalledTimes(2);
     // The first send, two give-ups ago, is found in the mailbox after all.
@@ -1046,15 +1075,17 @@ describe("sending a call follow-up", () => {
     expect(edit(callId, after(2))).toMatchObject({ revision: 2 });
   });
 
-  it("waits the 15 minutes on a mailbox that keeps no keyed record: none proves nothing", async () => {
+  it("waits the 15 minutes on a mailbox that keeps no keyed record, as the claim found it, whatever the mailbox is now", async () => {
     const { callId } = await drafted();
     // Their emails go out through a provider's own API, which writes no record of a send.
-    cfg = {
-      ...cfg,
-      emailIdentities: [{ id: "api-box", provider: "smartlead", address: "sam@mail.example.com" }],
-    };
+    const apiBox = { id: "api-box", provider: "smartlead", address: "sam@mail.example.com" };
+    cfg = { ...cfg, emailIdentities: [apiBox] };
     ledger.assignSender("dana@acme.test", "api-box");
-    claimAtT0(callId);
+    // The send fails with nothing on record: on this mailbox that proves nothing.
+    expect(await refusal(() => send(callId, T0))).toMatchObject({ status: 409, message: held });
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ sendKeyed: false });
+    // The mailbox is switched to one that records first: the started send is judged as it was claimed.
+    cfg = { ...cfg, emailIdentities: [{ ...apiBox, sendVia: "smtp" }] };
     expect(read(callId, after(14))).toMatchObject({ sendStartedAt: T0.toISOString() });
     expect(await refusal(() => edit(callId, after(14)))).toMatchObject({
       status: 409,
@@ -1064,6 +1095,66 @@ describe("sending a call follow-up", () => {
     expect(unlocked).toMatchObject({ unconfirmedSend: true });
     expect(unlocked).not.toHaveProperty("sendStartedAt");
     expect(emailMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a change to the call while its follow-up is being sent, and takes it once the send is settled", async () => {
+    const { prospectId, callId } = await drafted();
+    const correct = () =>
+      recordCall(
+        prospectId,
+        {
+          outcome: "interested",
+          callId,
+          nextStep: "Call again on Monday.",
+          read: { outcome: "interested", nextStep: NOTES.nextStep },
+        },
+        new Date(),
+        null,
+        "owner",
+      );
+    const refused = expect.objectContaining({
+      status: 409,
+      message:
+        "A follow-up for this call is being sent. Try again once it has gone out or unlocked.",
+    });
+    const slow = slowSend();
+    const sending = send(callId, T0);
+    await vi.waitFor(() => expect(emailMock).toHaveBeenCalledTimes(1));
+    expect(correct).toThrow(refused);
+    expect(ledger.getCall(callId)!.nextStep).toBe(NOTES.nextStep);
+    slow.finish();
+    expect((await sending).sentAt).toBeTruthy();
+    // Gone out: the call can be corrected again.
+    expect(correct()).toMatchObject({ nextStep: "Call again on Monday." });
+  });
+
+  it("holds a call change through an unconfirmed send too, until the draft unlocks", async () => {
+    const prospectId = prospect();
+    const callId = ledger.insertCall({
+      prospectId,
+      playName: PLAY,
+      startedAt: "2026-03-02T09:00:00.000Z",
+      outcome: "interested",
+      note: "Wants the outline.",
+      provider: "oneshot",
+      callRef: "CA1",
+      status: "ended",
+    });
+    responses.push(DRAFT);
+    await draftCallFollowup({ callId, actor: OWNER });
+    unknownOutcome();
+    await refusal(() => send(callId, T0));
+    const save = () =>
+      recordCall(prospectId, { outcome: "not_now", callId }, new Date(), null, "owner");
+    expect(save).toThrow(expect.objectContaining({ status: 409 }));
+    // Deleting the recording would remove the call's promises: refused the same way.
+    await expect(discardBridgedRecording(callId, { bridge: null })).rejects.toMatchObject({
+      status: 409,
+      message:
+        "A follow-up for this call is being sent. Try again once it has gone out or unlocked.",
+    });
+    expect(read(callId, after(16))).toMatchObject({ unconfirmedSend: true });
+    expect(save()).toMatchObject({ outcome: "not_now" });
   });
 
   /** A provider call that stays open until `finish` is called. */
@@ -1199,33 +1290,36 @@ describe("a follow-up in the prospect's email thread", () => {
     expect(followupEvents(prospectId)).toHaveLength(1);
   });
 
-  it("stops the send when the call is corrected while the thread is being looked up", async () => {
+  it("refuses a correction of the call made while the send looks up its thread: the reviewed email goes", async () => {
     const { prospectId, callId } = await drafted();
     const lookup = vi.spyOn(ledger, "listSequenceEventsForProspectPlay");
+    let refused: unknown;
     lookup.mockImplementationOnce((...args) => {
-      recordCall(
-        prospectId,
-        {
-          outcome: "interested",
-          callId,
-          nextStep: "Call again on Monday.",
-          read: { outcome: "interested", nextStep: NOTES.nextStep },
-        },
-        new Date(),
-        null,
-        "owner",
-      );
+      try {
+        recordCall(
+          prospectId,
+          {
+            outcome: "interested",
+            callId,
+            nextStep: "Call again on Monday.",
+            read: { outcome: "interested", nextStep: NOTES.nextStep },
+          },
+          new Date(),
+          null,
+          "owner",
+        );
+      } catch (err) {
+        refused = err;
+      }
       return Ledger.prototype.listSequenceEventsForProspectPlay.apply(ledger, args);
     });
-    expect(
-      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
-    ).toMatchObject({
-      status: 409,
-      message: expect.stringContaining("What you saved for this call changed"),
-    });
+    const sent = await sendCallFollowup({ callId, actor: OWNER, revision: 1 });
     lookup.mockRestore();
-    expect(emailMock).not.toHaveBeenCalled();
-    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sendStartedAt");
+    // The claim was taken first, so the correction waited and the call the email states stood.
+    expect(refused).toMatchObject({ status: 409 });
+    expect(ledger.getCall(callId)!.nextStep).toBe(NOTES.nextStep);
+    expect(sent.sentAt).toBeTruthy();
+    expect(emailMock).toHaveBeenCalledTimes(1);
   });
 
   const threadChanged = {
@@ -1379,13 +1473,26 @@ describe("a sent follow-up among the play's other events", () => {
     await intro(prospectId);
     email(prospectId, PLAY, 1, inSeconds(60).toISOString(), "SECOND");
     email(prospectId, PLAY, 2, inSeconds(120).toISOString(), "THIRD");
-    email(prospectId, PLAY, CALL_FOLLOWUP_STEP, inSeconds(180).toISOString(), "FOLLOWUP");
+    // An earlier call follow-up sent as a reply in this thread, and one sent in another.
+    const followup = (at: Date, text: string, thread: string) =>
+      ledger.recordSequenceEvent({
+        prospectId,
+        playName: PLAY,
+        stepIndex: CALL_FOLLOWUP_STEP,
+        channel: "email",
+        status: "sent",
+        createdAt: at.toISOString(),
+        metadata: { subject: `${text} subject`, body: `${text} body`, thread },
+      });
+    followup(inSeconds(180), "FOLLOWUP", "mail-intro");
+    followup(inSeconds(240), "ELSEWHERE", "mail-of-another-thread");
     const callId = logCall(prospectId);
     responses.push(DRAFT);
     await draftCallFollowup({ callId, actor: OWNER });
     for (const kept of ["SECOND", "THIRD", "FOLLOWUP"])
       expect(prompts[0]).toContain(`${kept} body`);
     expect(prompts[0]).not.toContain("INTRO-BODY about renewals");
+    expect(prompts[0]).not.toContain("ELSEWHERE body");
   });
 
   it("is among the newest emails the call brief reads, and its last email sent", async () => {
@@ -1497,7 +1604,13 @@ describe("a follow-up after a call that was the first touch", () => {
     expect(prompts[1]).toContain(
       "PRIOR EMAILS (already sent in the thread this email replies in):",
     );
+    // The follow-up that began the thread is in it.
+    expect(prompts[1]).toContain("Good to hear how the shared sheet works");
     await sendCallFollowup({ callId: second, actor: OWNER, revision: 1 });
+    // The reply records the thread it went into.
+    expect(JSON.parse(followupEvents(prospectId).at(-1)!.metadata_json!)).toMatchObject({
+      thread: "mail-followup",
+    });
     expect(emailMock.mock.calls[1]![0]).toMatchObject({
       subject: "Re: renewals outline",
       reply_to_email_id: "mail-followup",

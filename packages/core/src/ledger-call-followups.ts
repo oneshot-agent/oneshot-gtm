@@ -23,6 +23,8 @@ export interface CallFollowupRow {
   unconfirmedAt: string | null;
   /** A send found the mailbox can't reply in the thread: the next draft is a new email. */
   noThread: boolean;
+  /** As the claim found it: the mailbox writes its keyed send record before it sends. */
+  sendKeyed: boolean;
 }
 
 interface Row {
@@ -36,6 +38,7 @@ interface Row {
   sent_at: string | null;
   unconfirmed_at: string | null;
   no_thread: number;
+  send_keyed: number | null;
 }
 
 function toRow(row: Row): CallFollowupRow {
@@ -58,6 +61,7 @@ function toRow(row: Row): CallFollowupRow {
     sentAt: row.sent_at,
     unconfirmedAt: row.unconfirmed_at,
     noThread: row.no_thread === 1,
+    sendKeyed: row.send_keyed === 1,
   };
 }
 
@@ -123,12 +127,18 @@ export class CallFollowupStore {
    * Take the send of this revision. False when a send holds it, it was sent,
    * or it changed. A claim is never taken over: only `releaseSend` frees it.
    */
-  claimSend(input: { callId: number; revision: number; at: string }): boolean {
+  claimSend(input: { callId: number; revision: number; at: string; keyed: boolean }): boolean {
     return (
       this.db
-        .prepare(`UPDATE call_followups SET send_started_at = ? WHERE ${OPEN}`)
-        .run(input.at, input.callId, input.revision).changes > 0
+        .prepare(`UPDATE call_followups SET send_started_at = ?, send_keyed = ? WHERE ${OPEN}`)
+        .run(input.at, input.keyed ? 1 : 0, input.callId, input.revision).changes > 0
     );
+  }
+
+  /** A send of this call's follow-up was started and is not settled: the call it states must not change. */
+  sendHeld(callId: number): boolean {
+    const row = this.get(callId);
+    return !!row?.sendStartedAt && !row.sentAt;
   }
 
   /** Give back a claim whose send certainly did not go out. Only the claim taken at `at`. */

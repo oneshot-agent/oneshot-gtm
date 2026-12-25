@@ -710,8 +710,11 @@ export const api = {
     postJson<CallFollowupResponse>(`/calls/${id}/followup`, revision ? { revision } : {}),
   saveCallFollowup: (id: number, req: SaveCallFollowupRequest) =>
     postJson<CallFollowupResponse>(`/calls/${id}/followup`, req, "PUT"),
-  sendCallFollowup: (id: number, revision: number) =>
-    postJson<CallFollowupResponse>(`/calls/${id}/followup/send`, { revision }),
+  sendCallFollowup: (id: number, revision: number, acknowledgeUnconfirmed = false) =>
+    postJson<CallFollowupResponse>(`/calls/${id}/followup/send`, {
+      revision,
+      ...(acknowledgeUnconfirmed ? { acknowledgeUnconfirmed } : {}),
+    }),
   logMeetingOutcome: (req: LogMeetingOutcomeRequest) =>
     postJson<{ ok: boolean }>("/meetings/outcome", req),
   confirmMeetingMatch: (req: ConfirmMeetingMatchRequest) =>

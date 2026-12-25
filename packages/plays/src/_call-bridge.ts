@@ -6,6 +6,7 @@
  */
 import {
   CALL_FINDINGS,
+  CALL_FOLLOWUP_SENDING,
   type CallFinding,
   isCallOutcome,
   isCallTechnique,
@@ -1155,6 +1156,9 @@ export async function discardBridgedRecording(
   const call = ledger.getBridgedCall(callId);
   if (!call || call.view.provider !== "oneshot")
     throw new CallBridgeRequestError("OneShot call not found", 404);
+  // It removes the call's promises, which a follow-up being sent states.
+  if (ledger.callFollowups.sendHeld(callId))
+    throw new CallBridgeRequestError(CALL_FOLLOWUP_SENDING, 409);
   ledger.markRecordingDiscard(callId);
   const bridge = bridgeFor(opts);
   if (!bridge) return ledger.getCall(callId)!;

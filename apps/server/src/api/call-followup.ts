@@ -132,7 +132,10 @@ export async function sendCallFollowupRoute(req: Request, params: Params): Promi
   const revision = body["revision"];
   if (!isRevision(revision))
     return jsonResponse({ error: "revision must be the draft's revision" }, 400, req);
+  const acknowledge = body["acknowledgeUnconfirmed"] ?? false;
+  if (typeof acknowledge !== "boolean")
+    return jsonResponse({ error: "acknowledgeUnconfirmed must be true or false" }, 400, req);
   return answer(req, "sending the follow-up failed", () =>
-    sendCallFollowup({ callId, actor, revision }),
+    sendCallFollowup({ callId, actor, revision, acknowledgeUnconfirmed: acknowledge }),
   );
 }

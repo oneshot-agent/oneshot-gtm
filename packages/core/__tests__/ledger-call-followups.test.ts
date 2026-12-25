@@ -80,9 +80,15 @@ describe("call follow-up drafts", () => {
 describe("call follow-up send claim", () => {
   it("gives the send to one claimant, and refuses every write while it is held", () => {
     first();
-    expect(ledger.callFollowups.claimSend({ callId, revision: 2, at: "t1" })).toBe(false);
-    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" })).toBe(true);
-    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t2" })).toBe(false);
+    expect(ledger.callFollowups.claimSend({ callId, revision: 2, at: "t1", keyed: true })).toBe(
+      false,
+    );
+    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1", keyed: true })).toBe(
+      true,
+    );
+    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t2", keyed: true })).toBe(
+      false,
+    );
     expect(ledger.callFollowups.edit({ callId, draft: draft("late"), read: 1 })).toBeNull();
     expect(
       ledger.callFollowups.write({
@@ -102,24 +108,28 @@ describe("call follow-up send claim", () => {
 
   it("releases only the claim it took", () => {
     first();
-    ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" });
+    ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1", keyed: true });
     ledger.callFollowups.releaseSend({ callId, at: "t2" });
     expect(ledger.callFollowups.get(callId)?.sendStartedAt).toBe("t1");
     ledger.callFollowups.releaseSend({ callId, at: "t1" });
     expect(ledger.callFollowups.get(callId)?.sendStartedAt).toBeNull();
-    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3" })).toBe(true);
+    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3", keyed: true })).toBe(
+      true,
+    );
   });
 
   it("a sent follow-up is never written, claimed, released or stamped again", () => {
     first();
-    ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" });
+    ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1", keyed: true });
     // What went out is kept as the draft: the subject it was sent under.
     const sent = { callId, sentAt: "2026-03-02T11:00:00.000Z", draft: draft("as sent") };
     expect(ledger.callFollowups.markSent({ ...sent, at: "t1" })).toBe(true);
     expect(ledger.callFollowups.markSent({ ...sent, at: "t1", draft: draft("again") })).toBe(false);
     ledger.callFollowups.releaseSend({ callId, at: "t1" });
     ledger.callFollowups.releaseUnconfirmed({ callId, at: "t1" });
-    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3" })).toBe(false);
+    expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3", keyed: true })).toBe(
+      false,
+    );
     expect(ledger.callFollowups.edit({ callId, draft: draft("late"), read: 1 })).toBeNull();
     expect(ledger.callFollowups.get(callId)).toMatchObject({
       draft: draft("as sent"),
@@ -132,7 +142,7 @@ describe("call follow-up send claim", () => {
 
   it("gives up an unconfirmed claim, remembers it through an edit and a new draft, and still takes its late record", () => {
     first();
-    ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" });
+    ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1", keyed: true });
     ledger.callFollowups.releaseUnconfirmed({ callId, at: "t0" });
     expect(ledger.callFollowups.get(callId)).toMatchObject({ sendStartedAt: "t1" });
     ledger.callFollowups.releaseUnconfirmed({ callId, at: "t1" });
@@ -200,6 +210,7 @@ describe("migration 72", () => {
         "sent_at",
         "unconfirmed_at",
         "no_thread",
+        "send_keyed",
       ]);
       expect(db.query("SELECT count(*) AS n FROM calls").get()).toEqual({ n: 1 });
       expect(db.query("SELECT count(*) AS n FROM call_followups").get()).toEqual({ n: 0 });
