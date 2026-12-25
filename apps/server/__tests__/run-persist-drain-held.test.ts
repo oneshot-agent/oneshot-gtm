@@ -165,11 +165,43 @@ it("a /run submitted from a page loaded before the offer changed is refused, wha
   // The page sends objects as JSON text; the play even wrote from the row's current offer.
   expect(store("stale-grid", JSON.stringify(OLD), NEW)).toEqual([{ index: 0, reason }]);
   expect(draftOf(stale)).toBeNull();
-  // No offer on the page while the row has one: the same.
-  expect(store("stale-grid", "", NEW)).toEqual([{ index: 0, reason }]);
-  expect(draftOf(stale)).toBeNull();
   expect(store("current-grid", NEW, NEW)).toEqual([]);
   expect(draftOf(current)).toMatchObject({ body: "written from the old offer" });
+  // A target that names no offer asserts none: the row's revision alone decides.
+  for (const none of [undefined, null, " "]) {
+    const key = `names-none-${String(none)}`;
+    const id = queued(key, NEW);
+    expect(store(key, none, NEW)).toEqual([]);
+    expect(draftOf(id)).not.toBeNull();
+  }
+});
+
+it("two targets that name one row are each judged by the offer they were submitted with", () => {
+  const id = queued("named-twice", NEW);
+  // The first carries the old offer, the second the row's own.
+  const sent = {
+    dryRun: true,
+    targets: [{ offer: OLD }, { offer: NEW }],
+    dedupeKeys: ["named-twice", "named-twice"],
+  };
+  const refused = persistDraftsToQueue({
+    playName: "stack-consolidation",
+    drafted: [
+      { ...drafted, sent: false, body: "from the old offer" },
+      { ...drafted, sent: false, body: "from the row's offer" },
+    ],
+    dryRun: true,
+    indexToDedupeKey: new Map([
+      [0, "named-twice"],
+      [1, "named-twice"],
+    ]),
+    revisions: queueRevisionsFor("stack-consolidation", sent),
+    submittedOffers: queueOffersFor(sent),
+  });
+  expect(refused).toEqual([
+    { index: 0, reason: `The row's offer changed after this page loaded it. ${RERUN}` },
+  ]);
+  expect(draftOf(id)).toMatchObject({ body: "from the row's offer" });
 });
 
 it("a /run that wrote a fresh offer stores it on the row with the draft written from it", () => {

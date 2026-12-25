@@ -532,6 +532,31 @@ describe("queueOfferRoute: the stored draft", () => {
     expect(ledger.draftVersionsFor({ queueId: approved }).map((v) => v.outcome)).toEqual(["open"]);
   });
 
+  it("what a discard leaves for the drain is no draft to the view or to Send", async () => {
+    const { sendDraftRoute, toView } = await import("../src/api/queue.ts");
+    const id = drafted(first, "approved");
+    // As a live drain leaves it: waiting out a contact elsewhere, its one redraft spent.
+    const paced = {
+      subject: "s",
+      body: "about the old offer",
+      flags: ["contacted-elsewhere"],
+      sent: false,
+      receiptIds: [],
+      dryRun: false,
+      drainHeld: true,
+    };
+    ledger.setQueueDraft({ id, draft: paced });
+    expect((await change(id, { select: 1 })).status).toBe(200);
+    const row = ledger.getQueueRow(id)!;
+    expect(row.last_draft_json).toBe(
+      '{"flags":["contacted-elsewhere"],"sent":false,"drainHeld":true}',
+    );
+    expect(toView(row).lastDraft).toBeNull();
+    const sent = await sendDraftRoute(post({}), { id: String(id) });
+    expect(sent.status).toBe(400);
+    expect(await sent.json()).toEqual({ error: "stored draft is empty — regenerate first" });
+  });
+
   it("leaves the draft of a LinkedIn or hand-sent row exactly as it was", async () => {
     for (const channel of ["linkedin", "x"] as const) {
       const id = ledger.enqueueTarget({

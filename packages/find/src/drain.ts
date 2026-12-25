@@ -78,6 +78,8 @@ export interface DrainOpts {
 /** A drafted row, plus the prospect a send already recorded. */
 type DrainDraft = DraftedRow & {
   prospectId?: number;
+  /** The row's revision after the drain's own offer write, when it made one: what the draft was written from. */
+  readRevision?: number | null;
   /** The row could not go out as is: back to pending with its flags, for the founder. */
   needsReview?: boolean;
   /** The LinkedIn invite guard refused this row: counted per reason in `DrainOutcome.skipped`. */
@@ -395,7 +397,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
               const current = opts.dryRun
                 ? now?.last_draft_json === row.last_draft_json &&
                   (channelOf(row.channel) !== "email" ||
-                    (now.revision ?? null) === (row.revision ?? null))
+                    (now.revision ?? null) === (draft.readRevision ?? row.revision ?? null))
                 : stillClaimed(row.id, claimedAt);
               if (!current) return false;
             }
@@ -657,7 +659,11 @@ async function dispatchOneTarget(
     throw new Error("Public replies require the community-reply play");
   const play = PLAYS[opts.playName];
   if (!play) throw new Error(`drain: unsupported play '${opts.playName}'`);
-  const target = await resolveQueueTargetWithOffer(row, { noResearch });
+  let prepared = row;
+  const target = await resolveQueueTargetWithOffer(row, {
+    noResearch,
+    onPrepared: (r) => (prepared = r),
+  });
   const result = await play.run({
     dryRun: opts.dryRun,
     targets: [target],
@@ -665,7 +671,10 @@ async function dispatchOneTarget(
     queueId: row.id,
     ...(row.play_name === "community-reply" ? { spendReserved: true } : {}),
   });
-  const drafted = firstDraft(result.drafted);
+  const drafted: DrainDraft = {
+    ...firstDraft(result.drafted),
+    ...(prepared.revision !== row.revision ? { readRevision: prepared.revision ?? null } : {}),
+  };
   // The send gate held it for its offer (a weak one, or none written), its
   // address (at none of their current companies), their title (at another
   // employer) or another workspace's live

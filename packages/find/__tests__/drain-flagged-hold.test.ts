@@ -16,9 +16,19 @@ vi.mock("@oneshot-gtm/plays", async () => {
   };
 });
 
+/** A test's stand-in for the drain's own offer write: the row as that write left it. */
+let prepare: ((row: QueueRow) => QueueRow) | null = null;
+
 vi.mock("../src/queue-offer.ts", () => ({
   researchRefusedRows: async (rows: QueueRow[]) => ({ rows, tried: new Set(), running: null }),
-  resolveQueueTargetWithOffer: async (row: QueueRow) => JSON.parse(row.payload_json),
+  resolveQueueTargetWithOffer: async (
+    row: QueueRow,
+    opts?: { onPrepared?: (row: QueueRow) => void },
+  ) => {
+    const prepared = prepare?.(row) ?? row;
+    opts?.onPrepared?.(prepared);
+    return JSON.parse(prepared.payload_json);
+  },
 }));
 
 const { CONTACT_TOUCH_WINDOW_MS, getLedger, getSharedDb, outboundSendKey } =
@@ -61,6 +71,7 @@ async function drainNextLease(limit = 10) {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   runMock.mockReset();
+  prepare = null;
   const ledger = getLedger();
   for (const row of ledger.listQueue({ status: "approved", limit: 10_000 }))
     ledger.setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
@@ -469,6 +480,86 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
       body: "body",
       dryRun: true,
     });
+  });
+
+  it("a dry run keeps the draft it wrote after its own offer write, and drops it for anyone else's", async () => {
+    // The drain's offer preparation writes the row's offer (its lease no longer holds the row).
+    prepare = (row) => {
+      vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+      const own = { id: row.id, patch: { offer: { offer: "written by the drain", steps: "a" } } };
+      expect(getLedger().patchLiveQueuePayload(own)).toBe(true);
+      return getLedger().getQueueRow(row.id)!;
+    };
+    const id = approve();
+    runMock.mockResolvedValueOnce(drafted([]));
+    expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([]);
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toMatchObject({
+      body: "body",
+      dryRun: true,
+    });
+
+    // Someone edits the offer after that write, while the draft is being written.
+    getLedger().setQueueStatus({ id, status: "rejected", decidedBy: "human" });
+    const other = approve();
+    runMock.mockImplementationOnce(async () => {
+      const edit = { id: other, patch: { offer: { offer: "edited elsewhere" } } };
+      expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
+        true,
+      );
+      return drafted([]);
+    });
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    expect((await drainQueue({ playName: PLAY, dryRun: true })).errors).toEqual([
+      { id: other, message: "the row changed during this dry run; its draft was not kept" },
+    ]);
+    expect(getLedger().getQueueRow(other)!.last_draft_json).toBeNull();
+  });
+
+  it("an offer change after a live refusal keeps the one redraft spent", async () => {
+    const id = approve();
+    runMock.mockResolvedValue(drafted(["ai-vocab"]));
+    await drainNextLease();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+    // The founder changes the offer: the copy goes, the drain's marker stays.
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    const edit = { id, patch: { offer: { offer: "another offer" } } };
+    expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
+      true,
+    );
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toEqual({
+      flags: [],
+      sent: false,
+      drainHeld: true,
+    });
+    // Flagged again: it is not given a second redraft.
+    const second = await drainNextLease();
+    expect(second).toMatchObject({ drained: 1, sent: 0, held: { flagged: 1 } });
+    expect(getLedger().getQueueRow(id)!.status).toBe("pending");
+  });
+
+  it("an offer change on a row waiting out another workspace's contact leaves it waiting", async () => {
+    const id = approve();
+    getSharedDb().recordTouch({ email: `sam${n}@acme.example`, workspace: "beta", playName: "p" });
+    runMock
+      .mockResolvedValueOnce(drafted(["contacted-elsewhere"]))
+      .mockResolvedValueOnce(drafted([], true));
+    await drainNextLease();
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    const edit = { id, patch: { offer: { offer: "another offer" } } };
+    expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
+      true,
+    );
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toEqual({
+      flags: ["contacted-elsewhere"],
+      sent: false,
+    });
+    // Still inside the window: not drafted again.
+    await drainNextLease();
+    await drainNextLease();
+    expect(runMock).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date(Date.now() + CONTACT_TOUCH_WINDOW_MS));
+    expect((await drainNextLease()).sent).toBe(1);
+    expect(runMock).toHaveBeenCalledTimes(2);
   });
 
   it("a dry run never writes its snapshot, or its marker, over a draft regenerated meanwhile", async () => {

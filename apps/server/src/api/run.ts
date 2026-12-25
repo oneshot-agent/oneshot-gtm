@@ -154,6 +154,9 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
       send({ kind: "runStarted", runId, startedAt });
 
       const indexToDedupeKey = new Map<number, string>();
+      // What each verified target was read and submitted with, by the index its draft carries.
+      const revisions = new Map<number, number>();
+      const submittedOffers = new Map<number, string | null>();
       let verify: Awaited<ReturnType<typeof verifyAndFilterTargets>> = {
         verified: [],
         dropped: [],
@@ -213,8 +216,13 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
         if (Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length) {
           const originalIndex = new Map(body.targets.map((target, index) => [target, index]));
           verify.verified.forEach((target, index) => {
-            const dedupeKey = body.dedupeKeys?.[originalIndex.get(target) ?? -1];
-            if (dedupeKey) indexToDedupeKey.set(index, dedupeKey);
+            const from = originalIndex.get(target) ?? -1;
+            const dedupeKey = body.dedupeKeys?.[from];
+            if (!dedupeKey) return;
+            indexToDedupeKey.set(index, dedupeKey);
+            const revision = queueRevisions.get(from);
+            if (revision !== undefined) revisions.set(index, revision);
+            if (queueOffers.has(from)) submittedOffers.set(index, queueOffers.get(from) ?? null);
           });
         }
         if (verify.dropped.length > 0) {
@@ -386,8 +394,8 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               dryRun: body.dryRun,
               indexToDedupeKey,
               ...(configKeys ? { configKeys } : {}),
-              revisions: queueRevisions,
-              submittedOffers: queueOffers,
+              revisions,
+              submittedOffers,
             });
             // Every other queue row's draft was stored: these stay on this page alone.
             for (const r of refused) {
@@ -712,9 +720,13 @@ export function queueIdsFor(playName: string, body: RunPlayRequest): Array<numbe
   });
 }
 
-/** The version key of the offer each queue target was submitted with (what the page held), by dedupe key. */
-export function queueOffersFor(body: RunPlayRequest): Map<string, string | null> {
-  const offers = new Map<string, string | null>();
+/**
+ * The version key of the offer each queue target was submitted with (what
+ * the page held), by target index: two targets may name one row. A target
+ * that names no offer has no entry, and is not compared.
+ */
+export function queueOffersFor(body: RunPlayRequest): Map<number, string | null> {
+  const offers = new Map<number, string | null>();
   const keys = Array.isArray(body.dedupeKeys) ? body.dedupeKeys : [];
   if (keys.length !== body.targets.length) return offers;
   const ledger = getLedger();
@@ -722,6 +734,7 @@ export function queueOffersFor(body: RunPlayRequest): Map<string, string | null>
     if (typeof key !== "string" || key.length === 0) return;
     const target = body.targets[i] as Record<string, unknown> | null | undefined;
     let offer: unknown = target && typeof target === "object" ? target["offer"] : null;
+    if (offer == null || (typeof offer === "string" && !offer.trim())) return;
     if (typeof offer === "string") {
       try {
         offer = JSON.parse(offer);
@@ -730,26 +743,26 @@ export function queueOffersFor(body: RunPlayRequest): Map<string, string | null>
       }
     }
     offers.set(
-      key,
+      i,
       ledger.offerVersionKey(isJsonContainer(offer) ? (offer as Record<string, unknown>) : null),
     );
   });
   return offers;
 }
 
-/** Each queue row's revision by dedupe key, as read now. Exported for its test. */
-export function queueRevisionsFor(playName: string, body: RunPlayRequest): Map<string, number> {
-  const revisions = new Map<string, number>();
+/** Each queue row's revision as read now, by target index. Exported for its test. */
+export function queueRevisionsFor(playName: string, body: RunPlayRequest): Map<number, number> {
+  const revisions = new Map<number, number>();
   const ledger = getLedger();
-  for (const key of Array.isArray(body.dedupeKeys) ? body.dedupeKeys : []) {
-    if (typeof key !== "string" || key.length === 0) continue;
+  (Array.isArray(body.dedupeKeys) ? body.dedupeKeys : []).forEach((key, i) => {
+    if (typeof key !== "string" || key.length === 0) return;
     try {
       const row = ledger.getQueueRowByDedupe(playName, key);
-      if (row) revisions.set(key, row.revision ?? 0);
+      if (row) revisions.set(i, row.revision ?? 0);
     } catch {
       // unread: that row's draft is stored unfenced, as before
     }
-  }
+  });
   return revisions;
 }
 
@@ -863,10 +876,10 @@ export function persistDraftsToQueue(input: {
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
    */
   configKeys?: ReadonlyMap<string, string>;
-  /** Each row's revision when drafting started: a row changed since refuses its draft. */
-  revisions?: ReadonlyMap<string, number>;
-  /** The offer each target was submitted with: another than the row's now refuses its draft. */
-  submittedOffers?: ReadonlyMap<string, string | null>;
+  /** By target index: each row's revision when drafting started. A row changed since refuses its draft. */
+  revisions?: ReadonlyMap<number, number>;
+  /** By target index: the offer each target named. Another than the row's now refuses its draft. */
+  submittedOffers?: ReadonlyMap<number, string | null>;
 }): Array<{ index: number; reason: string }> {
   const refused: Array<{ index: number; reason: string }> = [];
   const ledger = getLedger();
@@ -888,7 +901,7 @@ export function persistDraftsToQueue(input: {
         const current = ledger.getQueueRow(row.id) ?? row;
         // Other channels' rows keep whatever draft a run leaves them, as before.
         if (!draft.sent && channelOf(current.channel) === "email") {
-          const started = input.revisions?.get(dedupeKey);
+          const started = input.revisions?.get(index);
           if (started !== undefined && (current.revision ?? 0) !== started)
             return refuse(`The row changed while its draft was being written. ${RERUN}`);
           const payload = storedPayload(current.payload_json);
@@ -897,7 +910,7 @@ export function persistDraftsToQueue(input: {
             : null;
           const rowKey = ledger.offerVersionKey(rowOffer);
           // What the page held, not what the play wrote.
-          const submitted = input.submittedOffers?.get(dedupeKey);
+          const submitted = input.submittedOffers?.get(index);
           if (submitted !== undefined && submitted !== rowKey)
             return refuse(`The row's offer changed after this page loaded it. ${RERUN}`);
           // The run wrote a fresh offer: it goes on the row with the draft written from it.

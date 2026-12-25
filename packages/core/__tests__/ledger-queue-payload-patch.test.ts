@@ -147,6 +147,30 @@ describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
     }
   });
 
+  it("drops the copy and keeps what the drain reads off the draft to pace itself", () => {
+    const leftBy = (extra: Record<string, unknown>) => {
+      const id = enqueue({ name: "A", offer: first }, "approved");
+      ledger.setQueueDraft({ id, draft: { ...draft, configKey: "cfg", ...extra } });
+      expect(patch(id, { offer: "second" })).toBe(true);
+      const row = ledger.getQueueRow(id)!;
+      expect(row.last_drafted_at).toBeNull();
+      expect(ledger.draftVersionsFor({ queueId: id }).map((v) => v.outcome)).toEqual(["discarded"]);
+      return row.last_draft_json;
+    };
+    // Waiting out another workspace's contact, and a live drain's one redraft already spent.
+    expect(leftBy({ flags: ["contacted-elsewhere", "ai-vocab"], drainHeld: true })).toBe(
+      '{"flags":["contacted-elsewhere"],"sent":false,"drainHeld":true}',
+    );
+    expect(leftBy({ flags: ["contacted-elsewhere"] })).toBe(
+      '{"flags":["contacted-elsewhere"],"sent":false}',
+    );
+    expect(leftBy({ flags: ["ai-vocab"], drainHeld: true })).toBe(
+      '{"flags":[],"sent":false,"drainHeld":true}',
+    );
+    // Neither: nothing is left.
+    expect(leftBy({ flags: ["ai-vocab"] })).toBeNull();
+  });
+
   it("keeps the draft when the write leaves the offer's text, steps and return alone", () => {
     const id = drafted();
     expect(patch(id, { weakApprovedAt: "t1", relevance: "relevant" })).toBe(true);
