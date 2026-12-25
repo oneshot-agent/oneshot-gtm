@@ -104,7 +104,7 @@ export interface QueueRowOfferOpts {
 }
 
 type OfferableRow = Pick<QueueRow, "id" | "play_name" | "payload_json"> &
-  Partial<Pick<QueueRow, "source" | "notes" | "status" | "approval_write">>;
+  Partial<Pick<QueueRow, "source" | "notes" | "status" | "approval_write" | "decided_at">>;
 
 function companyName(payload: JsonRecord): string | null {
   for (const key of ["company", "newCompany", "guestCompany"]) {
@@ -395,13 +395,15 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       path: `$.offer.${key}`,
       value: guarded(payload["offer"], key),
     }));
-    // And to the review it read, by state and by count of decisions: a refit
-    // never lands on a row approved, or sent back and approved again, meanwhile.
+    // And to the review it read (state, count of approvals, time of the last
+    // decision): a refit never lands on a row approved, rejected or sent back
+    // meanwhile, even one that reads the same again.
     const reviewed =
       row.status === "pending" || row.status === "approved"
         ? {
             status: row.status,
             ...(row.approval_write !== undefined ? { approvalWrite: row.approval_write } : {}),
+            ...(row.decided_at !== undefined ? { decidedAt: row.decided_at } : {}),
           }
         : null;
     const written = ledger.patchLiveQueuePayload({
@@ -423,7 +425,8 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       !!reviewed &&
       stillLive &&
       (fresh.status !== reviewed.status ||
-        (reviewed.approvalWrite !== undefined && fresh.approval_write !== reviewed.approvalWrite));
+        (reviewed.approvalWrite !== undefined && fresh.approval_write !== reviewed.approvalWrite) ||
+        (reviewed.decidedAt !== undefined && fresh.decided_at !== reviewed.decidedAt));
     const moved =
       !!fresh &&
       (reviewedSince ||

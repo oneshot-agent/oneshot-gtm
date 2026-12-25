@@ -644,11 +644,24 @@ function briefInputs(input: BriefInput) {
   const system = fitted
     ? loadPrompt("call-brief", { sections: ["call-guide"] })
     : loadPrompt("call-brief");
+  // The facts the brief lists are part of what it says: with none, the key is as it was.
+  const facts = checkedEvidence(offer);
   const contextKey = createHash("sha256")
-    .update(JSON.stringify([3, system, user, context, playName]))
+    .update(JSON.stringify([3, system, user, context, playName, ...(facts.length ? [facts] : [])]))
     .digest("hex");
   const guide = fitted?.guide ?? null;
-  return { user, system, contextKey, context, prior, offer, technique, techniqueOverride, guide };
+  return {
+    user,
+    system,
+    contextKey,
+    context,
+    prior,
+    offer,
+    technique,
+    techniqueOverride,
+    guide,
+    facts,
+  };
 }
 
 export async function buildCallBrief(
@@ -657,6 +670,7 @@ export async function buildCallBrief(
 ): Promise<CallBrief> {
   const { user, system, contextKey, context, prior, offer, technique, techniqueOverride, guide } =
     prepared;
+  const { facts } = prepared;
   const { prospect, cfg } = input;
   const res = await complete({
     messages: [
@@ -679,7 +693,6 @@ export async function buildCallBrief(
     guide,
   });
   const offerSnapshot = offerSnapshotOf(offer);
-  const facts = checkedEvidence(offer);
   // Kept apart from the brief: a call names this offer after the brief is rewritten.
   if (offerSnapshot)
     getLedger().recordOfferShown({

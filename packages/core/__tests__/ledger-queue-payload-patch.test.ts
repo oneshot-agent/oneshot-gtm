@@ -170,6 +170,47 @@ describe("Ledger.patchLiveQueuePayload expectReview, by count of decisions", () 
   });
 });
 
+describe("Ledger.patchLiveQueuePayload expectReview, across a decision that leaves the status as read", () => {
+  const refit = { offer: { offer: "written meanwhile" } };
+  /** The review as a caller reads it off the row. */
+  const reviewOf = (id: number) => {
+    const row = ledger.getQueueRow(id)!;
+    return {
+      status: row.status as "pending" | "approved",
+      approvalWrite: row.approval_write!,
+      decidedAt: row.decided_at,
+    };
+  };
+
+  it("refuses a pending row that was rejected and returned to review, or approved and sent back", () => {
+    for (const decided of ["rejected", "approved"] as const) {
+      const id = enqueue({ name: "A", offer: { offer: "reviewed" } });
+      const read = reviewOf(id);
+      ledger.setQueueStatus({ id, status: decided });
+      ledger.setQueueStatus({ id, status: "pending" });
+      expect(ledger.getQueueRow(id)!.status).toBe("pending");
+      expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: read }), decided).toBe(
+        false,
+      );
+      expect(payloadOf(id)).toEqual({ name: "A", offer: { offer: "reviewed" } });
+      // Read again after the decision, the same write lands.
+      expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: reviewOf(id) })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("a rejection leaves the count of approvals alone: the time of the decision is what moved", () => {
+    const id = enqueue({ name: "A" });
+    const read = reviewOf(id);
+    ledger.setQueueStatus({ id, status: "rejected" });
+    ledger.setQueueStatus({ id, status: "pending" });
+    const now = reviewOf(id);
+    expect(now.approvalWrite).toBe(read.approvalWrite);
+    expect(now.decidedAt).not.toBe(read.decidedAt);
+  });
+});
+
 describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
   const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
   const first = { offer: "first", steps: "a, b", return: "r", relevance: "weak" };
