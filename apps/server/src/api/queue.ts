@@ -1399,7 +1399,7 @@ export async function approveQueueRoute(
  * and its own reclaim window (`DRAIN_SEND_MARKER_MS`), so neither a Send click
  * nor a rejection takes over a drain's send that is still running.
  */
-export const SEND_STALE_MS = 15 * 60 * 1000;
+const SEND_STALE_MS = 15 * 60 * 1000;
 
 /** An earlier move's marker at the end of a note, with or without its id (rows moved before #983). */
 const MOVE_MARK_SUFFIX = /(?:^|\s·\s)moved to \S+(?: #[a-z0-9]+)?$/i;

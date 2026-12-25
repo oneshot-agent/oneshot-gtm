@@ -15,7 +15,6 @@ const followup = (over: Partial<CallFollowupView> = {}): CallFollowupView => ({
   body: "Hi Dana, the outline is on its way.",
   flags: [],
   revision: 1,
-  draftedAt: "2026-03-02T10:00:00.000Z",
   ...over,
 });
 const noop = () => {};
@@ -79,13 +78,13 @@ describe("the follow-up draft", () => {
 
   it("says why a stale or held draft is not sent", () => {
     const stale = draft({
-      stale: { cause: "offer", reason: "The offer changed since this call." },
+      stale: { reason: "The offer changed since this call." },
     });
     expect(stale).toContain("The offer changed since this call.");
     expect(disabled(stale, "Send")).toBe(true);
     // Either kind of stale draft is written again with Regenerate.
     expect(disabled(stale, "Regenerate")).toBe(false);
-    const notes = draft({ stale: { cause: "notes", reason: "Your notes changed." } });
+    const notes = draft({ stale: { reason: "Your notes changed." } });
     expect(disabled(notes, "Send")).toBe(true);
     expect(disabled(notes, "Regenerate")).toBe(false);
     const flagged = draft({ flags: ["hard-ban:price"] });
@@ -93,11 +92,11 @@ describe("the follow-up draft", () => {
     expect(disabled(flagged, "Send")).toBe(true);
   });
 
-  it("locks the text while a send is being confirmed, and leaves Send to try it again", () => {
+  it("locks everything once a send was started and is not confirmed", () => {
     const html = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
-    expect(html).toContain("is being confirmed");
-    for (const label of ["Save", "Regenerate"]) expect(disabled(html, label)).toBe(true);
-    expect(disabled(html, "Send")).toBe(false);
+    expect(html).toContain("its outcome is not confirmed");
+    expect(html).toContain("this follow-up will not be sent again");
+    for (const label of ["Send", "Save", "Regenerate"]) expect(disabled(html, label)).toBe(true);
     expect(html).toMatch(/<textarea[^>]*disabled=""/);
   });
 

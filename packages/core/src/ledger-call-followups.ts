@@ -19,7 +19,6 @@ export interface CallFollowupRow {
   createdAt: string;
   sendStartedAt: string | null;
   sentAt: string | null;
-  messageRef: string | null;
 }
 
 interface Row {
@@ -31,7 +30,6 @@ interface Row {
   created_at: string;
   send_started_at: string | null;
   sent_at: string | null;
-  message_ref: string | null;
 }
 
 function toRow(row: Row): CallFollowupRow {
@@ -52,7 +50,6 @@ function toRow(row: Row): CallFollowupRow {
     createdAt: row.created_at,
     sendStartedAt: row.send_started_at,
     sentAt: row.sent_at,
-    messageRef: row.message_ref,
   };
 }
 
@@ -115,24 +112,14 @@ export class CallFollowupStore {
   }
 
   /**
-   * Take the send of this revision. False when another send holds it, it was
-   * sent, or it changed. A claim started before `staleBefore` is a stopped
-   * sender's and is taken over; without it only a free row is claimed.
+   * Take the send of this revision. False when a send holds it, it was sent,
+   * or it changed. A claim is never taken over: only `releaseSend` frees it.
    */
-  claimSend(input: {
-    callId: number;
-    revision: number;
-    at: string;
-    staleBefore?: string;
-  }): boolean {
+  claimSend(input: { callId: number; revision: number; at: string }): boolean {
     return (
       this.db
-        .prepare(
-          `UPDATE call_followups SET send_started_at = ?
-            WHERE call_id = ? AND revision = ? AND sent_at IS NULL
-              AND (send_started_at IS NULL OR send_started_at < ?)`,
-        )
-        .run(input.at, input.callId, input.revision, input.staleBefore ?? "").changes > 0
+        .prepare(`UPDATE call_followups SET send_started_at = ? WHERE ${OPEN}`)
+        .run(input.at, input.callId, input.revision).changes > 0
     );
   }
 
@@ -146,15 +133,23 @@ export class CallFollowupStore {
       .run(input.callId, input.at);
   }
 
-  /** Record the accepted send of the claim taken at `at`. False when that claim no longer holds the row. */
-  markSent(input: { callId: number; at: string; sentAt: string; messageRef: string }): boolean {
+  /**
+   * Record the accepted send of the claim taken at `at`, keeping `draft` as
+   * the email that went out. False when that claim no longer holds the row.
+   */
+  markSent(input: {
+    callId: number;
+    at: string;
+    sentAt: string;
+    draft: Record<string, unknown>;
+  }): boolean {
     return (
       this.db
         .prepare(
-          `UPDATE call_followups SET sent_at = ?, message_ref = ?
+          `UPDATE call_followups SET sent_at = ?, draft_json = ?
             WHERE call_id = ? AND send_started_at = ? AND sent_at IS NULL`,
         )
-        .run(input.sentAt, input.messageRef, input.callId, input.at).changes > 0
+        .run(input.sentAt, JSON.stringify(input.draft), input.callId, input.at).changes > 0
     );
   }
 }

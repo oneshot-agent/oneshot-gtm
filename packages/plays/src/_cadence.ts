@@ -5647,7 +5647,9 @@ function firstTouch(
   const step0 = events.find((e) => e.step_index === 0);
   const metadata = tryParseJsonObject<Record<string, unknown>>(step0?.metadata_json ?? "", {});
   const sent = events.find(
-    (e) => e.status === "sent" || e.status === "delivered" || e.status === "replied",
+    (e) =>
+      e.step_index >= 0 &&
+      (e.status === "sent" || e.status === "delivered" || e.status === "replied"),
   );
   const buyer = metadata["buyerType"];
   return {
@@ -5722,6 +5724,7 @@ function linkedInMessageFacts(
   const emailed = events.some(
     (e) =>
       e.channel === "email" &&
+      e.step_index >= 0 &&
       (e.status === "sent" || e.status === "delivered" || e.status === "replied"),
   );
   const record = playMakesSequenceOffer(playName, cfg)

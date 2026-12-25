@@ -48,7 +48,6 @@ describe("call follow-up drafts", () => {
       createdAt: AT,
       sendStartedAt: null,
       sentAt: null,
-      messageRef: null,
     });
   });
 
@@ -109,38 +108,22 @@ describe("call follow-up send claim", () => {
     expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3" })).toBe(true);
   });
 
-  it("lets a later send take over a claim older than the stale cutoff, never a fresh or sent one", () => {
-    first();
-    const claim = (at: string, staleBefore: string) =>
-      ledger.callFollowups.claimSend({ callId, revision: 1, at, staleBefore });
-    expect(claim("2026-03-02T10:00:00.000Z", "2026-03-02T09:45:00.000Z")).toBe(true);
-    expect(claim("2026-03-02T10:10:00.000Z", "2026-03-02T09:55:00.000Z")).toBe(false);
-    expect(claim("2026-03-02T10:16:00.000Z", "2026-03-02T10:01:00.000Z")).toBe(true);
-    // The sender it was taken from can no longer stamp or release it.
-    const sent = { callId, sentAt: "2026-03-02T10:17:00.000Z", messageRef: "msg-1" };
-    expect(ledger.callFollowups.markSent({ ...sent, at: "2026-03-02T10:00:00.000Z" })).toBe(false);
-    ledger.callFollowups.releaseSend({ callId, at: "2026-03-02T10:00:00.000Z" });
-    expect(ledger.callFollowups.get(callId)?.sendStartedAt).toBe("2026-03-02T10:16:00.000Z");
-    expect(ledger.callFollowups.markSent({ ...sent, at: "2026-03-02T10:16:00.000Z" })).toBe(true);
-    expect(claim("2026-03-02T11:00:00.000Z", "2026-03-02T10:45:00.000Z")).toBe(false);
-  });
-
   it("a sent follow-up is never written, claimed or released again", () => {
     first();
     ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" });
-    const sent = { callId, sentAt: "2026-03-02T11:00:00.000Z", messageRef: "msg-1" };
+    // What went out is kept as the draft: the subject it was sent under.
+    const sent = { callId, sentAt: "2026-03-02T11:00:00.000Z", draft: draft("as sent") };
     expect(ledger.callFollowups.markSent({ ...sent, at: "t2" })).toBe(false);
     expect(ledger.callFollowups.markSent({ ...sent, at: "t1" })).toBe(true);
-    expect(ledger.callFollowups.markSent({ ...sent, at: "t1", messageRef: "msg-2" })).toBe(false);
+    expect(ledger.callFollowups.markSent({ ...sent, at: "t1", draft: draft("again") })).toBe(false);
     ledger.callFollowups.releaseSend({ callId, at: "t1" });
     expect(ledger.callFollowups.claimSend({ callId, revision: 1, at: "t3" })).toBe(false);
     expect(ledger.callFollowups.edit({ callId, draft: draft("late"), read: 1 })).toBeNull();
     expect(ledger.callFollowups.get(callId)).toMatchObject({
-      draft: draft("one"),
+      draft: draft("as sent"),
       revision: 1,
       sendStartedAt: "t1",
       sentAt: sent.sentAt,
-      messageRef: "msg-1",
     });
   });
 
@@ -186,7 +169,6 @@ describe("migration 72", () => {
         "created_at",
         "send_started_at",
         "sent_at",
-        "message_ref",
       ]);
       expect(db.query("SELECT count(*) AS n FROM calls").get()).toEqual({ n: 1 });
       expect(db.query("SELECT count(*) AS n FROM call_followups").get()).toEqual({ n: 0 });

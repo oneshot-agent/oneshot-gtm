@@ -945,6 +945,25 @@ describe("evidence-aware prompts (#790)", () => {
     expect(modelInputs[0]).not.toContain("EVIDENCE_CLAUSE");
   });
 
+  it("ages the evidence from the first email, not from a call follow-up sent since", async () => {
+    firstTouch({ vendorStack: "Playwright" });
+    sql(
+      `UPDATE sequence_events SET created_at = datetime('now', '-60 days') WHERE prospect_id = ${prospectId}`,
+    );
+    // Recorded outside the plan (step -1), two days ago.
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: PLAY,
+      stepIndex: -1,
+      channel: "email",
+      status: "sent",
+      createdAt: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+      metadata: { subject: "the outline", body: "as promised", label: "call follow-up" },
+    });
+    await previewPayload();
+    expect(modelInputs[0]).toContain("EVIDENCE_CLAUSE: were running Playwright");
+  });
+
   it("message 1 names the company only after a live read agrees, and reads once for message 1 and the close", async () => {
     sql(`UPDATE prospects SET title = 'CEO', company = 'Tavora', email = 'dana@usetavora.example'`);
     firstTouch({ buyerType: "startup" });
