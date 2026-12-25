@@ -87,9 +87,11 @@ function keepSections(text: string, sections: readonly string[]): string {
   const out: string[] = [];
   let open: string | null = null;
   for (const line of text.split("\n")) {
-    const start = SECTION_START.exec(line);
+    // A file saved with CRLF: the marker is read without its "\r"; kept lines stay as they are.
+    const marker = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const start = SECTION_START.exec(marker);
     if (start) open = start[1]!;
-    else if (line === SECTION_END) open = null;
+    else if (marker === SECTION_END) open = null;
     else if (open === null || sections.includes(open)) out.push(line);
   }
   return out.join("\n");

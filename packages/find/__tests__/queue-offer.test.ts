@@ -55,6 +55,15 @@ const { ensureQueueRowOffer, offerNewQueueRows } = await import("../src/queue-of
 
 const row = { id: 7, play_name: "show-hn", payload_json: '{"name":"Dana"}' };
 
+/** The write's guards: the offer the pass read, by its text (null: the row had none). */
+const readOffer = (text: string | null = null) => ({
+  expect: [
+    { path: "$.offer.editedBy", value: null },
+    { path: "$.offer.derivedAt", value: null },
+    { path: "$.offer.offer", value: text },
+  ],
+});
+
 beforeEach(() => {
   ensureOfferSet.mockReset();
   researchQueueRowProduct.mockReset();
@@ -73,6 +82,7 @@ describe("ensureQueueRowOffer", () => {
     expect(ledger.patchLiveQueuePayload).toHaveBeenCalledWith({
       id: 7,
       patch: { offer, offerCandidates: candidates, offerSkip: null },
+      ...readOffer(),
     });
     expect(out.payload_json).toBe('{"stored":true}');
   });
@@ -94,6 +104,7 @@ describe("ensureQueueRowOffer", () => {
         offerCandidates: [offer],
         offerSkip: null,
       },
+      ...readOffer("old"),
     });
   });
 
@@ -120,6 +131,7 @@ describe("ensureQueueRowOffer", () => {
         offerCandidates: [refit],
         offerSkip: null,
       },
+      ...readOffer("old"),
     });
     // Back to no named offers: the plain offer keeps no trace of the fitted one.
     const plain = { offer: "y", steps: "c, d" };
@@ -165,6 +177,47 @@ describe("ensureQueueRowOffer", () => {
     });
   });
 
+  it("keeps whole an offer a member saved while the writer ran, on a real ledger", async () => {
+    const core = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const real = new core.Ledger(":memory:");
+    try {
+      const stale = { offer: "old", steps: "a, b", derivedAt: "2026-12-01T00:00:00.000Z" };
+      const id = real.enqueueTarget({
+        playName: "show-hn",
+        dedupeKey: "guarded",
+        source: "test",
+        payload: { name: "Dana", offer: stale },
+      })!;
+      const stored = () => JSON.parse(real.getQueueRow(id)!.payload_json) as { offer: unknown };
+      const live = { id, play_name: "show-hn", payload_json: real.getQueueRow(id)!.payload_json };
+      const written = { offer: "x", steps: "c, d", relevance: "relevant", angles: ["why"] };
+      const mine = { offer: "my own wording", steps: "", editedBy: "founder", derivedAt: "now" };
+      const patch = ledger.patchLiveQueuePayload;
+      // Nothing changed meanwhile: the written offer lands.
+      patch.mockImplementationOnce((input) => real.patchLiveQueuePayload(input));
+      ensureOfferSet.mockResolvedValueOnce({
+        offer: written,
+        candidates: [written],
+        changed: true,
+      });
+      await ensureQueueRowOffer(live);
+      expect(stored().offer).toEqual(written);
+      // Saved while the writer ran: the write is refused, and nothing of it is merged in.
+      real.updateQueuePayload({ id, payload: { name: "Dana", offer: stale } });
+      patch.mockImplementationOnce((input) => real.patchLiveQueuePayload(input));
+      ensureOfferSet.mockImplementationOnce(async () => {
+        real.patchLiveQueuePayload({ id, patch: { offer: mine } });
+        return { offer: written, candidates: [written], changed: true };
+      });
+      const out = await ensureQueueRowOffer(live);
+      expect(stored()).toEqual({ name: "Dana", offer: mine });
+      // The draft in hand still reads the offer it was written for, as for a row that moved on.
+      expect(JSON.parse(out.payload_json).offer).toEqual(written);
+    } finally {
+      real.close();
+    }
+  });
+
   it("leaves a row alone when its offers are current", async () => {
     const offer = { offer: "x", steps: "a, b" };
     const current = { ...row, payload_json: JSON.stringify({ name: "Dana", offer }) };
@@ -187,6 +240,7 @@ describe("ensureQueueRowOffer", () => {
     expect(ledger.patchLiveQueuePayload).toHaveBeenCalledWith({
       id: 7,
       patch: { offerSkip: skip, offer: null, offerCandidates: null },
+      ...readOffer(),
     });
     expect(out.payload_json).toBe('{"stored":true}');
   });
@@ -221,6 +275,7 @@ describe("ensureQueueRowOffer", () => {
         offer: null,
         offerCandidates: null,
       },
+      ...readOffer(),
     });
   });
 
@@ -240,6 +295,7 @@ describe("ensureQueueRowOffer", () => {
     expect(ledger.patchLiveQueuePayload).toHaveBeenCalledWith({
       id: 7,
       patch: { offerSkip: null },
+      ...readOffer(),
     });
   });
 

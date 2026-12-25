@@ -91,7 +91,7 @@ With [named offers or approved terms](./prompt-inputs.md#the-prospect-offer) in 
 
 A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, seat or user, an amount "flat", a percentage off, a discount, a free trial or a free month.
 
-The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
+The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. When that version is not in this workspace's ledger, the guide is written without the named offer's wording rather than with today's. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
 
 ### Comparing script techniques
 

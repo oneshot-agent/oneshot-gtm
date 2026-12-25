@@ -2735,6 +2735,15 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(saysUnapprovedPrice(`Sure. ${PILOT}`, [PILOT])).toBe(false);
     expect(saysUnapprovedPrice("A four-week pilot at $2,000.", [PILOT])).toBe(true);
     expect(saysUnapprovedPrice(`${PILOT} Or $1,800 if you sign today.`, [PILOT])).toBe(true);
+    // One approved term inside another, in either order: the longer one is still exempt whole.
+    const inner = "one agreed batch at $2,000";
+    for (const terms of [
+      [inner, PILOT],
+      [PILOT, inner],
+    ]) {
+      expect(saysUnapprovedPrice(`Sure. ${PILOT}`, terms), terms[0]).toBe(false);
+      expect(saysUnapprovedPrice(`${PILOT} Or $1,800 today.`, terms), terms[0]).toBe(true);
+    }
   });
 
   it("a play that makes no offer gets no guide, whatever is configured", async () => {
@@ -2765,6 +2774,33 @@ describe("the call guide on a named offer and approved terms", () => {
     // The play makes offers again: the guide is back.
     cfg = { ...cfg, noOfferPlays: [] };
     expect((await callBriefFor({ prospectId: id, playName: PLAY })).pricing).toBe(PRICING_DEFERRAL);
+  });
+
+  it("writes no named-offer block when the version the offer was fitted from cannot be read", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED] };
+    const id = enroll();
+    // Fitted from a version this ledger never stored, as on a row moved from another workspace.
+    ledger.setCadenceOffer({
+      prospectId: id,
+      playName: PLAY,
+      offer: {
+        offer: "Renegotiate the renewals due this quarter",
+        steps: "a list in a week",
+        evidence: ["40 vendors renew yearly"],
+        named: { id: NAMED.id, version: 9 },
+        hypotheses: ["renewal dates live in one person's calendar"],
+      },
+      origin: "derived",
+    });
+    responses.push(BRIEF_JSON);
+    const out = await callBriefFor({ prospectId: id, playName: PLAY });
+    // Today's wording is not shown under the older version's name.
+    expect(prompts[0]).not.toContain("NAMED OFFER (");
+    expect(prompts[0]).not.toContain(NAMED.question);
+    expect(out).not.toHaveProperty("discovery");
+    expect(prompts[0]).toContain("- Still to test: renewal dates live in one person's calendar");
+    expect(out.offerSnapshot?.named).toEqual({ id: NAMED.id, version: 9 });
   });
 
   it("asks the named offer's own question when the model gives none", async () => {

@@ -382,7 +382,20 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     }
     // Re-read after the write: callers compare payload_json against the
     // stored text to detect a concurrent change, so it must be the DB's own.
-    const written = ledger.patchLiveQueuePayload({ id: row.id, patch: change.patch });
+    // Bound to the offer this pass read: a member's edit saved while the
+    // writer ran is kept whole, as a row that moved on keeps its payload.
+    const read = (key: string): string | null => {
+      const value = (payload["offer"] as JsonRecord | undefined)?.[key];
+      return typeof value === "string" ? value : null;
+    };
+    const written = ledger.patchLiveQueuePayload({
+      id: row.id,
+      patch: change.patch,
+      expect: ["editedBy", "derivedAt", "offer"].map((key) => ({
+        path: `$.offer.${key}`,
+        value: read(key),
+      })),
+    });
     const fresh = written ? ledger.getQueueRow(row.id) : null;
     return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(change.fallback) };
   } catch (err) {

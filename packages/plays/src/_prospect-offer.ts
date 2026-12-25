@@ -57,7 +57,12 @@ import {
   tryParseJsonObject,
   type DecisionsChoiceQuestion,
 } from "@oneshot-gtm/intel";
-import { nearDuplicateOffer, type NamedOffer, type NamedOfferRef } from "@oneshot-gtm/shared-types";
+import {
+  nearDuplicateOffer,
+  saysPrice,
+  type NamedOffer,
+  type NamedOfferRef,
+} from "@oneshot-gtm/shared-types";
 import {
   ANGLE_SEPARATOR,
   angleTextKey,
@@ -990,9 +995,16 @@ function namedOfferText(named: OfferFitParts["named"], setup: OfferSetup | null)
   return own ? `${own.work} ${own.verify}` : "";
 }
 
+/** The text without its closing dots. A scan, not a pattern: a long run of dots cannot make it slow. */
+function withoutClosingDots(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === ".") end--;
+  return text.slice(0, end);
+}
+
 /** The approved entry a `terms` text names, whitespace, case and a closing period aside; null for none. */
 export function approvedTerm(terms: string, approved: readonly string[]): string | null {
-  const key = (t: string): string => normalizeForMatch(t).replace(/[.]+$/, "");
+  const key = (t: string): string => withoutClosingDots(normalizeForMatch(t));
   const wanted = key(terms);
   return approved.find((entry) => key(entry) === wanted) ?? null;
 }
@@ -1037,9 +1049,12 @@ function lintOfferFit(
     if (!holdsNumber(research, n) && !holdsNumber(own, n))
       flags.push(`number-not-in-research:${n}`);
   }
+  const fitted = `${assumed} ${verify}`;
   for (const [flag, pattern] of BANNED) {
     if (flag !== "price" && flag !== "guarantee") continue;
-    if (pattern.test(`${assumed} ${verify}`) && !seen.includes(flag)) flags.push(flag);
+    // An amount is a price however it is written ("2,000 dollars"), research or not.
+    const hit = pattern.test(fitted) || (flag === "price" && saysPrice(fitted));
+    if (hit && !seen.includes(flag)) flags.push(flag);
   }
   return flags;
 }
@@ -1070,7 +1085,7 @@ interface OfferFit {
 
 /** One line of a reply: whitespace flattened, no closing period; empty for anything but text. */
 function replyLine(v: unknown): string {
-  return typeof v === "string" ? v.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
+  return typeof v === "string" ? withoutClosingDots(v.replace(/\s+/g, " ").trim()) : "";
 }
 
 /** What a fitted offer adds, read from the writer's reply; each field only when it says something. */

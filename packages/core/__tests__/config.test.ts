@@ -349,6 +349,8 @@ describe("namedOffersOf and approvedTermsOf", () => {
       { ...offer, id: "monthly", verify: "about 500 a month saved" },
       { ...offer, id: "signed", problem: "deals stall over a $40k threshold" },
       { ...offer, id: "asked", question: "would 20% off change it?" },
+      { ...offer, id: "cut", problem: "buyers hold out for a 20% discount" },
+      { ...offer, id: "cut-said", problem: "buyers hold out for a 20 percent discount" },
       { ...offer, id: "after", work: "review a batch for 400€" },
       { ...offer, id: "code", work: "review a batch for 400 CHF" },
       { ...offer, id: "wide", work: "review a batch for \uFF04\uFF14\uFF10\uFF10" },

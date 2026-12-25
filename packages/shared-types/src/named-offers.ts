@@ -75,7 +75,7 @@ const PRICE_SAID: readonly RegExp[] = [
   /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|mo|year|yr|seat|user)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}(?:monthly|yearly|annually)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}flat\b/i,
-  /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}off\b/i,
+  /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}(?:off|discount)\b/i,
 ];
 
 /** Commercial terms said without an amount. A named offer may be about these; a spoken line may not offer them. */

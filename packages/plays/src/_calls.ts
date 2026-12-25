@@ -42,7 +42,6 @@ import {
   loadConfig,
   logEvent,
   memberPhoneKey,
-  namedOffersOf,
   normalizePhone,
   offerSnapshotRef,
   phoneLocalTime,
@@ -316,12 +315,16 @@ function pricingLine(chosen: string, guide: CallGuide): string {
 
 /** True when the text names a price or a commercial term outside the approved terms as written. */
 export function saysUnapprovedPrice(text: string, approvedTerms: readonly string[]): boolean {
-  let rest = text;
+  // Every term is found in the text as written, then the spans are cut
+  // together: a term inside or across another never hides the rest of it.
+  const masked = text.split("");
   for (const term of approvedTerms) {
     const span = allowedSpanPattern(term);
-    if (span) rest = rest.replace(span, " ");
+    for (const found of span ? text.matchAll(span) : []) {
+      masked.fill(" ", found.index, found.index + found[0].length);
+    }
   }
-  return saysPrice(rest);
+  return saysPrice(masked.join(""));
 }
 
 /**
@@ -456,9 +459,8 @@ function callGuideOf(
     try {
       body = getLedger().getNamedOfferVersion(named)?.body ?? null;
     } catch {
-      // Unreadable: the offer as configured now is the next best.
+      // Unreadable: no block, rather than today's wording under an older version.
     }
-    body ??= namedOffersOf(cfg).find((o) => o.id === named.id) ?? null;
   }
   const facts = (Array.isArray(offer?.evidence) ? offer.evidence : []).map(str).filter(Boolean);
   const assumed = (Array.isArray(offer?.hypotheses) ? offer.hypotheses : [])
