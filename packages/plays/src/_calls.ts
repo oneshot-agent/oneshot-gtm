@@ -1325,11 +1325,10 @@ const unsent = (row: QueueRow | null): row is QueueRow =>
 /**
  * The queue row a call is the first touch of (docs/calls.md). A call already
  * bound keeps its row, and a logged call with none never gains one. On a
- * first log: the waiting row the caller's page showed
- * (`req.firstTouchQueueId`); for a page that names none (null), no waiting
- * row; for an older page (absent), the prospect's waiting row of the play,
- * else their newest. A conversation with no waiting row takes the unsent row
- * an earlier call of theirs is bound to (the one named, when one is).
+ * first log: the waiting row the page showed (`req.firstTouchQueueId`); none
+ * for a page that names none (null); for an older page (absent), the
+ * prospect's waiting row of the play, else their newest. A conversation with
+ * no waiting row takes the unsent row an earlier call of theirs is bound to.
  */
 function firstTouchRow(
   prospectId: number,
