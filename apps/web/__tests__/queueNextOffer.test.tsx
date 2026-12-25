@@ -176,7 +176,7 @@ describe("queue Next offer", () => {
     click(NEXT);
     await vi.waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
-        "offer saved, but the draft was not rewritten · offline. Regenerate the draft.",
+        "offer saved, but the draft was not rewritten · offline. Press Generate draft.",
       ),
     );
   });

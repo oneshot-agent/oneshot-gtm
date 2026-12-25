@@ -1,5 +1,11 @@
 import { currentMember } from "../members.ts";
-import { getLedger, loadConfig, safeParseJsonRecord, type QueueRow } from "@oneshot-gtm/core";
+import {
+  getLedger,
+  loadConfig,
+  queueDraftAbsent,
+  safeParseJsonRecord,
+  type QueueRow,
+} from "@oneshot-gtm/core";
 import { CLICK_RESEARCH_WAIT_MS, offerResearchRow } from "@oneshot-gtm/find";
 import {
   activeOfferPatch,
@@ -91,9 +97,13 @@ export async function queueOfferRoute(
       return jsonResponse({ error: "row is no longer pending or approved" }, 409, req);
     }
     if ("skipped" in out) {
+      // The old offer went and took its draft along: say so beside the refusal.
+      const draftRemoved =
+        !queueDraftAbsent(row.last_draft_json) &&
+        queueDraftAbsent(ledger.getQueueRow(id)?.last_draft_json ?? null);
       return jsonResponse(
         {
-          error: `No offer: ${out.skipped.why || "the writer found nothing to offer."}`,
+          error: `No offer: ${out.skipped.why || "the writer found nothing to offer."}${draftRemoved ? " The draft written for the old offer was removed." : ""}`,
           offerSkip: out.skipped,
         },
         422,

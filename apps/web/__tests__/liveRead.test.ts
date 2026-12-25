@@ -160,7 +160,7 @@ describe("liveReadNotice", () => {
     expect(notice?.masked).toBeUndefined();
     expect(notice).toEqual({
       tone: "blocked",
-      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Regenerate draft.",
+      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Generate draft.",
     });
   });
 

@@ -368,6 +368,20 @@ describe("POST /api/queue/:id/read-profile", () => {
     expect(state.draftCalls).toEqual([]);
   });
 
+  it("writes no draft for a row left with only what a removed draft keeps", async () => {
+    state.row = {
+      ...state.row,
+      last_draft_json: JSON.stringify({ flags: [], sent: false, drainHeld: true }),
+    };
+    state.research = async () => ({
+      dossier: liveDossier({ title: "COO", company: "Acme" }),
+      costUsd: 0.01,
+      cached: false,
+    });
+    expect(await (await post()).json()).toMatchObject({ roleChanged: true, redrafted: true });
+    expect(state.draftCalls).toEqual([]);
+  });
+
   it("does not report a redraft when the offer could not be rewritten", async () => {
     state.offerResult = "no-offer";
     state.research = async () => ({

@@ -223,7 +223,7 @@ export function ProspectOffer({
       else if (result.redrafted) toast.success("offer saved · draft rewritten around it, not sent");
       else
         toast.error(
-          `offer saved, but the draft ${draftDropped ? "was not rewritten" : "still carries the old one"} · ${result.message}. Regenerate the draft.`,
+          `offer saved, but the draft ${draftDropped ? "was not rewritten" : "still carries the old one"} · ${result.message}. ${draftDropped ? "Press Generate draft." : "Regenerate the draft."}`,
         );
     },
     onError: (err) => {

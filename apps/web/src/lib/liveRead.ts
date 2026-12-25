@@ -139,7 +139,7 @@ export function liveReadNotice(result: ReadProfileResult): LiveReadNotice | null
   if (result.draftRemoved) {
     return {
       tone: "blocked",
-      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Regenerate draft.",
+      text: "LinkedIn shows a new role · offer rewritten and the old draft removed, but the new draft could not be written. Press Generate draft.",
     };
   }
   if (result.read) return null;

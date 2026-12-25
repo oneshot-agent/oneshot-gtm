@@ -2455,6 +2455,8 @@ export function DraftSection({
           <>
             {" "}
             {sendHold && <SendHoldNote hold={sendHold} rowId={id} />} {linkedinReplyEditor}{" "}
+            {/* A draft an offer change removed is still in the history. */}
+            <DraftHistory queryKey={["queue-drafts", id]} load={() => api.queueDrafts(id)} />
           </>
         }
       />

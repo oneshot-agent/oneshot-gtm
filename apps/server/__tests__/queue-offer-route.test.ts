@@ -558,7 +558,12 @@ describe("queueOfferRoute: the stored draft", () => {
       skippedAt: "2026-10-22T00:00:00.000Z",
     };
     const id = drafted(first);
-    expect((await change(id, { regenerate: true })).status).toBe(422);
+    const res = await change(id, { regenerate: true });
+    expect(res.status).toBe(422);
+    // The refusal says the draft went with the offer.
+    expect(((await res.json()) as { error: string }).error).toBe(
+      "No offer: They left the firm The draft written for the old offer was removed.",
+    );
     expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).not.toHaveProperty("offer");
     expect(draftOf(id)).toBeNull();
   });

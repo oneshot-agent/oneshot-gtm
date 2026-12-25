@@ -229,7 +229,8 @@ async function redraftForRole(
     // `redrafted` tells the founder the offer was rewritten too: an offer
     // play whose offer could not be rewritten never reports it.
     const offerOk = !playMakesOffer(row.play_name) || offerWritten;
-    if (!row.last_draft_json) return { redrafted: offerWritten, draftRemoved: false };
+    if (queueDraftAbsent(row.last_draft_json))
+      return { redrafted: offerWritten, draftRemoved: false };
     const drafted = await regenerateQueueDraft(row.id, { discardReason: "redraft" });
     if (drafted.status !== 200) {
       const error = "error" in drafted.body ? drafted.body.error : `status ${drafted.status}`;
