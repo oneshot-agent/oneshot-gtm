@@ -70,10 +70,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
   const queueSources = queueSourcesFor(playName, body);
   // Their ids: a sequence a send starts links the row it came from.
   const queueIds = queueIdsFor(playName, body);
-  // Their revisions as the batch is drafted from them: a row changed before
-  // its draft is stored keeps what it has.
   const queueRevisions = queueRevisionsFor(playName, body);
-  // The offer each row's target was submitted with: what the page held.
   const queueOffers = queueOffersFor(body);
   // The play's own refusal, made before the route's paid verification below:
   // a multiplier run without a member offer bills nothing, not even the check.
@@ -715,11 +712,7 @@ export function queueIdsFor(playName: string, body: RunPlayRequest): Array<numbe
   });
 }
 
-/**
- * The version key of the offer each queue target was submitted with, by
- * dedupe key (null: none): what the page held when it was loaded, to compare
- * with the row's own before a draft is stored. Exported for its test.
- */
+/** The version key of the offer each queue target was submitted with (what the page held), by dedupe key. */
 export function queueOffersFor(body: RunPlayRequest): Map<string, string | null> {
   const offers = new Map<string, string | null>();
   const keys = Array.isArray(body.dedupeKeys) ? body.dedupeKeys : [];
@@ -857,9 +850,8 @@ const RERUN = "Reload the queue rows and run this row again.";
 
 /**
  * Store each draft on its queue row. An unsent draft for an email row is
- * refused, and the row left as it is, when the row is no longer the one it
- * was written from; the refusals are returned, by the draft's target index.
- * Exported for its test.
+ * refused when the row is no longer the one it was written from; the
+ * refusals are returned, by the draft's target index.
  */
 export function persistDraftsToQueue(input: {
   playName: string;
@@ -871,16 +863,9 @@ export function persistDraftsToQueue(input: {
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
    */
   configKeys?: ReadonlyMap<string, string>;
-  /**
-   * Each row's revision when drafting started (`queueRevisionsFor`): an unsent
-   * draft is refused when its row changed since (an offer edit). Absent:
-   * stored whatever the row is.
-   */
+  /** Each row's revision when drafting started: a row changed since refuses its draft. */
   revisions?: ReadonlyMap<string, number>;
-  /**
-   * The offer each target was submitted with (`queueOffersFor`): a draft from
-   * a page loaded before the row's offer changed is refused. Absent: not checked.
-   */
+  /** The offer each target was submitted with: another than the row's now refuses its draft. */
   submittedOffers?: ReadonlyMap<string, string | null>;
 }): Array<{ index: number; reason: string }> {
   const refused: Array<{ index: number; reason: string }> = [];
@@ -911,8 +896,7 @@ export function persistDraftsToQueue(input: {
             ? (payload["offer"] as Record<string, unknown>)
             : null;
           const rowKey = ledger.offerVersionKey(rowOffer);
-          // What the page held, not what the play wrote: a page loaded before
-          // an offer edit submits the old offer.
+          // What the page held, not what the play wrote.
           const submitted = input.submittedOffers?.get(dedupeKey);
           if (submitted !== undefined && submitted !== rowKey)
             return refuse(`The row's offer changed after this page loaded it. ${RERUN}`);

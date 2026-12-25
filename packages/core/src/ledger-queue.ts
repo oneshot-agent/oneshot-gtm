@@ -2196,10 +2196,8 @@ export class QueueStore {
    *
    * `discardDraft` drops the stored draft in the same write;
    * `discardDraftOnOfferChange` only on an email row, and only when the patch
-   * changes the offer the draft restates (`offerKeySql`), so an approval
-   * stamp keeps it. A row left approved then has no draft to send as
-   * reviewed: the next one is written from the new offer. A LinkedIn or
-   * hand-sent row keeps its draft: an offer edit leaves it as it was.
+   * changes the offer the draft restates (`offerKeySql`): an approval stamp
+   * keeps it, and a row on another channel keeps its draft as it was.
    */
   patchLiveQueuePayload(input: {
     id: number;
