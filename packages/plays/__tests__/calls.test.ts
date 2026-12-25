@@ -2466,6 +2466,7 @@ const { sequenceOffer } = await import("../src/_cadence.ts");
 const {
   callOfferView,
   FIRST_CALL_KEPT_NOTICE,
+  FIRST_CALL_MOVED_ON_NOTICE,
   FIRST_CALL_NOT_STOPPED_NOTICE,
   FIRST_CALL_OPT_OUT_NOTE,
 } = await import("../src/_calls.ts");
@@ -3107,6 +3108,133 @@ describe("a call as the first touch", () => {
     expect(out.notice).toBe(FIRST_CALL_KEPT_NOTICE);
     expect(out.outcome).toBe("no_answer");
     expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
+  });
+
+  it("a correction of an earlier call leaves a row a later call was linked to; the latest call still closes it", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const one = recordCall(prospectId, { outcome: "no_answer", firstTouchQueueId: id });
+    // Put back on Call and approved again, then rung again: nobody there either.
+    ledger.setQueueChannel(id, "call");
+    ledger.setQueueStatus({ id, status: "approved" });
+    const two = recordCall(prospectId, { outcome: "voicemail", firstTouchQueueId: id });
+    expect(two.firstTouchQueueId).toBe(id);
+    const before = row(id);
+    expect(before).toMatchObject({ status: "pending", channel: "email" });
+    // The same save twice: the second is the first one's answer, lost and asked again.
+    for (let i = 0; i < 2; i++) {
+      const fixed = recordCall(prospectId, { outcome: "interested", callId: one.id });
+      expect(fixed.outcome).toBe("interested");
+      expect(fixed.notice).toBe(FIRST_CALL_MOVED_ON_NOTICE);
+      expect(row(id)).toEqual(before);
+      expect(events(prospectId)).toEqual([]);
+    }
+    // Nor does do not contact on the earlier call reject it.
+    const { id: other, prospectId: them } = firstCall();
+    const first = recordCall(them, { outcome: "no_answer", firstTouchQueueId: other });
+    ledger.setQueueChannel(other, "call");
+    ledger.setQueueStatus({ id: other, status: "approved" });
+    recordCall(them, { outcome: "gatekeeper", firstTouchQueueId: other });
+    const optOut = recordCall(them, { outcome: "do_not_contact", callId: first.id });
+    expect(optOut.notice).toBe(FIRST_CALL_MOVED_ON_NOTICE);
+    expect(row(other)).toMatchObject({ status: "pending", channel: "email" });
+    // The latest call linked to the row still settles it.
+    const latest = recordCall(prospectId, { outcome: "interested", callId: two.id });
+    expect(latest).not.toHaveProperty("notice");
+    expect(row(id)).toMatchObject({ status: "sent", channel: "call" });
+    expect(events(prospectId)).toMatchObject([{ step_index: 0, channel: "call" }]);
+  });
+
+  it("a correction leaves a row put back on Call and approved again since the call, or with a later call placed from it", async () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const one = recordCall(prospectId, { outcome: "no_answer", firstTouchQueueId: id });
+    await new Promise((r) => setTimeout(r, 5));
+    ledger.setQueueChannel(id, "call");
+    ledger.setQueueStatus({ id, status: "approved" });
+    const fixed = recordCall(prospectId, { outcome: "interested", callId: one.id });
+    expect(fixed.notice).toBe(FIRST_CALL_MOVED_ON_NOTICE);
+    expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+    expect(events(prospectId)).toEqual([]);
+    // A missed call changed to another missed outcome had nothing to do to the row: nothing is said.
+    const { id: again, prospectId: them } = firstCall();
+    const miss = recordCall(them, { outcome: "no_answer", firstTouchQueueId: again });
+    await new Promise((r) => setTimeout(r, 5));
+    ledger.setQueueChannel(again, "call");
+    ledger.setQueueStatus({ id: again, status: "approved" });
+    expect(recordCall(them, { outcome: "voicemail", callId: miss.id })).not.toHaveProperty(
+      "notice",
+    );
+    // A row with no address never left First calls: approved before the call, it is still the call's.
+    const stay = firstCall({ email: undefined });
+    const missed = recordCall(stay.prospectId, {
+      outcome: "no_answer",
+      firstTouchQueueId: stay.id,
+    });
+    expect(row(stay.id)).toMatchObject({ status: "approved", channel: "call" });
+    // Until a bridged call is placed from it and not yet logged.
+    const live = bridged(stay.prospectId, stay.id);
+    const held = recordCall(stay.prospectId, { outcome: "interested", callId: missed.id });
+    expect(held.notice).toBe(FIRST_CALL_MOVED_ON_NOTICE);
+    expect(row(stay.id)).toMatchObject({ status: "approved", channel: "call" });
+    // The later call's own save settles it.
+    recordCall(stay.prospectId, { outcome: "not_now", callId: live });
+    expect(row(stay.id)).toMatchObject({ status: "sent", channel: "call" });
+    // With no later call, the call that missed closes its row when corrected.
+    const alone = firstCall({ email: undefined });
+    const only = recordCall(alone.prospectId, {
+      outcome: "no_answer",
+      firstTouchQueueId: alone.id,
+    });
+    const reached = recordCall(alone.prospectId, { outcome: "interested", callId: only.id });
+    expect(reached).not.toHaveProperty("notice");
+    expect(row(alone.id)).toMatchObject({ status: "sent", channel: "call" });
+  });
+
+  it("the same save sent again says again what the call could not do to its row, and settles nothing", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const call = recordCall(prospectId, { outcome: "no_answer", firstTouchQueueId: id });
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.claimQueueSendingMarker({ id, startedAtIso: "2026-12-24T10:00:00.000Z" });
+    const held = row(id);
+    const fixed = recordCall(prospectId, { outcome: "interested", callId: call.id });
+    expect(fixed.notice).toBe(FIRST_CALL_NOT_STOPPED_NOTICE);
+    const again = recordCall(prospectId, { outcome: "interested", callId: call.id });
+    expect(again.notice).toBe(FIRST_CALL_NOT_STOPPED_NOTICE);
+    expect(row(id)).toEqual(held);
+    // The send let go of the row: the repeat still closes nothing, and still says so.
+    ledger.clearQueueSendingMarker(id);
+    const free = row(id);
+    expect(recordCall(prospectId, { outcome: "interested", callId: call.id }).notice).toBe(
+      FIRST_CALL_NOT_STOPPED_NOTICE,
+    );
+    expect(row(id)).toEqual(free);
+    expect(events(prospectId)).toEqual([]);
+    // Emailed since: the same notice.
+    ledger.setQueueStatus({ id, status: "sent" });
+    expect(recordCall(prospectId, { outcome: "interested", callId: call.id }).notice).toBe(
+      FIRST_CALL_NOT_STOPPED_NOTICE,
+    );
+    // A row the call did close: nothing to say.
+    const { id: closed, prospectId: them } = firstCall();
+    const reached = recordCall(them, { outcome: "interested", firstTouchQueueId: closed });
+    expect(recordCall(them, { outcome: "interested", callId: reached.id })).not.toHaveProperty(
+      "notice",
+    );
+    // Corrected to a missed call the row could not reopen for: said again too.
+    ledger.recordSequenceEvent({
+      prospectId: them,
+      playName: PLAY,
+      stepIndex: 1,
+      channel: "email",
+      status: "sent",
+    });
+    for (let i = 0; i < 2; i++)
+      expect(recordCall(them, { outcome: "no_answer", callId: reached.id }).notice).toBe(
+        FIRST_CALL_KEPT_NOTICE,
+      );
+    expect(row(closed)).toMatchObject({ status: "sent", channel: "call" });
   });
 
   it("the call list leaves out anyone with a row waiting for its first call, read or not", () => {

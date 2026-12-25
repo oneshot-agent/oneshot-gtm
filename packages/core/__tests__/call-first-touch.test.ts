@@ -50,6 +50,9 @@ function firstCallRow(payload: Record<string, unknown> = {}): { id: number; pros
   return { id, prospectId };
 }
 
+/** A time this many milliseconds from now, as the ledger stores one. */
+const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+
 /** A call logged with this outcome and bound to the row, as `recordCall` leaves it. */
 function boundCall(prospectId: number, queueId: number, outcome: "not_now" | "no_answer"): number {
   const callId = ledger.insertCall({
@@ -357,6 +360,42 @@ describe("a first call in the ledger", () => {
     });
     expect(ledger.reopenFirstCallRow({ id: kept.id, callId: later, email: true })).toBe(false);
     expect(ledger.getQueueRow(kept.id)!.status).toBe("sent");
+  });
+
+  it("a row has moved on from a call once it is approved for a call again, or a later call is linked to it or placed from it", () => {
+    const logged = (callId: number, prospectId: number, occurredAt: string) =>
+      ledger.recordCallChannelEvent({ callId, prospectId, outcome: "no_answer", occurredAt });
+    // Approved before the call was logged: the row is still that call's.
+    const { id, prospectId } = firstCallRow();
+    const one = boundCall(prospectId, id, "no_answer");
+    logged(one, prospectId, at(60_000));
+    expect(ledger.firstCallRowMovedOn(one, id)).toBe(false);
+    // Approved for a call after the call was logged: a new attempt, until it leaves the channel.
+    const back = firstCallRow({ email: "back@acme.test" });
+    const missed = boundCall(back.prospectId, back.id, "no_answer");
+    logged(missed, back.prospectId, at(-60_000));
+    expect(ledger.firstCallRowMovedOn(missed, back.id)).toBe(true);
+    ledger.setQueueChannel(back.id, "email");
+    expect(ledger.firstCallRowMovedOn(missed, back.id)).toBe(false);
+    // A later call placed from the row and not logged yet.
+    const live = ledger.insertCall({
+      prospectId,
+      playName: "show-hn",
+      startedAt: at(1_000),
+      durationSec: null,
+      outcome: null,
+      note: null,
+      phone: PHONE,
+      provider: "oneshot",
+      firstTouchChoice: id,
+    });
+    expect(ledger.firstCallRowMovedOn(one, id)).toBe(true);
+    // Logged without being linked, it is no attempt on the row; linked, it is the latest.
+    ledger.setCallOutcome({ id: live, prospectId, outcome: "no_answer" });
+    expect(ledger.firstCallRowMovedOn(one, id)).toBe(false);
+    ledger.setCallFirstTouchRow(live, id);
+    expect(ledger.firstCallRowMovedOn(one, id)).toBe(true);
+    expect(ledger.firstCallRowMovedOn(live, id)).toBe(false);
   });
 
   it("Mark sent never records a call row", () => {

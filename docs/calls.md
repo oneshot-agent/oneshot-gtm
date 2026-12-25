@@ -71,7 +71,8 @@ The outcome's other effects are the ones in [Outcomes](#outcomes): a meeting is 
 
 - A missed call changed to a conversation closes the row only while the row is unsent and nothing is sending it. If the intro is being sent, or was sent, the row is left as it is and the panel says the intro could not be stopped.
 - A conversation changed to a missed call reopens the row as a pending email row. If something was already sent on the back of the conversation, the row stays closed and the panel says so: add the person again to email them.
-- Saving a call again with the same outcome changes nothing.
+- A correction leaves the row alone once the row has moved on to a later attempt: a later call was made from it, or you put it back on **Call** and approved it again after this call. The call itself is corrected, and the panel says the row was left as it is. Correct the latest call made from the row to settle it.
+- Saving a call again with the same outcome changes nothing. The panel says again what the call could not do to its row.
 
 ## The brief
 

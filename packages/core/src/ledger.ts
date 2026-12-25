@@ -202,6 +202,7 @@ import {
   firstCallsForRows as callsFirstCallsForRows,
   setCallFirstTouchRow as callsSetCallFirstTouchRow,
   callFirstTouchChoice as callsCallFirstTouchChoice,
+  firstCallRowMovedOn as callsFirstCallRowMovedOn,
   listLiveCalls as callsListLiveCalls,
   phoneForCall as callsPhoneForCall,
   wrongNumbersFor as callsWrongNumbersFor,
@@ -446,6 +447,11 @@ export class Ledger {
   /** @see ledger-calls.ts#callFirstTouchChoice */
   callFirstTouchChoice(callId: number): number | null | undefined {
     return callsCallFirstTouchChoice(this.db, callId);
+  }
+
+  /** @see ledger-calls.ts#firstCallRowMovedOn */
+  firstCallRowMovedOn(callId: number, queueId: number): boolean {
+    return callsFirstCallRowMovedOn(this.db, callId, queueId);
   }
 
   /** @see ledger-calls.ts#setCallFirstTouchRow */

@@ -1250,9 +1250,11 @@ function applyCallOutcome(
   // A correction that keeps the outcome settles nothing, as it moves no cadence.
   if (firstRow && existing?.firstTouchQueueId == null)
     ledger.setCallFirstTouchRow(callId, firstRow.id);
+  const standing =
+    sameOutcome && firstRow ? firstCallStanding(firstRow, callId, outcome) : unlinked;
   const first: { reached: boolean; notice?: string } =
     sameOutcome || !firstRow
-      ? { reached: false, ...(unlinked ? { notice: unlinked } : {}) }
+      ? { reached: false, ...(standing ? { notice: standing } : {}) }
       : settleFirstCall(firstRow, {
           callId,
           outcome,
@@ -1337,6 +1339,10 @@ export const FIRST_CALL_KEPT_NOTICE =
 export const FIRST_CALL_NOT_STOPPED_NOTICE =
   "Their queue row was not closed for this conversation: its intro email is being sent, or was already sent, and could not be stopped.";
 
+/** What a correction answers when its row belongs to a later attempt by now. */
+export const FIRST_CALL_MOVED_ON_NOTICE =
+  "Their queue row has moved on to a later first-call attempt: this change was saved on the call only, and the row was left as it is.";
+
 const unsent = (row: QueueRow | null): row is QueueRow =>
   !!row && (row.status === "pending" || row.status === "approved") && row.sent_at == null;
 
@@ -1398,6 +1404,39 @@ function firstTouchRow(
   return row ? { row } : { row: null, notice: unlinked(named) };
 }
 
+/** Left as it is by a conversation: held by a send, or already emailed. Closed by a call is no news. */
+const notStopped = (row: QueueRow | null): boolean =>
+  !!row && (row.status === "sent" ? row.channel !== "call" : unsent(row));
+
+/**
+ * What a save that repeats a call's outcome answers about the row the call
+ * is bound to: what that outcome could not do to it, read again from the row
+ * as it is (the first answer may have been lost). Nothing is settled again.
+ */
+function firstCallStanding(row: QueueRow, callId: number, outcome: CallOutcome): string | null {
+  const ledger = getLedger();
+  if (outcome === "do_not_contact") return null;
+  if (isCallConversation(outcome)) {
+    if (!notStopped(row)) return null;
+    return unsent(row) && ledger.firstCallRowMovedOn(callId, row.id)
+      ? FIRST_CALL_MOVED_ON_NOTICE
+      : FIRST_CALL_NOT_STOPPED_NOTICE;
+  }
+  // Nobody reached, yet the row is closed by this call's own conversation event.
+  const closed = row.status === "sent" && row.channel === "call" && row.prospect_id != null;
+  const own =
+    closed &&
+    ledger
+      .listSequenceEventsForProspectPlay(row.prospect_id!, row.play_name)
+      .some(
+        (e) =>
+          e.step_index === 0 &&
+          e.channel === "call" &&
+          tryParseJsonObject<{ callId?: unknown }>(e.metadata_json ?? "", {}).callId === callId,
+      );
+  return own ? FIRST_CALL_KEPT_NOTICE : null;
+}
+
 /**
  * What a logged call does to the queue row it is bound to (`firstTouchRow`),
  * inside `recordCall`'s transaction. `reached`: a conversation closed the
@@ -1417,6 +1456,11 @@ function settleFirstCall(
 ): { reached: boolean; notice?: string } {
   const ledger = getLedger();
   const { callId, outcome, previous, note, member } = call;
+  // A correction that would close, reject or reopen the row acts only while
+  // the row is still this call's: not once a later attempt has it.
+  const acts = isCallConversation(outcome) || isCallConversation(previous);
+  if (previous != null && acts && ledger.firstCallRowMovedOn(callId, row.id))
+    return { reached: false, notice: FIRST_CALL_MOVED_ON_NOTICE };
   if (outcome === "do_not_contact") {
     if (unsent(row)) {
       ledger.setQueueStatus({
@@ -1447,14 +1491,8 @@ function settleFirstCall(
         channel: "call",
       });
     }
-    // Left as it is: held by a send, or already emailed. Closed by a call is no news.
     const now = reached ? null : ledger.getQueueRow(row.id);
-    const missed =
-      !!now &&
-      (now.status === "sent"
-        ? now.channel !== "call"
-        : now.status === "pending" || now.status === "approved");
-    return { reached, ...(missed ? { notice: FIRST_CALL_NOT_STOPPED_NOTICE } : {}) };
+    return { reached, ...(notStopped(now) ? { notice: FIRST_CALL_NOT_STOPPED_NOTICE } : {}) };
   }
   const email = queueRowEmail(safeParseJsonRecord(row.payload_json) ?? {}) != null;
   if (isCallConversation(previous)) {
