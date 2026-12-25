@@ -398,6 +398,25 @@ describe("what the draft and its prompt are checked for", () => {
     expect(emailMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not hold a confirmed next step that names the year's end, days before it", async () => {
+    // Inside the last 14 days of the quarter, when a cadence email's year-end deadline is held.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T12:00:00.000Z") });
+    try {
+      const callId = logCall(prospect(), "interested", {
+        ...NOTES,
+        nextStep: "Send the proposal before year-end.",
+      });
+      responses.push(DRAFT.replace("by Friday", "before year-end"));
+      const followup = await draftCallFollowup({ callId, actor: OWNER });
+      expect(followup.body).toContain("is on its way before year-end.");
+      expect(followup.flags).toEqual([]);
+      expect(prompts).toHaveLength(1);
+      expect((await sendCallFollowup({ callId, actor: OWNER, revision: 1 })).sentAt).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says an offer not known to be the one made on the call is only the one in force when it was logged", async () => {
     const prospectId = prospect();
     // Logged with no brief named: the call keeps the offer then in force, unverified.
@@ -1171,6 +1190,18 @@ describe("a follow-up after a call that was the first touch", () => {
     ]);
     expect(ledger.listCadencesForProspect(prospectId)).toEqual([]);
     expect(ledger.getQueueRow(id)).toMatchObject({ status: "sent", channel: "call" });
+  });
+
+  it("is not held for a new thread's subject that says it is following up", async () => {
+    const { id, prospectId } = firstCall();
+    const callId = log(prospectId, { outcome: "interested", firstTouchQueueId: id, ...NOTES });
+    responses.push(DRAFT.replace("renewals outline", "Following up on our call"));
+    const followup = await draftCallFollowup({ callId, actor: OWNER });
+    expect(followup).toMatchObject({ subject: "Following up on our call", flags: [] });
+    // One completion: no repair turn asks for another subject.
+    expect(prompts).toHaveLength(1);
+    expect((await sendCallFollowup({ callId, actor: OWNER, revision: 1 })).sentAt).toBeTruthy();
+    expect(emailMock.mock.calls[0]![0]).toMatchObject({ subject: "Following up on our call" });
   });
 
   it("is not offered when the first call reached nobody", async () => {

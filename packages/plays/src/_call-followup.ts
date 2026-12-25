@@ -58,10 +58,12 @@ const NO_PLAY = "call-followup";
 export const CALL_FOLLOWUP_STEP = -1;
 
 /**
- * A cadence follow-up check this email does not get: it must name the
- * product, and this prompt forbids introducing the product again.
+ * Cadence checks this email does not get. It states what was confirmed on a
+ * real call: its prompt forbids introducing the product again, a new thread's
+ * subject may say it is following up, and an agreed next step may name a
+ * quarter's or a year's end.
  */
-const NOT_CHECKED: readonly string[] = ["no-product-line"];
+const NOT_CHECKED: readonly string[] = ["no-product-line", "signoff-subject", "closing-period"];
 
 const OFFER_CHANGED =
   "The prospect's offer changed after this was drafted. Regenerate it to write toward the offer they have now.";
