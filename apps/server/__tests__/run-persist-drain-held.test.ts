@@ -246,3 +246,60 @@ it("a /run draft for a row on another channel is stored as before, whatever its 
     (JSON.parse(getLedger().getQueueRow(id)!.payload_json) as (typeof sent.targets)[0]).offer,
   ).toMatchObject({ offer: "new" });
 });
+
+it("a /run target that named no offer never replaces the offer its row has", () => {
+  const ledger = getLedger();
+  const offerOf = (id: number) =>
+    (JSON.parse(ledger.getQueueRow(id)!.payload_json) as { offer?: { offer: string } }).offer;
+  const run = (key: string, written: typeof OLD) => {
+    // The target omits the offer: the page loaded the row before it had one.
+    const sent = { dryRun: true, targets: [{}], dedupeKeys: [key] };
+    return persistDraftsToQueue({
+      playName: "stack-consolidation",
+      drafted: [{ ...drafted, sent: false, offer: written, offerCandidates: [written] }],
+      dryRun: true,
+      indexToDedupeKey: new Map([[0, key]]),
+      revisions: queueRevisionsFor("stack-consolidation", sent),
+      submittedOffers: queueOffersFor(sent),
+    });
+  };
+  // The row gained an offer before the request; the play wrote another from scratch.
+  const gained = queued("gained-offer", NEW);
+  expect(run("gained-offer", OLD)).toEqual([
+    { index: 0, reason: `The row has an offer this run did not load. ${RERUN}` },
+  ]);
+  expect(offerOf(gained)).toMatchObject({ offer: "new" });
+  expect(draftOf(gained)).toBeNull();
+  // The play wrote from the row's own offer: nothing to replace, the draft is stored.
+  expect(run("gained-offer", NEW)).toEqual([]);
+  expect(draftOf(gained)).not.toBeNull();
+  // A row with no offer has none to replace: the one the play wrote goes on with its draft.
+  const bare = queued("no-offer-yet", null);
+  expect(run("no-offer-yet", NEW)).toEqual([]);
+  expect(offerOf(bare)).toMatchObject({ offer: "new" });
+  expect(draftOf(bare)).not.toBeNull();
+});
+
+it("a /run never writes an offer onto a row that did not exist when it was checked", () => {
+  const ledger = getLedger();
+  const sent = { dryRun: true, targets: [{ offer: OLD }], dedupeKeys: ["appears-later"] };
+  // Checked before the row exists: there is no revision to bind the draft to.
+  const revisions = queueRevisionsFor("stack-consolidation", sent);
+  const submittedOffers = queueOffersFor(sent);
+  expect(revisions.size).toBe(0);
+  const id = queued("appears-later", OLD);
+  const refused = persistDraftsToQueue({
+    playName: "stack-consolidation",
+    drafted: [{ ...drafted, sent: false, offer: NEW, offerCandidates: [NEW] }],
+    dryRun: true,
+    indexToDedupeKey: new Map([[0, "appears-later"]]),
+    revisions,
+    submittedOffers,
+  });
+  // As on main: the draft is stored, and the row's offer is its own.
+  expect(refused).toEqual([]);
+  expect(draftOf(id)).toMatchObject({ body: "written from the old offer" });
+  expect(JSON.parse(ledger.getQueueRow(id)!.payload_json)).toMatchObject({
+    offer: { offer: "old" },
+  });
+});

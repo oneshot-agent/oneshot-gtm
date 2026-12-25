@@ -900,9 +900,11 @@ export function persistDraftsToQueue(input: {
       ledger.inTransaction(() => {
         const current = ledger.getQueueRow(row.id) ?? row;
         // Other channels' rows keep whatever draft a run leaves them, as before.
-        if (!draft.sent && channelOf(current.channel) === "email") {
-          const started = input.revisions?.get(index);
-          if (started !== undefined && (current.revision ?? 0) !== started)
+        // So does a row that did not exist when the run was checked: nothing
+        // was read of it, so its draft is stored and its offer never written.
+        const started = input.revisions?.get(index);
+        if (!draft.sent && started !== undefined && channelOf(current.channel) === "email") {
+          if ((current.revision ?? 0) !== started)
             return refuse(`The row changed while its draft was being written. ${RERUN}`);
           const payload = storedPayload(current.payload_json);
           const rowOffer = isJsonContainer(payload["offer"])
@@ -913,8 +915,11 @@ export function persistDraftsToQueue(input: {
           const submitted = input.submittedOffers?.get(index);
           if (submitted !== undefined && submitted !== rowKey)
             return refuse(`The row's offer changed after this page loaded it. ${RERUN}`);
-          // The run wrote a fresh offer: it goes on the row with the draft written from it.
+          // The run wrote a fresh offer: it goes on the row with the draft written
+          // from it, but replaces an offer only for a target that named that offer.
           if (draft.offer && ledger.offerVersionKey({ ...draft.offer }) !== rowKey) {
+            if (submitted === undefined && rowKey !== null)
+              return refuse(`The row has an offer this run did not load. ${RERUN}`);
             const candidates = draft.offerCandidates ?? offerCandidatesOf(payload);
             const patch = activeOfferPatch(rowOffer, draft.offer, candidates);
             if (!ledger.patchLiveQueuePayload({ id: row.id, patch }))
