@@ -55,7 +55,6 @@ function call(
   opts: {
     version?: number | null;
     at?: string;
-    play?: string;
     objection?: string;
     nextStep?: string;
   } = {},
@@ -64,7 +63,6 @@ function call(
     prospectId,
     startedAt: opts.at ?? "2026-11-02T10:00:00Z",
     outcome,
-    ...(opts.play ? { playName: opts.play } : {}),
     offer: opts.version === undefined ? null : snapshot(opts.version),
     ...(opts.objection ? { objection: opts.objection } : {}),
     ...(opts.nextStep ? { nextStep: opts.nextStep } : {}),
@@ -72,15 +70,15 @@ function call(
 }
 
 /** Record a deal outcome as if at `at` (`YYYY-MM-DD HH:MM:SS`, the form the column keeps). */
-function deal(prospectId: number, outcome: DealOutcome, at: string, play?: string): number {
-  const id = ledger.recordOutcome({ prospectId, outcome, ...(play ? { playName: play } : {}) });
+function deal(prospectId: number, outcome: DealOutcome, at: string): number {
+  const id = ledger.recordOutcome({ prospectId, outcome });
   rawDb().prepare("UPDATE deal_outcomes SET recorded_at = ? WHERE id = ?").run(at, id);
   return id;
 }
 
 const stamp = (id: number) =>
   rawDb()
-    .query("SELECT named_offer_id, named_offer_version, offer_key FROM deal_outcomes WHERE id = ?")
+    .query("SELECT named_offer_id, named_offer_version FROM deal_outcomes WHERE id = ?")
     .get(id);
 
 const row = (version: number | null) =>
@@ -94,7 +92,7 @@ describe("migration 73", () => {
     ledger.close();
     const raw = new Database(path);
     const before = raw.query("SELECT * FROM deal_outcomes").all() as Record<string, unknown>[];
-    for (const column of ["named_offer_id", "named_offer_version", "offer_key"]) {
+    for (const column of ["named_offer_id", "named_offer_version"]) {
       raw.exec(`ALTER TABLE deal_outcomes DROP COLUMN ${column}`);
       for (const r of before) delete r[column];
     }
@@ -105,12 +103,7 @@ describe("migration 73", () => {
     const db = rawDb();
     expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: LEDGER_SCHEMA_VERSION });
     expect(db.query("SELECT * FROM deal_outcomes").all()).toEqual(
-      before.map((r) => ({
-        ...r,
-        named_offer_id: null,
-        named_offer_version: null,
-        offer_key: null,
-      })),
+      before.map((r) => ({ ...r, named_offer_id: null, named_offer_version: null })),
     );
     expect(before).toMatchObject([{ outcome: "deal_won", amount_usd: 900, notes: "signed" }]);
   });
@@ -143,7 +136,6 @@ describe("the offer a deal outcome is recorded under", () => {
     expect(stamp(ledger.recordOutcome({ prospectId: p, outcome: "pilot_paid" }))).toEqual({
       named_offer_id: named.id,
       named_offer_version: 2,
-      offer_key: "key-2",
     });
   });
 
@@ -152,22 +144,21 @@ describe("the offer a deal outcome is recorded under", () => {
     sequence(p, "job-change", 2);
     call(p, "no_answer", { version: 1 });
     const id = ledger.recordOutcome({ prospectId: p, outcome: "deal_won" });
-    expect(stamp(id)).toMatchObject({ named_offer_id: named.id, named_offer_version: 2 });
-    expect(stamp(id)).toMatchObject({
-      offer_key: ledger.offerVersionKey({
-        offer: "reopen your stalled deals",
-        steps: "review the batch",
-      }),
-    });
+    expect(stamp(id)).toEqual({ named_offer_id: named.id, named_offer_version: 2 });
   });
 
-  it("reads the play named, and an offer fitted from no named offer keeps only its key", () => {
+  it("reads the play named, and is null for an offer fitted from no named offer", () => {
     const p = prospect();
     sequence(p, "job-change", 2);
     sequence(p, "show-hn", null);
-    const id = ledger.recordOutcome({ prospectId: p, playName: "show-hn", outcome: "deal_lost" });
-    expect(stamp(id)).toMatchObject({ named_offer_id: null, named_offer_version: null });
-    expect((stamp(id) as { offer_key: string | null }).offer_key).toMatch(/^[0-9a-f]{16}$/);
+    const lost = ledger.recordOutcome({ prospectId: p, playName: "show-hn", outcome: "deal_lost" });
+    expect(stamp(lost)).toEqual({ named_offer_id: null, named_offer_version: null });
+    const won = ledger.recordOutcome({
+      prospectId: p,
+      playName: "job-change",
+      outcome: "deal_won",
+    });
+    expect(stamp(won)).toEqual({ named_offer_id: named.id, named_offer_version: 2 });
   });
 
   it("is null with no call and no sequence offer", () => {
@@ -181,7 +172,6 @@ describe("the offer a deal outcome is recorded under", () => {
     expect(stamp(ledger.recordOutcome({ prospectId: p, outcome: "ghosted" }))).toEqual({
       named_offer_id: null,
       named_offer_version: null,
-      offer_key: null,
     });
   });
 });
@@ -328,6 +318,41 @@ describe("offerVersionStats", () => {
     expect(row(null)).toMatchObject({ paidPilots: 2, openPilots: 1, contracts: 0, losses: 1 });
   });
 
+  it("counts no loss once a pilot or a contract follows it", () => {
+    const [viaPilot, direct] = [prospect(), prospect()] as const;
+    deal(viaPilot, "ghosted", "2026-11-01 10:00:00");
+    deal(viaPilot, "pilot_paid", "2026-11-05 10:00:00");
+    deal(viaPilot, "deal_won", "2026-11-09 10:00:00");
+    expect(row(null)).toMatchObject({ paidPilots: 1, openPilots: 0, contracts: 1, losses: 0 });
+    deal(direct, "ghosted", "2026-11-01 10:00:00");
+    deal(direct, "deal_won", "2026-11-09 10:00:00");
+    expect(row(null)).toMatchObject({ contracts: 2, losses: 0 });
+  });
+
+  it("still counts a loss recorded after a win, beside the contract", () => {
+    const p = prospect();
+    deal(p, "deal_won", "2026-11-01 10:00:00");
+    deal(p, "deal_lost", "2026-11-09 10:00:00");
+    expect(row(null)).toMatchObject({ contracts: 1, losses: 1 });
+  });
+
+  it("counts a pilot that was then lost as a loss, and not as open", () => {
+    const p = prospect();
+    deal(p, "pilot_paid", "2026-11-01 10:00:00");
+    deal(p, "deal_lost", "2026-11-09 10:00:00");
+    expect(row(null)).toMatchObject({ paidPilots: 1, openPilots: 0, contracts: 0, losses: 1 });
+  });
+
+  it("keeps only a prospect's latest pilot open when they paid under two versions", () => {
+    const p = prospect();
+    call(p, "interested", { version: 1, at: "2026-11-01T10:00:00Z" });
+    deal(p, "pilot_paid", "2026-11-02 10:00:00");
+    call(p, "interested", { version: 2, at: "2026-11-03T10:00:00Z" });
+    deal(p, "pilot_paid", "2026-11-04 10:00:00");
+    expect(row(1)).toMatchObject({ paidPilots: 1, openPilots: 0 });
+    expect(row(2)).toMatchObject({ paidPilots: 1, openPilots: 1 });
+  });
+
   it("gives the median days from first call to contract for 1, 2 and 3 contracts, else null", () => {
     const contract = (days: number): void => {
       const p = prospect();
@@ -357,26 +382,22 @@ describe("offerVersionStats", () => {
     expect(row(1)).toMatchObject({ contracts: 0, medianDaysToContract: null });
   });
 
-  it("filters by play and by date, and puts unstamped outcomes with no named offer", () => {
+  it("filters by date, and puts unstamped outcomes with no named offer", () => {
     const [a, b] = [prospect(), prospect()] as const;
-    call(a, "interested", { version: 1, at: "2026-11-01T10:00:00Z", play: "job-change" });
-    call(b, "interested", { version: 1, at: "2026-11-20T10:00:00Z", play: "show-hn" });
-    deal(a, "pilot_paid", "2026-11-02 10:00:00", "job-change");
-    deal(b, "deal_won", "2026-11-25 10:00:00", "show-hn");
+    call(a, "interested", { version: 1, at: "2026-11-01T10:00:00Z" });
+    call(b, "interested", { version: 1, at: "2026-11-20T10:00:00Z" });
+    deal(a, "pilot_paid", "2026-11-02 10:00:00");
+    deal(b, "deal_won", "2026-11-25 10:00:00");
     rawDb().exec("UPDATE deal_outcomes SET named_offer_id = NULL, named_offer_version = NULL");
     expect(ledger.offerVersionStats().map((r) => [r.named?.version ?? null, r.attempts])).toEqual([
       [1, 2],
       [null, 0],
     ]);
     expect(row(null)).toMatchObject({ paidPilots: 1, openPilots: 1, contracts: 1 });
-    expect(ledger.offerVersionStats({ playName: "show-hn" })).toMatchObject([
-      { named: { version: 1 }, attempts: 1 },
-      { named: null, paidPilots: 0, contracts: 1 },
-    ]);
     expect(ledger.offerVersionStats({ sinceIso: "2026-11-10T00:00:00.000Z" })).toMatchObject([
       { named: { version: 1 }, attempts: 1 },
       { named: null, paidPilots: 0, contracts: 1 },
     ]);
-    expect(ledger.offerVersionStats({ playName: "none-such" })).toEqual([]);
+    expect(ledger.offerVersionStats({ sinceIso: "2026-12-01T00:00:00.000Z" })).toEqual([]);
   });
 });

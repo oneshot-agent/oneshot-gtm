@@ -15,11 +15,7 @@ import {
   type OfferNoteCount,
   type OfferVersionStats,
 } from "@oneshot-gtm/shared-types";
-import {
-  latestSentPlayForProspect,
-  listCadencesForProspect,
-  offerVersionKey,
-} from "./ledger-cadence.ts";
+import { latestSentPlayForProspect, listCadencesForProspect } from "./ledger-cadence.ts";
 import { getCallOffer } from "./ledger-calls.ts";
 import { sqliteToIso, toSqliteUtc } from "./time.ts";
 
@@ -40,15 +36,16 @@ const namedOf = (value: unknown): NamedOfferRef | null =>
   isNamedOfferRef(value) ? { id: value.id, version: value.version } : null;
 
 /**
- * The offer a deal outcome is recorded under: the one the prospect's latest
- * conversation call kept, else the offer their sequence carries now (the
- * play named, else their active one, else the last one sent, as a call brief
- * picks it). Nulls when neither has an offer.
+ * The named offer version a deal outcome is recorded under: the one the
+ * offer of the prospect's latest conversation call was fitted from, else the
+ * one of the offer their sequence carries now (the play named, else their
+ * active one, else the last one sent, as a call brief picks it). Null when
+ * that offer was fitted from none, or there is no offer.
  */
 export function prospectOfferStamp(
   db: Database,
   input: { prospectId: number; playName?: string | null },
-): { named: NamedOfferRef | null; offerKey: string | null } {
+): NamedOfferRef | null {
   const spoke = CALL_CONVERSATION_OUTCOMES.map(() => "?").join(", ");
   const call = db
     .query(
@@ -57,7 +54,7 @@ export function prospectOfferStamp(
     )
     .get(input.prospectId, ...CALL_CONVERSATION_OUTCOMES) as { id: number } | null;
   const kept = call ? getCallOffer(db, call.id) : null;
-  if (kept) return { named: kept.named ?? null, offerKey: kept.key };
+  if (kept) return kept.named ?? null;
 
   const cadences = listCadencesForProspect(db, input.prospectId);
   const playName =
@@ -66,15 +63,13 @@ export function prospectOfferStamp(
     latestSentPlayForProspect(db, input.prospectId);
   const stored = parseObject(cadences.find((c) => c.play_name === playName)?.offer_json)?.["offer"];
   const offer = stored && typeof stored === "object" ? (stored as Record<string, unknown>) : null;
-  const offerKey = typeof offer?.["steps"] === "string" ? offerVersionKey(db, offer) : null;
-  return offerKey
-    ? { named: namedOf(offer?.["named"]), offerKey }
-    : { named: null, offerKey: null };
+  const text = offer?.["offer"];
+  const has = typeof text === "string" && !!text.trim() && typeof offer?.["steps"] === "string";
+  return has ? namedOf(offer?.["named"]) : null;
 }
 
 interface CallRow {
   prospect_id: number;
-  play_name: string | null;
   started_at: string;
   outcome: string;
   objection: string | null;
@@ -85,7 +80,6 @@ interface CallRow {
 
 interface OutcomeRow {
   prospect_id: number;
-  play_name: string | null;
   outcome: string;
   recorded_at: string;
   named_offer_id: string | null;
@@ -136,23 +130,23 @@ function median(values: number[]): number | null {
 /**
  * One row per named offer version a logged call or a pilot, contract or loss
  * was made under, then one for those made with no named offer
- * (`GET /api/measure/offers`). `sinceIso` and `playName` filter calls by when
- * they started and outcomes by when they were recorded. Whether a pilot is
- * open, and a prospect's first call, are read from the whole history.
+ * (`GET /api/measure/offers`). `sinceIso` keeps the calls started and the
+ * outcomes recorded since then. Whether a pilot is open or a prospect lost,
+ * and their first call, are read from the whole history.
  */
 export function offerVersionStats(
   db: Database,
-  opts: { sinceIso?: string; playName?: string } = {},
+  opts: { sinceIso?: string } = {},
 ): OfferVersionStats[] {
   const calls = db
     .query(
-      `SELECT prospect_id, play_name, started_at, outcome, objection, next_step, offer_key, offer_json
+      `SELECT prospect_id, started_at, outcome, objection, next_step, offer_key, offer_json
          FROM calls WHERE outcome IS NOT NULL ORDER BY started_at ASC, id ASC`,
     )
     .all() as CallRow[];
   const outcomes = db
     .query(
-      `SELECT prospect_id, play_name, outcome, recorded_at, named_offer_id, named_offer_version
+      `SELECT prospect_id, outcome, recorded_at, named_offer_id, named_offer_version
          FROM deal_outcomes WHERE outcome IN ('pilot_paid', 'deal_won', 'deal_lost', 'ghosted')
         ORDER BY recorded_at ASC, id ASC`,
     )
@@ -186,7 +180,6 @@ export function offerVersionStats(
     const first = `${keyOf(named)}\n${call.prospect_id}`;
     if (!firstCall.has(first)) firstCall.set(first, Date.parse(call.started_at));
     if (opts.sinceIso && call.started_at < opts.sinceIso) continue;
-    if (opts.playName && call.play_name !== opts.playName) continue;
     const bucket = bucketOf(named);
     bucket.attempts += 1;
     if (isCallConversation(call.outcome as CallOutcome)) bucket.conversations += 1;
@@ -194,23 +187,28 @@ export function offerVersionStats(
     addNote(bucket.nextSteps, call.next_step, call.started_at);
   }
 
-  // Positions in `outcomes` are the order they were recorded in.
-  const lastClose = new Map<number, number>();
+  // Positions in `outcomes` are the order they were recorded in. Per prospect:
+  // their last pilot, last loss, and last won deal.
   const lastPilot = new Map<number, number>();
+  const lastLoss = new Map<number, number>();
+  const lastWon = new Map<number, number>();
   for (const [at, o] of outcomes.entries()) {
-    (o.outcome === "pilot_paid" ? lastPilot : lastClose).set(o.prospect_id, at);
+    const kind =
+      o.outcome === "pilot_paid" ? lastPilot : o.outcome === "deal_won" ? lastWon : lastLoss;
+    kind.set(o.prospect_id, at);
   }
-  const closedSince = (prospectId: number, at: number): boolean =>
-    (lastClose.get(prospectId) ?? -1) > at;
-  const pilotOpen = (prospectId: number): boolean => {
-    const at = lastPilot.get(prospectId);
-    return at !== undefined && !closedSince(prospectId, at);
-  };
+  const pilotAt = (p: number): number => lastPilot.get(p) ?? -1;
+  const lossAt = (p: number): number => lastLoss.get(p) ?? -1;
+  const wonAt = (p: number): number => lastWon.get(p) ?? -1;
+  // Only a prospect's latest pilot can be open, and only with no contract or loss since.
+  const pilotOpen = (p: number, at: number): boolean =>
+    pilotAt(p) === at && at > wonAt(p) && at > lossAt(p);
+  // Lost only while no pilot or contract came after their last loss.
+  const lost = (p: number): boolean => lossAt(p) > Math.max(pilotAt(p), wonAt(p));
 
   const since = opts.sinceIso ? toSqliteUtc(opts.sinceIso) : null;
   for (const [at, o] of outcomes.entries()) {
     if (since && o.recorded_at < since) continue;
-    if (opts.playName && o.play_name !== opts.playName) continue;
     const bucket = bucketOf(namedOf({ id: o.named_offer_id, version: o.named_offer_version }));
     if (o.outcome === "pilot_paid") bucket.pilots.set(o.prospect_id, at);
     else if (o.outcome !== "deal_won") bucket.losses.add(o.prospect_id);
@@ -222,9 +220,9 @@ export function offerVersionStats(
   const rows: OfferVersionStats[] = [];
   for (const [key, b] of buckets) {
     const days: number[] = [];
-    for (const [prospectId, wonAt] of b.contracts) {
+    for (const [prospectId, signed] of b.contracts) {
       const first = firstCall.get(`${key}\n${prospectId}`);
-      if (first !== undefined && wonAt >= first) days.push((wonAt - first) / DAY_MS);
+      if (first !== undefined && signed >= first) days.push((signed - first) / DAY_MS);
     }
     const row: OfferVersionStats = {
       named: b.named,
@@ -233,10 +231,9 @@ export function offerVersionStats(
       objections: topNotes(b.objections),
       nextSteps: topNotes(b.nextSteps),
       paidPilots: b.pilots.size,
-      openPilots: [...b.pilots].filter(([p, at]) => !closedSince(p, at)).length,
+      openPilots: [...b.pilots].filter(([p, at]) => pilotOpen(p, at)).length,
       contracts: b.contracts.size,
-      // A prospect whose pilot is still open has not been lost.
-      losses: [...b.losses].filter((p) => !pilotOpen(p)).length,
+      losses: [...b.losses].filter(lost).length,
       medianDaysToContract: median(days),
     };
     if (row.attempts + row.paidPilots + row.contracts + row.losses > 0) rows.push(row);

@@ -753,7 +753,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         outcome TEXT NOT NULL,
         amount_usd REAL,
         notes TEXT,
-        recorded_at TEXT NOT NULL DEFAULT (datetime('now')), named_offer_id TEXT, named_offer_version INTEGER, offer_key TEXT,
+        recorded_at TEXT NOT NULL DEFAULT (datetime('now')), named_offer_id TEXT, named_offer_version INTEGER,
         FOREIGN KEY(prospect_id) REFERENCES prospects(id)
       )",
       "tbl_name": "deal_outcomes",

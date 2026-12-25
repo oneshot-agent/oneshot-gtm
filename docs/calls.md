@@ -112,7 +112,7 @@ A field counts as suggested while its text started from the transcript, even aft
 
 ## Results by offer
 
-**Measure → Offers** shows what each version of a named offer led to: one row per version, and one for calls and deals made with no named offer. A call counts under the version it kept, and a deal under the version it was recorded under, so editing a named offer starts a new row and leaves the old one as it was. The time range picked on Measure applies.
+**Measure → Offers** shows what each version of a named offer led to: one row per version, and one for calls and deals made with no named offer. A call counts under the version it kept, and a deal under the version it was recorded under, so editing a named offer starts a new row and leaves the old one as it was. The time range picked on Measure applies. Under a time range, paid and open pilots are those paid inside the range; a contract or loss inside the range counts even when its pilot was paid before it.
 
 | Column                  | What it counts                                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------- |

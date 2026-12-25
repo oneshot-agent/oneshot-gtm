@@ -1518,10 +1518,9 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     version: 73,
     name: "deal-outcome-offer",
     up: (db) => {
-      // The offer a deal outcome is recorded under. Rows written before stay null.
+      // The named offer version a deal outcome is recorded under. Rows written before stay null.
       addColumnIfMissing(db, "deal_outcomes", "named_offer_id", "TEXT");
       addColumnIfMissing(db, "deal_outcomes", "named_offer_version", "INTEGER");
-      addColumnIfMissing(db, "deal_outcomes", "offer_key", "TEXT");
     },
   },
 ];

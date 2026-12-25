@@ -77,7 +77,6 @@ describe("POST /api/measure/outcome", () => {
         amount_usd: 1500,
         named_offer_id: named.id,
         named_offer_version: 2,
-        offer_key: `key-${named.id}-2`,
       });
     } finally {
       db.close();
@@ -135,10 +134,9 @@ describe("GET /api/measure/offers", () => {
     ]);
   });
 
-  it("takes the call panel's filters and refuses the same bad ones", async () => {
+  it("takes the call panel's time range and refuses the same bad ones", async () => {
     const prospectId = getLedger().upsertProspect({ email: "ellis@acme.test" });
     call(prospectId, named.id, 1);
-    expect(await offers("?play=job-change")).toEqual([]);
     expect(await offers("?sinceDays=7")).toEqual([]);
     const bad = (qs: string): number =>
       measureOffers(new Request(`http://localhost/api/measure/offers${qs}`)).status;

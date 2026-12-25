@@ -119,8 +119,33 @@ export function measureLinkedIn(req: Request): Response {
   return jsonResponse(view, 200, req);
 }
 
-/** The `sinceDays` and `play` filters of the call panels, or the 400 that refuses them. */
-function readCallFilters(req: Request): { sinceIso?: string; playName?: string } | Response {
+/**
+ * Results by named offer version (`GET /api/measure/offers`), each with the
+ * offer's name as configured now. Filter: `sinceDays`.
+ */
+export function measureOffers(req: Request): Response {
+  const sinceDays = readPeriodDays(req);
+  const since = sinceDays == null ? null : new Date(Date.now() - sinceDays * 24 * 3600 * 1000);
+  if (sinceDays != null && sinceDays <= 0) {
+    return jsonResponse({ error: "sinceDays must be a positive number" }, 400, req);
+  }
+  if (since && !Number.isFinite(since.getTime())) {
+    return jsonResponse({ error: "sinceDays is out of range" }, 400, req);
+  }
+  const names = new Map(namedOffersOf(loadConfig()).map((o) => [o.id, o.name]));
+  const payload: OfferMeasureView = {
+    offers: getLedger()
+      .offerVersionStats(since ? { sinceIso: since.toISOString() } : {})
+      .map((row) => Object.assign(row, { name: (row.named && names.get(row.named.id)) || null })),
+  };
+  return jsonResponse(payload, 200, req);
+}
+
+/**
+ * Call funnel split by script technique (`GET /api/measure/calls`).
+ * Filters: `sinceDays`, `play`.
+ */
+export function measureCalls(req: Request): Response {
   const url = new URL(req.url);
   const sinceDays = readPeriodDays(req);
   if (sinceDays != null && sinceDays <= 0) {
@@ -135,33 +160,10 @@ function readCallFilters(req: Request): { sinceIso?: string; playName?: string }
     sinceIso = sinceDate.toISOString();
   }
   const playName = url.searchParams.get("play")?.trim() || undefined;
-  return { ...(sinceIso ? { sinceIso } : {}), ...(playName ? { playName } : {}) };
-}
-
-/**
- * Results by named offer version (`GET /api/measure/offers`), each with the
- * offer's name as configured now. Filters: `sinceDays`, `play`.
- */
-export function measureOffers(req: Request): Response {
-  const filters = readCallFilters(req);
-  if (filters instanceof Response) return filters;
-  const names = new Map(namedOffersOf(loadConfig()).map((o) => [o.id, o.name]));
-  const payload: OfferMeasureView = {
-    offers: getLedger()
-      .offerVersionStats(filters)
-      .map((row) => Object.assign(row, { name: (row.named && names.get(row.named.id)) || null })),
-  };
-  return jsonResponse(payload, 200, req);
-}
-
-/**
- * Call funnel split by script technique (`GET /api/measure/calls`).
- * Filters: `sinceDays`, `play`.
- */
-export function measureCalls(req: Request): Response {
-  const filters = readCallFilters(req);
-  if (filters instanceof Response) return filters;
-  const stats = getLedger().callTechniqueStats(filters);
+  const stats = getLedger().callTechniqueStats({
+    ...(sinceIso ? { sinceIso } : {}),
+    ...(playName ? { playName } : {}),
+  });
   let workspace = DEFAULT_WORKSPACE;
   try {
     workspace = workspaceNameForHome(configDir()) ?? DEFAULT_WORKSPACE;
