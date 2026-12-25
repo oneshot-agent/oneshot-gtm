@@ -542,7 +542,7 @@ export function cachedBriefTechnique(
 }
 
 /** The play a brief outside a call step is written for: the one named, else their live or last one. */
-function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
+export function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
   const ledger = getLedger();
   return (
     playName ||

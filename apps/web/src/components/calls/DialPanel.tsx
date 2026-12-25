@@ -66,6 +66,7 @@ import {
   type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
+import { CallFollowupCard } from "./CallFollowupCard.tsx";
 import { CallScript, CallContext } from "./CallScript.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 export { TranscriptView } from "./TranscriptView.tsx";
@@ -1126,6 +1127,7 @@ export function CallHistory({
                     />
                   </details>
                 ))}
+              {!masked && <CallFollowupCard call={c} me={me} />}
               {canDiscard && (
                 <Button
                   variant="ghost"

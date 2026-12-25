@@ -2767,6 +2767,7 @@ export * from "./linkedin-measure.ts";
 export * from "./offer-similarity.ts";
 export * from "./linkedin-template.ts";
 export * from "./calls.ts";
+export * from "./call-followup.ts";
 export * from "./prospect-metrics.ts";
 
 /** GET /api/linkedin/invites: LinkedIn invites left today (workspace share and account). */

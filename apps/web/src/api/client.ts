@@ -8,6 +8,7 @@ import type { OnboardingStatus } from "@oneshot-gtm/shared-types";
 import type { RoleGroup, SizeBucket } from "@oneshot-gtm/shared-types";
 import type {
   CallBrief,
+  CallFollowupResponse,
   CallListResponse,
   CallRecordView,
   CallScriptStyle,
@@ -17,6 +18,7 @@ import type {
   CallsMeResponse,
   LogCallRequest,
   MemberPhoneView,
+  SaveCallFollowupRequest,
   StartCallRequest,
 } from "@oneshot-gtm/shared-types";
 import type { CodeAnswer, SourceRepoTestResult } from "@oneshot-gtm/shared-types";
@@ -184,10 +186,14 @@ export interface EmployerConfirmation {
   key: string;
 }
 
-export async function postJson<T>(path: string, body: unknown): Promise<T> {
+export async function postJson<T>(
+  path: string,
+  body: unknown,
+  method: "POST" | "PUT" = "POST",
+): Promise<T> {
   if (IS_DEMO) demoWrite(path);
   const res = await fetch(BASE + path, {
-    method: "POST",
+    method,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -682,6 +688,14 @@ export const api = {
   stopRecording: (id: number) => postJson<CallRecordView>(`/calls/${id}/stop-recording`, {}),
   /** The prospect declined recording: delete it and its transcript. */
   discardRecording: (id: number) => postJson<CallRecordView>(`/calls/${id}/discard-recording`, {}),
+  /** The follow-up email of a logged call: read, draft (or regenerate `revision`), edit, send. */
+  callFollowup: (id: number) => getJson<CallFollowupResponse>(`/calls/${id}/followup`),
+  draftCallFollowup: (id: number, revision?: number) =>
+    postJson<CallFollowupResponse>(`/calls/${id}/followup`, revision ? { revision } : {}),
+  saveCallFollowup: (id: number, req: SaveCallFollowupRequest) =>
+    postJson<CallFollowupResponse>(`/calls/${id}/followup`, req, "PUT"),
+  sendCallFollowup: (id: number, revision: number) =>
+    postJson<CallFollowupResponse>(`/calls/${id}/followup/send`, { revision }),
   logMeetingOutcome: (req: LogMeetingOutcomeRequest) =>
     postJson<{ ok: boolean }>("/meetings/outcome", req),
   confirmMeetingMatch: (req: ConfirmMeetingMatchRequest) =>

@@ -1,0 +1,763 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Database } from "bun:sqlite";
+import type { CallOutcome, LogCallRequest } from "@oneshot-gtm/shared-types";
+
+// The follow-up email of a logged call, on a real in-memory ledger and the
+// real send path: only the model and the provider SDK are stubbed, so a
+// refusal is the send's own and a dispatch is a call to the provider.
+
+let cfg: Record<string, unknown> = {};
+const responses: string[] = [];
+const prompts: string[] = [];
+/** Runs while the model is "writing". */
+let duringComplete: (() => void) | null = null;
+
+const emailMock = vi.hoisted(() =>
+  vi.fn(async (_opts: Record<string, unknown>) => ({
+    status: "sent",
+    request_id: "req-followup",
+    cost: 0,
+    email: { id: "mail-followup", provider_message_id: "mail-followup", status: "sent" },
+  })),
+);
+vi.mock("../../core/node_modules/@oneshot-agent/sdk", () => ({
+  OneShot: class {
+    address = "0x-test-wallet";
+    email = emailMock;
+  },
+  ValidationError: class extends Error {},
+}));
+
+vi.mock("../../core/src/config.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../core/src/config.ts")>(
+    "../../core/src/config.ts",
+  );
+  return {
+    ...actual,
+    loadConfig: () => ({ ...actual.loadConfig(), ...cfg }),
+    currentDoNotContact: () => actual.doNotContactOf(cfg),
+  };
+});
+vi.mock("../../core/src/ledger.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../core/src/ledger.ts")>(
+    "../../core/src/ledger.ts",
+  );
+  return { ...actual, getLedger: () => ledger };
+});
+vi.mock("@oneshot-gtm/intel", async () => {
+  const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
+  return {
+    ...actual,
+    complete: async (input: { messages: Array<{ role: string; content: string }> }) => {
+      prompts.push(input.messages.map((m) => m.content).join("\n"));
+      duringComplete?.();
+      const next = responses.shift();
+      if (next === undefined) throw new Error("no more responses");
+      return { content: next, provider: "t", model: "t" };
+    },
+  };
+});
+
+const { Ledger } = await import("../../core/src/ledger.ts");
+const { outboundSendKey, sendEmail } = await import("../../core/src/oneshot.ts");
+const { recordCall } = await import("../src/_calls.ts");
+const {
+  CALL_FOLLOWUP_STEP,
+  CallFollowupError,
+  callFollowupFor,
+  draftCallFollowup,
+  saveCallFollowup,
+  sendCallFollowup,
+} = await import("../src/_call-followup.ts");
+
+let ledger: InstanceType<typeof Ledger>;
+/** Payment holds and contact touches are kept per send key outside the ledger: fresh for each test. */
+let shared: string;
+const sharedBefore = process.env["ONESHOT_GTM_SHARED"];
+const PLAY = "__followup";
+const OWNER = { email: null, role: "owner" as const };
+const SENDER = "sender-one";
+const OFFER = {
+  offer: "Audit your vendor renewals",
+  steps: "pull the contract list, flag each lapse",
+  return: "every renewal signed on time",
+  evidence: ["40 vendors renew yearly"],
+};
+const NOTES = {
+  note: "Dana runs renewals from a shared sheet.",
+  objection: "They tried a tracker last year and dropped it.",
+  currentProcess: "A spreadsheet the office manager updates monthly.",
+  nextStep: "Send the one-page outline by Friday.",
+};
+const DRAFT = JSON.stringify({
+  subject: "renewals outline",
+  body: "Hi Dana,\n\nGood to hear how the shared sheet works for renewals today. The outline we talked about is on its way by Friday.\n\nDoes Tuesday still suit you for a second look?\n\nSam Vale",
+});
+
+function prospect(email: string | null = "dana@acme.test"): number {
+  const id = ledger.upsertProspect({
+    name: "Dana Reyes",
+    email,
+    title: "Chief Operating Officer",
+    company: "Acme Freight",
+  });
+  ledger.enrollCadence({
+    prospectId: id,
+    playName: PLAY,
+    nextDueAt: "2026-03-09T10:00:00.000Z",
+    offer: { offer: OFFER, candidates: [], origin: "derived" },
+  });
+  return id;
+}
+
+function logCall(
+  prospectId: number,
+  outcome: CallOutcome = "interested",
+  extra: Partial<LogCallRequest> = NOTES,
+  member: string | null = null,
+): number {
+  const role = member == null ? "owner" : "member";
+  return recordCall(prospectId, { outcome, playName: PLAY, ...extra }, new Date(), member, role).id;
+}
+
+/** A logged conversation with confirmed notes and its drafted follow-up. */
+async function drafted(outcome: CallOutcome = "interested") {
+  const prospectId = prospect();
+  const callId = logCall(prospectId, outcome);
+  responses.push(DRAFT);
+  const followup = await draftCallFollowup({ callId, actor: OWNER });
+  return { prospectId, callId, followup };
+}
+
+/** The refusal a follow-up action ends in: its status, code and message. */
+async function refusal(
+  run: () => unknown,
+): Promise<{ status: number; code?: string; message: string }> {
+  try {
+    await run();
+  } catch (err) {
+    if (err instanceof CallFollowupError)
+      return { status: err.status, message: err.message, ...(err.code ? { code: err.code } : {}) };
+    throw err;
+  }
+  throw new Error("expected a refusal");
+}
+
+const followupEvents = (prospectId: number) =>
+  ledger
+    .listSequenceEventsForProspect(prospectId)
+    .filter((e) => e.step_index === CALL_FOLLOWUP_STEP);
+const raw = () => (ledger as unknown as { db: Database }).db;
+
+beforeEach(() => {
+  shared = mkdtempSync(join(tmpdir(), "oneshot-gtm-followup-"));
+  process.env["ONESHOT_GTM_SHARED"] = shared;
+  ledger = new Ledger(":memory:");
+  cfg = {
+    founderName: "Sam Vale",
+    productOneLiner: "Renewal tracking for operations teams",
+    productDomain: null,
+    doNotContact: null,
+    emailIdentities: [
+      {
+        id: SENDER,
+        provider: "oneshot",
+        sendingDomain: "mail.example.com",
+        maxPerDay: null,
+        warmup: null,
+      },
+    ],
+  };
+  responses.length = 0;
+  prompts.length = 0;
+  duringComplete = null;
+  emailMock.mockClear();
+  process.env["AGENT_PRIVATE_KEY"] = "0xtest";
+});
+afterEach(() => {
+  ledger.close();
+  delete process.env["AGENT_PRIVATE_KEY"];
+  process.env["ONESHOT_GTM_SHARED"] = sharedBefore;
+  rmSync(shared, { recursive: true, force: true });
+});
+
+describe("drafting a call follow-up", () => {
+  it("is offered for interested, meeting booked and not now", async () => {
+    for (const outcome of ["interested", "meeting_booked", "not_now"] as const) {
+      const { followup } = await drafted(outcome);
+      expect(followup).toMatchObject({ subject: "renewals outline", revision: 1, flags: [] });
+      expect(followup.body).toContain("Good to hear how the shared sheet works");
+      expect(followup).not.toHaveProperty("stale");
+      expect(followup).not.toHaveProperty("threaded");
+    }
+  });
+
+  it("is refused for a call that reached nobody, and never pays for a draft", async () => {
+    const prospectId = prospect();
+    for (const outcome of [
+      "no_answer",
+      "voicemail",
+      "gatekeeper",
+      "wrong_person",
+      "wrong_number",
+    ] as const) {
+      const callId = logCall(prospectId, outcome, { note: "rang out" });
+      expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER }))).toEqual({
+        status: 409,
+        message:
+          "nobody spoke with the prospect on this call, so there is no conversation to follow up",
+      });
+      expect(callFollowupFor(callId, OWNER)).toBeNull();
+    }
+    expect(prompts).toEqual([]);
+  });
+
+  it("is refused for not interested, do not contact and a call with no outcome", async () => {
+    for (const outcome of ["not_interested", "do_not_contact"] as const) {
+      const callId = logCall(prospect(`${outcome}@acme.test`), outcome);
+      expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER }))).toEqual({
+        status: 409,
+        message: "no follow-up is written for a call logged not interested or do not contact",
+      });
+    }
+    const unlogged = ledger.insertCall({
+      prospectId: prospect("lee@acme.test"),
+      startedAt: "2026-03-02T10:00:00.000Z",
+      provider: "oneshot",
+      note: "a note",
+    });
+    expect(await refusal(() => draftCallFollowup({ callId: unlogged, actor: OWNER }))).toEqual({
+      status: 409,
+      message: "log this call's outcome before writing a follow-up",
+    });
+    expect(prompts).toEqual([]);
+  });
+
+  it("is refused when nothing was confirmed, even with a transcript suggestion", async () => {
+    const callId = logCall(prospect(), "interested", {});
+    raw()
+      .prepare("UPDATE calls SET summary_json = ? WHERE id = ?")
+      .run(
+        JSON.stringify({ outcome: "interested", note: "They want a demo", commitments: [] }),
+        callId,
+      );
+    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER }))).toEqual({
+      status: 409,
+      message: "save your notes on this call first: a follow-up is written from what you confirmed",
+    });
+    expect(prompts).toEqual([]);
+  });
+
+  it("reads the confirmed notes and the call's offer, never the suggestion or another call", async () => {
+    const prospectId = prospect();
+    logCall(prospectId, "not_now", { note: "EARLIER-CALL said try again in spring" });
+    const callId = logCall(prospectId);
+    raw()
+      .prepare("UPDATE calls SET summary_json = ?, transcript_json = ? WHERE id = ?")
+      .run(
+        JSON.stringify({
+          outcome: "interested",
+          note: "SUGGESTED-NOTE they asked about pricing tiers",
+          commitments: ["SUGGESTED-PROMISE send a quote"],
+          findings: [{ label: "Concern", text: "SUGGESTED-CONCERN budget is frozen", line: 0 }],
+        }),
+        JSON.stringify([{ speaker: "prospect", text: "TRANSCRIPT-LINE hello", startSec: 0 }]),
+        callId,
+      );
+    responses.push(DRAFT);
+    await draftCallFollowup({ callId, actor: OWNER });
+    expect(prompts).toHaveLength(1);
+    const prompt = prompts[0]!;
+    for (const text of Object.values(NOTES)) expect(prompt).toContain(text);
+    expect(prompt).toContain(`CALL OFFER (what the founder offered on the call): ${OFFER.offer}`);
+    expect(prompt).toContain(`RETURN (what they get back): ${OFFER.return}`);
+    expect(prompt).toContain("PROSPECT: Dana Reyes");
+    expect(prompt).toContain("ROLE: Chief Operating Officer");
+    expect(prompt).toContain("COMPANY: Acme Freight");
+    expect(prompt).toContain("FOUNDER: Sam Vale");
+    expect(prompt).toContain("logged: Interested");
+    expect(prompt).toContain("VOICE (the founder's style settings; they bind):");
+    expect(prompt).not.toMatch(/SUGGESTED-|TRANSCRIPT-LINE|EARLIER-CALL/);
+    // No earlier email: nothing to recap.
+    expect(prompt).not.toContain("PRIOR EMAILS (already sent");
+  });
+
+  it("holds a draft that states a price, until the founder edits it out", async () => {
+    const callId = logCall(prospect());
+    const priced = JSON.stringify({
+      subject: "renewals outline",
+      body: "Hi Dana,\n\nThe outline is on its way by Friday. The audit is $500 for the first month.\n\nSam Vale",
+    });
+    // The draft, then the one repair turn, which leaves the price in.
+    responses.push(priced, priced);
+    const followup = await draftCallFollowup({ callId, actor: OWNER });
+    expect(followup.flags).toContain("hard-ban:price");
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: expect.stringContaining("draft held by lint (hard-ban:price"),
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sendStartedAt");
+    const edited = saveCallFollowup({
+      callId,
+      actor: OWNER,
+      revision: 1,
+      subject: "renewals outline",
+      body: "Hi Dana,\n\nThe outline is on its way by Friday, as promised on the call.\n\nSam Vale",
+    });
+    expect(edited).toMatchObject({ revision: 2, flags: [] });
+    expect((await sendCallFollowup({ callId, actor: OWNER, revision: 2 })).sentAt).toBeTruthy();
+    expect(emailMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a stale call follow-up", () => {
+  it("goes stale when the prospect's offer is switched, and is not sent or redrafted", async () => {
+    const { prospectId, callId } = await drafted("not_now");
+    ledger.setCadenceOffer({
+      prospectId,
+      playName: PLAY,
+      offer: { ...OFFER, offer: "Cut one vendor this quarter" },
+      origin: "derived",
+    });
+    const stale = callFollowupFor(callId, OWNER)!;
+    expect(stale.stale).toMatchObject({ cause: "offer" });
+    const refused = await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }));
+    expect(refused).toEqual({ status: 409, message: stale.stale!.reason });
+    expect(emailMock).not.toHaveBeenCalled();
+    // The refusal gave the claim back, and the call still has the offer it was made with.
+    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sendStartedAt");
+    expect(ledger.getCall(callId)!.offer).toMatchObject({ offer: OFFER.offer });
+    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual(
+      refused,
+    );
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("goes stale when the confirmed notes change, and a regeneration replaces it", async () => {
+    const { prospectId, callId } = await drafted();
+    recordCall(
+      prospectId,
+      {
+        outcome: "interested",
+        callId,
+        nextStep: "Call again on Monday.",
+        read: { outcome: "interested", nextStep: NOTES.nextStep },
+      },
+      new Date(),
+      null,
+      "owner",
+    );
+    expect(callFollowupFor(callId, OWNER)!.stale).toMatchObject({ cause: "notes" });
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: expect.stringContaining("changed after this was drafted"),
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+    responses.push(DRAFT.replace("by Friday", "on Monday"));
+    const again = await draftCallFollowup({ callId, actor: OWNER, revision: 1 });
+    expect(again).toMatchObject({ revision: 2 });
+    expect(again).not.toHaveProperty("stale");
+    expect(again.body).toContain("on Monday");
+    expect(prompts[1]).toContain("Next step: Call again on Monday.");
+  });
+
+  it("a draft written while the notes changed is stale from the start", async () => {
+    const prospectId = prospect();
+    const callId = logCall(prospectId);
+    responses.push(DRAFT);
+    duringComplete = () =>
+      recordCall(
+        prospectId,
+        {
+          outcome: "interested",
+          callId,
+          objection: "No budget until June.",
+          read: { outcome: "interested", objection: NOTES.objection },
+        },
+        new Date(),
+        null,
+        "owner",
+      );
+    const followup = await draftCallFollowup({ callId, actor: OWNER });
+    expect(followup.stale).toMatchObject({ cause: "notes" });
+  });
+});
+
+describe("writes against a revision", () => {
+  it("refuses an edit or a regeneration that read another revision", async () => {
+    const { callId } = await drafted();
+    const edit = (revision: number) =>
+      saveCallFollowup({
+        callId,
+        actor: OWNER,
+        revision,
+        subject: "outline",
+        body: "Hi Dana, mine.",
+      });
+    expect(edit(1)).toMatchObject({ revision: 2, subject: "outline", body: "Hi Dana, mine." });
+    const changed = {
+      status: 409,
+      code: "call_changed",
+      message: "this follow-up was changed elsewhere; reload it and try again",
+    };
+    expect(await refusal(() => edit(1))).toEqual(changed);
+    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual(
+      changed,
+    );
+    // A first draft asked for by a page that never saw the one that exists.
+    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER }))).toEqual(changed);
+    expect(await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual(
+      changed,
+    );
+    expect(prompts).toHaveLength(1);
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(callFollowupFor(callId, OWNER)).toMatchObject({ revision: 2, body: "Hi Dana, mine." });
+  });
+
+  it("keeps one of two drafts written at the same time", async () => {
+    const callId = logCall(prospect());
+    responses.push(DRAFT, DRAFT.replace("renewals outline", "second"));
+    const both = await Promise.allSettled([
+      draftCallFollowup({ callId, actor: OWNER }),
+      draftCallFollowup({ callId, actor: OWNER }),
+    ]);
+    expect(both.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect(callFollowupFor(callId, OWNER)).toMatchObject({ revision: 1 });
+  });
+});
+
+describe("sending a call follow-up", () => {
+  it("sends once, records the touch and stamps the follow-up", async () => {
+    const { prospectId, callId } = await drafted();
+    const before = ledger.getCadence(prospectId, PLAY)!;
+    const sent = await sendCallFollowup({ callId, actor: OWNER, revision: 1 });
+    expect(sent.sentAt).toBeTruthy();
+    expect(sent).not.toHaveProperty("sendStartedAt");
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(emailMock.mock.calls[0]![0]).toMatchObject({
+      to: "dana@acme.test",
+      subject: "renewals outline",
+    });
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ messageRef: "req-followup" });
+    // Claimed under the call's own key, so a retry of this send replays it.
+    const key = outboundSendKey({ play: "call-followup", who: `call:${callId}`, step: "sent" });
+    expect(ledger.outboundSends.get(key)).toMatchObject({
+      status: "confirmed",
+      recipient: "dana@acme.test",
+    });
+    const events = followupEvents(prospectId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ play_name: PLAY, channel: "email", status: "sent" });
+    expect(JSON.parse(events[0]!.metadata_json!)).toMatchObject({
+      subject: "renewals outline",
+      label: "call follow-up",
+      callId,
+    });
+    // The cadence is where the call left it: the follow-up is no step of its plan.
+    expect(ledger.getCadence(prospectId, PLAY)).toMatchObject({
+      current_step: before.current_step,
+      status: before.status,
+    });
+  });
+
+  it("dispatches one email for two sends at once", async () => {
+    const { prospectId, callId } = await drafted();
+    const send = () => sendCallFollowup({ callId, actor: OWNER, revision: 1 });
+    const both = await Promise.allSettled([send(), send()]);
+    expect(both.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    const lost = both.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(lost.reason).toMatchObject({ status: 409 });
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(followupEvents(prospectId)).toHaveLength(1);
+  });
+
+  it("never edits, regenerates or sends a sent follow-up again", async () => {
+    const { prospectId, callId } = await drafted();
+    await sendCallFollowup({ callId, actor: OWNER, revision: 1 });
+    const sent = {
+      status: 409,
+      message: "this follow-up was sent; it can't be changed or sent again",
+    };
+    expect(
+      await refusal(() =>
+        saveCallFollowup({ callId, actor: OWNER, revision: 1, subject: "s", body: "b" }),
+      ),
+    ).toEqual(sent);
+    expect(await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual(
+      sent,
+    );
+    expect(await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual(
+      sent,
+    );
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(followupEvents(prospectId)).toHaveLength(1);
+    expect(prompts).toHaveLength(1);
+    // A sent follow-up is history: a later offer change does not mark it stale.
+    ledger.setCadenceOffer({ prospectId, playName: PLAY, offer: { ...OFFER, offer: "Another" } });
+    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("stale");
+  });
+
+  it("refuses a prospect who opted out, and dispatches nothing", async () => {
+    const { prospectId, callId } = await drafted();
+    ledger.recordInboxReply({
+      id: "reply-1",
+      threadKey: "thread-1",
+      prospectId,
+      fromEmail: "dana@acme.test",
+      body: "Please take me off your list.",
+      receivedAt: "2026-03-03T09:00:00.000Z",
+      kind: "unsubscribe",
+    });
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: expect.stringContaining("asked not to be contacted"),
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(followupEvents(prospectId)).toEqual([]);
+    const after = callFollowupFor(callId, OWNER)!;
+    expect(after).not.toHaveProperty("sentAt");
+    expect(after).not.toHaveProperty("sendStartedAt");
+  });
+
+  it("refuses after a later call logged do not contact", async () => {
+    const { prospectId, callId } = await drafted();
+    logCall(prospectId, "do_not_contact", { note: "asked to be removed" });
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: expect.stringContaining("asked not to be contacted"),
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(followupEvents(prospectId)).toEqual([]);
+  });
+
+  it("refuses a company on the do-not-contact list", async () => {
+    const { prospectId, callId } = await drafted();
+    cfg = { ...cfg, doNotContact: { domains: ["acme.test"], companies: [] } };
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: expect.stringContaining("not sending"),
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(followupEvents(prospectId)).toEqual([]);
+    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sendStartedAt");
+  });
+
+  it("refuses a call corrected to an outcome that gets no follow-up", async () => {
+    const { prospectId, callId } = await drafted();
+    recordCall(
+      prospectId,
+      { outcome: "not_interested", callId, read: { outcome: "interested" } },
+      new Date(),
+      null,
+      "owner",
+    );
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: "no follow-up is written for a call logged not interested or do not contact",
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a prospect with no email address", async () => {
+    const callId = logCall(prospect(null));
+    responses.push(DRAFT);
+    await draftCallFollowup({ callId, actor: OWNER });
+    expect(await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }))).toEqual({
+      status: 409,
+      message: "this prospect has no email address",
+    });
+    expect(emailMock).not.toHaveBeenCalled();
+  });
+
+  it("gives the claim back when the provider refused the email", async () => {
+    const { prospectId, callId } = await drafted();
+    emailMock.mockResolvedValueOnce({
+      status: "failed",
+      request_id: "",
+      cost: 0,
+      email: { id: "", provider_message_id: "", status: "failed" },
+    });
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 502,
+    });
+    expect(callFollowupFor(callId, OWNER)).not.toHaveProperty("sendStartedAt");
+    expect(followupEvents(prospectId)).toEqual([]);
+    expect((await sendCallFollowup({ callId, actor: OWNER, revision: 1 })).sentAt).toBeTruthy();
+    expect(emailMock).toHaveBeenCalledTimes(2);
+    expect(followupEvents(prospectId)).toHaveLength(1);
+  });
+
+  it("keeps the claim when the send's outcome is unknown, and says so", async () => {
+    const { prospectId, callId } = await drafted();
+    emailMock.mockRejectedValueOnce(
+      Object.assign(new Error("polling timed out"), { name: "JobTimeoutError", jobId: "job-1" }),
+    );
+    const unknown = await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 }));
+    expect(unknown.status).toBe(409);
+    expect(unknown.message).toContain("may have gone out");
+    expect(unknown.message).toContain("it is not sent again from here");
+    expect(callFollowupFor(callId, OWNER)!.sendStartedAt).toBeTruthy();
+    expect(followupEvents(prospectId)).toEqual([]);
+    const held = expect.stringContaining(
+      "a send of this follow-up was started and is not confirmed",
+    );
+    expect(
+      await refusal(() => sendCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: held,
+    });
+    expect(
+      await refusal(() =>
+        saveCallFollowup({ callId, actor: OWNER, revision: 1, subject: "s", body: "b" }),
+      ),
+    ).toMatchObject({ status: 409, message: held });
+    expect(
+      await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 })),
+    ).toMatchObject({
+      status: 409,
+      message: held,
+    });
+    expect(emailMock).toHaveBeenCalledTimes(1);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("refuses an edit and a regeneration while a send is in flight", async () => {
+    const { callId } = await drafted();
+    let release!: () => void;
+    emailMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              status: "sent",
+              request_id: "req-slow",
+              cost: 0,
+              email: { id: "mail-slow", provider_message_id: "mail-slow", status: "sent" },
+            });
+        }),
+    );
+    const sending = sendCallFollowup({ callId, actor: OWNER, revision: 1 });
+    await vi.waitFor(() => expect(emailMock).toHaveBeenCalledTimes(1));
+    expect(
+      (
+        await refusal(() =>
+          saveCallFollowup({ callId, actor: OWNER, revision: 1, subject: "s", body: "b" }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (await refusal(() => draftCallFollowup({ callId, actor: OWNER, revision: 1 }))).status,
+    ).toBe(409);
+    release();
+    expect((await sending).sentAt).toBeTruthy();
+    expect(callFollowupFor(callId, OWNER)).toMatchObject({ body: JSON.parse(DRAFT).body });
+  });
+});
+
+describe("a follow-up in the prospect's email thread", () => {
+  it("replies under the first email, with that thread's subject", async () => {
+    const prospectId = prospect();
+    emailMock.mockResolvedValueOnce({
+      status: "sent",
+      request_id: "req-intro",
+      cost: 0,
+      email: { id: "mail-intro", provider_message_id: "mail-intro", status: "sent" },
+    });
+    const intro = await sendEmail(
+      { to: "dana@acme.test", subject: "vendor renewals", body: "INTRO-BODY about renewals" },
+      { playName: PLAY },
+    );
+    ledger.recordSequenceEvent({
+      prospectId,
+      playName: PLAY,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: intro.receiptId,
+      metadata: { subject: "vendor renewals", body: "INTRO-BODY about renewals" },
+    });
+    const callId = logCall(prospectId);
+    responses.push(DRAFT);
+    const followup = await draftCallFollowup({ callId, actor: OWNER });
+    expect(followup).toMatchObject({ subject: "Re: vendor renewals", threaded: true });
+    expect(prompts[0]).toContain(
+      "PRIOR EMAILS (already sent in the thread this email replies in):",
+    );
+    expect(prompts[0]).toContain("INTRO-BODY about renewals");
+    // The thread's subject stays, whatever an edit sends.
+    const edited = saveCallFollowup({
+      callId,
+      actor: OWNER,
+      revision: 1,
+      subject: "something else",
+      body: followup.body,
+    });
+    expect(edited.subject).toBe("Re: vendor renewals");
+    await sendCallFollowup({ callId, actor: OWNER, revision: edited.revision });
+    expect(emailMock).toHaveBeenCalledTimes(2);
+    expect(emailMock.mock.calls[1]![0]).toMatchObject({
+      subject: "Re: vendor renewals",
+      reply_to_email_id: "mail-intro",
+    });
+    expect(JSON.parse(followupEvents(prospectId)[0]!.metadata_json!)).toMatchObject({
+      subject: "Re: vendor renewals",
+    });
+  });
+});
+
+describe("who may write a call's follow-up", () => {
+  it("is the member who placed the call or an owner, never a teammate", async () => {
+    const prospectId = prospect();
+    const callId = logCall(prospectId, "interested", NOTES, "jo@example.com");
+    const teammate = { email: "mia@example.com", role: "member" as const };
+    const caller = { email: "Jo@Example.com", role: "member" as const };
+    const forbidden = {
+      status: 403,
+      message: "only the member who placed this call, or an owner, can write its follow-up",
+    };
+    expect(await refusal(() => draftCallFollowup({ callId, actor: teammate }))).toEqual(forbidden);
+    expect(await refusal(() => callFollowupFor(callId, teammate))).toEqual(forbidden);
+    responses.push(DRAFT);
+    expect(await draftCallFollowup({ callId, actor: caller })).toMatchObject({ revision: 1 });
+    expect(
+      await refusal(() =>
+        saveCallFollowup({ callId, actor: teammate, revision: 1, subject: "s", body: "b" }),
+      ),
+    ).toEqual(forbidden);
+    expect(await refusal(() => sendCallFollowup({ callId, actor: teammate, revision: 1 }))).toEqual(
+      forbidden,
+    );
+    expect(emailMock).not.toHaveBeenCalled();
+    expect(callFollowupFor(callId, { email: "owner@example.com", role: "owner" })).toMatchObject({
+      revision: 1,
+    });
+    // A call with no recorded member is the owner's: no member writes its follow-up.
+    const ownerCall = logCall(prospect("lee@acme.test"));
+    expect(await refusal(() => draftCallFollowup({ callId: ownerCall, actor: caller }))).toEqual(
+      forbidden,
+    );
+    expect(await refusal(() => callFollowupFor(999, OWNER))).toEqual({
+      status: 404,
+      message: "call not found",
+    });
+  });
+});

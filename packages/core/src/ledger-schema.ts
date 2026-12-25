@@ -1495,6 +1495,27 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    // 70 and 71 are left for work already under way on other branches.
+    version: 72,
+    name: "call-followups",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS call_followups (
+          call_id          INTEGER PRIMARY KEY,
+          draft_json       TEXT NOT NULL,
+          offer_key        TEXT,
+          context_key      TEXT NOT NULL,
+          revision         INTEGER NOT NULL DEFAULT 1,
+          created_at       TEXT NOT NULL,
+          send_started_at  TEXT,
+          sent_at          TEXT,
+          message_ref      TEXT,
+          FOREIGN KEY(call_id) REFERENCES calls(id)
+        );
+      `);
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

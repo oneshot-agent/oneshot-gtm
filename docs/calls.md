@@ -90,6 +90,18 @@ A field counts as suggested while its text started from the transcript, even aft
 
 **What later outreach reads.** Follow-up emails and the next call brief read your saved note, these three fields and your confirmed commitments, from the latest three conversations. They never read the transcript's suggestion. Calls that reached nobody (no answer, voicemail, gatekeeper) are listed apart as attempts, the latest three, with the instruction that no conversation happened and none may be mentioned or implied. A call that reached the wrong person or number is left out.
 
+## Following up after a conversation
+
+A call logged **Interested**, **Meeting booked** or **Not now** can be followed by an email written from what you saved on it. Open the prospect, choose **History**, and under that call choose **Draft follow-up**. Edit the subject and body, **Save**, then **Send**. Nothing goes out until you press Send.
+
+- **What it is written from.** Your saved note, objection, current process, next step and promises for that call, the offer the call kept, the prospect's name, title and company, your [voice settings](voice.md), and the emails already sent in the thread it replies in. Never the transcript, its suggestion or another call. A call with nothing saved gets no draft: save your notes first. Drafting uses one paid completion, and **Regenerate** another.
+- **No follow-up** for a call that reached nobody (no answer, voicemail, gatekeeper, wrong person, wrong number), a call with no outcome, or one logged not interested or do not contact.
+- **It is sent like a follow-up you reviewed.** It comes from the sender of their earlier emails, as a reply in that thread when there is one; the subject is then the thread's. It gets the same writing checks: a draft that states a price, carries a link or fails a check is held until you edit it or regenerate. An opt-out, a dead mailbox and the [do-not-contact list](sending.md#do-not-contact-list) refuse the send. A prospect with no email address gets none.
+- **It is a touch, not a step.** The email is listed with the prospect's other touches. No sequence counts it as one of its steps, so one held by a not-now carries on from where it was.
+- **A stale draft is not sent.** Change what you saved on the call after drafting and the card says so; **Regenerate** writes it again from the call as it stands. If the prospect's offer is switched after the call, the follow-up is not sent and is not written again: it restates the offer made on the call, which is no longer theirs.
+- **One send.** A second click is refused, and so is an edit or a regeneration while a send is under way. A sent follow-up cannot be edited, regenerated or sent again. A save from a page that read an older version of the draft is refused; reload it. If a send's outcome is unknown, the follow-up stays locked and says so: check the mailbox's Sent folder before writing to them another way.
+- **Who.** The member who placed the call, or a workspace owner.
+
 ## Ringing your phone (bridged calls)
 
 OneShot rings you first. After you answer, the dashboard checks the prospect's eligibility again, then asks OneShot to connect you. The prospect sees your verified number. With no verified phone, **Call** opens a `tel:` link for manual dialing.
