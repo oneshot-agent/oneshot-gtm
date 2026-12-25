@@ -11,7 +11,7 @@ vi.mock("node:fs", async () => {
       fsReads.count++;
       const read = actual.readFileSync(...args);
       // A checkout that converted line endings, for the one test that sets it.
-      return fsReads.crlf && typeof read === "string" ? read.replaceAll("\n", "\r\n") : read;
+      return fsReads.crlf && typeof read === "string" ? read.replace(/\r?\n/g, "\r\n") : read;
     }) as typeof actual.readFileSync,
   };
 });
@@ -129,7 +129,8 @@ describe("loadPrompt — per-prompt memoization", () => {
   });
 });
 
-const crlf = (text: string) => text.replaceAll("\n", "\r\n");
+/** Every line ending as CRLF, whatever the checkout's own endings are. */
+const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
 
 describe("loadPrompt — optional sections", () => {
   const SECTIONED = [
@@ -147,13 +148,13 @@ describe("loadPrompt — optional sections", () => {
         "utf8",
       );
       // The file with each marked block cut out whole, by other means than the loader's.
-      const without = raw.replace(/<!-- when:[a-z-]+ -->\n[^]*?<!-- end -->\n/g, "");
+      const without = raw.replace(/<!-- when:[a-z-]+ -->\r?\n[^]*?<!-- end -->\r?\n/g, "");
       expect(without).not.toContain(marker);
       expect(loadPrompt(name)).toBe(without);
       const withSection = loadPrompt(name, { sections: [section] });
       expect(withSection).toContain(marker);
       // The whole file, less only its marker lines.
-      expect(withSection).toBe(raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\n/gm, ""));
+      expect(withSection).toBe(raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\r?\n/gm, ""));
       // Cached apart: asking for the section never changes the plain read.
       expect(loadPrompt(name)).toBe(without);
       expect(loadPrompt(name, { sections: ["no-such-section"] })).toBe(without);

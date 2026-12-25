@@ -29,11 +29,13 @@ vi.mock("@oneshot-gtm/plays", async () => {
 
 /** Model replies for the one test that runs the real offer writer; none is ever fetched. */
 const llmReplies: string[] = [];
+let llmCalls = 0;
 vi.mock("@oneshot-gtm/intel", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel");
   return {
     ...actual,
     complete: async () => {
+      llmCalls++;
       const content = llmReplies.shift();
       if (content === undefined) throw new Error("no model reply queued");
       return { content, provider: "t", model: "t", costUsd: 0 };
@@ -51,14 +53,16 @@ vi.mock("../src/_product-research.ts", async () => {
   };
 });
 
-const { ensureQueueRowOffer, offerNewQueueRows } = await import("../src/queue-offer.ts");
+const { ensureQueueRowOffer, offerNewQueueRows, resolveQueueTargetWithOffer } =
+  await import("../src/queue-offer.ts");
 
 const row = { id: 7, play_name: "show-hn", payload_json: '{"name":"Dana"}' };
 
 /** The write's guards: the offer the pass read, by its text (null: the row had none). */
-const readOffer = (text: string | null = null) => ({
+const readOffer = (text: string | null = null, weakApprovedAt: string | null = null) => ({
   expect: [
     { path: "$.offer.editedBy", value: null },
+    { path: "$.offer.weakApprovedAt", value: weakApprovedAt },
     { path: "$.offer.derivedAt", value: null },
     { path: "$.offer.offer", value: text },
   ],
@@ -104,7 +108,7 @@ describe("ensureQueueRowOffer", () => {
         offerCandidates: [offer],
         offerSkip: null,
       },
-      ...readOffer("old"),
+      ...readOffer("old", "2026-10-01"),
     });
   });
 
@@ -193,27 +197,49 @@ describe("ensureQueueRowOffer", () => {
       const written = { offer: "x", steps: "c, d", relevance: "relevant", angles: ["why"] };
       const mine = { offer: "my own wording", steps: "", editedBy: "founder", derivedAt: "now" };
       const patch = ledger.patchLiveQueuePayload;
+      patch.mockImplementation((input) => real.patchLiveQueuePayload(input));
+      ledger.getQueueRow.mockImplementation((rowId) => real.getQueueRow(rowId)!);
+      const reset = (offer: Record<string, unknown>) => {
+        real.updateQueuePayload({ id, payload: { name: "Dana", offer } });
+        return { id, play_name: "show-hn", payload_json: real.getQueueRow(id)!.payload_json };
+      };
+      /** One refit pass, with `meanwhile` run while the writer is out. */
+      const refit = (from: typeof live, meanwhile: () => void = () => {}) => {
+        ensureOfferSet.mockImplementationOnce(async () => {
+          meanwhile();
+          return { offer: written, candidates: [written], changed: true };
+        });
+        return ensureQueueRowOffer(from);
+      };
       // Nothing changed meanwhile: the written offer lands.
-      patch.mockImplementationOnce((input) => real.patchLiveQueuePayload(input));
-      ensureOfferSet.mockResolvedValueOnce({
-        offer: written,
-        candidates: [written],
-        changed: true,
-      });
-      await ensureQueueRowOffer(live);
+      await refit(live);
       expect(stored().offer).toEqual(written);
-      // Saved while the writer ran: the write is refused, and nothing of it is merged in.
-      real.updateQueuePayload({ id, payload: { name: "Dana", offer: stale } });
-      patch.mockImplementationOnce((input) => real.patchLiveQueuePayload(input));
-      ensureOfferSet.mockImplementationOnce(async () => {
-        real.patchLiveQueuePayload({ id, patch: { offer: mine } });
-        return { offer: written, candidates: [written], changed: true };
-      });
-      const out = await ensureQueueRowOffer(live);
+      // An edit saved while the writer ran: nothing is merged in, and the
+      // draft in hand reads the member's wording.
+      const edited = await refit(reset(stale), () =>
+        real.patchLiveQueuePayload({ id, patch: { offer: mine } }),
+      );
       expect(stored()).toEqual({ name: "Dana", offer: mine });
-      // The draft in hand still reads the offer it was written for, as for a row that moved on.
-      expect(JSON.parse(out.payload_json).offer).toEqual(written);
+      expect(JSON.parse(edited.payload_json)).toEqual({ name: "Dana", offer: mine });
+      // An approval saved meanwhile is kept the same way.
+      const weak = { ...stale, relevance: "weak" };
+      const approval = { weakApprovedAt: "2026-12-02T00:00:00.000Z" };
+      const approved = await refit(reset(weak), () =>
+        real.patchLiveQueuePayload({ id, patch: { offer: approval } }),
+      );
+      expect(stored().offer).toEqual({ ...weak, ...approval });
+      expect(JSON.parse(approved.payload_json).offer).toEqual({ ...weak, ...approval });
+      // Refused for another reason (the row is no longer live), its offer as
+      // read: the draft in hand keeps the offer it was written for.
+      const gone = await refit(reset(stale), () => real.setQueueStatus({ id, status: "rejected" }));
+      expect(stored().offer).toEqual(stale);
+      expect(JSON.parse(gone.payload_json).offer).toEqual(written);
     } finally {
+      ledger.patchLiveQueuePayload.mockImplementation(() => true);
+      ledger.getQueueRow.mockImplementation((rowId) => ({
+        id: rowId,
+        payload_json: '{"stored":true}',
+      }));
       real.close();
     }
   });
@@ -249,10 +275,10 @@ describe("ensureQueueRowOffer", () => {
     const weak = { offer: "old", steps: "", relevance: "weak", version: "offer-v6" };
     ensureOfferSet.mockResolvedValue({ skipped: skip, changed: true });
     ledger.patchLiveQueuePayload.mockReturnValueOnce(false);
-    const out = await ensureQueueRowOffer({
-      ...row,
-      payload_json: JSON.stringify({ name: "Dana", offer: weak, offerCandidates: [weak] }),
-    });
+    const payload_json = JSON.stringify({ name: "Dana", offer: weak, offerCandidates: [weak] });
+    // Refused because the row is being sent: its offer is as this pass read it.
+    ledger.getQueueRow.mockReturnValueOnce({ id: 7, payload_json });
+    const out = await ensureQueueRowOffer({ ...row, payload_json });
     expect(ledger.patchLiveQueuePayload.mock.calls[0]![0].patch).toEqual({
       offerSkip: skip,
       offer: null,
@@ -412,6 +438,79 @@ describe("named offers on a queue row, with the real offer lookup", () => {
       const edited = { ...row, payload_json: JSON.stringify({ ...payload, offer: mine }) };
       expect(await ensureQueueRowOffer(edited, { noResearch: true })).toBe(edited);
       expect(ledger.patchLiveQueuePayload).not.toHaveBeenCalled();
+    } finally {
+      core.saveConfig(before);
+      llmReplies.length = 0;
+    }
+  });
+
+  it("the drain keeps an approved row's offer when only the named offers changed", async () => {
+    const core = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
+    const plays = await vi.importActual<typeof import("@oneshot-gtm/plays")>("@oneshot-gtm/plays");
+    const before = core.loadConfig();
+    const base = {
+      ...before,
+      productOneLiner: "Acme reads vendor contracts",
+      productBrief:
+        "Acme reads each contract, compares it with last year's price and drafts the counter.",
+    };
+    const payload = {
+      name: "Dana Lee",
+      company: "Northside Plumbing",
+      title: "Finance Director",
+      signal: "forty vendor contracts renew each spring",
+    };
+    // Reviewed and approved while the workspace had no named offers.
+    const stored = {
+      offer: "cut the spring renewal bill",
+      steps: "reads each contract, drafts the counter",
+      evidence: [],
+      stage: "",
+      level: "role",
+      relevance: "relevant",
+      angles: [],
+      version: plays.OFFER_PROMPT_VERSION,
+      inputHash: plays.offerInputHash(plays.offerResearchText(payload), base),
+      productHash: plays.offerProductHash(base),
+      derivedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const queued = (status: string) =>
+      ({
+        ...row,
+        status,
+        source: "test",
+        payload_json: JSON.stringify({ ...payload, offer: stored }),
+      }) as never;
+    const replies = () => [
+      JSON.stringify({ offers: [fittedReply] }),
+      JSON.stringify({ judgements: [{ offer: 1, label: "relevant", why: "ok" }] }),
+      JSON.stringify({ angles: [] }),
+    ];
+    const read = async (status: string) =>
+      (await resolveQueueTargetWithOffer(queued(status), { noResearch: true })) as {
+        offer: { offer: string; named?: unknown };
+      };
+    ensureOfferSet.mockImplementation(plays.ensureOfferSet);
+    try {
+      core.saveConfig({ ...base, offers: [NAMED] });
+      llmCalls = 0;
+      // Approved: sent with the offer that was reviewed, and no writer is asked.
+      expect((await read("approved")).offer).toEqual(stored);
+      expect(llmCalls).toBe(0);
+      expect(ledger.patchLiveQueuePayload).not.toHaveBeenCalled();
+      // The same row still in review is refitted.
+      llmReplies.push(...replies());
+      await read("pending");
+      expect(llmReplies).toEqual([]);
+      const refit = ledger.patchLiveQueuePayload.mock.lastCall![0].patch as {
+        offer: Record<string, unknown>;
+      };
+      expect(refit.offer).toMatchObject({ named: { id: "vendor-renewals", version: 1 } });
+      // A product-brief change still rewrites an approved row's offer, as it did before.
+      core.saveConfig({ ...base, productBrief: `${base.productBrief} It files the signed copy.` });
+      llmReplies.push(...replies());
+      await read("approved");
+      expect(llmReplies).toEqual([]);
     } finally {
       core.saveConfig(before);
       llmReplies.length = 0;

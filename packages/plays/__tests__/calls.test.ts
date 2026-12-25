@@ -2735,6 +2735,13 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(saysUnapprovedPrice(`Sure. ${PILOT}`, [PILOT])).toBe(false);
     expect(saysUnapprovedPrice("A four-week pilot at $2,000.", [PILOT])).toBe(true);
     expect(saysUnapprovedPrice(`${PILOT} Or $1,800 if you sign today.`, [PILOT])).toBe(true);
+    // The approved amount with another billing unit after it is another price.
+    const flat = "$2,000 for the pilot";
+    expect(saysUnapprovedPrice("It's $2,000 for the pilot.", [flat])).toBe(false);
+    expect(saysUnapprovedPrice("It's $2,000 per month.", [flat])).toBe(true);
+    const bare = "A pilot at $2,000";
+    expect(saysUnapprovedPrice(`${bare} to start.`, [bare])).toBe(false);
+    expect(saysUnapprovedPrice(`${bare} per month.`, [bare])).toBe(true);
     // One approved term inside another, in either order: the longer one is still exempt whole.
     const inner = "one agreed batch at $2,000";
     for (const terms of [

@@ -10,6 +10,10 @@ const calls = {
   body: null as string | null,
   /** The workspace's `messageOpening`; undefined: unset. */
   opening: undefined as string | undefined,
+  /** The workspace's named `offers`; undefined: none. */
+  offers: undefined as unknown[] | undefined,
+  /** The status of the queue row a run is given by `queueId`. */
+  rowStatus: "pending",
 };
 const OFFER = {
   offer: "get every enterprise corp renewal quote out the same day it is asked for",
@@ -38,11 +42,13 @@ vi.mock("@oneshot-gtm/core", async () => {
       mobileSignature: false,
       clientId: "test",
       ...(calls.opening !== undefined ? { messageOpening: calls.opening } : {}),
+      ...(calls.offers ? { offers: calls.offers } : {}),
     }),
     enrichProfile: async () => ({ result: { profile: { note: "renewal quotes" } }, receiptId: 1 }),
     sendEmail: async () => ({ receiptId: 3 }),
     getCachedNewsfeed: () => null,
     getLedger: () => ({
+      getQueueRow: (id: number) => ({ id, status: calls.rowStatus }),
       getCadence: () => null,
       upsertProspect: () => 1,
       recordSequenceEvent: (e: Record<string, unknown>) => {
@@ -99,6 +105,8 @@ beforeEach(() => {
   calls.events = [];
   calls.body = null;
   calls.opening = undefined;
+  calls.offers = undefined;
+  calls.rowStatus = "pending";
 });
 
 describe("prospect offer in a play run", () => {
@@ -138,6 +146,40 @@ describe("prospect offer in a play run", () => {
     expect(calls.inputs.find((i) => i.startsWith("design-partner-loi-email"))).toContain(
       "the stored one",
     );
+  });
+
+  it("drafts an approved row with its reviewed offer when only the named offers changed", async () => {
+    const { offerProductHash, OFFER_PROMPT_VERSION } = await import("../src/_prospect-offer.ts");
+    const stored = {
+      productHash: offerProductHash({
+        productOneLiner: "thing",
+        productBrief: "Thing drafts quotes, checks price lists and sends them for approval.",
+        pilotOffer: "a month on one team",
+      }),
+      ...OFFER,
+      offer: "the stored one",
+      version: OFFER_PROMPT_VERSION,
+      inputHash: "h",
+      derivedAt: "",
+    };
+    // A named offer added after the row's offer was written and reviewed.
+    calls.offers = [
+      { id: "quotes", name: "Quotes", problem: "p", question: "q?", work: "w", verify: "v" },
+    ];
+    const run = async (rowStatus: string) => {
+      calls.inputs = [];
+      calls.rowStatus = rowStatus;
+      // As the drain runs a play: with the id of the row being sent.
+      const asDrain = { dryRun: true, targets: [{ ...base, offer: stored }], queueId: 9 };
+      await runDesignPartnerLoi(asDrain);
+      return calls.inputs.some((i) => i.startsWith("prospect-offer"));
+    };
+    expect(await run("approved")).toBe(false);
+    expect(calls.inputs.find((i) => i.startsWith("design-partner-loi-email"))).toContain(
+      "the stored one",
+    );
+    // Still in review, the offer is written again for the draft.
+    expect(await run("pending")).toBe(true);
   });
 
   it("records the offer on the first send", async () => {

@@ -63,7 +63,7 @@ export function isNamedOfferRef(value: unknown): value is NamedOfferRef {
 
 /**
  * How a price or a commercial term is said: a currency sign, code or word
- * with a number, an amount per month, year, seat or user, an amount "flat",
+ * with a number, an amount per month, year, week, day, hour, seat or user, an amount "flat",
  * a percentage off, a discount, a free trial or a free month. A bare count
  * or a year is none of these. Repeats are bounded, so no text makes one slow.
  */
@@ -72,8 +72,8 @@ const PRICE_SAID: readonly RegExp[] = [
   /\d\s?[km]?\s?[\p{Sc}\u{1F4B2}]/iu,
   /\b(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?)\s?\d/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s?(?:usd|eur|gbp|cad|aud|chf|dollars?|euros?|pounds?|bucks)\b/i,
-  /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|mo|year|yr|seat|user)\b/i,
-  /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}(?:monthly|yearly|annually)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s{0,3}(?:per|a|an|each|every|\/)\s{0,3}(?:month|mo|year|yr|week|wk|day|hour|hr|seat|user)\b/i,
+  /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}(?:monthly|yearly|annually|weekly|daily|hourly)\b/i,
   /\b\d[\d,.]{0,12}\s?[km]?\s{1,3}flat\b/i,
   /\b\d[\d,.]{0,12}\s?(?:%|percent)\s{1,3}(?:off|discount)\b/i,
 ];
@@ -82,10 +82,23 @@ const PRICE_SAID: readonly RegExp[] = [
 const TERMS_SAID =
   /\bdiscount\w{0,6}\b|\bfree\s{1,3}(?:trial|month|year)\b|\b(?:month|year)s?\s{1,3}free\b/i;
 
+/** A text as the price patterns read it: fullwidth digits and signs as plain ones, and no invisible character splitting an amount. */
+export function plainPriceText(text: string): string {
+  return text.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
+}
+
+/** Each stretch of `plain` (a `plainPriceText`) that names a price or a commercial term, as [start, end). */
+export function priceSpans(plain: string): Array<[number, number]> {
+  return [...PRICE_SAID, TERMS_SAID].flatMap((pattern) =>
+    [...plain.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))].map(
+      (found): [number, number] => [found.index, found.index + found[0].length],
+    ),
+  );
+}
+
 /** True when the text names an amount of money (`PRICE_SAID`) or, unless `amountsOnly`, a discount or free period. */
 export function saysPrice(text: string, amountsOnly = false): boolean {
-  // Fullwidth digits and signs read as plain ones, and invisible characters do not split an amount.
-  const plain = text.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
+  const plain = plainPriceText(text);
   return (
     PRICE_SAID.some((pattern) => pattern.test(plain)) || (!amountsOnly && TERMS_SAID.test(plain))
   );

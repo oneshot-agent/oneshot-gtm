@@ -28,7 +28,8 @@ import {
   companySizeOf,
   matchesProspectMetrics,
   roleGroupOf,
-  saysPrice,
+  plainPriceText,
+  priceSpans,
 } from "@oneshot-gtm/shared-types";
 import {
   CALL_REPLY_OUTCOMES,
@@ -315,16 +316,18 @@ function pricingLine(chosen: string, guide: CallGuide): string {
 
 /** True when the text names a price or a commercial term outside the approved terms as written. */
 export function saysUnapprovedPrice(text: string, approvedTerms: readonly string[]): boolean {
-  // Every term is found in the text as written, then the spans are cut
-  // together: a term inside or across another never hides the rest of it.
-  const masked = text.split("");
-  for (const term of approvedTerms) {
-    const span = allowedSpanPattern(term);
-    for (const found of span ? text.matchAll(span) : []) {
-      masked.fill(" ", found.index, found.index + found[0].length);
-    }
-  }
-  return saysPrice(masked.join(""));
+  // A price is exempt only when one approved term, as written, covers all
+  // of it: the same amount with another billing unit after it is another price.
+  const plain = plainPriceText(text);
+  const approved = approvedTerms.flatMap((term) => {
+    const span = allowedSpanPattern(plainPriceText(term));
+    return span
+      ? [...plain.matchAll(span)].map((m) => ({ from: m.index, to: m.index + m[0].length }))
+      : [];
+  });
+  return priceSpans(plain).some(
+    ([from, to]) => !approved.some((term) => term.from <= from && to <= term.to),
+  );
 }
 
 /**

@@ -89,7 +89,7 @@ With [named offers or approved terms](./prompt-inputs.md#the-prospect-offer) in 
 - **Not a problem** is a graceful exit when they don't have it or already handle it: it asks what they do today and makes no second pitch.
 - **Price** is what to say if they ask about price: one of your approved terms, exactly as you wrote it. The model only picks which one; with no pick, it is the term the offer names. When the offer names none, or you have no approved terms, it is a fixed line that defers until the work is scoped and names no number.
 
-A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, seat or user, an amount "flat", a percentage off, a discount, a free trial or a free month.
+A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, week, day, hour, seat or user, an amount "flat", a percentage off, a discount, a free trial or a free month. The check is a list of written forms of a price and is advisory: it does not catch every way a price can be said.
 
 The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. When that version is not in this workspace's ledger, the guide is written without the named offer's wording rather than with today's. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
 

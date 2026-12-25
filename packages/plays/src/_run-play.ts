@@ -77,6 +77,16 @@ import {
 
 type AppConfig = ReturnType<typeof loadConfig>;
 
+/** True when the queue row a target was drawn from is approved (`DeriveOfferInput.approved`). */
+function queueRowApproved(id: number | null | undefined): boolean {
+  if (id == null) return false;
+  try {
+    return getLedger().getQueueRow(id)?.status === "approved";
+  } catch {
+    return false;
+  }
+}
+
 /** Cap on the dossier persisted onto a prospect: matches the slice the
  *  finders already apply to a queued dossier (x-reposters, add-prospect). */
 const DOSSIER_SLICE = 12_000;
@@ -403,6 +413,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           dossier: prep.dossier,
           playName: def.playName,
           cfg,
+          ...(queueRowApproved(opts.queueIds?.[index] ?? opts.queueId) ? { approved: true } : {}),
         });
         const offerSet = offerLookup && !isOfferSkipped(offerLookup) ? offerLookup : null;
         const offer = offerSet?.offer ?? null;

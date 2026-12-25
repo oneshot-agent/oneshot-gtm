@@ -535,6 +535,16 @@ describe("the fitted offer's lint", () => {
     expect(approvedTerm(`${".".repeat(200_000)}x`, TERMS)).toBeNull();
   });
 
+  it("reads fullwidth digits as the numbers they are, in the field and in the research", () => {
+    expect(flags({ value: "could bring back \uFF14\uFF15 deals a quarter" })).toEqual([
+      "hypothesis-as-fact:45",
+    ]);
+    const wide = research.replace("140", "\uFF11\uFF14\uFF10");
+    expect(
+      lintOffer({ ...parts, value: "could reopen some of the 140 deals" }, wide, "", "", [], setup),
+    ).toEqual([]);
+  });
+
   it("keeps the price, guarantee and number checks on the new fields", () => {
     expect(flags({ value: "could recover $50,000 of pipeline" })).toEqual([
       "hypothesis-as-fact:50,000",

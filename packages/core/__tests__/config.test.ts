@@ -357,6 +357,10 @@ describe("namedOffersOf and approvedTermsOf", () => {
       { ...offer, id: "split", work: "review a batch for $\u200B400" },
       { ...offer, id: "short", verify: "under 400/mo" },
       { ...offer, id: "paid", verify: "about 400 monthly" },
+      { ...offer, id: "weekly", verify: "about 400 per week" },
+      { ...offer, id: "hourly", work: "review a batch at 50/hr" },
+      { ...offer, id: "day", verify: "about 90 a day saved" },
+      { ...offer, id: "daily", verify: "about 90 daily" },
     ];
     expect(namedOffersOf({ offers: [...priced, offer] }).map((o) => o.id)).toEqual([
       "stalled-deals",
@@ -367,6 +371,7 @@ describe("namedOffersOf and approvedTermsOf", () => {
       name: "The $2,000 pilot",
       problem: "about 18% of deals go quiet",
       work: "review the last 12 months of deals, up to 50 of them",
+      verify: "at least 3 calls per week reach a buyer",
     };
     expect(namedOffersOf({ offers: [counted] })).toHaveLength(1);
   });

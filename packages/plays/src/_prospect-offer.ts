@@ -623,6 +623,8 @@ export function offerIsCurrent(
   stored: unknown,
   inputHash: string,
   cfg: { offerExclusions?: unknown; offers?: unknown; approvedTerms?: unknown } = loadConfig(),
+  /** `DeriveOfferInput.approved`: a changed named-offer setup alone does not make it stale. */
+  approved = false,
 ): stored is ProspectOffer {
   if (!isProspectOffer(stored)) return false;
   if (typeof stored.editedBy === "string" && !!stored.editedBy?.trim()) return true;
@@ -630,7 +632,7 @@ export function offerIsCurrent(
     stored.version === OFFER_PROMPT_VERSION &&
     stored.inputHash === inputHash &&
     offerExclusionsCurrent(stored, cfg) &&
-    offerSetupCurrent(stored, cfg)
+    (approved || offerSetupCurrent(stored, cfg))
   );
 }
 
@@ -1040,14 +1042,15 @@ function lintOfferFit(
   const terms = (parts.terms ?? "").trim();
   if (terms && !approvedTerm(terms, setup.terms)) flags.push("terms-not-approved");
   const assumed = [value, stall, ...hypotheses].join(" ");
-  for (const n of numbersIn(assumed)) {
-    if (!holdsNumber(research, n)) flags.push(`hypothesis-as-fact:${n}`);
+  // Compared with fullwidth digits read as plain ones; the stored text is not changed.
+  const known = research.normalize("NFKC");
+  for (const n of numbersIn(assumed.normalize("NFKC"))) {
+    if (!holdsNumber(known, n)) flags.push(`hypothesis-as-fact:${n}`);
   }
   // The check may count in the named offer's own words ("within 30 days").
-  const own = namedOfferText(parts.named, setup);
-  for (const n of numbersIn(verify)) {
-    if (!holdsNumber(research, n) && !holdsNumber(own, n))
-      flags.push(`number-not-in-research:${n}`);
+  const own = namedOfferText(parts.named, setup).normalize("NFKC");
+  for (const n of numbersIn(verify.normalize("NFKC"))) {
+    if (!holdsNumber(known, n) && !holdsNumber(own, n)) flags.push(`number-not-in-research:${n}`);
   }
   const fitted = `${assumed} ${verify}`;
   for (const [flag, pattern] of BANNED) {
@@ -1195,6 +1198,12 @@ export interface DeriveOfferInput {
   onCost?: (usd: number) => void;
   /** For a touch after the first: checked with `playMakesSequenceOffer`. */
   sequence?: boolean;
+  /**
+   * The queue row is approved and about to be sent: its offer stands when
+   * only the named offers or approved terms changed since it was written, so
+   * nothing goes out that was not reviewed. Anything else still rewrites it.
+   */
+  approved?: boolean;
 }
 
 /** What the registered company research gave: the target, with research added when any came back. */
@@ -2740,7 +2749,7 @@ export async function ensureOfferSet(
   const research = offerResearchText(t, input.dossier);
   const inputHash = offerInputHash(research, cfg);
   if (
-    (offerIsCurrent(stored, inputHash, cfg) && !offerHoldsSend(stored)) ||
+    (offerIsCurrent(stored, inputHash, cfg, input.approved) && !offerHoldsSend(stored)) ||
     approvedOfferStands(stored, t, input.dossier, cfg)
   ) {
     const candidates = offerCandidatesOf(t);
@@ -2811,7 +2820,7 @@ export async function offerSetForDraft(
     !offerHoldsSend(stored) &&
     ((stored.version === OFFER_PROMPT_VERSION &&
       offerExclusionsCurrent(stored, cfg) &&
-      offerSetupCurrent(stored, cfg)) ||
+      (input.approved || offerSetupCurrent(stored, cfg))) ||
       approvedOfferStands(stored, t, null, cfg) ||
       approvedOfferStands(stored, t, input.dossier, cfg)) &&
     stored.productHash === offerProductHash(cfg)
