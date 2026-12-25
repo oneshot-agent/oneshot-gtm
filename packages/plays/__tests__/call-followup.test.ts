@@ -386,6 +386,18 @@ describe("what the draft and its prompt are checked for", () => {
     expect(emailMock).not.toHaveBeenCalled();
   });
 
+  it("does not hold a draft for naming no product: the prompt forbids introducing it again", async () => {
+    // A one-liner that names the product, which a cadence follow-up must then name too.
+    cfg = { ...cfg, productOneLiner: "Tally tracks vendor renewals for operations teams." };
+    const { callId, followup } = await drafted();
+    expect(followup.body).not.toContain("Tally");
+    expect(followup.flags).toEqual([]);
+    // One completion: the product line is not asked for in a repair turn either.
+    expect(prompts).toHaveLength(1);
+    expect((await sendCallFollowup({ callId, actor: OWNER, revision: 1 })).sentAt).toBeTruthy();
+    expect(emailMock).toHaveBeenCalledTimes(1);
+  });
+
   it("says an offer not known to be the one made on the call is only the one in force when it was logged", async () => {
     const prospectId = prospect();
     // Logged with no brief named: the call keeps the offer then in force, unverified.

@@ -57,6 +57,12 @@ const NO_PLAY = "call-followup";
 /** Its `sequence_events` step: never a plan step, so no cadence reads it as one of its own. */
 export const CALL_FOLLOWUP_STEP = -1;
 
+/**
+ * A cadence follow-up check this email does not get: it must name the
+ * product, and this prompt forbids introducing the product again.
+ */
+const NOT_CHECKED: readonly string[] = ["no-product-line"];
+
 const OFFER_CHANGED =
   "The prospect's offer changed after this was drafted. Regenerate it to write toward the offer they have now.";
 const NOTES_CHANGED =
@@ -185,9 +191,9 @@ function draftOf(row: CallFollowupRow): Draft {
 }
 
 /**
- * The writing checks a cadence follow-up gets, with the price, link and
- * discount holds. Those read the subject too when it is the draft's own: a
- * threaded one is the thread's.
+ * The writing checks a cadence follow-up gets, less `NOT_CHECKED`, with the
+ * price, link and discount holds. Those read the subject too when it is the
+ * draft's own: a threaded one is the thread's.
  */
 function flagsOf(draft: Draft): string[] {
   return [
@@ -198,7 +204,7 @@ function flagsOf(draft: Draft): string[] {
       }),
       ...hardBanFlags(draft.threaded ? draft.body : `${draft.subject}\n${draft.body}`),
     ]),
-  ];
+  ].filter((flag) => !NOT_CHECKED.includes(flag));
 }
 
 function viewOf(
@@ -461,7 +467,7 @@ export async function draftCallFollowup(input: {
       maxBodyWords: MAX_BODY_WORDS,
       followUp: true,
       hardBans: true,
-      ...(intro ? { skipFlags: THREADED_SUBJECT_FLAGS } : {}),
+      skipFlags: [...NOT_CHECKED, ...(intro ? THREADED_SUBJECT_FLAGS : [])],
     },
   );
   const draft: Draft = intro

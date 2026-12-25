@@ -3,10 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CallFollowupView, CallRecordView, CurrentMember } from "@oneshot-gtm/shared-types";
 import {
+  bodyRows,
   callFollowupKey,
   CallFollowupCard,
   canWriteFollowup,
+  followupHint,
   FollowupDraft,
+  sendBlocked,
 } from "../src/components/calls/CallFollowupCard.tsx";
 
 const followup = (over: Partial<CallFollowupView> = {}): CallFollowupView => ({
@@ -62,49 +65,101 @@ describe("who sees the follow-up card", () => {
         </QueryClientProvider>,
       );
     expect(card(jo)).toContain("Draft follow-up");
+    expect(card(jo)).toContain("Follow-up email");
     expect(card({ ...jo, email: "mia@example.com" })).toBe("");
   });
 });
 
+/** The `title` of the button labelled `label`. */
+const titleOf = (html: string, label: string) =>
+  new RegExp(`<button[^>]*title="([^"]*)"[^>]*>(?:<[^>]*>)*\\s*${label}</button>`).exec(html)?.[1];
+
 describe("the follow-up draft", () => {
-  it("shows the text to edit, with Send open and Save waiting for an edit", () => {
+  it("labels the subject and body, with Send open and Save edit waiting for an edit", () => {
     const html = draft();
-    expect(html).toContain('value="renewals outline"');
+    expect(html).toMatch(
+      /<label[^>]*><span[^>]*>Subject<\/span><input[^>]*value="renewals outline"/,
+    );
+    expect(html).toMatch(/<label[^>]*><span[^>]*>Body<\/span><textarea/);
     expect(html).toContain("Hi Dana, the outline is on its way.");
     expect(disabled(html, "Send")).toBe(false);
-    expect(disabled(html, "Save")).toBe(true);
+    expect(titleOf(html, "Send")).toBe("Send this email to the prospect");
+    // Not the outcome form's Save.
+    expect(disabled(html, "Save edit")).toBe(true);
+    expect(html).not.toMatch(/>\s*Save<\/button>/);
     expect(disabled(html, "Regenerate")).toBe(false);
   });
 
-  it("says why a stale or held draft is not sent", () => {
+  it("sizes the body box to the email, within a sensible box", () => {
+    expect(bodyRows("Hi Dana,")).toBe(6);
+    const email = ["Hi Dana,", "", "x".repeat(200), "", "x".repeat(100), "", "Sam Vale"].join("\n");
+    // 1 + 1 + 3 + 1 + 2 + 1 + 1 wrapped lines, and one to spare.
+    expect(bodyRows(email)).toBe(11);
+    expect(draft({ body: email })).toContain('rows="11"');
+    expect(bodyRows("line\n".repeat(80))).toBe(24);
+  });
+
+  it("says why a stale or held draft is not sent, on the card and on Send", () => {
     const stale = draft({
       stale: { reason: "The offer changed since this call." },
     });
     expect(stale).toContain("The offer changed since this call.");
     expect(disabled(stale, "Send")).toBe(true);
+    expect(titleOf(stale, "Send")).toBe("The offer changed since this call.");
     // Either kind of stale draft is written again with Regenerate.
     expect(disabled(stale, "Regenerate")).toBe(false);
     const notes = draft({ stale: { reason: "Your notes changed." } });
     expect(disabled(notes, "Send")).toBe(true);
     expect(disabled(notes, "Regenerate")).toBe(false);
-    const flagged = draft({ flags: ["hard-ban:price"] });
-    expect(flagged).toContain("Held by writing checks (hard-ban:price)");
+    // Flags read as they do elsewhere, never as raw ids.
+    const flagged = draft({ flags: ["hard-ban:link", "rule-of-three"] });
+    expect(flagged).toContain("Held by writing checks (hard ban: link, rule of three)");
+    expect(flagged).not.toContain("hard-ban:link");
     expect(disabled(flagged, "Send")).toBe(true);
+    expect(titleOf(flagged, "Send")).toBe("Held by writing checks: hard ban: link, rule of three");
+  });
+
+  it("gives Send's reason for an unsaved edit, a started send and a sent follow-up", () => {
+    expect(sendBlocked(followup(), false)).toBeNull();
+    expect(sendBlocked(followup(), true)).toBe("Save your edit first");
+    expect(sendBlocked(followup({ sentAt: "2026-03-02T10:06:00.000Z" }), false)).toBe(
+      "This follow-up was already sent",
+    );
+    const held = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
+    expect(titleOf(held, "Send")).toBe("A send was already started; it is not sent again");
   });
 
   it("locks everything once a send was started and is not confirmed", () => {
     const html = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
     expect(html).toContain("its outcome is not confirmed");
     expect(html).toContain("this follow-up will not be sent again");
-    for (const label of ["Send", "Save", "Regenerate"]) expect(disabled(html, label)).toBe(true);
+    for (const label of ["Send", "Save edit", "Regenerate"])
+      expect(disabled(html, label)).toBe(true);
     expect(html).toMatch(/<textarea[^>]*disabled=""/);
   });
 
-  it("keeps a threaded subject fixed, and shows a sent follow-up as read-only", () => {
-    expect(draft({ threaded: true })).toMatch(/<input[^>]*disabled=""[^>]*renewals outline/);
+  it("shows a reply's subject as fixed text with a note, not as a field", () => {
+    const html = draft({ threaded: true, subject: "Re: vendor renewals" });
+    expect(html).not.toContain("<input");
+    expect(html).toContain("Re: vendor renewals");
+    expect(html).toContain("Reply in the same thread");
+  });
+
+  it("shows a sent follow-up as read-only", () => {
     const sent = draft({ sentAt: "2026-03-02T10:06:00.000Z" });
     expect(sent).toContain("Follow-up sent");
     expect(sent).not.toContain("<button");
     expect(sent).not.toContain("<textarea");
+  });
+});
+
+describe("the save toast", () => {
+  it("says where the follow-up is drafted, only for an outcome that gets one", () => {
+    for (const outcome of ["interested", "meeting_booked", "not_now"] as const)
+      expect(followupHint(outcome)).toBe(
+        " · you can draft a follow-up email under History for this person",
+      );
+    for (const outcome of ["no_answer", "voicemail", "not_interested", "do_not_contact"] as const)
+      expect(followupHint(outcome)).toBe("");
   });
 });

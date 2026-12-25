@@ -3,6 +3,7 @@ import {
   offersCallFollowup,
   type CallFollowupResponse,
   type CallFollowupView,
+  type CallOutcome,
   type CallRecordView,
   type CurrentMember,
 } from "@oneshot-gtm/shared-types";
@@ -12,11 +13,39 @@ import { api } from "../../api/client.ts";
 import { IS_DEMO } from "../../api/demo.ts";
 import { isOwnCall } from "../../lib/bridgeCall.ts";
 import { timeAgo } from "../../lib/cn.ts";
+import { humanizeFlag } from "../../lib/flagLabels.ts";
 import { readOnly } from "../../lib/readOnly.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Input, Textarea } from "../primitives/Field.tsx";
 
 export const callFollowupKey = (callId: number) => ["call-followup", callId];
+
+/** What the save toast adds for a call that gets a follow-up: where to draft it. */
+export const followupHint = (outcome: CallOutcome): string =>
+  offersCallFollowup(outcome)
+    ? " · you can draft a follow-up email under History for this person"
+    : "";
+
+const BODY_ROWS = { min: 6, max: 24, chars: 72 };
+
+/** Rows that show the whole body: its lines as they wrap, within a sensible box. */
+export function bodyRows(body: string): number {
+  const lines = body
+    .split("\n")
+    .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / BODY_ROWS.chars)), 0);
+  return Math.min(BODY_ROWS.max, Math.max(BODY_ROWS.min, lines + 1));
+}
+
+/** Why Send is off for this draft, in the founder's words; null when it may go. */
+export function sendBlocked(followup: CallFollowupView, dirty: boolean): string | null {
+  if (followup.sentAt) return "This follow-up was already sent";
+  if (followup.sendStartedAt) return "A send was already started; it is not sent again";
+  if (dirty) return "Save your edit first";
+  if (followup.stale) return followup.stale.reason;
+  if (followup.flags.length > 0)
+    return `Held by writing checks: ${followup.flags.map(humanizeFlag).join(", ")}`;
+  return null;
+}
 
 /** As the server decides it: the member who placed the call, or an owner. */
 export function canWriteFollowup(
@@ -71,6 +100,9 @@ function FollowupCard({ call }: { call: FollowupCall }) {
   const followup = read.data?.followup ?? null;
   return (
     <div className="ml-4 mt-1.5 space-y-2 rounded-[var(--radius-sm)] border border-ink-rule p-2">
+      <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-faint">
+        Follow-up email
+      </div>
       {followup ? (
         <FollowupDraft
           key={followup.revision}
@@ -133,22 +165,33 @@ export function FollowupDraft({
   const held = followup.sendStartedAt != null;
   const dirty = subject !== followup.subject || body !== followup.body;
   const locked = busy || held;
+  const blocked = sendBlocked(followup, dirty);
+  const label = "block font-mono text-[11px] text-ink-muted";
   return (
     <div className="space-y-2">
-      <Input
-        aria-label="Follow-up subject"
-        value={subject}
-        disabled={locked || followup.threaded}
-        title={followup.threaded ? "Sent as a reply in your earlier email thread" : undefined}
-        onChange={(e) => setSubject(e.target.value)}
-      />
-      <Textarea
-        aria-label="Follow-up body"
-        rows={6}
-        value={body}
-        disabled={locked}
-        onChange={(e) => setBody(e.target.value)}
-      />
+      {followup.threaded ? (
+        <div>
+          <span className={label}>Subject</span>
+          <div className="text-ink-cream-2">{followup.subject}</div>
+          <div className="text-[11.5px] text-ink-faint">
+            Reply in the same thread: the subject is that thread's.
+          </div>
+        </div>
+      ) : (
+        <label className="block">
+          <span className={label}>Subject</span>
+          <Input value={subject} disabled={locked} onChange={(e) => setSubject(e.target.value)} />
+        </label>
+      )}
+      <label className="block">
+        <span className={label}>Body</span>
+        <Textarea
+          rows={bodyRows(body)}
+          value={body}
+          disabled={locked}
+          onChange={(e) => setBody(e.target.value)}
+        />
+      </label>
       {followup.stale && (
         <div className="text-[11.5px] text-ink-spend-2" role="status">
           {followup.stale.reason}
@@ -156,7 +199,8 @@ export function FollowupDraft({
       )}
       {followup.flags.length > 0 && (
         <div className="text-[11.5px] text-ink-spend-2" role="status">
-          Held by writing checks ({followup.flags.join(", ")}). Edit it or regenerate.
+          Held by writing checks ({followup.flags.map(humanizeFlag).join(", ")}). Edit it or
+          regenerate.
         </div>
       )}
       {held && (
@@ -171,9 +215,10 @@ export function FollowupDraft({
           variant="secondary"
           disabled={locked || !dirty || !body.trim()}
           onClick={() => onSave(subject, body)}
+          title="Save your edit of this email"
           {...readOnly}
         >
-          Save
+          Save edit
         </Button>
         <Button
           size="sm"
@@ -187,9 +232,9 @@ export function FollowupDraft({
         </Button>
         <Button
           size="sm"
-          disabled={locked || dirty || !!followup.stale || followup.flags.length > 0}
+          disabled={busy || blocked != null}
           onClick={onSend}
-          title={dirty ? "Save your edit first" : "Send this email to the prospect"}
+          title={blocked ?? "Send this email to the prospect"}
           {...readOnly}
         >
           {busy && <Loader2 size={11} className="animate-spin" />} Send
