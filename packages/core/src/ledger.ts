@@ -3348,6 +3348,8 @@ export class Ledger {
     expectPayloadJson?: string;
     /** Drop the stored draft in the same write (its open version closes as a redraft). */
     discardDraft?: boolean;
+    /** Drop it only on an email row, when the patch changes the offer a draft restates (`offerVersionKey`). */
+    discardDraftOnOfferChange?: boolean;
     /** The caller's own drain lease: it may write the row it is about to send, only with `expectPayloadJson`. */
     leaseHeldAt?: string;
   }): boolean {

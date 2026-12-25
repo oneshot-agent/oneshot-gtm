@@ -1,5 +1,11 @@
 import { currentMember } from "../members.ts";
-import { getLedger, loadConfig, safeParseJsonRecord, type QueueRow } from "@oneshot-gtm/core";
+import {
+  getLedger,
+  loadConfig,
+  queueDraftAbsent,
+  safeParseJsonRecord,
+  type QueueRow,
+} from "@oneshot-gtm/core";
 import { CLICK_RESEARCH_WAIT_MS, offerResearchRow } from "@oneshot-gtm/find";
 import {
   activeOfferPatch,
@@ -21,6 +27,7 @@ import {
   offerTarget,
   readOfferEditBody,
   selectOfferCandidate,
+  STALE_DRAFT,
   weakApproval,
 } from "./_offer-edit.ts";
 
@@ -48,9 +55,10 @@ import {
  *   that offer object carries the approval: picking another or writing new
  *   ones starts without it. 400 when the active offer is not held as weak.
  *
- * Either way the caller regenerates the draft next, so the letter opens with
- * the offer on screen. Only a live row (pending or approved, not sending) is
- * changed.
+ * A change to the offer's text, steps or return drops an email row's stored
+ * draft in the same write, on an approved row too (`STALE_DRAFT`). The caller regenerates the draft next, so the letter opens
+ * with the offer on screen. Only a live row (pending or approved, not
+ * sending) is changed.
  */
 export async function queueOfferRoute(
   req: Request,
@@ -89,9 +97,13 @@ export async function queueOfferRoute(
       return jsonResponse({ error: "row is no longer pending or approved" }, 409, req);
     }
     if ("skipped" in out) {
+      // The old offer went and took its draft along: say so beside the refusal.
+      const draftRemoved =
+        !queueDraftAbsent(row.last_draft_json) &&
+        queueDraftAbsent(ledger.getQueueRow(id)?.last_draft_json ?? null);
       return jsonResponse(
         {
-          error: `No offer: ${out.skipped.why || "the writer found nothing to offer."}`,
+          error: `No offer: ${out.skipped.why || "the writer found nothing to offer."}${draftRemoved ? " The draft written for the old offer was removed." : ""}`,
           offerSkip: out.skipped,
         },
         422,
@@ -123,7 +135,7 @@ export async function queueOfferRoute(
   // The new offer replaces the stored one whole: an approval or judge label
   // the old one carried must not survive the JSON merge patch.
   const patch = activeOfferPatch(storedOffer(row.payload_json), offer, candidates);
-  if (!ledger.patchLiveQueuePayload({ id, patch })) {
+  if (!ledger.patchLiveQueuePayload({ id, patch, ...STALE_DRAFT })) {
     return jsonResponse({ error: "row is no longer pending or approved" }, 409, req);
   }
   return jsonResponse({ offer, candidates }, 200, req);
@@ -143,11 +155,18 @@ export async function queueOfferRoute(
  * first, waiting at most `researchWaitMs` (default none: the read lands on
  * the row when it finishes). The founder's click passes
  * `CLICK_RESEARCH_WAIT_MS`; the read-on-open route, which the UI awaits,
- * passes nothing.
+ * passes nothing. `unlessFounderWrote` (read-on-open) writes only while the
+ * offer is still not the founder's own: one they saved while this one was
+ * being written stands, with its draft, and the answer is `not-live`.
  */
 export async function regenerateQueueRowOffer(
   row: QueueRow,
-  opts: { avoidCurrent?: boolean; keepStrong?: boolean; researchWaitMs?: number } = {},
+  opts: {
+    avoidCurrent?: boolean;
+    keepStrong?: boolean;
+    researchWaitMs?: number;
+    unlessFounderWrote?: boolean;
+  } = {},
 ): Promise<
   | { offer: ProspectOffer; candidates: ProspectOffer[] }
   | { skipped: OfferSkip }
@@ -165,12 +184,17 @@ export async function regenerateQueueRowOffer(
     research: offerResearchRow(row, { researchWaitMs: opts.researchWaitMs ?? 0 }),
   });
   if (!set) return "no-offer";
+  const previous = storedOffer(row.payload_json);
+  const author = (previous as { editedBy?: unknown } | null)?.editedBy;
+  const guard = opts.unlessFounderWrote
+    ? { expect: [{ path: "$.offer.editedBy", value: typeof author === "string" ? author : null }] }
+    : {};
   if (isOfferSkipped(set)) {
-    const patch = offerSkipPatch(storedOffer(row.payload_json), set.skipped);
-    if (!getLedger().patchLiveQueuePayload({ id: row.id, patch })) return "not-live";
+    const patch = offerSkipPatch(previous, set.skipped);
+    if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
+      return "not-live";
     return { skipped: set.skipped };
   }
-  const previous = storedOffer(row.payload_json);
   const candidates = opts.keepStrong
     ? mergeKeptOffers(
         set.candidates,
@@ -182,7 +206,8 @@ export async function regenerateQueueRowOffer(
   // The new offer replaces the stored one whole: an approval or judge label
   // the old one carried must not survive the JSON merge patch.
   const patch = activeOfferPatch(previous, set.offer, candidates);
-  if (!getLedger().patchLiveQueuePayload({ id: row.id, patch })) return "not-live";
+  if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
+    return "not-live";
   return { offer: set.offer, candidates };
 }
 
@@ -225,6 +250,7 @@ function approveWeakOffer(id: number, payloadJson: string, req: Request): Respon
   const written = getLedger().patchLiveQueuePayload({
     id,
     patch: { offer: approval.stamp },
+    ...STALE_DRAFT,
     expect: Object.entries(approval.expect).map(([key, value]) => ({
       path: `$.offer.${key}`,
       value,

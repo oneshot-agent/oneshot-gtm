@@ -1727,6 +1727,7 @@ export function QueueRow({
                   rowId={row.id}
                   payload={row.payload}
                   skip={row.offerSkip ?? null}
+                  draftDropped={row.channel === "email"}
                   redraft={row.channel !== "call"}
                   editable={
                     (row.status === "pending" || row.status === "approved") &&
@@ -2454,6 +2455,8 @@ export function DraftSection({
           <>
             {" "}
             {sendHold && <SendHoldNote hold={sendHold} rowId={id} />} {linkedinReplyEditor}{" "}
+            {/* A draft an offer change removed is still in the history. */}
+            <DraftHistory queryKey={["queue-drafts", id]} load={() => api.queueDrafts(id)} />
           </>
         }
       />

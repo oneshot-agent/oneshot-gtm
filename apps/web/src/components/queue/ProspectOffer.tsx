@@ -175,12 +175,15 @@ export function ProspectOffer({
   payload,
   editable,
   skip = null,
+  draftDropped = false,
   redraft = true,
 }: {
   rowId: number;
   payload: unknown;
   /** False once the row is sent or sending. */
   editable: boolean;
+  /** An email row: an offer change removes its stored draft, so none carries the old offer. */
+  draftDropped?: boolean;
   /** False for a row with no letter (its first touch is a call): the offer is saved and nothing is drafted. */
   redraft?: boolean;
   /** The writer declined to write one: its reason (`QueueRowView.offerSkip`). */
@@ -220,7 +223,7 @@ export function ProspectOffer({
       else if (result.redrafted) toast.success("offer saved · draft rewritten around it, not sent");
       else
         toast.error(
-          `offer saved, but the draft still carries the old one · ${result.message}. Regenerate the draft.`,
+          `offer saved, but the draft ${draftDropped ? "was not rewritten" : "still carries the old one"} · ${result.message}. ${draftDropped ? "Press Generate draft." : "Regenerate the draft."}`,
         );
     },
     onError: (err) => {

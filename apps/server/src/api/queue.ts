@@ -21,6 +21,7 @@ import {
   channelAddresses,
   rowChannelFor,
   queueShowIsExact,
+  queueDraftAbsent,
 } from "@oneshot-gtm/core";
 import {
   currentNoOfferPlays,
@@ -809,7 +810,7 @@ export function rowMatchesShow(
   row: Pick<QueueRow, "last_draft_json">,
   view: Pick<QueueRowView, "lastDraft" | "sendHold" | "offerReady">,
 ): boolean {
-  return queueRowMatchesShow(show, view, row.last_draft_json == null);
+  return queueRowMatchesShow(show, view, queueDraftAbsent(row.last_draft_json));
 }
 
 /** A row's parsed payload, or null when it is not JSON. */

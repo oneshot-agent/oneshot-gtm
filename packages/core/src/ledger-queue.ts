@@ -12,7 +12,8 @@ import {
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
-import { OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
+import { channelOf, OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
+import { CONTACTED_ELSEWHERE_FLAG } from "./shared-db.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { describeDoNotContact, doNotContactMatch, queuePayloadIdentity } from "./do-not-contact.ts";
 import { titleCompanyHold, withTitleConflictNote } from "./title-employer.ts";
@@ -293,7 +294,7 @@ function showWhere(filter: QueueShowFilter): { sql: string; args: string[] } {
     case "has-draft":
       return { sql: HAS_DRAFT_SQL, args: [] };
     case "no-draft":
-      return { sql: "last_draft_json IS NULL", args: [] };
+      return { sql: NO_DRAFT_SQL, args: [] };
     case "ready": {
       const offer = offerReadyWhere(filter.noOfferPlays);
       return {
@@ -409,6 +410,56 @@ const DRAIN_LEASE_SECONDS = 900;
 export const offerKeySql = (holder: string): string =>
   `json_array(json_extract(${holder}, '$.offer.offer'), json_extract(${holder}, '$.offer.steps'),
               json_extract(${holder}, '$.offer.return'))`;
+
+/**
+ * What a discarded draft leaves on its row: the two markers the drain reads
+ * off a draft (the wait on another workspace's recent contact, the live
+ * redraft already spent) and its angle, which the next draft is written
+ * from or rotated away from. No copy, so nothing reads it as a draft. Null
+ * when it carried none of the three.
+ */
+export function draftControlState(draftJson: string | null): string | null {
+  if (!draftJson) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(draftJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const draft = parsed as {
+    flags?: unknown;
+    sent?: unknown;
+    drainHeld?: unknown;
+    angle?: unknown;
+  };
+  if (draft.sent === true) return null;
+  const waiting = Array.isArray(draft.flags) && draft.flags.includes(CONTACTED_ELSEWHERE_FLAG);
+  const held = draft.drainHeld === true;
+  const angle = draft.angle && typeof draft.angle === "object" ? draft.angle : null;
+  if (!waiting && !held && !angle) return null;
+  return JSON.stringify({
+    flags: waiting ? [CONTACTED_ELSEWHERE_FLAG] : [],
+    sent: false,
+    ...(held ? { drainHeld: true } : {}),
+    ...(angle ? { angle } : {}),
+  });
+}
+
+/** No draft copy on the row: none stored, or only what a discard left (`draftControlState`). */
+const NO_DRAFT_SQL = `(last_draft_json IS NULL OR (json_valid(last_draft_json)
+      AND json_type(last_draft_json, '$.body') IS NULL))`;
+
+/** `NO_DRAFT_SQL`, for a row in hand. */
+export function queueDraftAbsent(draftJson: string | null): boolean {
+  if (draftJson == null) return true;
+  try {
+    const draft: unknown = JSON.parse(draftJson);
+    return !!draft && typeof draft === "object" && !("body" in draft);
+  } catch {
+    return false;
+  }
+}
 
 /** The queue revision as a SQL value: right after `stepRevision`, the one a changed row takes. */
 const NEXT_REVISION = "(SELECT seq FROM queue_revision WHERE id = 1)";
@@ -2253,6 +2304,11 @@ export class QueueStore {
    * scalar value the caller read (null: absent), checked in the same
    * statement, so a write bound to what the caller reviewed never lands on
    * something that replaced it.
+   *
+   * `discardDraft` drops the stored draft in the same write;
+   * `discardDraftOnOfferChange` only on an email row, and only when the patch
+   * changes the offer the draft restates (`offerKeySql`): an approval stamp
+   * keeps it, and a row on another channel keeps its draft as it was.
    */
   patchLiveQueuePayload(input: {
     id: number;
@@ -2260,21 +2316,43 @@ export class QueueStore {
     expect?: Array<{ path: string; value: string | null }>;
     expectPayloadJson?: string;
     discardDraft?: boolean;
+    discardDraftOnOfferChange?: boolean;
     leaseHeldAt?: string;
   }): boolean {
     const guards = input.expect ?? [];
     const whole = input.expectPayloadJson !== undefined;
     const lease = whole ? input.leaseHeldAt : undefined;
+    const patch = JSON.stringify(input.patch);
     // A drain adding research to its own row keeps the approval it is sending under.
     // A live drain lease holds the row: the drain sends from the payload it
     // claimed, so a patch now would store one offer while it sends another.
     const cutoff = new Date(Date.now() - DRAIN_LEASE_SECONDS * 1000).toISOString();
     return this.db.transaction(() => {
       this.stepRevision();
+      // Read after the revision write took the lock: the update sees this payload.
+      const read =
+        input.discardDraftOnOfferChange === true
+          ? (this.db
+              .query(
+                `SELECT ${offerKeySql("n")} IS NOT ${offerKeySql("o")} AS changed, channel, d
+                   FROM (SELECT payload_json AS o, json_patch(payload_json, ?) AS n, channel,
+                                last_draft_json AS d
+                           FROM target_queue WHERE id = ? AND json_valid(payload_json))`,
+              )
+              .get(patch, input.id) as {
+              changed: number;
+              channel: string;
+              d: string | null;
+            } | null)
+          : null;
+      const stale = read?.changed === 1 && channelOf(read.channel) === "email";
+      const discard = input.discardDraft || stale;
+      // The copy goes; what the drain reads off the draft to pace itself stays.
+      const left = stale && !input.discardDraft ? draftControlState(read.d) : null;
       const r = this.db
         .prepare(
           `UPDATE target_queue
-              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${input.discardDraft ? ", last_draft_json = NULL, last_drafted_at = NULL" : ""}
+              SET payload_json = json_patch(payload_json, ?), revision = ${NEXT_REVISION}${lease ? `, approved_revision = CASE WHEN approved_revision IS revision THEN ${NEXT_REVISION} ELSE approved_revision END` : ""}${discard ? ", last_draft_json = ?, last_drafted_at = NULL" : ""}
             WHERE id = ?
               AND status IN ('pending', 'approved')
               AND sent_at IS NULL
@@ -2283,7 +2361,8 @@ export class QueueStore {
               AND json_valid(payload_json)${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
-          JSON.stringify(input.patch),
+          patch,
+          ...(discard ? [left] : []),
           input.id,
           cutoff,
           ...(lease ? [lease] : []),
@@ -2291,7 +2370,12 @@ export class QueueStore {
           ...guards.flatMap((g) => [g.path, g.value]),
         );
       if (r.changes !== 1) return false;
-      if (input.discardDraft) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
+      if (stale) {
+        // A copy with no version yet (stored before versioning) goes into history first.
+        const key = this.queueVersionKey(input.id);
+        if (key) this.drafts.seedFromStored({ ...key, stored: read.d });
+      }
+      if (discard) this.drafts.close({ queueId: input.id }, "discarded", "redraft");
       return true;
     })();
   }
