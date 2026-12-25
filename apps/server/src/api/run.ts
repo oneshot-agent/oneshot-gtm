@@ -7,6 +7,7 @@ import {
   logEvent,
   registerRunController,
   releaseRunController,
+  type QueueRow,
   type TelemetryOutcome,
 } from "@oneshot-gtm/core";
 import {
@@ -51,9 +52,12 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
   if (!Array.isArray(body.targets) || body.targets.length === 0) {
     return jsonResponse({ error: "targets must be a non-empty array" }, 400, req);
   }
-  body = restoreQueueObjects(playName, body);
+  // One read of each target's queue row: its identity, source, id and
+  // revision all come from this, so none is taken from a row never checked.
+  const intake = queueRowsAtIntake(playName, body);
+  body = restoreQueueObjects(playName, body, intake);
 
-  const mismatched = mismatchedQueueTargets(playName, body);
+  const mismatched = mismatchedQueueTargets(playName, body, intake);
   if (mismatched.length > 0) {
     return jsonResponse(
       {
@@ -67,10 +71,10 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
   // The queue rows a batch was loaded from, by their dedupe keys: each row's
   // source names the trigger whose settings apply to that target (the
   // multiplier play's `memberOffer`); null for a manual row.
-  const queueSources = queueSourcesFor(playName, body);
+  const queueSources = queueSourcesFor(playName, body, intake);
   // Their ids: a sequence a send starts links the row it came from.
-  const queueIds = queueIdsFor(playName, body);
-  const queueRevisions = queueRevisionsFor(playName, body);
+  const queueIds = queueIdsFor(playName, body, intake);
+  const queueRevisions = queueRevisionsFor(playName, body, intake);
   const queueOffers = queueOffersFor(body);
   // The play's own refusal, made before the route's paid verification below:
   // a multiplier run without a member offer bills nothing, not even the check.
@@ -651,24 +655,58 @@ export function targetMatchesQueueRow(
 }
 
 /**
+ * Each target's queue row as one read finds it, by target index: null for no
+ * row then, whatever exists a moment later. Exported for its test.
+ */
+export function queueRowsAtIntake(playName: string, body: RunPlayRequest): Array<QueueRow | null> {
+  const keys = Array.isArray(body.dedupeKeys) ? body.dedupeKeys : [];
+  const ledger = getLedger();
+  const read = (): Array<QueueRow | null> =>
+    body.targets.map((_, i) => {
+      const key = keys[i];
+      return typeof key === "string" && key.length > 0
+        ? (ledger.getQueueRowByDedupe(playName, key) ?? null)
+        : null;
+    });
+  try {
+    return ledger.inTransaction(read);
+  } catch {
+    return body.targets.map(() => null);
+  }
+}
+
+/** A target's queue row: the intake snapshot's when there is one, else read now. */
+function rowFor(
+  playName: string,
+  key: string,
+  index: number,
+  rows: ReadonlyArray<QueueRow | null> | undefined,
+): QueueRow | null {
+  return rows ? (rows[index] ?? null) : (getLedger().getQueueRowByDedupe(playName, key) ?? null);
+}
+
+/**
  * Indexes of targets paired with a dedupe key whose queue row is someone
  * else. The row's source decides the trigger settings a target is pitched
  * with, and queue rows skip the route's email verification, so a misaligned
  * pair is refused rather than run. Exported for its test.
  */
-export function mismatchedQueueTargets(playName: string, body: RunPlayRequest): number[] {
+export function mismatchedQueueTargets(
+  playName: string,
+  body: RunPlayRequest,
+  rows?: ReadonlyArray<QueueRow | null>,
+): number[] {
   const keys =
     Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length
       ? body.dedupeKeys
       : null;
   if (!keys) return [];
-  const ledger = getLedger();
   const out: number[] = [];
   keys.forEach((key, i) => {
     if (typeof key !== "string" || key.length === 0) return;
     let payload: Record<string, unknown> | null = null;
     try {
-      const row = ledger.getQueueRowByDedupe(playName, key);
+      const row = rowFor(playName, key, i, rows);
       payload = row ? (JSON.parse(row.payload_json) as Record<string, unknown>) : null;
     } catch {
       payload = null;
@@ -685,17 +723,20 @@ export function mismatchedQueueTargets(playName: string, body: RunPlayRequest): 
  * UI loaded it from), null for a manual row or a key no row matches. Exported
  * for its test.
  */
-export function queueSourcesFor(playName: string, body: RunPlayRequest): Array<string | null> {
+export function queueSourcesFor(
+  playName: string,
+  body: RunPlayRequest,
+  rows?: ReadonlyArray<QueueRow | null>,
+): Array<string | null> {
   const keys =
     Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length
       ? body.dedupeKeys
       : null;
   if (!keys) return body.targets.map(() => null);
-  const ledger = getLedger();
-  return keys.map((key) => {
+  return keys.map((key, i) => {
     if (typeof key !== "string" || key.length === 0) return null;
     try {
-      return ledger.getQueueRowByDedupe(playName, key)?.source ?? null;
+      return rowFor(playName, key, i, rows)?.source ?? null;
     } catch {
       return null;
     }
@@ -703,17 +744,20 @@ export function queueSourcesFor(playName: string, body: RunPlayRequest): Array<s
 }
 
 /** `queueSourcesFor`, for the rows' ids. Exported for its test. */
-export function queueIdsFor(playName: string, body: RunPlayRequest): Array<number | null> {
+export function queueIdsFor(
+  playName: string,
+  body: RunPlayRequest,
+  rows?: ReadonlyArray<QueueRow | null>,
+): Array<number | null> {
   const keys =
     Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length
       ? body.dedupeKeys
       : null;
   if (!keys) return body.targets.map(() => null);
-  const ledger = getLedger();
-  return keys.map((key) => {
+  return keys.map((key, i) => {
     if (typeof key !== "string" || key.length === 0) return null;
     try {
-      return ledger.getQueueRowByDedupe(playName, key)?.id ?? null;
+      return rowFor(playName, key, i, rows)?.id ?? null;
     } catch {
       return null;
     }
@@ -751,13 +795,16 @@ export function queueOffersFor(body: RunPlayRequest): Map<number, string | null>
 }
 
 /** Each queue row's revision as read now, by target index. Exported for its test. */
-export function queueRevisionsFor(playName: string, body: RunPlayRequest): Map<number, number> {
+export function queueRevisionsFor(
+  playName: string,
+  body: RunPlayRequest,
+  rows?: ReadonlyArray<QueueRow | null>,
+): Map<number, number> {
   const revisions = new Map<number, number>();
-  const ledger = getLedger();
   (Array.isArray(body.dedupeKeys) ? body.dedupeKeys : []).forEach((key, i) => {
     if (typeof key !== "string" || key.length === 0) return;
     try {
-      const row = ledger.getQueueRowByDedupe(playName, key);
+      const row = rowFor(playName, key, i, rows);
       if (row) revisions.set(i, row.revision ?? 0);
     } catch {
       // unread: that row's draft is stored unfenced, as before
@@ -782,13 +829,16 @@ function isJsonContainer(value: unknown): value is object {
  * value. Text fields, and fields the target dropped, are left as sent.
  * Exported for its test.
  */
-export function restoreQueueObjects(playName: string, body: RunPlayRequest): RunPlayRequest {
+export function restoreQueueObjects(
+  playName: string,
+  body: RunPlayRequest,
+  rows?: ReadonlyArray<QueueRow | null>,
+): RunPlayRequest {
   const keys =
     Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length
       ? body.dedupeKeys
       : null;
   if (!keys) return body;
-  const ledger = getLedger();
   let changed = false;
   const targets = body.targets.map((target, i) => {
     const key = keys[i];
@@ -796,7 +846,7 @@ export function restoreQueueObjects(playName: string, body: RunPlayRequest): Run
     if (!target || typeof target !== "object" || Array.isArray(target)) return target;
     let payload: Record<string, unknown> | null = null;
     try {
-      const row = ledger.getQueueRowByDedupe(playName, key);
+      const row = rowFor(playName, key, i, rows);
       const parsed: unknown = row ? JSON.parse(row.payload_json) : null;
       payload = isJsonContainer(parsed) ? (parsed as Record<string, unknown>) : null;
     } catch {

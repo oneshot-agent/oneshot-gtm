@@ -402,6 +402,50 @@ describe("runPlay — verify-then-dispatch", () => {
     expect(ledger.getRun(runId)).toMatchObject({ errorCount: 1, draftedCount: 2 });
   });
 
+  it("a queue row created after the run's one read of it is not bound: its offer is never written", async () => {
+    const old = { offer: "old", steps: "a" };
+    const ledger = getLedger();
+    const read = ledger.getQueueRowByDedupe.bind(ledger);
+    let reads = 0;
+    vi.spyOn(ledger, "getQueueRowByDedupe").mockImplementation((play, key) => {
+      const row = read(play, key);
+      // The row is queued right after the run's first read of its key.
+      if (key === "queue-late" && reads++ === 0) {
+        ledger.enqueueTarget({
+          playName: "show-hn",
+          payload: { founderEmail: "late@x.dev", offer: old },
+          dedupeKey: "queue-late",
+          source: "test",
+          initialStatus: "approved",
+        });
+      }
+      return row;
+    });
+    // The play writes a fresh offer and drafts from it.
+    const fresh = { offer: "new", steps: "b", evidence: [], stage: "startup", level: "role" };
+    runOverride = async (input) => {
+      const draft = { subject: "s", body: "from a new offer", flags: [], sent: false };
+      const drafted = { ...draft, receiptIds: [], offer: fresh, offerCandidates: [fresh] };
+      input.onProgress?.(0, drafted);
+      return { drafted: [drafted] };
+    };
+    const res = await runPlay(
+      makeRequest("show-hn", {
+        targets: [{ founderEmail: "late@x.dev", offer: JSON.stringify(old) }],
+        dedupeKeys: ["queue-late"],
+        dryRun: true,
+      }),
+      { playName: "show-hn" },
+    );
+    const frames = await readSseFrames(res.body);
+    vi.restoreAllMocks();
+    expect(frames.filter((f) => f.kind === "error")).toEqual([]);
+    // No row at intake: its draft is stored as ever, and its offer is its own.
+    const row = ledger.getQueueRowByDedupe("show-hn", "queue-late")!;
+    expect(JSON.parse(row.payload_json)).toMatchObject({ offer: { offer: "old" } });
+    expect(JSON.parse(row.last_draft_json!)).toMatchObject({ body: "from a new offer" });
+  });
+
   it("reports a real error as an error even when the client already disconnected", async () => {
     // Disconnect fires the run's abort, but what actually ended the run was an
     // SDK failure. It must land as `error`, not get relabelled a cancellation.
