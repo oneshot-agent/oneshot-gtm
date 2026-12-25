@@ -79,9 +79,10 @@ const CHANGED_ELSEWHERE = "this follow-up was changed elsewhere; reload it and t
 const THREAD_CHANGED =
   "The email thread this follow-up would reply in changed after it was drafted. Regenerate it.";
 const THREAD_UNAVAILABLE =
-  "This follow-up was reviewed as a reply, and the mailbox can't reply in that thread now. It is not sent as a new email.";
-const SEND_HELD =
-  "a send of this follow-up was started and its outcome is not confirmed yet. Check the mailbox's Sent folder. With no word of it, the draft unlocks 15 minutes after that send started.";
+  "This thread can't be replied in from this mailbox. Regenerate writes it as a new email.";
+const WENT_OUT = "check whether it went out (the mailbox's Sent folder, where it has one)";
+const SEND_HELD = `a send of this follow-up was started and its outcome is not confirmed yet: ${WENT_OUT}. With no word of it, the draft unlocks 15 minutes after that send started.`;
+const SEND_UNCONFIRMED = `An earlier send of this follow-up was not confirmed: ${WENT_OUT}, then press Send again.`;
 
 /** Thrown for a request refused here; the route answers with its status and message. */
 export class CallFollowupError extends Error {
@@ -333,7 +334,7 @@ function recordSent(input: {
 
 /**
  * Settle a started send from its own record, on a read and never by sending
- * again. Accepted by its mailbox (this send, or one given up earlier): sent,
+ * again. Accepted by its mailbox (this send, or any given up earlier): sent,
  * as that record has it, whatever happened to the prospect or the draft
  * since. Failed before a mailbox took it, or no record where one is written
  * first: released. Otherwise it is given up once `SEND_UNCONFIRMED_MS` old.
@@ -343,26 +344,32 @@ function settleSend(call: CallRecordView, prospect: ProspectRecord, now: Date, o
   const ledger = getLedger();
   const row = ledger.callFollowups.get(call.id);
   if (!row || row.sentAt || (!own && sending.has(call.id))) return;
-  for (const at of [row.sendStartedAt, row.unconfirmedAt]) {
-    const key = at ? sendKeyOf(call.id, at) : null;
-    const sent = key ? ledger.outboundSends.get(key) : null;
-    if (!at || !key || !sent || !transportAccepted(sent)) continue;
+  // Every send this call ever started is keyed under this prefix, separator included.
+  const prefix = sendKeyOf(call.id, "");
+  const sends = ledger.outboundSends
+    .withKeyPrefix(prefix)
+    // An attempt its process died in is unknown, which the Sent check can then settle.
+    .map((s) =>
+      s.status === "pending" ? ledger.outboundSends.settleStalePending(s.key, now)! : s,
+    );
+  const accepted = sends.find((s) => transportAccepted(s));
+  if (accepted) {
     const playName = playOf(call) ?? NO_PLAY;
     return recordSent({
       call,
-      at,
-      sentAt: acceptedSendTime(sent),
-      receiptId: recoverAcceptedEmailReceipt(key, sent.recipient, {
+      at: accepted.key.slice(prefix.length),
+      sentAt: acceptedSendTime(accepted),
+      receiptId: recoverAcceptedEmailReceipt(accepted.key, accepted.recipient, {
         playName,
-        memo: `${playName} call follow-up → ${sent.recipient}`,
+        memo: `${playName} call follow-up → ${accepted.recipient}`,
         decisionContext: { source: "call-followup", callId: call.id, prospectId: prospect.id },
       }),
-      email: { ...draftOf(row), subject: sent.subject, body: sent.body },
+      email: { ...draftOf(row), subject: accepted.subject, body: accepted.body },
     });
   }
   const at = row.sendStartedAt;
   if (!at) return;
-  const sent = ledger.outboundSends.get(sendKeyOf(call.id, at));
+  const sent = sends.find((s) => s.key === sendKeyOf(call.id, at));
   // A failed attempt that was once unknown is no proof it never went out.
   const notSent = sent
     ? sent.status === "failed" && !sent.exactResend
@@ -501,7 +508,8 @@ export async function draftCallFollowup(input: {
   const current = currentOffer(call, prospect);
   const contextKey = contextKeyOf(call);
   const play = playOf(call);
-  const intro = await introOf(prospect, play);
+  // A thread a send found unusable is not written for again: a new email.
+  const intro = existing?.noThread ? null : await introOf(prospect, play);
   const thread = intro ? threadEmails(prospect.id, play!) : [];
   const { system, user } = callFollowupPrompt({
     call,
@@ -595,9 +603,12 @@ export async function sendCallFollowup(input: {
   const before = ledger.callFollowups.get(callId);
   if (!before) throw new CallFollowupError("no follow-up drafted for this call", 404);
   settleSend(call, prospect, now);
+  const settled = ledger.callFollowups.get(callId);
   // An earlier send turned out accepted: it is recorded, and nothing is sent.
-  if (!before.sentAt && ledger.callFollowups.get(callId)?.sentAt)
-    return callFollowupFor(callId, input.actor, now)!;
+  if (!before.sentAt && settled?.sentAt) return callFollowupFor(callId, input.actor, now)!;
+  // Given up just now: the founder has not seen that yet, so this press sends nothing.
+  const givenUp = !settled?.sendStartedAt && settled?.unconfirmedAt === before.sendStartedAt;
+  if (before.sendStartedAt && !before.sentAt && givenUp) refuse(SEND_UNCONFIRMED);
   const at = now.toISOString();
   if (!ledger.callFollowups.claimSend({ callId, revision: input.revision, at }))
     writeRefusal(callId);
@@ -641,7 +652,9 @@ export async function sendCallFollowup(input: {
       ) {
         release();
         if (deferred) throw new CallFollowupError(message, 429);
-        refuse(isThreadUnavailable(err) ? THREAD_UNAVAILABLE : message);
+        if (!isThreadUnavailable(err)) refuse(message);
+        ledger.callFollowups.markNoThread(callId);
+        refuse(THREAD_UNAVAILABLE);
       }
       settleSend(call, prospect, now, true);
       const after = ledger.callFollowups.get(callId);
@@ -669,7 +682,8 @@ export async function sendCallFollowup(input: {
 async function readyToSend(callId: number, actor: CallFollowupActor) {
   const first = callFor(callId, actor);
   const play = playOf(first.call);
-  const intro = await introOf(first.prospect, play);
+  const noThread = getLedger().callFollowups.get(callId)?.noThread;
+  const intro = noThread ? null : await introOf(first.prospect, play);
   const { call, prospect } = callFor(callId, actor);
   const row = getLedger().callFollowups.get(callId)!;
   const draft = draftOf(row);

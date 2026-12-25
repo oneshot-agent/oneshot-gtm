@@ -58,6 +58,7 @@ function closeAhead(cad: CadenceWithProspect): boolean {
     .some(
       (e) =>
         e.channel === "email" &&
+        e.step_index >= 0 &&
         (e.status === "sent" || e.status === "delivered" || e.status === "replied"),
     );
 }

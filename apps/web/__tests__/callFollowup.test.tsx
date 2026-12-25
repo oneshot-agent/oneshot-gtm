@@ -13,6 +13,7 @@ import {
   canWriteFollowup,
   followupHint,
   FollowupDraft,
+  lockedPollMs,
   sendBlocked,
 } from "../src/components/calls/CallFollowupCard.tsx";
 
@@ -137,6 +138,7 @@ describe("the follow-up draft", () => {
     const html = draft({ sendStartedAt: "2026-03-02T10:05:00.000Z" });
     expect(html).toContain("its outcome is not confirmed yet");
     expect(html).toContain("the draft unlocks 15 minutes after that send started");
+    expect(html).toContain("the mailbox&#x27;s Sent folder, where it has one");
     for (const label of ["Send", "Save edit", "Regenerate"])
       expect(disabled(html, label)).toBe(true);
     expect(html).toMatch(/<textarea[^>]*disabled=""/);
@@ -145,7 +147,7 @@ describe("the follow-up draft", () => {
   it("warns on a draft unlocked after an unconfirmed send, and leaves it sendable", () => {
     const html = draft({ unconfirmedSend: true });
     expect(html).toContain(
-      "An earlier send of this follow-up was not confirmed. Check the mailbox&#x27;s Sent folder before sending again.",
+      "An earlier send of this follow-up was not confirmed: check whether it went out (the mailbox&#x27;s Sent folder, where it has one) before sending again.",
     );
     expect(disabled(html, "Send")).toBe(false);
     expect(draft()).not.toContain("An earlier send of this follow-up");
@@ -163,6 +165,17 @@ describe("the follow-up draft", () => {
     expect(sent).toContain("Follow-up sent");
     expect(sent).not.toContain("<button");
     expect(sent).not.toContain("<textarea");
+  });
+});
+
+describe("reading a locked card again", () => {
+  it("polls every minute only while a started send is not confirmed", () => {
+    expect(lockedPollMs(followup({ sendStartedAt: "2026-03-02T10:05:00.000Z" }))).toBe(60_000);
+    expect(lockedPollMs(followup())).toBe(false);
+    expect(lockedPollMs(followup({ unconfirmedSend: true }))).toBe(false);
+    const sent = { sendStartedAt: "2026-03-02T10:05:00.000Z", sentAt: "2026-03-02T10:06:00.000Z" };
+    expect(lockedPollMs(followup(sent))).toBe(false);
+    expect(lockedPollMs(null)).toBe(false);
   });
 });
 

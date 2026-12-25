@@ -49,6 +49,7 @@ describe("call follow-up drafts", () => {
       sendStartedAt: null,
       sentAt: null,
       unconfirmedAt: null,
+      noThread: false,
     });
   });
 
@@ -129,7 +130,7 @@ describe("call follow-up send claim", () => {
     });
   });
 
-  it("gives up an unconfirmed claim, remembers it until a new draft, and still takes its late record", () => {
+  it("gives up an unconfirmed claim, remembers it through an edit and a new draft, and still takes its late record", () => {
     first();
     ledger.callFollowups.claimSend({ callId, revision: 1, at: "t1" });
     ledger.callFollowups.releaseUnconfirmed({ callId, at: "t0" });
@@ -139,12 +140,12 @@ describe("call follow-up send claim", () => {
       sendStartedAt: null,
       unconfirmedAt: "t1",
     });
-    // Open again: an edit keeps the reminder, a new draft clears it.
+    // Open again: an edit and a new draft both keep the reminder, and a thread found unusable.
+    ledger.callFollowups.markNoThread(callId);
     expect(ledger.callFollowups.edit({ callId, draft: draft("mine"), read: 1 })).toBe(2);
-    expect(ledger.callFollowups.get(callId)?.unconfirmedAt).toBe("t1");
     const rewrite = { callId, draft: draft("new"), offerKey: null, contextKey: "c", at: AT };
     expect(ledger.callFollowups.write({ ...rewrite, read: 2 })).toBe(3);
-    expect(ledger.callFollowups.get(callId)?.unconfirmedAt).toBeNull();
+    expect(ledger.callFollowups.get(callId)).toMatchObject({ unconfirmedAt: "t1", noThread: true });
     // The send given up turns out accepted: the email exists, so the row is stamped with it.
     const sent = { callId, at: "t1", sentAt: "2026-03-02T11:00:00.000Z", draft: draft("as sent") };
     expect(ledger.callFollowups.markSent(sent)).toBe(true);
@@ -198,6 +199,7 @@ describe("migration 72", () => {
         "send_started_at",
         "sent_at",
         "unconfirmed_at",
+        "no_thread",
       ]);
       expect(db.query("SELECT count(*) AS n FROM calls").get()).toEqual({ n: 1 });
       expect(db.query("SELECT count(*) AS n FROM call_followups").get()).toEqual({ n: 0 });

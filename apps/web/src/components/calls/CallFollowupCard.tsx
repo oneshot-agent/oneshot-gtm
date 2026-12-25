@@ -26,6 +26,13 @@ export const followupHint = (outcome: CallOutcome): string =>
     ? " · you can draft a follow-up email under History for this person"
     : "";
 
+/**
+ * How often a card locked on an unconfirmed send reads again, so it unlocks
+ * without a reload; false once it is not locked.
+ */
+export const lockedPollMs = (followup: CallFollowupView | null | undefined): number | false =>
+  followup?.sendStartedAt && !followup.sentAt ? 60_000 : false;
+
 const BODY_ROWS = { min: 6, max: 24, chars: 72 };
 
 /** Rows that show the whole body: its lines as they wrap, within a sensible box. */
@@ -82,6 +89,7 @@ function FollowupCard({ call }: { call: FollowupCall }) {
     // Read again each time History opens: the offer and the call's notes change elsewhere.
     staleTime: 0,
     refetchOnMount: "always",
+    refetchInterval: (query) => lockedPollMs(query.state.data?.followup),
     retry: false,
   });
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -217,14 +225,14 @@ export function FollowupDraft({
       {held && (
         <div className="text-[11.5px] text-ink-spend-2" role="status">
           A send was started {timeAgo(followup.sendStartedAt!)} and its outcome is not confirmed
-          yet. Check the mailbox's Sent folder. With no word of it, the draft unlocks 15 minutes
-          after that send started.
+          yet: check whether it went out (the mailbox's Sent folder, where it has one). With no word
+          of it, the draft unlocks 15 minutes after that send started.
         </div>
       )}
       {followup.unconfirmedSend && !held && (
         <div className="text-[11.5px] text-ink-spend-2" role="status">
-          An earlier send of this follow-up was not confirmed. Check the mailbox's Sent folder
-          before sending again.
+          An earlier send of this follow-up was not confirmed: check whether it went out (the
+          mailbox's Sent folder, where it has one) before sending again.
         </div>
       )}
       <div className="flex flex-wrap items-center gap-1.5">

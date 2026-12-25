@@ -23,6 +23,7 @@ const input = (over: Partial<Parameters<Ledger["outboundSends"]["claim"]>[0]> = 
   ...over,
 });
 
+const key = (who: string, step: string) => `gtm:test:email:play:${who}:${step}`;
 const rawDb = (l: Ledger) => (l as unknown as { db: import("bun:sqlite").Database }).db;
 
 describe("migrations v10 + v11", () => {
@@ -400,6 +401,19 @@ describe("OutboundSendStore.claim", () => {
     const retry = store.claim({ ...gmail, now: at(anHour) });
     expect(retry).toMatchObject({ verdict: "send", retry: true });
     expect(retry.send).toMatchObject({ status: "pending", attempts: 2, exactResend: false });
+  });
+
+  it("lists the sends under a key prefix, oldest first, and no other key that only starts alike", () => {
+    const store = ledger.outboundSends;
+    store.claim(input({ key: key("call:12", "b"), now: at(2_000) }));
+    store.claim(input({ key: key("call:12", "a"), now: at(1_000) }));
+    store.claim(input({ key: key("call:123", "a") }));
+    store.claim(input({ key: key("call:1", "a") }));
+    expect(store.withKeyPrefix(key("call:12", "")).map((s) => s.key)).toEqual([
+      key("call:12", "a"),
+      key("call:12", "b"),
+    ]);
+    expect(store.withKeyPrefix(key("call:9", ""))).toEqual([]);
   });
 
   it("stamps submitted / confirmed / checked times by status", () => {

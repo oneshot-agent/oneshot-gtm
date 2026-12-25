@@ -19,8 +19,10 @@ export interface CallFollowupRow {
   createdAt: string;
   sendStartedAt: string | null;
   sentAt: string | null;
-  /** When the send began that was given up as unconfirmed; cleared by a new draft. */
+  /** When the last send given up as unconfirmed began: the draft says so until it is sent. */
   unconfirmedAt: string | null;
+  /** A send found the mailbox can't reply in the thread: the next draft is a new email. */
+  noThread: boolean;
 }
 
 interface Row {
@@ -33,6 +35,7 @@ interface Row {
   send_started_at: string | null;
   sent_at: string | null;
   unconfirmed_at: string | null;
+  no_thread: number;
 }
 
 function toRow(row: Row): CallFollowupRow {
@@ -54,6 +57,7 @@ function toRow(row: Row): CallFollowupRow {
     sendStartedAt: row.send_started_at,
     sentAt: row.sent_at,
     unconfirmedAt: row.unconfirmed_at,
+    noThread: row.no_thread === 1,
   };
 }
 
@@ -97,7 +101,7 @@ export class CallFollowupStore {
       .query<{ revision: number }, [string, string | null, string, string, number, number]>(
         `UPDATE call_followups
             SET draft_json = ?, offer_key = ?, context_key = ?, created_at = ?,
-                unconfirmed_at = NULL, revision = revision + 1
+                revision = revision + 1
           WHERE ${OPEN} RETURNING revision`,
       )
       .get(json, input.offerKey, input.contextKey, input.at, input.callId, input.read);
@@ -135,6 +139,11 @@ export class CallFollowupStore {
           WHERE call_id = ? AND send_started_at = ? AND sent_at IS NULL`,
       )
       .run(input.callId, input.at);
+  }
+
+  /** Remember that the mailbox can't reply in the thread this draft was written for. */
+  markNoThread(callId: number): void {
+    this.db.prepare("UPDATE call_followups SET no_thread = 1 WHERE call_id = ?").run(callId);
   }
 
   /**

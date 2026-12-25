@@ -1559,6 +1559,7 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
           send_started_at  TEXT,
           sent_at          TEXT,
           unconfirmed_at   TEXT,
+          no_thread        INTEGER NOT NULL DEFAULT 0,
           FOREIGN KEY(call_id) REFERENCES calls(id)
         );
       `);
