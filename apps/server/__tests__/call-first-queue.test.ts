@@ -754,6 +754,39 @@ describe("review fixes", () => {
     expect(row(id)).toMatchObject({ status: "pending", channel: "email" });
   });
 
+  it("a bridged call placed from a row that left Call and came back does not settle the row", async () => {
+    const { id, prospectId } = await firstCall();
+    // As a bridged start writes it: no outcome yet, placed from the row.
+    const callId = ledger().insertCall({
+      prospectId,
+      playName: PLAY,
+      startedAt: new Date().toISOString(),
+      durationSec: null,
+      outcome: null,
+      note: null,
+      phone: PHONE,
+      provider: "oneshot",
+      firstTouchChoice: id,
+    });
+    const approvedAt = row(id).reviewed_at;
+    // The channel picker moves the row to email and back while the call rings.
+    const toEmail = await setQueueChannelRoute(post(`queue/${id}/channel`, { channel: "email" }), {
+      id: String(id),
+    });
+    expect(toEmail.status).toBe(200);
+    expect((await toCall(id)).status).toBe(200);
+    const before = row(id);
+    expect(before).toMatchObject({ status: "approved", channel: "call", reviewed_at: approvedAt });
+    const saved = await log(prospectId, { outcome: "no_answer", callId });
+    expect(saved.status).toBe(200);
+    const { call } = (await saved.json()) as { call: Record<string, unknown> };
+    expect(call).not.toHaveProperty("firstTouchQueueId");
+    expect(call).not.toHaveProperty("notice");
+    // The row is as it was, and still waits under First calls.
+    expect(row(id)).toEqual(before);
+    expect((await calls()).first).toMatchObject([{ queueId: id }]);
+  });
+
   it("a run whose claim on a row was taken while it drafted sends nothing for it and leaves the row alone", async () => {
     const id = queued();
     await approve(id);

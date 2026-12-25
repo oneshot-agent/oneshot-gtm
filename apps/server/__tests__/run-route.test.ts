@@ -178,6 +178,58 @@ describe("runPlay — verify-then-dispatch", () => {
     expect(playCalls[0]?.targets).toEqual(targets);
   });
 
+  it("leaves a hand-entered target who waits for a first call out of a real run, before verification", async () => {
+    const ledger = getLedger();
+    const waiting = { email: "waits@x.dev", company: "Waits" };
+    const free = { email: "free@x.dev", company: "Free" };
+    const prospectId = ledger.upsertProspect({ name: "Wai Ting", email: waiting.email });
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { ...waiting, phone: "+15126531187" },
+      dedupeKey: "waits-for-a-call",
+      source: "test",
+    })!;
+    ledger.setQueueChannel(id, "call");
+    ledger.setQueueStatus({ id, status: "approved" });
+    ledger.setQueueProspectId(id, prospectId);
+    const real = async (targets: unknown[], dryRun = false) =>
+      readSseFrames(
+        (
+          await runPlay(makeRequest("post-funding", { targets, dryRun }), {
+            playName: "post-funding",
+          })
+        ).body,
+      );
+
+    // Beside a target with no such row: only that one is verified and drafted.
+    nextVerify = { verified: [free], dropped: [], receiptIds: [], costUsd: 0 };
+    const mixed = await real([waiting, free]);
+    expect(captureVerifyArgs?.targets).toEqual([free]);
+    expect(playCalls.map((c) => c.targets)).toEqual([[free]]);
+    expect(mixed.find((f) => f.kind === "verify")).toMatchObject({
+      verified: 1,
+      dropped: [{ email: waiting.email, reason: "waiting for a first call", index: 0 }],
+    });
+
+    // Alone: nothing is verified, drafted or sent.
+    captureVerifyArgs = null as typeof captureVerifyArgs;
+    playCalls.length = 0;
+    const alone = await real([waiting]);
+    expect(captureVerifyArgs).toBeNull();
+    expect(playCalls).toEqual([]);
+    expect(alone.find((f) => f.kind === "verify")).toMatchObject({
+      dropped: [{ reason: "waiting for a first call" }],
+    });
+    expect(alone.at(-1)).toMatchObject({ kind: "done", total: 0, sent: 0 });
+    expect(ledger.getQueueRow(id)).toMatchObject({ status: "approved", channel: "call" });
+
+    // A dry run sends nothing: it previews them as before.
+    nextVerify = { verified: [waiting], dropped: [], receiptIds: [], costUsd: 0 };
+    await real([waiting], true);
+    expect(captureVerifyArgs?.targets).toEqual([waiting]);
+    expect(playCalls.map((c) => c.targets)).toEqual([[waiting]]);
+  });
+
   it("verifies only manual targets in a mixed queue batch", async () => {
     const targets = [
       { founderEmail: "queued@x.dev", postTitle: "Queued" },

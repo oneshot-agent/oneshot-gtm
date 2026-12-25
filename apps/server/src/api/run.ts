@@ -184,11 +184,16 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
         const hasAlignedDedupeKeys =
           Array.isArray(body.dedupeKeys) && body.dedupeKeys.length === body.targets.length;
         const queueIndexes = new Set<number>();
-        const manualTargets = body.targets.filter((_target, index) => {
+        // Hand-entered targets a real run leaves out, before the paid check
+        // below: the person waits for a first call, and a run would email them.
+        const callFirst: typeof verify.dropped = [];
+        const manualTargets = body.targets.filter((target, index) => {
           const dedupeKey = hasAlignedDedupeKeys ? body.dedupeKeys?.[index] : null;
           const isQueueTarget = typeof dedupeKey === "string" && dedupeKey.length > 0;
           if (isQueueTarget) queueIndexes.add(index);
-          return !isQueueTarget;
+          const email = isQueueTarget || body.dryRun ? null : waitsForFirstCall(target);
+          if (email) callFirst.push({ target, email, reason: "waiting for a first call", index });
+          return !isQueueTarget && !email;
         });
         fromQueue = queueIndexes.size > 0;
 
@@ -217,6 +222,14 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           };
         } else {
           verify = { verified: body.targets, dropped: [], receiptIds: [], costUsd: 0 };
+        }
+        if (callFirst.length > 0) {
+          const left = new Set(callFirst.map((d) => d.target));
+          verify = {
+            ...verify,
+            verified: verify.verified.filter((target) => !left.has(target)),
+            dropped: [...verify.dropped, ...callFirst],
+          };
         }
         // A real run holds the send claim of every queue row it emails, from
         // here until its drafts are persisted: the row cannot be moved to a
@@ -721,6 +734,16 @@ function claimRunRow(id: number, claimedAt: string): string | null {
   if (channelOf(ledger.getQueueRow(id)?.channel) !== "call") return null;
   ledger.clearQueueSendingMarker(id, claimedAt);
   return "waiting for a first call";
+}
+
+/** The address of a hand-entered target whose person has a row waiting for its first call; null otherwise. */
+function waitsForFirstCall(target: unknown): string | null {
+  const t = (target ?? {}) as { email?: unknown; founderEmail?: unknown };
+  const email = t.email ?? t.founderEmail;
+  if (typeof email !== "string" || !email.trim()) return null;
+  const ledger = getLedger();
+  const prospect = ledger.findProspectByEmail(email);
+  return prospect && ledger.firstCallRowsFor(prospect.id).length > 0 ? email : null;
 }
 
 /** Indexes of targets whose queue row is an unsent row on the call channel. Exported for its test. */

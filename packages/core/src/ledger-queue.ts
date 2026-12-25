@@ -1934,6 +1934,15 @@ export class QueueStore {
             .get(id) as { status: string; sent_at: string | null } | null;
           return !row || row.status === "sent" || row.sent_at ? "sent" : "busy";
         }
+        // Off the call channel, the row is no unlogged call's to settle any
+        // more: back on it, it is a new assignment.
+        if (current.channel === "call") {
+          this.db
+            .prepare(
+              "UPDATE calls SET first_touch_choice = 0 WHERE first_touch_choice = ? AND outcome IS NULL",
+            )
+            .run(id);
+        }
         // Approval of a manual DM cannot authorize a newly generated email.
         if (current.play_name === "influencer" && current.status === "approved") {
           this.setQueueStatus({ id, status: "pending" });

@@ -2738,30 +2738,58 @@ describe("a call as the first touch", () => {
     expect(row(id).status).toBe("sent");
   });
 
-  it("a bridged call whose chosen row left the call channel is saved without settling it, and says so", () => {
+  it("a bridged call whose chosen row is back in review is saved without settling it, and says so", () => {
     callsOn();
     const { id, prospectId } = firstCall();
     const callId = bridged(prospectId, id);
-    // While the call rings, the row is moved back to email by hand.
-    ledger.setQueueChannel(id, "email");
+    // While the call rings, the row's approval is withdrawn.
+    ledger.setQueueStatus({ id, status: "pending" });
     const call = recordCall(prospectId, { outcome: "interested", callId, firstTouchQueueId: id });
     expect(call.outcome).toBe("interested");
     expect(call.firstTouchQueueId).toBeUndefined();
     expect(call.notice).toBe(
-      "This call was not linked to their queue row: it is approved to go out by email. Reject the row in the queue if the intro should not go out.",
+      "This call was not linked to their queue row: it is back in review, on call.",
     );
-    expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+    expect(row(id)).toMatchObject({ status: "pending", channel: "call" });
     expect(events(prospectId)).toEqual([]);
     // The same save sent again (its answer was lost) says so again.
     const again = recordCall(prospectId, { outcome: "interested", callId });
     expect(again.notice).toBe(call.notice);
-    expect(row(id)).toMatchObject({ status: "approved", channel: "email" });
+    expect(row(id)).toMatchObject({ status: "pending", channel: "call" });
     // The choice stays on record; a correction settles nothing, since nothing was settled.
     expect(ledger.callFirstTouchChoice(callId)).toBe(id);
-    ledger.setQueueChannel(id, "call");
+    ledger.setQueueStatus({ id, status: "approved" });
     const fixed = recordCall(prospectId, { outcome: "not_now", callId, firstTouchQueueId: id });
     expect(fixed).not.toHaveProperty("notice");
     expect(row(id)).toMatchObject({ status: "approved", channel: "call" });
+  });
+
+  it("a bridged call whose row left the call channel has no row, even with the row back on Call under the same approval", () => {
+    callsOn();
+    const { id, prospectId } = firstCall();
+    const callId = bridged(prospectId, id);
+    const approvedAt = row(id).reviewed_at;
+    expect(ledger.callFirstTouchChoice(callId)).toBe(id);
+    // While the call rings, the row is moved to email and back.
+    ledger.setQueueChannel(id, "email");
+    expect(ledger.callFirstTouchChoice(callId)).toBeNull();
+    ledger.setQueueChannel(id, "call");
+    const before = row(id);
+    expect(before).toMatchObject({ status: "approved", channel: "call", reviewed_at: approvedAt });
+    for (const outcome of ["no_answer", "interested"] as const) {
+      const call = recordCall(prospectId, { outcome, callId, firstTouchQueueId: id });
+      expect(call.firstTouchQueueId).toBeUndefined();
+      expect(call).not.toHaveProperty("notice");
+      expect(row(id)).toEqual(before);
+    }
+    expect(events(prospectId)).toEqual([]);
+    // A call already logged keeps the record of what its start chose.
+    const other = firstCall();
+    const logged = bridged(other.prospectId, other.id);
+    ledger.setQueueStatus({ id: other.id, status: "pending" });
+    recordCall(other.prospectId, { outcome: "no_answer", callId: logged });
+    ledger.setQueueChannel(other.id, "email");
+    expect(ledger.callFirstTouchChoice(logged)).toBe(other.id);
   });
 
   it("a bridged call started from Due or the Call list settles nothing, even saved from a first-call panel", () => {
@@ -2793,11 +2821,9 @@ describe("a call as the first touch", () => {
     callsOn();
     const { id, prospectId } = firstCall();
     const callId = bridged(prospectId, id);
-    // While it rings, the row leaves Call and is approved for a call again.
+    // While it rings, the row's approval is withdrawn and given again.
     await new Promise((r) => setTimeout(r, 5));
-    ledger.setQueueChannel(id, "email");
     ledger.setQueueStatus({ id, status: "pending" });
-    ledger.setQueueChannel(id, "call");
     ledger.setQueueStatus({ id, status: "approved" });
     const before = row(id);
     const call = recordCall(prospectId, { outcome: "interested", callId });
