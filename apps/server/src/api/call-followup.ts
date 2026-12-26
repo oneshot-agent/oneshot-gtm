@@ -77,7 +77,7 @@ export async function getCallFollowupRoute(req: Request, params: Params): Promis
   return answer(req, "reading the follow-up failed", () => callFollowupFor(callId, actor));
 }
 
-/** POST: draft the follow-up, or with `revision` write that unsent draft again. One paid completion. */
+/** POST: draft the follow-up, or with `revision` write that unsent draft again. One paid completion, more when a writing check asks for a rewrite. */
 export async function draftCallFollowupRoute(req: Request, params: Params): Promise<Response> {
   const actor = actorOf(req);
   if (actor instanceof Response) return actor;
@@ -121,8 +121,6 @@ export async function saveCallFollowupRoute(req: Request, params: Params): Promi
 }
 
 export async function sendCallFollowupRoute(req: Request, params: Params): Promise<Response> {
-  if (isDraining())
-    return jsonResponse({ error: "server restarting — retry in a moment" }, 503, req);
   const actor = actorOf(req);
   if (actor instanceof Response) return actor;
   const callId = callIdOf(params);
@@ -135,6 +133,9 @@ export async function sendCallFollowupRoute(req: Request, params: Params): Promi
   const acknowledge = body["acknowledgeUnconfirmed"] ?? false;
   if (typeof acknowledge !== "boolean")
     return jsonResponse({ error: "acknowledgeUnconfirmed must be true or false" }, 400, req);
+  // Asked after the body is read: a restart may have begun meanwhile.
+  if (isDraining())
+    return jsonResponse({ error: "server restarting — retry in a moment" }, 503, req);
   return answer(req, "sending the follow-up failed", () =>
     sendCallFollowup({ callId, actor, revision, acknowledgeUnconfirmed: acknowledge }),
   );

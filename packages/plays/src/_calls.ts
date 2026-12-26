@@ -1307,7 +1307,8 @@ function applyCallOutcome(
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
     throw new CallLogError("call not found", 404);
-  if (existing && ledger.callFollowups.sendHeld(existing.id))
+  // An opt-out is never made to wait for a send.
+  if (existing && outcome !== "do_not_contact" && ledger.callFollowups.sendHeld(existing.id))
     throw new CallLogError(CALL_FOLLOWUP_SENDING, 409);
   // Promises come from a recording's transcript: a tel: call has none to confirm.
   if (req.commitments?.length && (!existing || existing.provider === "tel"))

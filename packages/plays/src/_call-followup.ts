@@ -402,7 +402,7 @@ function settleSend(call: CallRecordView, prospect: ProspectRecord, now: Date, o
     ledger.callFollowups.releaseUnconfirmed({ callId: call.id, at });
 }
 
-// A save of the call, or deleting its recording, settles a started send first, as a read does.
+// A save of the call settles a started send first, as a read does.
 callWriteHooks.settleFollowup = (callId, now) => {
   const call = getLedger().getCall(callId);
   const prospect = call ? getLedger().getProspectById(call.prospectId) : null;

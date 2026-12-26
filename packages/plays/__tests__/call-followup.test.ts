@@ -1188,20 +1188,35 @@ describe("sending a call follow-up", () => {
     const save = (now: Date) =>
       recordCall(prospectId, { outcome: "not_now", callId }, now, null, "owner");
     expect(() => save(after(5))).toThrow(expect.objectContaining({ status: 409 }));
-    // Deleting the recording would remove the call's promises: refused the same way.
+    // Deleting the recording never waits for the send, nor settles it.
     const discard = (now: Date) => discardBridgedRecording(callId, { bridge: null, now });
-    await expect(discard(after(5))).rejects.toMatchObject({
-      status: 409,
-      message:
-        "A follow-up for this call is being sent. Try again once it has gone out or unlocked.",
-    });
+    expect((await discard(after(5))).id).toBe(callId);
+    expect(ledger.getCall(callId)!.discard).toBeTruthy();
     expect(ledger.callFollowups.get(callId)).toMatchObject({ sendStartedAt: T0.toISOString() });
     // Past the 15 minutes nobody has to open the card first: the save gives the send up and goes through.
     expect(save(after(16))).toMatchObject({ outcome: "not_now" });
     const unlocked = read(callId, after(16));
     expect(unlocked).toMatchObject({ unconfirmedSend: true });
     expect(unlocked).not.toHaveProperty("sendStartedAt");
-    expect((await discard(after(17))).id).toBe(callId);
+    expect(emailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves do not contact while the follow-up is being sent, and still records that email", async () => {
+    const { prospectId, callId } = await drafted();
+    const slow = slowSend();
+    const sending = send(callId, T0);
+    await vi.waitFor(() => expect(emailMock).toHaveBeenCalledTimes(1));
+    const optOut = recordCall(
+      prospectId,
+      { outcome: "do_not_contact", callId, read: { outcome: "interested", ...NOTES } },
+      after(1),
+      null,
+      "owner",
+    );
+    expect(optOut).toMatchObject({ outcome: "do_not_contact" });
+    slow.finish();
+    expect((await sending).sentAt).toBeTruthy();
+    expect(ledger.getCall(callId)!.outcome).toBe("do_not_contact");
     expect(emailMock).toHaveBeenCalledTimes(1);
   });
 

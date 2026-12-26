@@ -6,7 +6,6 @@
  */
 import {
   CALL_FINDINGS,
-  CALL_FOLLOWUP_SENDING,
   type CallFinding,
   isCallOutcome,
   isCallTechnique,
@@ -42,12 +41,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { phoneForCall } from "./_cadence.ts";
-import {
-  cachedBriefTechnique,
-  callOfferFor,
-  callWriteHooks,
-  firstCallPlayMismatch,
-} from "./_calls.ts";
+import { cachedBriefTechnique, callOfferFor, firstCallPlayMismatch } from "./_calls.ts";
 
 /** A verification nobody finished within this is marked failed on the next check. */
 export const VERIFY_TIMEOUT_MS = 10 * 60_000;
@@ -1161,10 +1155,6 @@ export async function discardBridgedRecording(
   const call = ledger.getBridgedCall(callId);
   if (!call || call.view.provider !== "oneshot")
     throw new CallBridgeRequestError("OneShot call not found", 404);
-  // It removes the call's promises, which a follow-up being sent states.
-  callWriteHooks.settleFollowup(callId, opts.now ?? new Date());
-  if (ledger.callFollowups.sendHeld(callId))
-    throw new CallBridgeRequestError(CALL_FOLLOWUP_SENDING, 409);
   ledger.markRecordingDiscard(callId);
   const bridge = bridgeFor(opts);
   if (!bridge) return ledger.getCall(callId)!;
