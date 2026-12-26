@@ -411,6 +411,32 @@ describe("deciding a revision", () => {
     expect(complete).toHaveBeenCalledTimes(1);
   });
 
+  it("approval touches no queue row: an approved row keeps the offer that was reviewed", async () => {
+    const rows = (["approved", "pending"] as const).map((status) => {
+      const id = ledger.enqueueTarget({
+        playName: "job-change",
+        dedupeKey: `revision-${status}-${++people}`,
+        source: "test",
+        payload: {
+          name: "Dana Smith",
+          email: `dana${people}@acme.test`,
+          offer: {
+            offer: "Reopen your stalled deals",
+            steps: "review the batch",
+            evidence: [],
+            named: { id: named.id, version: 1 },
+          },
+        },
+      })!;
+      if (status === "approved") ledger.setQueueStatus({ id, status });
+      return ledger.getQueueRow(id)!;
+    });
+    decideLearning(ledger, (await pending()).id, "approve");
+    expect(versions().get(named.id)).toBe(2);
+    expect(rows.map((r) => ledger.getQueueRow(r.id))).toEqual(rows);
+    expect(rows.map((r) => r.status)).toEqual(["approved", "pending"]);
+  });
+
   it("roll back restores the earlier body, which reads as the earlier version", async () => {
     const p = await pending();
     decideLearning(ledger, p.id, "approve");

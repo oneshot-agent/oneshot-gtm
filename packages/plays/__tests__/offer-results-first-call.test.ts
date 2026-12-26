@@ -14,6 +14,7 @@ vi.mock("@oneshot-gtm/core", async () => {
   return { ...actual, getLedger: () => ledger, loadConfig: () => cfg, logEvent: () => {} };
 });
 
+const { offerRevisionEvidence } = await import("../../core/src/ledger-offer-evidence.ts");
 const { recordCall } = await import("../src/_calls.ts");
 const { linkFirstCallProspect } = await import("../src/_first-call.ts");
 
@@ -122,6 +123,39 @@ describe("results by offer for a first call", () => {
     expect(stamps(missed.prospectId)).toEqual([{ outcome: "deal_won", ...under(2) }]);
     expect(stamps(backToEmail.prospectId)).toEqual([{ outcome: "deal_won", ...under(2) }]);
     expect(stamps(none.prospectId)).toEqual([{ outcome: "deal_won", ...under(null) }]);
+  });
+
+  it("a revision's evidence counts a first call like any other, and only what was confirmed", () => {
+    const body = {
+      id: NAMED.id,
+      name: "Stalled deals",
+      problem: "deals that went quiet for timing are never picked up again",
+      question: "when a deal stalls on timing, who goes back to it later?",
+      work: "review an agreed batch of stalled deals and reopen the ones whose timing changed",
+      verify: "reopened deals, counted against a definition agreed before the start",
+    };
+    const named = { id: NAMED.id, version: ledger.ensureNamedOfferVersion(body) };
+    const spoke = firstCall({ ...OFFER, named });
+    const missed = firstCall({ ...OFFER, named });
+    const call = recordCall(spoke.prospectId, {
+      outcome: "interested",
+      firstTouchQueueId: spoke.id,
+      currentProcess: "A spreadsheet the founder checks monthly",
+    });
+    recordCall(missed.prospectId, { outcome: "voicemail", firstTouchQueueId: missed.id });
+    const db = (ledger as unknown as { db: Database }).db;
+    db.prepare("UPDATE calls SET summary_json = ?").run(
+      JSON.stringify({ outcome: "interested", note: "Security review blocks it", commitments: [] }),
+    );
+    const evidence = offerRevisionEvidence(db, body);
+    expect(evidence).toMatchObject({
+      version: named.version,
+      conversations: 1,
+      callIds: [call.id],
+      objections: [],
+      currentProcess: [{ text: "A spreadsheet the founder checks monthly", count: 1 }],
+    });
+    expect(JSON.stringify(evidence)).not.toMatch(/security/i);
   });
 
   it("stamps from the row a first call closed when that call kept no offer", () => {

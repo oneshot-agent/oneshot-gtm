@@ -101,7 +101,7 @@ The row shows each field that would change, old → new. Its evidence lists the 
 
 A proposal is checked before you see it. It is dropped unless `POST /api/setup` would accept it as that offer: every field present and within its limit, no amount of money, the same `id` and `name`, and wording that differs from today's.
 
-**approve** writes the wording to the offer's entry in `offers`. The next offer fitted from it records the next version, and an unsent row's offer is written again as after any change to `offers`. **Roll back** puts the earlier wording back, and it reads as the earlier version again. If you change or remove the offer while a proposal waits, approval is refused and the proposal is retired. If the app stops partway through an approval or a roll back, the next background pass finishes recording it.
+**approve** writes the wording to the offer's entry in `offers`. The next offer fitted from it records the next version. As after any change to `offers`, a row still in review has its offer written again before its next draft, and an approved row keeps its offer. **Roll back** puts the earlier wording back, and it reads as the earlier version again. If you change or remove the offer while a proposal waits, approval is refused and the proposal is retired. If the app stops partway through an approval or a roll back, the next background pass finishes recording it.
 
 ## Limits
 
