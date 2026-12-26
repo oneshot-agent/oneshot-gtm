@@ -68,7 +68,7 @@ import {
   type RowKey,
 } from "../../lib/dialler.ts";
 import { CallOffer, offerSwitchKey } from "./CallOffer.tsx";
-import { CallScript, CallContext } from "./CallScript.tsx";
+import { BeforeDial, CallScript, CallContext } from "./CallScript.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 export { TranscriptView } from "./TranscriptView.tsx";
 import {
@@ -829,6 +829,13 @@ export function DialPanel({
                 })}
               </div>
             )}
+            {/* Before dialling only: not during a call, not on one being logged or corrected. */}
+            {brief.data &&
+              !brief.error &&
+              !regenerate.isPending &&
+              !talking &&
+              !review &&
+              !masked && <BeforeDial brief={brief.data} who={row} />}
             {brief.isLoading || regenerate.isPending ? (
               <div className="flex items-center gap-2 text-[12px] text-ink-muted">
                 <Loader2 size={12} className="animate-spin" />{" "}

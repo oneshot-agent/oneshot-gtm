@@ -116,6 +116,101 @@ describe("Ledger.patchLiveQueuePayload compare-and-set", () => {
   });
 });
 
+describe("Ledger.patchLiveQueuePayload expectReview", () => {
+  it("writes only while the row is still in the review state the caller read", () => {
+    const id = enqueue({ name: "A", offer: { offer: "reviewed" } });
+    const refit = { offer: { offer: "written meanwhile" } };
+    // Read while pending, approved before the write: nothing lands on the approval.
+    ledger.setQueueStatus({ id, status: "approved" });
+    expect(
+      ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: { status: "pending" } }),
+    ).toBe(false);
+    expect(payloadOf(id)).toEqual({ name: "A", offer: { offer: "reviewed" } });
+    expect(ledger.getQueueRow(id)!.status).toBe("approved");
+    // The state unchanged: an approved row is still refreshed, as a pending one is.
+    expect(
+      ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: { status: "approved" } }),
+    ).toBe(true);
+    expect(payloadOf(id)["offer"]).toEqual({ offer: "written meanwhile" });
+    const pending = enqueue({ name: "B" });
+    expect(
+      ledger.patchLiveQueuePayload({
+        id: pending,
+        patch: refit,
+        expectReview: { status: "approved" },
+      }),
+    ).toBe(false);
+    expect(
+      ledger.patchLiveQueuePayload({
+        id: pending,
+        patch: refit,
+        expectReview: { status: "pending" },
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("Ledger.patchLiveQueuePayload expectReview, by count of decisions", () => {
+  it("refuses a row sent back and approved again since the read, though it reads approved both times", () => {
+    const id = enqueue({ name: "A", offer: { offer: "reviewed" } }, "approved");
+    const read = ledger.getQueueRow(id)!;
+    const refit = { offer: { offer: "written meanwhile" } };
+    ledger.setQueueStatus({ id, status: "pending" });
+    ledger.setQueueStatus({ id, status: "approved" });
+    const now = ledger.getQueueRow(id)!;
+    expect(now.status).toBe("approved");
+    expect(now.approval_write).toBeGreaterThan(read.approval_write!);
+    const asRead = { status: "approved" as const, approvalWrite: read.approval_write! };
+    expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: asRead })).toBe(false);
+    expect(payloadOf(id)).toEqual({ name: "A", offer: { offer: "reviewed" } });
+    // The review as it stands now: the write lands.
+    const current = { status: "approved" as const, approvalWrite: now.approval_write! };
+    expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: current })).toBe(true);
+    expect(payloadOf(id)["offer"]).toEqual({ offer: "written meanwhile" });
+  });
+});
+
+describe("Ledger.patchLiveQueuePayload expectReview, across a decision that leaves the status as read", () => {
+  const refit = { offer: { offer: "written meanwhile" } };
+  /** The review as a caller reads it off the row. */
+  const reviewOf = (id: number) => {
+    const row = ledger.getQueueRow(id)!;
+    return {
+      status: row.status as "pending" | "approved",
+      approvalWrite: row.approval_write!,
+      decidedAt: row.decided_at,
+    };
+  };
+
+  it("refuses a pending row that was rejected and returned to review, or approved and sent back", () => {
+    for (const decided of ["rejected", "approved"] as const) {
+      const id = enqueue({ name: "A", offer: { offer: "reviewed" } });
+      const read = reviewOf(id);
+      ledger.setQueueStatus({ id, status: decided });
+      ledger.setQueueStatus({ id, status: "pending" });
+      expect(ledger.getQueueRow(id)!.status).toBe("pending");
+      expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: read }), decided).toBe(
+        false,
+      );
+      expect(payloadOf(id)).toEqual({ name: "A", offer: { offer: "reviewed" } });
+      // Read again after the decision, the same write lands.
+      expect(ledger.patchLiveQueuePayload({ id, patch: refit, expectReview: reviewOf(id) })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("a rejection leaves the count of approvals alone: the time of the decision is what moved", () => {
+    const id = enqueue({ name: "A" });
+    const read = reviewOf(id);
+    ledger.setQueueStatus({ id, status: "rejected" });
+    ledger.setQueueStatus({ id, status: "pending" });
+    const now = reviewOf(id);
+    expect(now.approvalWrite).toBe(read.approvalWrite);
+    expect(now.decidedAt).not.toBe(read.decidedAt);
+  });
+});
+
 describe("Ledger.patchLiveQueuePayload discardDraftOnOfferChange", () => {
   const draft = { subject: "s", body: "b", flags: [], sent: false, receiptIds: [], dryRun: true };
   const first = { offer: "first", steps: "a, b", return: "r", relevance: "weak" };

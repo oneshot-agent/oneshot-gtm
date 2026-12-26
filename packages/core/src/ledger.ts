@@ -210,6 +210,10 @@ import {
   type CallCandidate,
   type FirstCallRow,
 } from "./ledger-calls.ts";
+import {
+  ensureNamedOfferVersion as namedEnsureVersion,
+  getNamedOfferVersion as namedGetVersion,
+} from "./ledger-named-offers.ts";
 import type { CallRecordView } from "@oneshot-gtm/shared-types";
 import { normalizePhone } from "./phone-timezone.ts";
 import { IcpProposalStore } from "./icp-proposal-store.ts";
@@ -2199,6 +2203,18 @@ export class Ledger {
     return callsOfferShown(this.db, input);
   }
 
+  /** @see ledger-named-offers.ts#ensureNamedOfferVersion */
+  ensureNamedOfferVersion(offer: Parameters<typeof namedEnsureVersion>[1]): number {
+    return namedEnsureVersion(this.db, offer);
+  }
+
+  /** @see ledger-named-offers.ts#getNamedOfferVersion */
+  getNamedOfferVersion(
+    ref: Parameters<typeof namedGetVersion>[1],
+  ): ReturnType<typeof namedGetVersion> {
+    return namedGetVersion(this.db, ref);
+  }
+
   /** @see ledger-calls.ts#getBridgedCall */
   getBridgedCall(id: number): ReturnType<typeof callsGetBridgedCall> {
     return callsGetBridgedCall(this.db, id);
@@ -3340,6 +3356,12 @@ export class Ledger {
     patch: Record<string, unknown>;
     /** Compare-and-set: JSON paths that must still hold these scalar values (null: absent). */
     expect?: Array<{ path: string; value: string | null }>;
+    /** Compare-and-set on the review as read (status, count of approvals, time of the last decision): a row approved, rejected or sent back since is left alone. */
+    expectReview?: {
+      status: "pending" | "approved";
+      approvalWrite?: number;
+      decidedAt?: string | null;
+    };
     /** Compare-and-set on the whole stored payload: any concurrent change skips the write. */
     expectPayloadJson?: string;
     /** Drop the stored draft in the same write (its open version closes as a redraft). */

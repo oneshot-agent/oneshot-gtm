@@ -279,6 +279,48 @@ describe("gatherAngleEvidence", () => {
     expect(out?.queueSignal).toContain("starred repo");
   });
 
+  it("reads a payload with no fitted offer exactly as stored", async () => {
+    // Spacing and key order as stored, an offer included: nothing is re-serialised.
+    const stored = '{ "signal": "starred repo",  "offer": {"offer": "x", "steps": "a, b"} }';
+    queueRow = { id: 42, payload_json: stored };
+    expect((await gatherAngleEvidence(1, { allowPaidResearch: false }))?.queueSignal).toBe(stored);
+    queueRow = { id: 42, payload_json: "x".repeat(6000) };
+    expect((await gatherAngleEvidence(1, { allowPaidResearch: false }))?.queueSignal).toHaveLength(
+      5000,
+    );
+  });
+
+  it("keeps a fitted offer's assumptions, scores and approved term out of the finder signal", async () => {
+    const fit = {
+      named: { id: "vendor-renewals", version: 2 },
+      value: "could cut what renewals cost",
+      stall: "nobody may own the dates",
+      verify: "renewals renegotiated, counted against last year",
+      terms: "A four-week pilot at $2,000.",
+      hypotheses: ["renewal dates live in one calendar"],
+      scores: { value: 2, stall: 1, delivery: 2, verify: 2, terms: 2 },
+    };
+    const offer = { offer: "renegotiate the spring renewals", steps: "a, b", evidence: ["a fact"] };
+    queueRow = {
+      id: 42,
+      payload_json: JSON.stringify({
+        signal: "starred repo",
+        offer: { ...offer, ...fit },
+        offerCandidates: [
+          { ...offer, ...fit },
+          { ...offer, offer: "another", terms: fit.terms },
+        ],
+      }),
+    };
+    const signal = (await gatherAngleEvidence(1, { allowPaidResearch: false }))!.queueSignal!;
+    expect(JSON.parse(signal)).toEqual({
+      signal: "starred repo",
+      offer,
+      offerCandidates: [offer, { ...offer, offer: "another" }],
+    });
+    expect(signal).not.toMatch(/\$2,000|could cut|one calendar|"scores"|"named"/);
+  });
+
   it("includes reply history, capped and marked in sources", async () => {
     replies = [
       { body: "not sure what you mean", subject: "re: hi", received_at: "2026-09-01T00:00:00Z" },

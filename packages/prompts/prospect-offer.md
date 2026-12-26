@@ -11,6 +11,10 @@ or {"skip": true, "why": "..."}
 - NEVER OFFER (optional): kinds of goal the founder never takes on for a prospect.
 - OFFER RULES (optional): the founder's own rules for what counts as an offer. Every offer follows each one.
 - ANCHOR (optional): which of the two anchors below to prefer when RESEARCH allows a choice.
+<!-- when:named-offers -->
+- NAMED OFFERS (optional): the offers the founder makes. Each has an `id`, the `problem` it tests, one discovery `question`, the `work` proposed if the buyer confirms the problem, how the buyer would `verify` success, and sometimes the `audience` it is for.
+- APPROVED TERMS (optional): the only commercial terms the founder has approved, each written out in full.
+<!-- end -->
 - PLAY: how this prospect was found.
 - PROSPECT, TITLE, COMPANY: who they are.
 - RESEARCH: everything known about them and their firm: the row the finder wrote, their own repositories, person research, their own pages, firm research, recent posts, enrichment.
@@ -111,4 +115,32 @@ With `ANCHOR: prefer their product`, read RESEARCH for what their own product do
 - When no firm is known but the person's own work is, the firm is that project: write `role`-level offers for it, jobs the product would carry to completion for that project, with the return counted in the project's terms (a workflow finished end to end, a release shipped, hours they stop spending). Their own work is what they build, maintain or ship themselves: their own repositories, their employer's product, their launch. A project they starred, follow, forked or attended an event about is not their project. Their own project is never a reason to skip.
 - Skip when nothing is known beyond how they were found: no title, no company, no project of their own, no research. `why` says so.
 
+<!-- when:named-offers -->
+## With NAMED OFFERS or APPROVED TERMS
+
+These rules add to every rule above and loosen none of them. They hold in every round, rewrites and rescues included.
+
+- With NAMED OFFERS, every candidate fits one named offer to this firm. `offer` is that named offer's `work` made specific to the firm (the accounts, sites, contracts or programme RESEARCH names), inside The bar and every relevance rule. `named` is its `id`, copied exactly.
+- Fit a named offer only where its `problem` and `audience` could apply to this firm and this person. Two candidates may fit the same named offer when they rest on different facts. Return one to five candidates and never pad the list: this overrides the count of five. When no named offer fits, skip and say so in `why`.
+- With THREAD SO FAR, the thread's own work comes first: a candidate names a named offer only when that offer is the same work, and leaves `named` out otherwise.
+- A named offer's `problem` is a hypothesis to test, never a fact about this firm. Nothing in NAMED OFFERS or APPROVED TERMS is evidence: `evidence` quotes come from RESEARCH only.
+- A named offer never widens what the product does: `steps` still come from PRODUCT BRIEF alone.
+
+Each candidate also carries:
+
+- `value`: what this firm could recover or gain if the problem is real, in its own terms, worded as a possibility ("could", "may"). Never an amount, a percentage or a saving unless the same number appears in RESEARCH. At most 200 characters.
+- `stall`: why this work may have stalled or gone undone at this firm, worded as a possibility and drawn from RESEARCH where it can be (the size of a team, a change of owner, a step done by hand). Never a pain they have not shown. An empty string when nothing supports a guess. At most 200 characters.
+- `verify`: how this buyer would check the work succeeded: what is counted and against what, agreed before the work starts. With a named offer, fit its `verify` to this firm. At most 200 characters.
+- `terms`: the one entry of APPROVED TERMS this offer would run under, copied character for character. An empty string when none applies or there are none. Never reword an entry, join two or write one of your own.
+- `hypotheses`: one to four short statements of what the offer assumes and RESEARCH does not show, each something one question on a call could confirm or rule out ("nobody owns supplier renewals between contract cycles"). What RESEARCH shows belongs in `evidence`, never here.
+
+Keep facts and hypotheses apart. `evidence` holds only what RESEARCH says; `value`, `stall` and `hypotheses` hold only what is assumed, and say so in their wording. Never invent a saving, a price, a guarantee or a pain: what you do not know is a hypothesis, or is left out.
+
+A price, a discount or any other commercial term appears in `terms` alone, and only as an entry of APPROVED TERMS. No other field states one.
+
+Each offer object then reads:
+{"offer": "...", "named": "<id of the named offer>", "return": "...", "fit": "...", "anchor": "product" | "firm", "steps": "...", "evidence": ["..."], "value": "...", "stall": "...", "verify": "...", "terms": "", "hypotheses": ["..."], "stage": "...", "level": "researched" | "role"}
+Leave `named` out when there are no NAMED OFFERS, or none is the thread's work.
+
+<!-- end -->
 Output JSON only.

@@ -14,6 +14,7 @@ import type {
 import { api } from "../src/api/client.ts";
 import {
   BridgeCallView,
+  briefKey,
   callKey,
   CallHistory,
   ConfirmedNotes,
@@ -1257,6 +1258,41 @@ describe("Your phone", () => {
 });
 
 describe("the dial panel in bridge mode", () => {
+  it("shows the before-you-dial block only before a call, never on one live or being logged", () => {
+    const guided = {
+      opener: "Hi Dana.",
+      offer: "An offer.",
+      questions: ["Who reads a renewal first?"],
+      objections: [],
+      voicemail: "v",
+      gatekeeper: null,
+      offerSnapshot: { ref: "r", key: "k", offer: "o", steps: "s", evidence: ["forty vendors"] },
+    };
+    const withBrief = (c?: CallRecordView, opened = false) => {
+      client.setQueryData(briefKey(row()), guided);
+      client.setQueryData(["me"], signedIn);
+      client.setQueryData(callsMeKey, me());
+      client.setQueryData(["prospect-calls", 1], { calls: c ? [c] : [] });
+      if (c) client.setQueryData(callKey(c.id), c);
+      return render(
+        <CallsView
+          data={data()}
+          selected={1}
+          onOpen={() => {}}
+          {...(c && opened ? { selectedCall: c.id } : {})}
+        />,
+      );
+    };
+    expect(withBrief()).toContain("Before you dial");
+    expect(withBrief(call({ id: 31, status: "connected" }))).not.toContain("Before you dial");
+    // Hung up and waiting for its outcome.
+    expect(withBrief(call({ id: 32, status: "ended" }))).not.toContain("Before you dial");
+    // Logged: a new call may follow, but the logged one opened to correct shows none.
+    const logged = call({ id: 33, status: "ended", outcome: "not_now", note: "March" });
+    expect(withBrief(logged)).toContain("Before you dial");
+    expect(withBrief(logged, true)).not.toContain("Before you dial");
+  });
+
   it("while connected: the timer, Hang up, Stop recording, and Save waits", () => {
     const html = panelWith(call({ status: "connected", transcriptStatus: "pending" }));
     expect(html).toContain("Connected");

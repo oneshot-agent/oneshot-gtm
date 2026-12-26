@@ -15,9 +15,13 @@ import {
   DEFAULT_SPLIT_CALL_TECHNIQUES,
   isCallScriptStyle,
   isCallTechnique,
+  NAMED_OFFER_ID,
+  NAMED_OFFER_LIMITS,
+  saysPrice,
   type CallRecordMode,
   type CallScriptStyle,
   type CallTechnique,
+  type NamedOffer,
 } from "@oneshot-gtm/shared-types";
 import { channelAddresses } from "./channels.ts";
 import { CALENDAR_READONLY_SCOPE } from "./gmail.ts";
@@ -127,6 +131,55 @@ function plainEntries(raw: unknown): string[] {
     if (text && !out.includes(text)) out.push(text);
   }
   return out;
+}
+
+/**
+ * The workspace's named `offers` as every reader takes them. An entry is kept
+ * when its id is slug-like and not seen before, and `problem`, `question`,
+ * `work` and `verify` are non-empty text within `NAMED_OFFER_LIMITS` that
+ * names no price; anything else is dropped whole, never cut short. A missing `name` reads as the id.
+ */
+export function namedOffersOf(cfg: { offers?: unknown }): NamedOffer[] {
+  const out: NamedOffer[] = [];
+  for (const raw of Array.isArray(cfg.offers) ? cfg.offers : []) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const o = raw as Record<string, unknown>;
+    const text = (key: string): string => {
+      const v = o[key];
+      return typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+    };
+    const id = text("id");
+    if (id.length > NAMED_OFFER_LIMITS.id || !NAMED_OFFER_ID.test(id)) continue;
+    if (out.some((kept) => kept.id === id)) continue;
+    const body = {
+      problem: text("problem"),
+      question: text("question"),
+      work: text("work"),
+      verify: text("verify"),
+    };
+    const audience = text("audience");
+    const name = text("name") || id;
+    if (Object.values(body).some((v) => !v)) continue;
+    if ([...Object.values(body), audience].some((v) => v.length > NAMED_OFFER_LIMITS.text))
+      continue;
+    if (name.length > NAMED_OFFER_LIMITS.name) continue;
+    // A price is an approved term, never part of an offer's body.
+    if ([...Object.values(body), audience].some((v) => saysPrice(v, true))) continue;
+    out.push({ id, name, ...body, ...(audience ? { audience } : {}) });
+    if (out.length === NAMED_OFFER_LIMITS.offers) break;
+  }
+  return out;
+}
+
+/**
+ * The workspace's `approvedTerms`, read the same way as `offerExclusionsOf`.
+ * A term over `NAMED_OFFER_LIMITS.term` is dropped, never cut short: half a
+ * term is not the term the founder approved.
+ */
+export function approvedTermsOf(cfg: { approvedTerms?: unknown }): string[] {
+  return plainEntries(cfg.approvedTerms)
+    .filter((t) => t.length <= NAMED_OFFER_LIMITS.term)
+    .slice(0, NAMED_OFFER_LIMITS.terms);
 }
 
 /**
