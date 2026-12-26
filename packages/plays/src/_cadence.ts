@@ -448,12 +448,14 @@ export async function introThreadFor(
   prospectId: number,
   playName: string,
   lookupGmail = true,
+  /** The step whose email anchors the thread: the first email, unless another is named. */
+  stepIndex = 0,
 ): Promise<IntroThread | null> {
   try {
     const ledger = getLedger();
     const intro = ledger
       .listSequenceEventsForProspectPlay(prospectId, playName)
-      .find((e) => e.step_index === 0 && e.channel === "email");
+      .find((e) => e.step_index === stepIndex && e.channel === "email");
     if (!intro) return null;
     const meta = tryParseJsonObject<Record<string, unknown>>(intro.metadata_json ?? "", {});
     const subject = stringField(meta["subject"]);
@@ -5597,7 +5599,10 @@ async function buildLinkedInInvite(
   const { prospect } = ctx;
   const events = getLedger().listSequenceEventsForProspectPlay(prospect.id, playName);
   const emailed = events.filter(
-    (e) => e.channel === "email" && (e.status === "sent" || e.status === "delivered"),
+    (e) =>
+      e.channel === "email" &&
+      e.step_index >= 0 &&
+      (e.status === "sent" || e.status === "delivered"),
   );
   const first = firstTouch(events, playName, prospect.id);
   const row = continuationInviteRow(prospect, playName);
@@ -5651,7 +5656,9 @@ function firstTouch(
   const step0 = events.find((e) => e.step_index === 0);
   const metadata = tryParseJsonObject<Record<string, unknown>>(step0?.metadata_json ?? "", {});
   const sent = events.find(
-    (e) => e.status === "sent" || e.status === "delivered" || e.status === "replied",
+    (e) =>
+      e.step_index >= 0 &&
+      (e.status === "sent" || e.status === "delivered" || e.status === "replied"),
   );
   const buyer = metadata["buyerType"];
   return {
@@ -5726,6 +5733,7 @@ function linkedInMessageFacts(
   const emailed = events.some(
     (e) =>
       e.channel === "email" &&
+      e.step_index >= 0 &&
       (e.status === "sent" || e.status === "delivered" || e.status === "replied"),
   );
   const record = playMakesSequenceOffer(playName, cfg)

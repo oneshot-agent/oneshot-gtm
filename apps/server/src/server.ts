@@ -69,6 +69,12 @@ import {
   startCallRoute,
   verifyPhoneRoute,
 } from "./api/calls.ts";
+import {
+  draftCallFollowupRoute,
+  getCallFollowupRoute,
+  saveCallFollowupRoute,
+  sendCallFollowupRoute,
+} from "./api/call-followup.ts";
 import { listReceipts, getReceipt } from "./api/receipts.ts";
 import {
   archiveInboxConversationRoute,
@@ -243,6 +249,10 @@ const routes: RouteEntry[] = [
   route("POST", "/api/calls/:id/record", recordCallRoute),
   route("POST", "/api/calls/:id/stop-recording", stopRecordingRoute),
   route("POST", "/api/calls/:id/discard-recording", discardRecordingRoute),
+  route("GET", "/api/calls/:id/followup", getCallFollowupRoute),
+  route("POST", "/api/calls/:id/followup", draftCallFollowupRoute),
+  route("PUT", "/api/calls/:id/followup", saveCallFollowupRoute),
+  route("POST", "/api/calls/:id/followup/send", sendCallFollowupRoute),
   route("POST", "/api/prospects/:id/call", logCallRoute),
   route("GET", "/api/prospects/:id/calls", prospectCallsRoute),
   route("GET", "/api/prospects/:id/call-offer", callOfferRoute),
@@ -610,7 +620,7 @@ function corsHeaders(req: Request): Record<string, string> {
   }
   return {
     "Access-Control-Allow-Origin": origin || "http://127.0.0.1",
-    "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "content-type",
     Vary: "Origin",
   };

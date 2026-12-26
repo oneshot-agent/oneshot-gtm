@@ -67,6 +67,7 @@ import {
   type DialState,
   type RowKey,
 } from "../../lib/dialler.ts";
+import { CallFollowupCard, followupHint } from "./CallFollowupCard.tsx";
 import { CallOffer, offerSwitchKey } from "./CallOffer.tsx";
 import { BeforeDial, CallScript, CallContext } from "./CallScript.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
@@ -476,9 +477,11 @@ export function DialPanel({
       void qc.invalidateQueries({ queryKey: ["queue"] });
       void qc.invalidateQueries({ queryKey: ["person", row.prospectId] });
       void qc.invalidateQueries({ queryKey: ["measure", "calls"] });
+      void qc.invalidateQueries({ queryKey: ["call-followup"] });
       // A logged call leaves the live bar.
       void qc.invalidateQueries({ queryKey: liveCallsKey });
-      if (!already) return void toast.success(`logged · ${outcomeTitle(req.outcome)}`);
+      if (!already)
+        return void toast.success(`logged · ${outcomeTitle(req.outcome)}${followupHint(req)}`);
       // The panel stays open on that call, showing what is stored: the next save corrects it.
       qc.setQueryData(callKey(already.id), already);
       setPinnedId(already.id);
@@ -1153,6 +1156,7 @@ export function CallHistory({
                     />
                   </details>
                 ))}
+              {!masked && <CallFollowupCard call={c} me={me} />}
               {canDiscard && (
                 <Button
                   variant="ghost"

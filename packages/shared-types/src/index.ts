@@ -2784,6 +2784,7 @@ export * from "./linkedin-measure.ts";
 export * from "./offer-similarity.ts";
 export * from "./linkedin-template.ts";
 export * from "./calls.ts";
+export * from "./call-followup.ts";
 export * from "./named-offers.ts";
 export * from "./prospect-metrics.ts";
 
