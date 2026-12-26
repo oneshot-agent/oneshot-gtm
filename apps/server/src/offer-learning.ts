@@ -62,8 +62,11 @@ export function offerRevisionInput(
   };
 }
 
-const digitRuns = (texts: Array<string | undefined>): string[] =>
-  texts.flatMap((text) => text?.match(/\d+/g) ?? []);
+/** Each number whole, its decimals included and thousands commas dropped: 1.5 is not 1 and 5. */
+const numbersIn = (texts: Array<string | undefined>): string[] =>
+  texts.flatMap((text) =>
+    (text?.match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => n.replace(/,(?=\d{3}(?!\d))/g, "")),
+  );
 
 /**
  * The revised body when a Setup save would take it as this offer's
@@ -96,8 +99,8 @@ export async function checkedOfferRevision(
   }
   const next = saved?.find((o) => o.id === offer.id);
   if (!next || next.name !== offer.name || (offer.audience && !next.audience)) return null;
-  const known = new Set(digitRuns([...NAMED_OFFER_BODY_FIELDS.map((f) => offer[f]), ...notes]));
-  if (digitRuns(NAMED_OFFER_BODY_FIELDS.map((f) => next[f])).some((n) => !known.has(n)))
+  const known = new Set(numbersIn([...NAMED_OFFER_BODY_FIELDS.map((f) => offer[f]), ...notes]));
+  if (numbersIn(NAMED_OFFER_BODY_FIELDS.map((f) => next[f])).some((n) => !known.has(n)))
     return null;
   return namedOfferBodyHash(next) === namedOfferBodyHash(offer) ? null : namedOfferBody(next);
 }
@@ -192,6 +195,11 @@ async function proposeRevision(cfg: OneShotConfig, offer: NamedOffer, now: numbe
       maxTokens: 900,
       timeoutMs: 60_000,
     });
+    // Paused while the model answered: nothing is stored, and the notes are read again later.
+    if (!getReplyReviewStore().learning.status(currentWorkspaceName()).enabled) {
+      ledger.learning.failJob(job, token, "Learning was paused; will retry.");
+      return false;
+    }
     const parsed = tryParseJsonObject<{ revised?: unknown } | null>(response.content, null);
     // Prose or broken JSON is a failed run, retried later: only an answer says "no change".
     if (!parsed || typeof parsed !== "object" || !("revised" in parsed))

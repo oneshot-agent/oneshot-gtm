@@ -41,8 +41,8 @@ const namedOf = (value: unknown): NamedOfferRef | null =>
  * offer of the prospect's latest conversation call was fitted from, else the
  * one of their current offer, found as a call brief finds it: on the cadence
  * of the play named (else their active one, the last sent, their queue
- * row's), and with no cadence on their unsent queue row or the row a first
- * call closed. Null when that offer was fitted from none, or there is none.
+ * row's), and with no cadence on their unsent queue row or their last sent
+ * one. Null when that offer was fitted from none, or there is none.
  */
 export function prospectOfferStamp(
   db: Database,
@@ -65,14 +65,14 @@ export function prospectOfferStamp(
     cadences.find((c) => c.status === "active")?.play_name ||
     latestSentPlayForProspect(db, input.prospectId) ||
     queue.unsentQueueRowFor(input.prospectId)?.play_name ||
-    queue.callClosedRowFor(input.prospectId)?.play_name;
+    queue.sentRowFor(input.prospectId)?.play_name;
   if (!playName) return null;
   const cadence = cadences.find((c) => c.play_name === playName);
   const json = cadence
     ? cadence.offer_json
     : (
         queue.unsentQueueRowFor(input.prospectId, playName) ??
-        queue.callClosedRowFor(input.prospectId, playName)
+        queue.sentRowFor(input.prospectId, playName)
       )?.payload_json;
   const stored = parseObject(json)?.["offer"];
   const offer = stored && typeof stored === "object" ? (stored as Record<string, unknown>) : null;

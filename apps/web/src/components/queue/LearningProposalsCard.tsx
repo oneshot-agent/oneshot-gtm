@@ -148,7 +148,7 @@ export function LearningProposalsCard({
                 <HistoryRow
                   key={p.id}
                   lines={changedLines(p)}
-                  meta={`${kindTag(p).kind}${p.decidedAt ? ` · ${new Date(p.decidedAt).toLocaleDateString()}` : ""}${p.decided != null ? " · edited" : ""}`}
+                  meta={`${kindTag(p).kind}${p.kind === "offer" ? ` · ${kindTag(p).scope}` : ""}${p.decidedAt ? ` · ${new Date(p.decidedAt).toLocaleDateString()}` : ""}${p.decided != null ? " · edited" : ""}`}
                   busy={historyBusy || READ_ONLY}
                   actions={[{ label: "Roll back", onClick: () => rollback.mutate(p.id) }]}
                 />

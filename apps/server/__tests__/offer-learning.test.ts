@@ -258,6 +258,19 @@ describe("when a revision is proposed", () => {
     expect(complete).toHaveBeenCalledTimes(2);
   });
 
+  it("stores nothing when learning is paused while the model answers", async () => {
+    conversations(OFFER_REVISION_MIN_CONVERSATIONS);
+    complete.mockImplementationOnce(async () => {
+      getReplyReviewStore().learning.setEnabled("default", false);
+      return { content: JSON.stringify({ revised }) };
+    });
+    expect(await refreshOfferLearning(T0)).toBe(0);
+    expect(proposals("all")).toEqual([]);
+    // Resumed: the same notes are read again a day later.
+    getReplyReviewStore().learning.setEnabled("default", true);
+    expect(await refreshOfferLearning(T0 + DAY)).toBe(1);
+  });
+
   it("asks at most once a day for one offer", async () => {
     answer(null);
     conversations(OFFER_REVISION_MIN_CONVERSATIONS);
@@ -378,6 +391,12 @@ describe("what is stored, whatever the model said", () => {
     ).toMatchObject({ work: "review deals stalled for 90 days" });
     // A longer number that merely contains a known one is still new.
     expect(await check("review 400 stalled deals", [])).toBeNull();
+    // A decimal is one number, not the two around its point; a thousands comma changes nothing.
+    const apart = ["Reviews take 1 week", "They keep 5 open"];
+    expect(await check("review the batch in 1.5 weeks", apart)).toBeNull();
+    expect(await check("review 1,200 stalled deals", ["We have 1200 stalled"])).toMatchObject({
+      work: "review 1,200 stalled deals",
+    });
   });
 
   it("the stored proposal went through the same number check as the notes it was given", async () => {

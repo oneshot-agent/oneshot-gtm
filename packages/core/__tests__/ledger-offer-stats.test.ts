@@ -161,6 +161,38 @@ describe("the offer a deal outcome is recorded under", () => {
     expect(stamp(won)).toEqual({ named_offer_id: named.id, named_offer_version: 2 });
   });
 
+  it("is their sent queue row's offer when they have no sequence, of the play named", () => {
+    const p = prospect();
+    const sent = (playName: string, version: number) => {
+      const id = ledger.enqueueTarget({
+        playName,
+        dedupeKey: `${playName}:${p}`,
+        source: "test",
+        payload: {
+          offer: {
+            offer: "reopen your stalled deals",
+            steps: "review the batch",
+            named: { id: named.id, version },
+          },
+        },
+      })!;
+      ledger.setQueueProspectId(id, p);
+      ledger.setQueueStatus({ id, status: "sent" });
+    };
+    sent("job-change", 2);
+    sent("show-hn", 3);
+    const id = ledger.recordOutcome({ prospectId: p, playName: "job-change", outcome: "deal_won" });
+    expect(stamp(id)).toEqual({ named_offer_id: named.id, named_offer_version: 2 });
+    // A sequence comes first, whatever the row says.
+    sequence(p, "job-change", 1);
+    const later = ledger.recordOutcome({
+      prospectId: p,
+      playName: "job-change",
+      outcome: "deal_won",
+    });
+    expect(stamp(later)).toEqual({ named_offer_id: named.id, named_offer_version: 1 });
+  });
+
   it("is null with no call and no sequence offer", () => {
     const p = prospect();
     ledger.enrollCadence({

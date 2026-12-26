@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import type { OfferMeasureRow } from "@oneshot-gtm/shared-types";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -30,10 +31,12 @@ function render(offers: OfferMeasureRow[]): string {
   );
 }
 
-const cells = (html: string, row: number): string[] =>
-  [...(html.split("<tbody>")[1]!.split("</tr>")[row] ?? "").matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(
-    (m) => m[1]!.replace(/<[^>]+>/g, "").replace("<!-- -->", ""),
-  );
+const cells = (html: string, row: number): string[] => {
+  const page = document.createElement("div");
+  page.innerHTML = html;
+  const found = page.querySelectorAll("tbody tr")[row]?.querySelectorAll("td") ?? [];
+  return Array.from(found, (cell) => cell.textContent ?? "");
+};
 
 describe("OfferResultsSection", () => {
   it("shows the empty state with no rows", () => {

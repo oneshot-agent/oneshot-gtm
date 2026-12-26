@@ -134,6 +134,7 @@ describe("a revised named offer", () => {
   it("an applied revision shows what it changed, with a roll back", () => {
     const html = render([{ ...OFFER, status: "approved", decidedAt: "2026-11-11T00:00:00.000Z" }]);
     expect(html).toContain("1 applied");
+    expect(html).toMatch(/Offer · [^<]*Stalled deals/);
     expect(html).toContain("Roll back");
     expect(html).toContain("Audience: (none) → sales leaders with a long cycle");
   });

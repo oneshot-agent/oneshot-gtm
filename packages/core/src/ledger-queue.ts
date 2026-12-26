@@ -984,6 +984,19 @@ export class QueueStore {
     );
   }
 
+  /** The prospect's newest sent row (and play), however it was sent. */
+  sentRowFor(prospectId: number, playName?: string | null): QueueRow | null {
+    return (
+      (this.db
+        .query(
+          `SELECT * FROM target_queue
+            WHERE prospect_id = ?1 AND status = 'sent' AND (?2 IS NULL OR play_name = ?2)
+            ORDER BY id DESC LIMIT 1`,
+        )
+        .get(prospectId, playName ?? null) as QueueRow) ?? null
+    );
+  }
+
   /** A prospect's approved rows waiting for their first call (channel `call`, unsent). */
   firstCallRowsFor(prospectId: number): QueueRow[] {
     return this.db
