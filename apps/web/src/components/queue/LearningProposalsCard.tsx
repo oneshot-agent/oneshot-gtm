@@ -148,7 +148,7 @@ export function LearningProposalsCard({
                 <HistoryRow
                   key={p.id}
                   lines={changedLines(p)}
-                  meta={`${kindTag(p).kind}${p.decidedAt ? ` · ${new Date(p.decidedAt).toLocaleDateString()}` : ""}${p.decided != null ? " · edited" : ""}`}
+                  meta={`${kindTag(p).kind}${p.kind === "offer" ? ` · ${kindTag(p).scope}` : ""}${p.decidedAt ? ` · ${new Date(p.decidedAt).toLocaleDateString()}` : ""}${p.decided != null ? " · edited" : ""}`}
                   busy={historyBusy || READ_ONLY}
                   actions={[{ label: "Roll back", onClick: () => rollback.mutate(p.id) }]}
                 />
@@ -281,7 +281,11 @@ function ProposalRow({
             <p className="mt-1 max-w-[90ch] text-[12px] leading-5 text-ink-muted">{whyLine(p)}</p>
             <details className="mt-1 text-[12px] text-ink-muted">
               <summary className="cursor-pointer select-none">
-                {[was.length > 0 ? "was" : null, samples.length > 0 ? "evidence" : null, "edit"]
+                {[
+                  was.length > 0 ? "was" : null,
+                  samples.length > 0 ? "evidence" : null,
+                  editable.label ? "edit" : null,
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </summary>
@@ -329,15 +333,17 @@ function ProposalRow({
                     )}
                   </div>
                 ))}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => setEditing(true)}
-                  {...readOnly}
-                >
-                  edit before approving
-                </Button>
+                {editable.label && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setEditing(true)}
+                    {...readOnly}
+                  >
+                    edit before approving
+                  </Button>
+                )}
               </div>
             </details>
           </>

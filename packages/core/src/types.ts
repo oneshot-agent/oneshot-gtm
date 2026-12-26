@@ -1242,7 +1242,7 @@ export interface SentOutcomeRawRow {
   first_email_reply_intent: string | null;
   /** Earliest LinkedIn reply (channel_events, never machine-classified). */
   first_channel_reply_at: string | null;
-  /** Max deal_outcomes rank: 4 won / 3 qualified / 2 meeting; NULL = none. */
+  /** Max deal_outcomes rank: 5 won / 4 paid pilot / 3 qualified / 2 meeting; NULL = none. */
   deal_rank: number | null;
 }
 

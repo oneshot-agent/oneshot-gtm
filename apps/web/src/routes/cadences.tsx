@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import {
   type CadenceCounts,
   type CadenceStopReason,
+  DEAL_OUTCOMES,
   type OutcomeRequest,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
@@ -2182,11 +2183,11 @@ function CadencesPage() {
               value={outcomeKind}
               onChange={(e) => setOutcomeKind(e.target.value as OutcomeRequest["outcome"])}
             >
-              <option value="meeting_booked">meeting_booked</option>
-              <option value="sql_qualified">sql_qualified</option>
-              <option value="deal_won">deal_won</option>
-              <option value="deal_lost">deal_lost</option>
-              <option value="ghosted">ghosted</option>
+              {DEAL_OUTCOMES.map((kind) => (
+                <option key={kind} value={kind}>
+                  {kind}
+                </option>
+              ))}
             </Select>
           </Field>
           {outcomeKind === "deal_won" && (

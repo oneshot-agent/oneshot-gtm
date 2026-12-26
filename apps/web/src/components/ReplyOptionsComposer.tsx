@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Send, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import {
+  DEAL_OUTCOMES,
   REPLY_VARIANTS,
   type ReplyDraftSet,
   type ReplyThread,
@@ -562,28 +563,26 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
       </div>
       {outcome && (
         <div className="flex flex-wrap gap-2">
-          {(["meeting_booked", "sql_qualified", "deal_won", "deal_lost", "ghosted"] as const).map(
-            (kind) => (
-              <Button
-                key={kind}
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  void api
-                    .recordOutcome({ email: t.address, outcome: kind })
-                    .then(() => {
-                      toast.success("Outcome recorded");
-                      setOutcome(false);
-                      void invalidate();
-                    })
-                    .catch((e) => toast.error(e.message));
-                }}
-                {...readOnly}
-              >
-                {kind.replaceAll("_", " ")}
-              </Button>
-            ),
-          )}
+          {DEAL_OUTCOMES.map((kind) => (
+            <Button
+              key={kind}
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                void api
+                  .recordOutcome({ email: t.address, outcome: kind })
+                  .then(() => {
+                    toast.success("Outcome recorded");
+                    setOutcome(false);
+                    void invalidate();
+                  })
+                  .catch((e) => toast.error(e.message));
+              }}
+              {...readOnly}
+            >
+              {kind.replaceAll("_", " ")}
+            </Button>
+          ))}
         </div>
       )}
     </div>

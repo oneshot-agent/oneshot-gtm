@@ -1,5 +1,6 @@
 import { loadConfig, saveConfig, withConfigLock } from "./config.ts";
 import { learningKeyOf, learningScopeKey } from "./learning-store.ts";
+import { offerLearningHandler } from "./learning-offer.ts";
 import { normalizeIcpText } from "./icp-proposal-store.ts";
 import type { Ledger } from "./ledger.ts";
 import type { LearningKind, LearningProposalView } from "@oneshot-gtm/shared-types";
@@ -143,6 +144,7 @@ const HANDLERS: Record<LearningKind, KindHandler> = {
         if (g.proposalId === p.id) ledger.learning.rollbackGuidance(g.id, now);
     },
   },
+  offer: offerLearningHandler,
 };
 
 export class LearningDecisionError extends Error {
@@ -154,6 +156,8 @@ export class LearningDecisionError extends Error {
   }
 }
 
+/** Also called for a decision whose value was written but never recorded (`offer-learning.ts`). */
+export { finish as completeLearningDecision };
 function finish(
   ledger: Ledger,
   p: LearningProposalView,

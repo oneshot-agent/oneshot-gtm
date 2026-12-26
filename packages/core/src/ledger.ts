@@ -214,7 +214,8 @@ import {
   ensureNamedOfferVersion as namedEnsureVersion,
   getNamedOfferVersion as namedGetVersion,
 } from "./ledger-named-offers.ts";
-import type { CallRecordView } from "@oneshot-gtm/shared-types";
+import { offerVersionStats as offersVersionStats } from "./ledger-offer-stats.ts";
+import type { CallRecordView, DealOutcome } from "@oneshot-gtm/shared-types";
 import { normalizePhone } from "./phone-timezone.ts";
 import { IcpProposalStore } from "./icp-proposal-store.ts";
 import { LearningStore } from "./learning-store.ts";
@@ -2029,7 +2030,7 @@ export class Ledger {
   recordOutcome(input: {
     prospectId: number;
     playName?: string;
-    outcome: "meeting_booked" | "sql_qualified" | "deal_won" | "deal_lost" | "ghosted";
+    outcome: DealOutcome;
     amountUsd?: number;
     notes?: string;
   }): number {
@@ -2180,6 +2181,11 @@ export class Ledger {
   /** @see ledger-calls.ts#callTechniqueStats */
   callTechniqueStats(opts?: Parameters<typeof callsCallTechniqueStats>[1]) {
     return callsCallTechniqueStats(this.db, opts);
+  }
+
+  /** @see ledger-offer-stats.ts#offerVersionStats */
+  offerVersionStats(opts?: Parameters<typeof offersVersionStats>[1]) {
+    return offersVersionStats(this.db, opts);
   }
 
   /** @see ledger-calls.ts#updateCallStepEvent */

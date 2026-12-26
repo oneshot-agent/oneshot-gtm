@@ -5,18 +5,21 @@ import {
   getLedger,
   loadConfig,
   logEvent,
+  namedOffersOf,
   outcomeToValueTag,
   readLinkedInMeasure,
   tagOutcomeValue,
   volumeGoalPerDayOf,
   workspaceNameForHome,
 } from "@oneshot-gtm/core";
+import { DEAL_OUTCOMES } from "@oneshot-gtm/shared-types";
 import type {
   CallTechniqueMeasureView,
   EventsByPlay,
   FunnelDay,
   FunnelFinderDay,
   FunnelView,
+  OfferMeasureView,
   OutcomeByPlay,
   OutcomeRequest,
   RocsGoalView,
@@ -114,6 +117,28 @@ export function measureLinkedIn(req: Request): Response {
     ...(stepKind ? { stepKind } : {}),
   });
   return jsonResponse(view, 200, req);
+}
+
+/**
+ * Results by named offer version (`GET /api/measure/offers`), each with the
+ * offer's name as configured now. Filter: `sinceDays`.
+ */
+export function measureOffers(req: Request): Response {
+  const sinceDays = readPeriodDays(req);
+  const since = sinceDays == null ? null : new Date(Date.now() - sinceDays * 24 * 3600 * 1000);
+  if (sinceDays != null && sinceDays <= 0) {
+    return jsonResponse({ error: "sinceDays must be a positive number" }, 400, req);
+  }
+  if (since && !Number.isFinite(since.getTime())) {
+    return jsonResponse({ error: "sinceDays is out of range" }, 400, req);
+  }
+  const names = new Map(namedOffersOf(loadConfig()).map((o) => [o.id, o.name]));
+  const payload: OfferMeasureView = {
+    offers: getLedger()
+      .offerVersionStats(since ? { sinceIso: since.toISOString() } : {})
+      .map((row) => Object.assign(row, { name: (row.named && names.get(row.named.id)) || null })),
+  };
+  return jsonResponse(payload, 200, req);
 }
 
 /**
@@ -311,9 +336,8 @@ export function measureFunnel(req: Request): Response {
 
 export async function recordOutcome(req: Request): Promise<Response> {
   const body = (await req.json()) as OutcomeRequest;
-  const allowed = ["meeting_booked", "sql_qualified", "deal_won", "deal_lost", "ghosted"];
-  if (!allowed.includes(body.outcome)) {
-    return jsonResponse({ error: `outcome must be one of: ${allowed.join(", ")}` }, 400, req);
+  if (!DEAL_OUTCOMES.includes(body.outcome)) {
+    return jsonResponse({ error: `outcome must be one of: ${DEAL_OUTCOMES.join(", ")}` }, 400, req);
   }
   const ledger = getLedger();
   const prospect = ledger.findProspectByEmail(body.email);

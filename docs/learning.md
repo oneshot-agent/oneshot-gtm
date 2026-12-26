@@ -13,8 +13,9 @@ Proposals wait in the **Learning** strip at the top of Queue.
 | Prospect angle     | one prospect's reply or recorded outcome                                  | that prospect's hook, exclusions and next step     |
 | Campaign angles    | what you did with each configured angle, when you ask                     | the play's `yourEdge` angles                       |
 | ICP                | queue decisions you tagged with a fit reason, plus meetings and won deals | the ICP one-liner                                  |
+| Named offer        | what you confirmed after conversations held with that offer               | that offer's wording in `offers`                   |
 
-A preference is about how you write. An angle is about what to argue. The ICP is about who to write to. They are kept apart.
+A preference is about how you write. An angle is about what to argue. The ICP is about who to write to. A named offer is what you propose. They are kept apart.
 
 ## Style from your writing, content from replies
 
@@ -39,14 +40,14 @@ Each proposal is one row showing only what would change.
 
 - **approve** applies it to drafts from now on.
 - **dismiss** drops it. The same evidence will not raise it again, and a later writing preference that mostly repeats its words (most content words shared, same numbers and negations) is skipped.
-- Open the row for **was**, **evidence** and **edit**. **edit before approving**, then **approve edited**, applies your wording. With [members](./members.md#what-stays-private), the evidence leaves out LinkedIn messages on an account another member connected; the row says how many.
+- Open the row for **was**, **evidence** and **edit**. **edit before approving**, then **approve edited**, applies your wording. A named offer has no edit: approve it as proposed, or dismiss it and change `offers` yourself. With [members](./members.md#what-stays-private), the evidence leaves out LinkedIn messages on an account another member connected; the row says how many.
 - The history below lists what is applied. **Roll back** restores what was active before. A writing preference can be disabled and enabled again; twelve can be active at once.
 
 Approval is refused when the value moved since the proposal was made, for instance you edited the ICP by hand. Dismiss it and a fresh one follows. An approval never rewrites or sends an existing draft.
 
 ## How many wait
 
-One proposal waits per area: a writing preference's channel and stage (LinkedIn follow-ups, email replies), the reply-based slot beside it, or one prospect's angle. A newer one replaces the one waiting.
+One proposal waits per area: a writing preference's channel and stage (LinkedIn follow-ups, email replies), the reply-based slot beside it, one prospect's angle, or one named offer. A newer one replaces the one waiting.
 
 A proposal you have not decided in 7 days is retired. Set `learning.expireAfterDays` to change that. An angle proposal is also retired once its prospect has no live sequence (active, paused or replied) and no pending or approved queue row. A retired proposal counts as dismissed, so it does not come back.
 
@@ -82,6 +83,25 @@ The ICP proposal needs 30 tagged decisions (`icpProposalMinDecisions`) and is co
 ## Campaign angle suggestions
 
 Under a trigger's edge editor, **Suggest angle changes** reads the counts shown there and recent objections, and proposes which angles to keep, retire or add. Treat it as a hypothesis. The counts are observational: a difference can come from who was offered an angle, not from the angle. Nothing reallocates traffic.
+
+## Named offers from your calls
+
+A [named offer](./prompt-inputs.md#the-prospect-offer) is revised from what you confirmed after calls made with it. The [after-call form](./calls.md#what-a-call-keeps) saves an objection, the prospect's current process and the next step. Those three fields and the call's outcome are all that is read. A transcript, its suggested summary and your free note are never read.
+
+Once a day, each named offer's current wording is checked. A revision is proposed when both hold:
+
+| Rule                  | Threshold                                                                     |
+| --------------------- | ----------------------------------------------------------------------------- |
+| Conversations         | at least 5 under the current version, each with one of the three fields saved |
+| Something new to read | a confirmed note added or changed since the offer was last checked            |
+
+A call that reached nobody (no answer, voicemail, gatekeeper, wrong person, wrong number) never counts. Nor does a call made with an earlier version or another offer, so a reworded offer starts again from zero.
+
+The row shows each field that would change, old → new. Its evidence lists the objections, current-process notes and next steps with the number of calls each came from, and how many conversations there were and how they ended.
+
+A proposal is checked before you see it. It is dropped unless `POST /api/setup` would accept it as that offer: every field present and within its limit, no amount of money, the same `id` and `name`, and wording that differs from today's.
+
+**approve** writes the wording to the offer's entry in `offers`. The next offer fitted from it records the next version. As after any change to `offers`, a row still in review has its offer written again before its next draft, and an approved row keeps its offer. **Roll back** puts the earlier wording back, and it reads as the earlier version again. If you change or remove the offer while a proposal waits, approval is refused and the proposal is retired. If the app stops partway through an approval or a roll back, the next background pass finishes recording it.
 
 ## Limits
 

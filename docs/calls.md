@@ -158,6 +158,25 @@ A call logged **Interested**, **Meeting booked** or **Not now** can be followed 
 - **A send that is not confirmed.** A send refused before it reached the mailbox (an opt-out, the do-not-contact list, a held draft, a mailbox at its cap) leaves the draft editable. So does a reply the mailbox can't put in its thread: it is never sent as a new email on its own, and **Regenerate** then writes the follow-up as a new email with its own subject. After that, what became of the send is read from the [send's own record](sending.md#the-rules) each time the follow-up is opened, edited, regenerated or sent; nothing checks it in the background. If the record shows the mailbox accepted the email, the follow-up is sent, even if the draft was edited since. If it shows the email failed before the mailbox took it, or there is no record on a mailbox that writes one before it sends, the draft is editable again at once. Otherwise the card stays locked and says the outcome is not confirmed. Fifteen minutes after that send started, with still no word, the draft unlocks and says an earlier send was not confirmed: check whether it went out first (the mailbox's Sent folder, where it has one), because **sending again sends the email a second time if the first one did go out**. Send then goes through only from a card showing that line; a press from a page that has not shown it yet is refused, so you see it first. The line stays until the follow-up is sent, through any regeneration, and if the record of any earlier send later shows it was accepted, the follow-up is marked sent with that email. When both sends went out, the prospect's touches list both.
 - **Who.** The member who placed the call, or a workspace owner.
 
+## Results by offer
+
+**Measure → Offers** shows what each version of a named offer led to: one row per version, and one for calls and deals made with no named offer. A call counts under the version it kept, and a deal under the version it was recorded under, so editing a named offer starts a new row and leaves the old one as it was. The time range picked on Measure applies. Under a time range, paid and open pilots are those paid inside the range; a contract or loss inside the range counts even when its pilot was paid before it.
+
+| Column                  | What it counts                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Attempts                | Logged calls made with that version, whatever the outcome.                                                    |
+| Conversations           | Those where you spoke with the prospect.                                                                      |
+| Objections, next steps  | What you saved in those two fields, grouped ignoring capitals, the five most frequent.                        |
+| Paid pilots             | Prospects with a paid pilot recorded.                                                                         |
+| Open pilots             | Of those, the ones with nothing recorded since as won, lost or ghosted. An open pilot is never a loss.        |
+| Contracts               | Prospects with a won deal.                                                                                    |
+| Losses                  | Prospects recorded as lost or ghosted.                                                                        |
+| Median days to contract | From the prospect's first logged call with that version to the won deal. No other column is computed from it. |
+
+Objections and next steps are read only from what you confirmed. The transcript's suggestion is never counted.
+
+**Recording a paid pilot.** Log the outcome `pilot_paid` for the prospect: the trophy button on their row in **Cadences**, or **Log outcome** under an email reply. `deal_won` records the contract, and `deal_lost` or `ghosted` a loss. An outcome is recorded under the offer of the prospect's latest call where you spoke. With no such call, or one that kept no offer, it is the offer their sequence carries, or the one on their queue row while they have no sequence. An outcome with no offer on record counts in the row for no named offer.
+
 ## Ringing your phone (bridged calls)
 
 OneShot rings you first. After you answer, the dashboard checks the prospect's eligibility again, then asks OneShot to connect you. The prospect sees your verified number. With no verified phone, **Call** opens a `tel:` link for manual dialing.

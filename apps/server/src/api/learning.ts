@@ -40,6 +40,7 @@ const KINDS: ReadonlyArray<LearningKind> = [
   "prospect_angle",
   "campaign_angle",
   "icp",
+  "offer",
 ];
 const STATUSES: ReadonlyArray<LearningProposalStatus> = [
   "pending",

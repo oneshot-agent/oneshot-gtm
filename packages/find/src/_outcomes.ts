@@ -34,10 +34,12 @@ const VALUE_TAG_TO_RANK: Record<string, OutcomeRank> = {
   revenue: "revenue",
 };
 
+/** A paid pilot (4) reads as qualified: only a won deal is revenue. */
 const DEAL_RANK_TO_OUTCOME: Record<number, OutcomeRank> = {
   2: "meeting",
   3: "qualified",
-  4: "revenue",
+  4: "qualified",
+  5: "revenue",
 };
 
 export interface SentOutcomeLabel {

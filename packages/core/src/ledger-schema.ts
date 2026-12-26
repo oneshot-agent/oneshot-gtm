@@ -1584,6 +1584,15 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       `);
     },
   },
+  {
+    version: 73,
+    name: "deal-outcome-offer",
+    up: (db) => {
+      // The named offer version a deal outcome is recorded under. Rows written before stay null.
+      addColumnIfMissing(db, "deal_outcomes", "named_offer_id", "TEXT");
+      addColumnIfMissing(db, "deal_outcomes", "named_offer_version", "INTEGER");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

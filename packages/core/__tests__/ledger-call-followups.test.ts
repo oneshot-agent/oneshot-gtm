@@ -195,7 +195,7 @@ describe("migration 72", () => {
       expect(db.query("PRAGMA user_version").get()).toEqual({
         user_version: LEDGER_SCHEMA_VERSION,
       });
-      expect(LEDGER_SCHEMA_VERSION).toBe(72);
+      expect(LEDGER_MIGRATIONS.find((m) => m.name === "call-followups")?.version).toBe(72);
       const columns = (
         db.query("PRAGMA table_info(call_followups)").all() as Array<{ name: string }>
       ).map((c) => c.name);

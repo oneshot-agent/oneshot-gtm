@@ -1,4 +1,5 @@
 import type { LearningKind, LearningProposalView } from "@oneshot-gtm/shared-types";
+import { offerChangedLines, offerLines, offerName } from "./learningOffer.ts";
 
 /** Pure helpers for the learning review card, kept out of the component so they can be unit-tested. */
 
@@ -7,6 +8,7 @@ export const LEARNING_KINDS: ReadonlyArray<{ kind: LearningKind; label: string }
   { kind: "prospect_angle", label: "Prospect angle" },
   { kind: "campaign_angle", label: "Campaign angles" },
   { kind: "icp", label: "ICP" },
+  { kind: "offer", label: "Offer" },
 ];
 
 export function learningKindLabel(kind: LearningKind): string {
@@ -28,6 +30,8 @@ export function proposalTitle(p: LearningProposalView): string {
       return `Proposed angle revision${p.scope.prospectId != null ? ` · prospect #${p.scope.prospectId}` : ""}`;
     case "campaign_angle":
       return `Proposed angle changes${p.scope.playName ? ` · ${p.scope.playName}` : ""}`;
+    case "offer":
+      return `Proposed offer revision${offerName(p) ? ` · ${offerName(p)}` : ""}`;
   }
 }
 
@@ -60,6 +64,9 @@ export function editableText(p: LearningProposalView): { label: string; value: s
       return { label: "Hook", value: text(asRecord(p.proposed)?.["hook"]) };
     case "campaign_angle":
       return { label: "Angles (`//`-separated)", value: text(asRecord(p.proposed)?.["edge"]) };
+    case "offer":
+      // Approved as proposed or dismissed: an offer is reworded in the config's `offers`.
+      return { label: "", value: "" };
   }
 }
 
@@ -74,6 +81,8 @@ export function editedValue(p: LearningProposalView, edited: string): unknown {
       return { hook: edited };
     case "campaign_angle":
       return { edge: edited };
+    case "offer":
+      return undefined;
   }
 }
 
@@ -99,6 +108,8 @@ export function valueLines(kind: LearningKind, value: unknown): string[] {
     }
     case "campaign_angle":
       return splitEdge(text(r?.["edge"]));
+    case "offer":
+      return offerLines(value);
   }
 }
 
@@ -131,6 +142,8 @@ export function kindTag(p: LearningProposalView): { kind: string; scope: string 
       };
     case "campaign_angle":
       return { kind: "Campaign", scope: p.scopeLabel ?? p.scope.playName ?? null };
+    case "offer":
+      return { kind: "Offer", scope: offerName(p) };
   }
 }
 
@@ -171,6 +184,8 @@ export function changedLines(p: LearningProposalView): string[] {
       // A reorder keeps the set: show it whole rather than an empty headline.
       return lines.length ? lines : valueLines(p.kind, value);
     }
+    case "offer":
+      return offerChangedLines(p.current, value);
   }
 }
 

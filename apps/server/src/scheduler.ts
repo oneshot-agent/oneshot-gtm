@@ -2,6 +2,7 @@ import { expireLearningProposals } from "./learning-expiry.ts";
 import { refreshOutcomeLearning } from "./outcome-learning.ts";
 import { refreshReplyLearning } from "./reply-learning.ts";
 import { refreshIcpProposal } from "./icp-proposals.ts";
+import { refreshOfferLearning } from "./offer-learning.ts";
 import { resumeLinkedInBackfills } from "./linkedin-backfill.ts";
 import { fillLinkedInAttendees, refreshLinkedInInbox } from "./linkedin-sync.ts";
 import { labelLinkedInReplies } from "./linkedin-intent.ts";
@@ -220,6 +221,10 @@ export function startScheduler(): SchedulerHandle {
     }
     lag.step("icp-proposal");
     void refreshIcpProposal().catch(() => logEvent("scheduler.icp_proposal.failed", {}, "warn"));
+    lag.step("offer-learning");
+    void refreshOfferLearning().catch(() =>
+      logEvent("scheduler.offer_learning.failed", {}, "warn"),
+    );
     lag.step("linkedin-inbox");
     void Promise.resolve()
       .then(() => refreshLinkedInInbox())

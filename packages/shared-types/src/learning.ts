@@ -6,7 +6,7 @@
  * are the `icp` kind of this model.
  */
 
-export type LearningKind = "preference" | "prospect_angle" | "campaign_angle" | "icp";
+export type LearningKind = "preference" | "prospect_angle" | "campaign_angle" | "icp" | "offer";
 
 /**
  * `stale` is a pending proposal superseded by an approval against the same
@@ -24,6 +24,8 @@ export interface LearningScope {
   stage?: LearningStage;
   prospectId?: number;
   playName?: string;
+  /** The named offer a revision is for (kind `offer`). */
+  offerId?: string;
   /**
    * What a writing preference was learned from, when not the founder's own
    * writing: `replies` is a reply-rate result (an angle that out-replied the
@@ -41,7 +43,8 @@ export interface LearningEvidenceRef {
     | "queue_decision"
     | "deal_outcome"
     | "inbox_reply"
-    | "channel_event";
+    | "channel_event"
+    | "call";
   id: string | number;
   label?: string;
 }

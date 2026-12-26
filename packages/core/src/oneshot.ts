@@ -37,6 +37,7 @@ import {
   type WebSearchResult,
 } from "@oneshot-agent/sdk";
 import { createHash } from "node:crypto";
+import type { DealOutcome } from "@oneshot-gtm/shared-types";
 import { getLedger } from "./ledger.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
 import { triggerAngleRefresh } from "./angle.ts";
@@ -3288,17 +3289,17 @@ function valueTagRank(type: string): number {
 
 /**
  * Map a recorded deal outcome to a RoCS value tag, or null when there's no
- * positive value to attribute (deal_lost / ghosted are left untagged).
+ * positive value to attribute (deal_lost / ghosted are left untagged). A paid
+ * pilot tags as qualified: only a won deal counts dollars.
  */
-export function outcomeToValueTag(
-  outcome: "meeting_booked" | "sql_qualified" | "deal_won" | "deal_lost" | "ghosted",
-  amountUsd?: number,
-): ValueTag | null {
+export function outcomeToValueTag(outcome: DealOutcome, amountUsd?: number): ValueTag | null {
   switch (outcome) {
     case "meeting_booked":
       return { type: "meeting", label: "meeting booked" };
     case "sql_qualified":
       return { type: "qualified", label: "SQL qualified" };
+    case "pilot_paid":
+      return { type: "qualified", label: "paid pilot" };
     case "deal_won":
       return Number.isFinite(amountUsd)
         ? { type: "revenue", amount: amountUsd, label: "deal won" }
