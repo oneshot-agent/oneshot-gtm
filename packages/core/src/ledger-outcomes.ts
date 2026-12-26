@@ -21,11 +21,11 @@ export function recordOutcome(
     notes?: string;
   },
 ): number {
-  const offer = prospectOfferStamp(db, input);
+  const named = prospectOfferStamp(db, input);
   const stmt = db.prepare(`
     INSERT INTO deal_outcomes(prospect_id, play_name, outcome, amount_usd, notes,
-                              named_offer_id, named_offer_version, offer_key)
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                              named_offer_id, named_offer_version)
+    VALUES(?, ?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
     input.prospectId,
@@ -33,9 +33,8 @@ export function recordOutcome(
     input.outcome,
     input.amountUsd ?? null,
     input.notes ?? null,
-    offer.named?.id ?? null,
-    offer.named?.version ?? null,
-    offer.offerKey,
+    named?.id ?? null,
+    named?.version ?? null,
   );
   return Number(result.lastInsertRowid);
 }

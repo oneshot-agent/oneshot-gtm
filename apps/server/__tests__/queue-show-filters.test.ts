@@ -113,6 +113,8 @@ function seedFixtures(): void {
     { subject: "No body" },
     "{not json",
     { ...DRAFT, flags: "not-an-array" },
+    // The markers an offer change leaves of a draft the drain was pacing: no copy.
+    { flags: ["contacted-elsewhere"], sent: false, drainHeld: true },
   ];
   const fits = [{}, { icpVerdict: "pass" }, { icpVerdict: "reject" }, { icpVerdict: "unclear" }];
   let i = 0;

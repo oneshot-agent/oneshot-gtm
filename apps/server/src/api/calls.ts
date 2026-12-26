@@ -10,6 +10,7 @@ import {
   CallLogError,
   PREVIEW_STEP_MOVED,
   callBriefFor,
+  callOfferView,
   callsMe,
   checkMemberPhone,
   discardBridgedRecording,
@@ -160,6 +161,22 @@ function prospectIdOf(value: unknown): number | null {
   return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/**
+ * `firstTouchQueueId` of a log or a start: the first-call row the page
+ * showed (a row id), null for none, absent from an older page. Anything
+ * else is refused.
+ */
+function firstTouchRowOf(
+  body: Record<string, unknown>,
+): { firstTouchQueueId?: number | null } | { error: string } {
+  const value = body["firstTouchQueueId"];
+  if (value === undefined) return {};
+  if (value === null) return { firstTouchQueueId: null };
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? { firstTouchQueueId: value }
+    : { error: "firstTouchQueueId must be a queue row id" };
+}
+
 export async function callBriefRoute(req: Request): Promise<Response> {
   if (!callsOf(loadConfig()).enabled)
     return jsonResponse({ error: "calls are off for this workspace" }, 409, req);
@@ -178,13 +195,16 @@ export async function callBriefRoute(req: Request): Promise<Response> {
   if (!getLedger().getProspectById(prospectId))
     return jsonResponse({ error: "prospect not found" }, 404, req);
   try {
+    const play = typeof playName === "string" && playName ? playName : null;
     const brief = await callBriefFor({
       prospectId,
-      ...(typeof playName === "string" && playName ? { playName } : {}),
+      ...(play ? { playName: play } : {}),
       ...(isCallTechnique(technique) ? { technique } : {}),
       regenerate,
     });
-    return jsonResponse({ brief }, 200, req);
+    // Where the offer it restates is kept, so the panel knows which route changes it.
+    const offer = callOfferView(prospectId, play);
+    return jsonResponse({ brief, ...(offer ? { offer } : {}) }, 200, req);
   } catch (err) {
     const message = (err as Error).message ?? "brief failed";
     // The cadence moved on while the brief was written: nothing was stored.
@@ -314,8 +334,11 @@ export async function logCallRoute(
       400,
       req,
     );
+  const firstTouch = firstTouchRowOf(body);
+  if ("error" in firstTouch) return jsonResponse(firstTouch, 400, req);
   const request: LogCallRequest = {
     outcome: body["outcome"],
+    ...firstTouch,
     ...(typeof note === "string" ? { note } : {}),
     ...(typeof duration === "number" ? { durationSec: duration } : {}),
     ...(callId != null ? { callId: prospectIdOf(callId)! } : {}),
@@ -358,6 +381,22 @@ export async function logCallRoute(
       );
     return jsonResponse({ error: (err as Error).message ?? "logging the call failed" }, 500, req);
   }
+}
+
+/**
+ * GET /api/prospects/:id/call-offer?play=: the offer a call to this person
+ * would be made with, the others written for them, and where they are kept
+ * (`CallOfferView`), so the dial panel can switch offers before dialling
+ * through the queue's or the cadence's offer route. Reads only; `offer` is
+ * null when they have none to pick.
+ */
+export function callOfferRoute(req: Request, params: Record<string, string>): Response {
+  const prospectId = prospectIdOf(params["id"]);
+  if (prospectId == null) return jsonResponse({ error: "bad id" }, 400, req);
+  if (!getLedger().getProspectById(prospectId))
+    return jsonResponse({ error: "prospect not found" }, 404, req);
+  const play = new URL(req.url).searchParams.get("play");
+  return jsonResponse({ offer: callOfferView(prospectId, play || null) }, 200, req);
 }
 
 export function prospectCallsRoute(req: Request, params: Record<string, string>): Response {
@@ -452,9 +491,12 @@ export async function startCallRoute(req: Request): Promise<Response> {
     return jsonResponse({ error: "offerRef must be a brief's offer ref" }, 400, req);
   const offerFlags = offerFlagsOf(body);
   if ("error" in offerFlags) return jsonResponse(offerFlags, 400, req);
+  const firstTouch = firstTouchRowOf(body);
+  if ("error" in firstTouch) return jsonResponse(firstTouch, 400, req);
   try {
     const call = await startBridgedCall({
       prospectId,
+      ...firstTouch,
       playName: typeof playName === "string" ? playName : null,
       member: member.email,
       ...(isCallTechnique(scriptTechnique) ? { scriptTechnique } : {}),

@@ -349,6 +349,18 @@ describe("namedOffersOf and approvedTermsOf", () => {
       { ...offer, id: "monthly", verify: "about 500 a month saved" },
       { ...offer, id: "signed", problem: "deals stall over a $40k threshold" },
       { ...offer, id: "asked", question: "would 20% off change it?" },
+      { ...offer, id: "cut", problem: "buyers hold out for a 20% discount" },
+      { ...offer, id: "cut-said", problem: "buyers hold out for a 20 percent discount" },
+      { ...offer, id: "after", work: "review a batch for 400€" },
+      { ...offer, id: "code", work: "review a batch for 400 CHF" },
+      { ...offer, id: "wide", work: "review a batch for \uFF04\uFF14\uFF10\uFF10" },
+      { ...offer, id: "split", work: "review a batch for $\u200B400" },
+      { ...offer, id: "short", verify: "under 400/mo" },
+      { ...offer, id: "paid", verify: "about 400 monthly" },
+      { ...offer, id: "weekly", verify: "about 400 per week" },
+      { ...offer, id: "hourly", work: "review a batch at 50/hr" },
+      { ...offer, id: "day", verify: "about 90 a day saved" },
+      { ...offer, id: "daily", verify: "about 90 daily" },
     ];
     expect(namedOffersOf({ offers: [...priced, offer] }).map((o) => o.id)).toEqual([
       "stalled-deals",
@@ -359,6 +371,7 @@ describe("namedOffersOf and approvedTermsOf", () => {
       name: "The $2,000 pilot",
       problem: "about 18% of deals go quiet",
       work: "review the last 12 months of deals, up to 50 of them",
+      verify: "at least 3 calls per week reach a buyer",
     };
     expect(namedOffersOf({ offers: [counted] })).toHaveLength(1);
   });

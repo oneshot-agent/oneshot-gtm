@@ -57,7 +57,12 @@ import {
   tryParseJsonObject,
   type DecisionsChoiceQuestion,
 } from "@oneshot-gtm/intel";
-import { nearDuplicateOffer, type NamedOffer, type NamedOfferRef } from "@oneshot-gtm/shared-types";
+import {
+  nearDuplicateOffer,
+  saysPrice,
+  type NamedOffer,
+  type NamedOfferRef,
+} from "@oneshot-gtm/shared-types";
 import {
   ANGLE_SEPARATOR,
   angleTextKey,
@@ -308,6 +313,8 @@ export function offerSkipIsCurrent(
     offers?: unknown;
     approvedTerms?: unknown;
   },
+  /** `DeriveOfferInput.approved`: a changed named-offer setup alone does not make it stale. */
+  approved = false,
 ): stored is OfferSkip {
   return (
     isOfferSkip(stored) &&
@@ -315,7 +322,7 @@ export function offerSkipIsCurrent(
     stored.inputHash === inputHash &&
     skipWriterIsCurrent(stored, cfg) &&
     offerExclusionsCurrent(stored, cfg) &&
-    offerSetupCurrent(stored, cfg)
+    (approved || offerSetupCurrent(stored, cfg))
   );
 }
 
@@ -618,6 +625,8 @@ export function offerIsCurrent(
   stored: unknown,
   inputHash: string,
   cfg: { offerExclusions?: unknown; offers?: unknown; approvedTerms?: unknown } = loadConfig(),
+  /** `DeriveOfferInput.approved`: a changed named-offer setup alone does not make it stale. */
+  approved = false,
 ): stored is ProspectOffer {
   if (!isProspectOffer(stored)) return false;
   if (typeof stored.editedBy === "string" && !!stored.editedBy?.trim()) return true;
@@ -625,7 +634,7 @@ export function offerIsCurrent(
     stored.version === OFFER_PROMPT_VERSION &&
     stored.inputHash === inputHash &&
     offerExclusionsCurrent(stored, cfg) &&
-    offerSetupCurrent(stored, cfg)
+    (approved || offerSetupCurrent(stored, cfg))
   );
 }
 
@@ -990,9 +999,16 @@ function namedOfferText(named: OfferFitParts["named"], setup: OfferSetup | null)
   return own ? `${own.work} ${own.verify}` : "";
 }
 
+/** The text without its closing dots. A scan, not a pattern: a long run of dots cannot make it slow. */
+function withoutClosingDots(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === ".") end--;
+  return text.slice(0, end);
+}
+
 /** The approved entry a `terms` text names, whitespace, case and a closing period aside; null for none. */
 export function approvedTerm(terms: string, approved: readonly string[]): string | null {
-  const key = (t: string): string => normalizeForMatch(t).replace(/[.]+$/, "");
+  const key = (t: string): string => withoutClosingDots(normalizeForMatch(t));
   const wanted = key(terms);
   return approved.find((entry) => key(entry) === wanted) ?? null;
 }
@@ -1028,18 +1044,22 @@ function lintOfferFit(
   const terms = (parts.terms ?? "").trim();
   if (terms && !approvedTerm(terms, setup.terms)) flags.push("terms-not-approved");
   const assumed = [value, stall, ...hypotheses].join(" ");
-  for (const n of numbersIn(assumed)) {
-    if (!holdsNumber(research, n)) flags.push(`hypothesis-as-fact:${n}`);
+  // Compared with fullwidth digits read as plain ones; the stored text is not changed.
+  const known = research.normalize("NFKC");
+  for (const n of numbersIn(assumed.normalize("NFKC"))) {
+    if (!holdsNumber(known, n)) flags.push(`hypothesis-as-fact:${n}`);
   }
   // The check may count in the named offer's own words ("within 30 days").
-  const own = namedOfferText(parts.named, setup);
-  for (const n of numbersIn(verify)) {
-    if (!holdsNumber(research, n) && !holdsNumber(own, n))
-      flags.push(`number-not-in-research:${n}`);
+  const own = namedOfferText(parts.named, setup).normalize("NFKC");
+  for (const n of numbersIn(verify.normalize("NFKC"))) {
+    if (!holdsNumber(known, n) && !holdsNumber(own, n)) flags.push(`number-not-in-research:${n}`);
   }
+  const fitted = `${assumed} ${verify}`;
   for (const [flag, pattern] of BANNED) {
     if (flag !== "price" && flag !== "guarantee") continue;
-    if (pattern.test(`${assumed} ${verify}`) && !seen.includes(flag)) flags.push(flag);
+    // An amount is a price however it is written ("2,000 dollars"), research or not.
+    const hit = pattern.test(fitted) || (flag === "price" && saysPrice(fitted));
+    if (hit && !seen.includes(flag)) flags.push(flag);
   }
   return flags;
 }
@@ -1070,7 +1090,7 @@ interface OfferFit {
 
 /** One line of a reply: whitespace flattened, no closing period; empty for anything but text. */
 function replyLine(v: unknown): string {
-  return typeof v === "string" ? v.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
+  return typeof v === "string" ? withoutClosingDots(v.replace(/\s+/g, " ").trim()) : "";
 }
 
 /** What a fitted offer adds, read from the writer's reply; each field only when it says something. */
@@ -1180,6 +1200,13 @@ export interface DeriveOfferInput {
   onCost?: (usd: number) => void;
   /** For a touch after the first: checked with `playMakesSequenceOffer`. */
   sequence?: boolean;
+  /**
+   * The queue row is approved and about to be sent: its offer, or the
+   * writer's skip, stands when only the named offers or approved terms
+   * changed since, so nothing goes out that was not reviewed. Anything else
+   * still rewrites it.
+   */
+  approved?: boolean;
 }
 
 /** What the registered company research gave: the target, with research added when any came back. */
@@ -2725,7 +2752,7 @@ export async function ensureOfferSet(
   const research = offerResearchText(t, input.dossier);
   const inputHash = offerInputHash(research, cfg);
   if (
-    (offerIsCurrent(stored, inputHash, cfg) && !offerHoldsSend(stored)) ||
+    (offerIsCurrent(stored, inputHash, cfg, input.approved) && !offerHoldsSend(stored)) ||
     approvedOfferStands(stored, t, input.dossier, cfg)
   ) {
     const candidates = offerCandidatesOf(t);
@@ -2736,7 +2763,7 @@ export async function ensureOfferSet(
     return { offer, candidates, changed: offer !== stored };
   }
   const skip = t["offerSkip"];
-  if (cfg.productBrief?.trim() && offerSkipIsCurrent(skip, inputHash, cfg)) {
+  if (cfg.productBrief?.trim() && offerSkipIsCurrent(skip, inputHash, cfg, input.approved)) {
     return { skipped: skip, changed: false };
   }
   const fresh = await deriveOfferSet({ ...input, cfg });
@@ -2796,7 +2823,7 @@ export async function offerSetForDraft(
     !offerHoldsSend(stored) &&
     ((stored.version === OFFER_PROMPT_VERSION &&
       offerExclusionsCurrent(stored, cfg) &&
-      offerSetupCurrent(stored, cfg)) ||
+      (input.approved || offerSetupCurrent(stored, cfg))) ||
       approvedOfferStands(stored, t, null, cfg) ||
       approvedOfferStands(stored, t, input.dossier, cfg)) &&
     stored.productHash === offerProductHash(cfg)
@@ -2810,7 +2837,7 @@ export async function offerSetForDraft(
     skip.productHash === offerProductHash(cfg) &&
     skipWriterIsCurrent(skip, cfg) &&
     offerExclusionsCurrent(skip, cfg) &&
-    offerSetupCurrent(skip, cfg)
+    (input.approved || offerSetupCurrent(skip, cfg))
   ) {
     return { skipped: skip, derived: false };
   }

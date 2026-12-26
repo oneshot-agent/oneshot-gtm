@@ -123,6 +123,8 @@ Queue can look up a prospect's direct phone number. Each lookup is a paid call (
 - **Every approved row.** **Find phones** on the approved list looks up each approved row without a number, after you confirm the count.
 - **On approval.** `"phoneOnApprove": true` in the workspace's `config.json`, or the toggle under Setup → Queue & time zone, looks up a number for each row you approve. Off by default. It stops at the daily spend ceiling.
 
+With `calls.firstTouch` set to `call`, an unsent email row that gets a number this way becomes [a first call](./calls.md#a-call-as-the-first-touch) instead of an intro email.
+
 A row needs a LinkedIn URL; lookups without one fail, so they are not bought. A lookup that finds no number is kept for 30 days. One the provider could not answer is not kept, and **Find phone** asks again. A number is kept only when the profile it came with is the same person; otherwise the row says it matched another person. A number found after the row was sent also fills the prospect's phone.
 
 ## Deliverability

@@ -67,6 +67,9 @@ function ResearchButton({ queueId }: { queueId: number }) {
     },
     onSuccess: (result) => {
       if (result.read) void qc.invalidateQueries({ queryKey: ["call-brief"] });
+      // A rewritten or removed draft changes the row's draft history too.
+      if (result.redrafted || result.draftRemoved)
+        void qc.invalidateQueries({ queryKey: ["queue-drafts", queueId] });
       setNotice(liveReadNotice(result) ?? { tone: "muted", text: quietOutcome(result) });
       settle();
     },
@@ -98,7 +101,7 @@ function ResearchButton({ queueId }: { queueId: number }) {
           )}
         >
           {/* A reject reason can name the person or the company. */}
-          {masked && notice.tone === "blocked" ? "Rejected after the LinkedIn read." : notice.text}
+          {masked && notice.masked ? notice.masked : notice.text}
         </p>
       )}
     </div>

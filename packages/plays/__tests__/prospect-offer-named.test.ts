@@ -518,6 +518,33 @@ describe("the fitted offer's lint", () => {
     expect(lintOffer({ ...plain, level: "role", evidence: [NAMED.problem] }, research)).toEqual([]);
   });
 
+  it("a price written with a currency word is a price, even on a number the research holds", () => {
+    // 140 is in the research: the amount is still no assumption to state.
+    expect(flags({ value: "could recover 140 dollars a deal" })).toEqual(["price"]);
+    expect(flags({ hypotheses: ["they pay 140 euros for each lost deal"] })).toEqual(["price"]);
+    expect(flags({ value: "could reopen some of the 140 deals closed lost each year" })).toEqual(
+      [],
+    );
+    // The approved entry in `terms` is where a price stands.
+    expect(flags({ terms: PILOT })).toEqual([]);
+  });
+
+  it("matches a term ending in a long run of dots without slowing down", async () => {
+    const { approvedTerm } = await import("../src/_prospect-offer.ts");
+    expect(approvedTerm("A four-week pilot on one agreed batch at $2,000...", TERMS)).toBe(PILOT);
+    expect(approvedTerm(`${".".repeat(200_000)}x`, TERMS)).toBeNull();
+  });
+
+  it("reads fullwidth digits as the numbers they are, in the field and in the research", () => {
+    expect(flags({ value: "could bring back \uFF14\uFF15 deals a quarter" })).toEqual([
+      "hypothesis-as-fact:45",
+    ]);
+    const wide = research.replace("140", "\uFF11\uFF14\uFF10");
+    expect(
+      lintOffer({ ...parts, value: "could reopen some of the 140 deals" }, wide, "", "", [], setup),
+    ).toEqual([]);
+  });
+
   it("keeps the price, guarantee and number checks on the new fields", () => {
     expect(flags({ value: "could recover $50,000 of pipeline" })).toEqual([
       "hypothesis-as-fact:50,000",

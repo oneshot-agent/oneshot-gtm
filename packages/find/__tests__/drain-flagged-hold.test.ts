@@ -444,6 +444,53 @@ describe("drainQueue: an approved row a send-time check keeps flagging", () => {
     expect(getLedger().getQueueRow(id)!.status).toBe("pending");
   });
 
+  it("an offer change after a live refusal keeps the one redraft spent", async () => {
+    const id = approve();
+    runMock.mockResolvedValue(drafted(["ai-vocab"]));
+    await drainNextLease();
+    expect(getLedger().getQueueRow(id)!.status).toBe("approved");
+    // The founder changes the offer: the copy goes, the drain's marker stays.
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    const edit = { id, patch: { offer: { offer: "another offer" } } };
+    expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
+      true,
+    );
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toEqual({
+      flags: [],
+      sent: false,
+      drainHeld: true,
+    });
+    // Flagged again: it is not given a second redraft.
+    const second = await drainNextLease();
+    expect(second).toMatchObject({ drained: 1, sent: 0, held: { flagged: 1 } });
+    expect(getLedger().getQueueRow(id)!.status).toBe("pending");
+  });
+
+  it("an offer change on a row waiting out another workspace's contact leaves it waiting", async () => {
+    const id = approve();
+    getSharedDb().recordTouch({ email: `sam${n}@acme.example`, workspace: "beta", playName: "p" });
+    runMock
+      .mockResolvedValueOnce(drafted(["contacted-elsewhere"]))
+      .mockResolvedValueOnce(drafted([], true));
+    await drainNextLease();
+    vi.setSystemTime(new Date(Date.now() + NEXT_LEASE_MS));
+    const edit = { id, patch: { offer: { offer: "another offer" } } };
+    expect(getLedger().patchLiveQueuePayload({ ...edit, discardDraftOnOfferChange: true })).toBe(
+      true,
+    );
+    expect(JSON.parse(getLedger().getQueueRow(id)!.last_draft_json!)).toEqual({
+      flags: ["contacted-elsewhere"],
+      sent: false,
+    });
+    // Still inside the window: not drafted again.
+    await drainNextLease();
+    await drainNextLease();
+    expect(runMock).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date(Date.now() + CONTACT_TOUCH_WINDOW_MS));
+    expect((await drainNextLease()).sent).toBe(1);
+    expect(runMock).toHaveBeenCalledTimes(2);
+  });
+
   it("a dry run never writes its snapshot, or its marker, over a draft regenerated meanwhile", async () => {
     const id = approve();
     runMock.mockResolvedValueOnce(drafted(["ai-vocab"]));
