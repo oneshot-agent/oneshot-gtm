@@ -156,6 +156,12 @@ export interface CallBrief {
    * written with none. Absent only on a brief stored before briefs kept this.
    */
   offerSnapshot?: CallOfferSnapshot | null;
+  /**
+   * The offer's evidence, set by code only for an offer written from research
+   * (`researched`): its quotes were checked against the research. Absent for
+   * any other offer, whose evidence was not.
+   */
+  facts?: string[];
   proof?: string;
   objective?: string;
   hypothesis?: string;

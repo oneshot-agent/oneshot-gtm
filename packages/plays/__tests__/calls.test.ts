@@ -2502,6 +2502,7 @@ describe("the call guide on a named offer and approved terms", () => {
         steps: "a list in a week",
         return: "renewals signed at a lower price",
         evidence: ["40 vendors renew yearly"],
+        level: "researched",
         named: { id: named.id, version: ledger.ensureNamedOfferVersion(named) },
         value: "could cut what the renewals due this quarter cost",
         stall: "nobody may own the renewal dates since finance was reorganised",
@@ -2813,6 +2814,59 @@ describe("the call guide on a named offer and approved terms", () => {
     expect(out).not.toHaveProperty("discovery");
     expect(prompts[0]).toContain("- Still to test: renewal dates live in one person's calendar");
     expect(out.offerSnapshot?.named).toEqual({ id: NAMED.id, version: 9 });
+  });
+
+  it("calls an offer's evidence fact only for an offer written from research", async () => {
+    callsOn();
+    cfg = { ...cfg, offers: [NAMED], approvedTerms: [PILOT] };
+    const id = enroll();
+    fit(id);
+    responses.push(brief({}), brief({}));
+    const researched = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts[0]).toContain("- Shown by research: 40 vendors renew yearly");
+    expect(researched.facts).toEqual(["40 vendors renew yearly"]);
+    // Written from the role: its evidence was never checked against the research.
+    fit(id, { level: "role" });
+    const role = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(prompts[1]).not.toContain("Shown by research");
+    expect(prompts[1]).toContain("- Still to test: renewal dates live in one person's calendar");
+    expect(role).not.toHaveProperty("facts");
+    // The call still keeps the offer whole, its evidence included.
+    expect(role.offerSnapshot?.evidence).toEqual(["40 vendors renew yearly"]);
+  });
+
+  it("writes the brief again when the facts it lists change, and keeps it while they do not", async () => {
+    callsOn();
+    // No named offers or approved terms: the facts reach no prompt, only the panel.
+    const id = enroll();
+    const researched = (evidence: string[]) =>
+      ledger.setCadenceOffer({
+        prospectId: id,
+        playName: PLAY,
+        offer: {
+          offer: "Audit your renewals",
+          steps: "a list in a week",
+          evidence,
+          level: "researched",
+        },
+        origin: "derived",
+      });
+    researched(["40 vendors renew yearly"]);
+    responses.push(BRIEF_JSON, BRIEF_JSON);
+    const first = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(first.facts).toEqual(["40 vendors renew yearly"]);
+    // The same evidence saved again: the stored brief stands.
+    researched(["40 vendors renew yearly"]);
+    expect((await callBriefFor({ prospectId: id, playName: PLAY })).contextKey).toBe(
+      first.contextKey,
+    );
+    expect(prompts).toHaveLength(1);
+    // Other evidence under the same offer text: a new brief, listing it.
+    researched(["52 vendors renew yearly"]);
+    const next = await callBriefFor({ prospectId: id, playName: PLAY });
+    expect(next.contextKey).not.toBe(first.contextKey);
+    expect(next.facts).toEqual(["52 vendors renew yearly"]);
+    expect(prompts[1]).toBe(prompts[0]);
   });
 
   it("asks the named offer's own question when the model gives none", async () => {
@@ -3791,6 +3845,7 @@ describe("a call as the first touch", () => {
     cfg = { ...cfg, offers: [NAMED], approvedTerms: [TERM] };
     const fitted = {
       ...OFFERS[0]!,
+      level: "researched",
       named: { id: NAMED.id, version: ledger.ensureNamedOfferVersion(NAMED) },
       value: "could cut what this year's renewals cost",
       hypotheses: ["renewal dates live in one person's calendar"],

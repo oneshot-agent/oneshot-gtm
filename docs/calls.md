@@ -79,7 +79,7 @@ Above the script, before you dial, the panel shows:
 
 - **Decision maker**: the person's name, title and company.
 - **Ask first**: one short question to ask before any pitch.
-- **Facts**: the quotes from the research the prospect's offer rests on.
+- **Facts**: the quotes from the research the prospect's offer rests on, shown only for an offer written from research.
 - **Hypotheses to test**: what the offer assumes, why the work may have stalled and what the firm could recover. None of it is known until the prospect says so.
 
 With [named offers or approved terms](./prompt-inputs.md#the-prospect-offer) in the workspace config, the brief is built on the prospect's fitted offer:

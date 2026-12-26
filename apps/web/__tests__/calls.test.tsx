@@ -724,6 +724,7 @@ describe("calls page: review fixes", () => {
       ifConfirmed: "Then we take one batch of renewals and agree what counts as renegotiated.",
       exit: "Sounds like you have it covered. What does that look like today?",
       pricing: "A four-week pilot on one agreed batch at $2,000.",
+      facts: ["two sites in Austin", "forty vendors renew yearly"],
       offerSnapshot: {
         key: "k1",
         offer: "Renegotiate the renewals due this quarter",
@@ -767,9 +768,18 @@ describe("calls page: review fixes", () => {
   });
 
   it("before dialling without a fitted offer: the first question and the offer's facts only", () => {
+    const offerSnapshot = { key: "k1", offer: "o", steps: "s", evidence: ["two sites in Austin"] };
+    // An offer not written from research: its evidence is not listed as fact.
+    client.setQueryData(briefKey({ prospectId: 2, playName: null }), { ...brief, offerSnapshot });
+    const unchecked = page(data(), 2);
+    expect(unchecked).toContain("Ask first</span>Who owns recalls today?");
+    expect(unchecked).toContain("Decision maker</span>Sam Ortiz");
+    expect(unchecked).not.toContain('aria-label="Facts"');
+    expect(unchecked).not.toContain("two sites in Austin");
     client.setQueryData(briefKey({ prospectId: 2, playName: null }), {
       ...brief,
-      offerSnapshot: { key: "k1", offer: "o", steps: "s", evidence: ["two sites in Austin"] },
+      facts: ["two sites in Austin"],
+      offerSnapshot,
     });
     const html = page(data(), 2);
     expect(html).toContain("Ask first</span>Who owns recalls today?");

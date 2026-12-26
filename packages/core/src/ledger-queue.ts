@@ -2314,8 +2314,17 @@ export class QueueStore {
     id: number;
     patch: Record<string, unknown>;
     expect?: Array<{ path: string; value: string | null }>;
-    /** The row's review state as the caller read it: a row approved or sent back since is left alone. */
-    expectStatus?: "pending" | "approved";
+    /**
+     * The row's review state as the caller read it: its status, its count of
+     * approvals (`approval_write`) and the time of its last decision
+     * (`decided_at`, which a rejection moves too), each when known. A row
+     * approved, rejected or sent back since is left alone, whatever it reads now.
+     */
+    expectReview?: {
+      status: "pending" | "approved";
+      approvalWrite?: number;
+      decidedAt?: string | null;
+    };
     expectPayloadJson?: string;
     discardDraft?: boolean;
     discardDraftOnOfferChange?: boolean;
@@ -2351,6 +2360,9 @@ export class QueueStore {
       const discard = input.discardDraft || stale;
       // The copy goes; what the drain reads off the draft to pace itself stays.
       const left = stale && !input.discardDraft ? draftControlState(read.d) : null;
+      const review = input.expectReview;
+      const counted = review?.approvalWrite !== undefined;
+      const dated = review?.decidedAt !== undefined;
       const r = this.db
         .prepare(
           `UPDATE target_queue
@@ -2360,7 +2372,7 @@ export class QueueStore {
               AND sent_at IS NULL
               AND send_started_at IS NULL
               AND (drain_claimed_at IS NULL OR drain_claimed_at < ?${lease ? " OR drain_claimed_at = ?" : ""})
-              AND json_valid(payload_json)${input.expectStatus ? "\n              AND status = ?" : ""}${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
+              AND json_valid(payload_json)${review ? `\n              AND status = ?${counted ? " AND approval_write = ?" : ""}${dated ? " AND decided_at IS ?" : ""}` : ""}${whole ? "\n              AND payload_json = ?" : ""}${guards.map(() => "\n              AND json_extract(payload_json, ?) IS ?").join("")}`,
         )
         .run(
           patch,
@@ -2368,7 +2380,13 @@ export class QueueStore {
           input.id,
           cutoff,
           ...(lease ? [lease] : []),
-          ...(input.expectStatus ? [input.expectStatus] : []),
+          ...(review
+            ? [
+                review.status,
+                ...(counted ? [review.approvalWrite!] : []),
+                ...(dated ? [review.decidedAt!] : []),
+              ]
+            : []),
           ...(whole ? [input.expectPayloadJson!] : []),
           ...guards.flatMap((g) => [g.path, g.value]),
         );

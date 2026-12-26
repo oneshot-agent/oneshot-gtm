@@ -46,7 +46,8 @@ export function BeforeDial({
     .filter(Boolean)
     .join(" · ");
   const discovery = brief.discovery ?? brief.questions[0];
-  const facts = offer?.evidence ?? [];
+  // Only evidence checked against the research is listed as fact (`CallBrief.facts`).
+  const facts = brief.facts ?? [];
   const hypotheses = [
     ...(offer?.hypotheses ?? []),
     ...(offer?.stall ? [`May have stalled: ${offer.stall}`] : []),

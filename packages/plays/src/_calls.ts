@@ -428,6 +428,15 @@ type BriefInput = {
   techniqueOverride?: boolean;
 };
 
+/**
+ * The offer's evidence when it can be called fact: only a `researched`
+ * offer's quotes were checked against the research. Empty for any other.
+ */
+function checkedEvidence(offer: SequenceOfferValue | null): string[] {
+  if (offer?.level !== "researched" || !Array.isArray(offer.evidence)) return [];
+  return offer.evidence.map(str).filter(Boolean);
+}
+
 /** What the guide's own lines are written and checked against. */
 interface CallGuide {
   /** The workspace's approved terms: the only prices a line may state. */
@@ -465,7 +474,7 @@ function callGuideOf(
       // Unreadable: no block, rather than today's wording under an older version.
     }
   }
-  const facts = (Array.isArray(offer?.evidence) ? offer.evidence : []).map(str).filter(Boolean);
+  const facts = checkedEvidence(offer);
   const assumed = (Array.isArray(offer?.hypotheses) ? offer.hypotheses : [])
     .map(str)
     .filter(Boolean);
@@ -635,11 +644,24 @@ function briefInputs(input: BriefInput) {
   const system = fitted
     ? loadPrompt("call-brief", { sections: ["call-guide"] })
     : loadPrompt("call-brief");
+  // The facts the brief lists are part of what it says: with none, the key is as it was.
+  const facts = checkedEvidence(offer);
   const contextKey = createHash("sha256")
-    .update(JSON.stringify([3, system, user, context, playName]))
+    .update(JSON.stringify([3, system, user, context, playName, ...(facts.length ? [facts] : [])]))
     .digest("hex");
   const guide = fitted?.guide ?? null;
-  return { user, system, contextKey, context, prior, offer, technique, techniqueOverride, guide };
+  return {
+    user,
+    system,
+    contextKey,
+    context,
+    prior,
+    offer,
+    technique,
+    techniqueOverride,
+    guide,
+    facts,
+  };
 }
 
 export async function buildCallBrief(
@@ -648,6 +670,7 @@ export async function buildCallBrief(
 ): Promise<CallBrief> {
   const { user, system, contextKey, context, prior, offer, technique, techniqueOverride, guide } =
     prepared;
+  const { facts } = prepared;
   const { prospect, cfg } = input;
   const res = await complete({
     messages: [
@@ -683,6 +706,7 @@ export async function buildCallBrief(
     ...(techniqueOverride ? { techniqueOverride: true } : {}),
     context,
     contextKey,
+    ...(facts.length > 0 ? { facts } : {}),
     // Null says it was written with no offer; a call logged from it keeps none.
     offerSnapshot,
     flags: callBriefFlags(brief, guide ? guide.terms : null),

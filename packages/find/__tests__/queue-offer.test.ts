@@ -201,8 +201,8 @@ describe("ensureQueueRowOffer", () => {
       ledger.getQueueRow.mockImplementation((rowId) => real.getQueueRow(rowId)!);
       const reset = (offer: Record<string, unknown>) => {
         real.updateQueuePayload({ id, payload: { name: "Dana", offer } });
-        const { status, payload_json } = real.getQueueRow(id)!;
-        return { id, play_name: "show-hn", status, payload_json };
+        const { status, approval_write, decided_at, payload_json } = real.getQueueRow(id)!;
+        return { id, play_name: "show-hn", status, approval_write, decided_at, payload_json };
       };
       /** One refit pass, with `meanwhile` run while the writer is out. */
       const refit = (from: typeof live, meanwhile: () => void = () => {}) => {
@@ -238,9 +238,32 @@ describe("ensureQueueRowOffer", () => {
       expect(real.getQueueRow(id)).toMatchObject({ status: "approved" });
       expect(stored().offer).toEqual(stale);
       expect(JSON.parse(reviewedNow.payload_json).offer).toEqual(stale);
-      // Read approved and still approved: the refresh lands, as it did before.
+      // Read approved, then sent back and approved again while the writer ran:
+      // it reads approved both times, and still nothing is written.
+      const again = await refit(reset(stale), () => {
+        real.setQueueStatus({ id, status: "pending" });
+        real.setQueueStatus({ id, status: "approved" });
+      });
+      expect(real.getQueueRow(id)).toMatchObject({ status: "approved" });
+      expect(stored().offer).toEqual(stale);
+      expect(JSON.parse(again.payload_json).offer).toEqual(stale);
+      // Read approved and still under the same approval: the refresh lands, as it did before.
       await refit(reset(stale));
       expect(stored().offer).toEqual(written);
+      // Read in review, then decided and returned to review while the writer
+      // ran: it reads pending both times, and still nothing is written.
+      real.setQueueStatus({ id, status: "pending" });
+      for (const decided of ["rejected", "approved"] as const) {
+        // A decision is told apart by its time: never in the same millisecond as the last one.
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        const walked = await refit(reset(stale), () => {
+          real.setQueueStatus({ id, status: decided });
+          real.setQueueStatus({ id, status: "pending" });
+        });
+        expect(real.getQueueRow(id)).toMatchObject({ status: "pending" });
+        expect(stored().offer, decided).toEqual(stale);
+        expect(JSON.parse(walked.payload_json).offer).toEqual(stale);
+      }
       // Refused for another reason (the row is no longer live), its offer as
       // read: the draft in hand keeps the offer it was written for.
       const gone = await refit(reset(stale), () => real.setQueueStatus({ id, status: "rejected" }));
