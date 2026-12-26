@@ -270,6 +270,17 @@ export class OutboundSendStore {
     return row ? toSend(row) : null;
   }
 
+  /** Every send whose key starts with `prefix`, oldest attempt first: one thing's sends under its several keys. */
+  withKeyPrefix(prefix: string): OutboundSend[] {
+    // A range on the key's own index: nothing sorts between the prefix and its last possible suffix.
+    return this.db
+      .query<Row, [string, string]>(
+        "SELECT * FROM outbound_sends WHERE key >= ? AND key < ? ORDER BY first_attempt_at",
+      )
+      .all(prefix, `${prefix}\uffff`)
+      .map(toSend);
+  }
+
   forReceipt(receiptId: number): OutboundSend | null {
     const row = this.db
       .query<Row, [number]>("SELECT * FROM outbound_sends WHERE receipt_id = ? LIMIT 1")

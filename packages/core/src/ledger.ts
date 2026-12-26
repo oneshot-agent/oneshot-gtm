@@ -222,6 +222,7 @@ import { LearningStore } from "./learning-store.ts";
 import { CodeAnswerStore } from "./code-answers-store.ts";
 import { SendDeliveryStore } from "./ledger-delivery.ts";
 import { OutboundSendStore } from "./ledger-outbound.ts";
+import { CallFollowupStore } from "./ledger-call-followups.ts";
 import { LinkedInPendingSendStore } from "./ledger-linkedin-pending.ts";
 import { LinkedInSendAttemptStore } from "./ledger-linkedin-attempts.ts";
 import { canonicalLinkedInProfileKey, ProspectStore } from "./ledger-prospects.ts";
@@ -470,6 +471,8 @@ export class Ledger {
   readonly sendDelivery: SendDeliveryStore;
   /** One row per intended outbound email, keyed by a semantic idempotency key (ledger-outbound.ts). */
   readonly outboundSends: OutboundSendStore;
+  /** The follow-up email of each logged call (ledger-call-followups.ts). */
+  readonly callFollowups: CallFollowupStore;
   /** LinkedIn sends whose outcome is still pending (ledger-linkedin-pending.ts). */
   readonly linkedInPending: LinkedInPendingSendStore;
   /** Failed LinkedIn sends per key: the key a retry sends under (ledger-linkedin-attempts.ts). */
@@ -563,6 +566,7 @@ export class Ledger {
     this.codeAnswers = new CodeAnswerStore(this.db);
     this.sendDelivery = new SendDeliveryStore(this.db);
     this.outboundSends = new OutboundSendStore(this.db);
+    this.callFollowups = new CallFollowupStore(this.db);
     this.linkedInPending = new LinkedInPendingSendStore(this.db);
     this.linkedInSendAttempts = new LinkedInSendAttemptStore(this.db);
   }

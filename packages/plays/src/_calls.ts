@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import {
   CALL_CHANGED_CODE,
+  CALL_FOLLOWUP_SENDING,
   CALL_CONFIRMED_NOTES,
   CALL_READ_REQUIRED_CODE,
   CALL_OUTCOMES,
@@ -367,9 +368,9 @@ function priorEmails(prospectId: number, playName: string): PriorStepRow[] {
       .filter((e) => e.channel === "email")
       .map((e) => e.step_index),
   );
-  return getPriorStepsForProspect(prospectId, playName).filter(
-    (s) => s.status !== "skipped" && !!s.body && emailSteps.has(s.stepIndex),
-  );
+  return getPriorStepsForProspect(prospectId, playName)
+    .filter((s) => s.status !== "skipped" && !!s.body && emailSteps.has(s.stepIndex))
+    .toSorted((a, b) => a.sentAt.localeCompare(b.sentAt));
 }
 
 function clipLine(value: unknown, max: number): string | null {
@@ -737,7 +738,7 @@ export function cachedBriefTechnique(
  * their live or last one, else the play of their unsent queue row (someone
  * not contacted yet), else of the row a first call closed.
  */
-function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
+export function briefPlay(prospectId: number, playName: string | null | undefined): string | null {
   const ledger = getLedger();
   return (
     playName ||
@@ -1022,7 +1023,9 @@ function callOwnsCurrentStep(
   // The current step began with the last event before it (or the enrolment).
   const began = Math.max(
     eventMs(cadence.enrolled_at),
-    ...events.filter((e) => e.step_index <= cadence.current_step).map((e) => eventMs(e.created_at)),
+    ...events
+      .filter((e) => e.step_index >= 0 && e.step_index <= cadence.current_step)
+      .map((e) => eventMs(e.created_at)),
   );
   return !(Date.parse(call.startedAt) < began);
 }
@@ -1052,6 +1055,14 @@ function holdUntilIso(raw: string | undefined, now: Date): string {
     ? new Date(parsed).toISOString()
     : new Date(now.getTime() + NOT_NOW_DEFAULT_DAYS * 24 * 3600 * 1000).toISOString();
 }
+
+/**
+ * Run before a logged call is changed. `_call-followup.ts` sets it (this file
+ * cannot import that one) to settle the call's follow-up send as a read does.
+ */
+export const callWriteHooks: { settleFollowup(callId: number, now: Date): void } = {
+  settleFollowup: () => {},
+};
 
 /** Thrown for a request `recordCall` refuses; the route answers with its status and message. */
 export class CallLogError extends Error {
@@ -1107,6 +1118,7 @@ export function recordCall(
       : null;
   const phone = req.phone?.trim() ? normalizePhone(req.phone, defaultPhoneCountry(cfg)) : null;
   if (req.phone?.trim() && !phone) throw new CallLogError("phone is not a number to dial", 400);
+  if (req.callId != null) callWriteHooks.settleFollowup(req.callId, now);
   // One transaction: the call row, its touch and what the outcome does to
   // the cadences land together, or none of them does.
   const { callId, stepPlay, replay, holdNotSet, notice } = ledger.inTransaction(() =>
@@ -1295,6 +1307,9 @@ function applyCallOutcome(
   const existing = existingId != null ? ledger.getCall(existingId) : null;
   if (existingId != null && existing?.prospectId !== prospectId)
     throw new CallLogError("call not found", 404);
+  // An opt-out is never made to wait for a send.
+  if (existing && outcome !== "do_not_contact" && ledger.callFollowups.sendHeld(existing.id))
+    throw new CallLogError(CALL_FOLLOWUP_SENDING, 409);
   // Promises come from a recording's transcript: a tel: call has none to confirm.
   if (req.commitments?.length && (!existing || existing.provider === "tel"))
     throw new CallLogError("only a bridged call has promises to confirm", 400);

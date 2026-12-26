@@ -1563,6 +1563,28 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     },
   },
   {
+    version: 72,
+    name: "call-followups",
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS call_followups (
+          call_id          INTEGER PRIMARY KEY,
+          draft_json       TEXT NOT NULL,
+          offer_key        TEXT,
+          context_key      TEXT NOT NULL,
+          revision         INTEGER NOT NULL DEFAULT 1,
+          created_at       TEXT NOT NULL,
+          send_started_at  TEXT,
+          sent_at          TEXT,
+          unconfirmed_at   TEXT,
+          no_thread        INTEGER NOT NULL DEFAULT 0,
+          send_keyed       INTEGER,
+          FOREIGN KEY(call_id) REFERENCES calls(id)
+        );
+      `);
+    },
+  },
+  {
     version: 73,
     name: "deal-outcome-offer",
     up: (db) => {

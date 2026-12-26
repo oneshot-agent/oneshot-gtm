@@ -137,6 +137,20 @@ describe("find close-offers", () => {
     expect(ledger.getCadence(spare, PLAY)!.offer_json).toBe(before);
   });
 
+  it("does not take a call follow-up for an email the sequence sent", async () => {
+    const id = sequence({ step: 2, others: [], emailed: false });
+    // Recorded outside the plan (step -1): no sequence email went unanswered.
+    ledger.recordSequenceEvent({
+      prospectId: id,
+      playName: PLAY,
+      stepIndex: -1,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "the outline", body: "as promised", label: "call follow-up" },
+    });
+    expect((await commandCloseOffers({ dryRun: true })).eligible).toBe(0);
+  });
+
   it("runs ensureCloseOffer on each eligible sequence and sums the cost", async () => {
     const a = sequence({ step: 0, others: [] });
     const b = sequence({ step: 3, others: [] });
