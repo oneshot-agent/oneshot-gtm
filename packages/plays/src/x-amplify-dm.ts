@@ -24,7 +24,8 @@ export interface XAmplifyDmTarget {
   /**
    * Whether their DMs are open. `engine` says which question was answered:
    * xapi's `receives_your_dm` is per-relationship truth, twitterapi.io's
-   * `canDm` means "accepts DMs from anyone". Closed DMs → reply on the repost.
+   * `canDm` means "accepts DMs from anyone"; xdataapi has no DM flag, so it
+   * is unset (unknown). Closed or unknown DMs → reply on the repost.
    */
   dmOpen?: boolean;
   engine?: string;
@@ -66,6 +67,12 @@ export const MANUAL_PLAYS: Record<string, { channel: "x" }> = {
   [PLAY_NAME]: { channel: "x" },
 };
 
+/** Unknown (no DM flag on the engine) is not closed, but it also drafts a reply. */
+function dmOpenLine(dmOpen: boolean | undefined): string {
+  if (dmOpen) return "yes — write a DM";
+  return `${dmOpen === false ? "no" : "unknown"} — write a reply to post under their repost`;
+}
+
 export async function runXAmplifyDm(
   opts: XAmplifyDmRunOptions,
 ): Promise<{ drafted: XAmplifyDmDraft[] }> {
@@ -97,7 +104,7 @@ export async function runXAmplifyDm(
           `THEY_REPOSTED: ${t.tweetText} (${t.tweetUrl})`,
           `MODE: ${t.mode}`,
           ...(t.quote ? [`THEIR_QUOTE: ${t.quote}`] : []),
-          `DM_OPEN: ${t.dmOpen ? "yes — write a DM" : "no — write a reply to post under their repost"}`,
+          `DM_OPEN: ${dmOpenLine(t.dmOpen)}`,
           ...(t.launchDate ? [`LAUNCH_DATE: ${t.launchDate}`] : []),
         ].join("\n");
         const res = await complete({

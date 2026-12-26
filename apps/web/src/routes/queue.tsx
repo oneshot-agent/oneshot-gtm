@@ -2249,7 +2249,9 @@ export function DraftSection({
                 : dmOpen
                   ? `DM @${xHandle ?? ""} — their DMs are open`
                   : pstr("tweetUrl")
-                    ? "Their DMs are closed — reply under the repost instead"
+                    ? p["dmOpen"] === false
+                      ? "Their DMs are closed — reply under the repost instead"
+                      : "DM status unknown — reply under the repost instead"
                     : "Open their X profile to send the DM"
             }
           >

@@ -21,6 +21,7 @@ import {
 } from "./_x-engine.ts";
 import { XApiEngine } from "./_x-api.ts";
 import { TwitterApiIoEngine } from "./_x-twitterapiio.ts";
+import { XDataApiEngine } from "./_x-xdataapi.ts";
 import { harvestReposters } from "./_x-harvest.ts";
 import { splitSlots } from "./_x-lanes.ts";
 import {
@@ -72,7 +73,7 @@ export interface XRepostersFinderOpts extends RunOpts {
   engine?: XEngineName;
   /**
    * Ceiling on X read spend (the CostMeter): distinct from RunOpts.maxCostUsd,
-   * which caps SDK/LLM spend. Defaults per engine (xapi $5, twitterapiio $1).
+   * which caps SDK/LLM spend. Defaults per engine (xapi $5, twitterapiio and xdataapi $1).
    */
   maxSpendPerRun?: number;
   /** Share of `limit` reserved for the founder lane. Default 0.5. */
@@ -108,9 +109,9 @@ function buildEngine(
   meter: CostMeter,
   knobs: HarvestKnobs,
 ): HarvestEngine {
-  return engineName === "twitterapiio"
-    ? new TwitterApiIoEngine({ meter, knobs })
-    : new XApiEngine({ meter, knobs });
+  if (engineName === "twitterapiio") return new TwitterApiIoEngine({ meter, knobs });
+  if (engineName === "xdataapi") return new XDataApiEngine({ meter, knobs });
+  return new XApiEngine({ meter, knobs });
 }
 
 /**
@@ -158,7 +159,8 @@ function grounding(s: XScoredCandidate) {
 export async function runXRepostersFinder(opts: XRepostersFinderOpts): Promise<FinderResult> {
   const limit = opts.limit ?? 12;
   const concurrency = Math.max(1, opts.concurrency ?? 3);
-  const engineName: XEngineName = opts.engine === "twitterapiio" ? "twitterapiio" : "xapi";
+  const engineName: XEngineName =
+    opts.engine === "twitterapiio" || opts.engine === "xdataapi" ? opts.engine : "xapi";
   const knobs: HarvestKnobs = { ...DEFAULT_KNOBS[engineName], ...opts.knobs };
   const maxSpend = opts.maxSpendPerRun ?? DEFAULT_MAX_SPEND[engineName];
   const laneSplit = opts.laneSplit ?? 0.5;

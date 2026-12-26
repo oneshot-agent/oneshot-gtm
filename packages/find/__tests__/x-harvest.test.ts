@@ -149,6 +149,83 @@ describe("harvestReposters", () => {
     expect(res.candidates.map((c) => c.user.username)).toEqual(["alice"]);
     expect(res.harvestedIds).toEqual(["t1"]);
   });
+
+  const seedTweet = (id: string) => ({
+    id,
+    seed: "iamdevloper",
+    text: "t",
+    url: `https://x.com/iamdevloper/status/${id}`,
+    createdAt: fresh(),
+    retweets: 40,
+  });
+
+  test("a stop inside the quote pass keeps the paid pages and records the tweet", async () => {
+    const stopEngine = {
+      name: "fake",
+      meter: new CostMeter("xapi", Infinity),
+      resolveUser: async () => mkUser("iamdevloper"),
+      recentTweets: async () => [seedTweet("t1"), seedTweet("t2")],
+      retweetedBy: async () => [mkUser("alice")],
+      quoteTweets: async () => {
+        throw new BudgetExhausted("xdataapi.io quotes: 429 rate_limited", [mkUser("quoter")]);
+      },
+    };
+    const res = await harvestReposters(stopEngine, [{ handle: "iamdevloper" }], KNOBS);
+    expect(res.stoppedEarly).toMatch(/429/);
+    const quoter = res.candidates.find((c) => c.user.username === "quoter")!;
+    expect(quoter.hits[0]!.mode).toBe("quote");
+    expect(res.candidates.map((c) => c.user.username).toSorted()).toEqual(["alice", "quoter"]);
+    // The reposters are bought, so the tweet is recorded (as before this engine):
+    // the next run does not buy them again. t2 never started.
+    expect(res.harvestedIds).toEqual(["t1"]);
+    expect(res.tweetsScanned).toBe(0);
+  });
+
+  test("a stop inside the reposter pass keeps the paid pages and records nothing", async () => {
+    const stopEngine = {
+      name: "fake",
+      meter: new CostMeter("xapi", Infinity),
+      resolveUser: async () => mkUser("iamdevloper"),
+      recentTweets: async () => [seedTweet("t1")],
+      retweetedBy: async () => {
+        throw new BudgetExhausted("xdataapi.io retweeters: 503 busy", [mkUser("alice")]);
+      },
+      quoteTweets: async () => [],
+    };
+    const res = await harvestReposters(stopEngine, [{ handle: "iamdevloper" }], KNOBS);
+    expect(res.candidates.map((c) => c.user.username)).toEqual(["alice"]);
+    expect(res.candidates[0]!.hits[0]!.mode).toBe("retweet");
+    expect(res.harvestedIds).toEqual([]);
+  });
+
+  test("the next run skips a tweet whose quote pass stopped and buys nothing for it", async () => {
+    const calls: string[] = [];
+    const nextEngine = {
+      name: "fake",
+      meter: new CostMeter("xapi", Infinity),
+      resolveUser: async () => mkUser("iamdevloper"),
+      recentTweets: async () => [seedTweet("t1")],
+      retweetedBy: async () => {
+        calls.push("retweetedBy");
+        return [mkUser("alice")];
+      },
+      quoteTweets: async () => {
+        calls.push("quoteTweets");
+        return [mkUser("quoter")];
+      },
+    };
+    const res = await harvestReposters(
+      nextEngine,
+      [{ handle: "iamdevloper" }],
+      KNOBS,
+      () => {},
+      new Set(["t1"]),
+    );
+    expect(calls).toEqual([]);
+    // Nothing paid: the finder does not overwrite the day's replay cache.
+    expect(res.candidates).toEqual([]);
+    expect(res.harvestedIds).toEqual([]);
+  });
 });
 
 describe("XApiEngine.recentTweets", () => {

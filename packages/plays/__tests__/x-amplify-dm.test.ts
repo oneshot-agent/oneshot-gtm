@@ -68,6 +68,17 @@ describe("runXAmplifyDm", () => {
     expect(completeInputs[0]!.messages[1]!.content).toContain("reply to post under their repost");
   });
 
+  it("an unknown DM status drafts a reply without calling the DMs closed", async () => {
+    const { drafted } = await runXAmplifyDm({
+      dryRun: false,
+      targets: [target({ dmOpen: undefined, engine: "xdataapi" })],
+    });
+    expect(drafted[0]!.subject).toBe("X reply → @someone");
+    const input = completeInputs[0]!.messages[1]!.content;
+    expect(input).toContain("DM_OPEN: unknown — write a reply to post under their repost");
+    expect(input).not.toContain("DM_OPEN: no");
+  });
+
   it("passes the launch date through and omits the line when absent", async () => {
     await runXAmplifyDm({ dryRun: false, targets: [target({ launchDate: "2026-09-23" })] });
     expect(completeInputs[0]!.messages[1]!.content).toContain("LAUNCH_DATE: 2026-09-23");

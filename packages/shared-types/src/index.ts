@@ -869,6 +869,7 @@ export interface SetupRequest {
       | "X_ACCESS_TOKEN"
       | "X_ACCESS_SECRET"
       | "TWITTERAPI_IO_KEY"
+      | "XDATAAPI_KEY"
       | "GITHUB_TOKEN"
       | "LUMA_SESSION_COOKIE"
       | "LINKEDIN_SESSION_COOKIE",
@@ -1715,8 +1716,12 @@ export function isRunnablePlay(playName: string): boolean {
   return RUNNABLE_PLAY_SET.has(playName);
 }
 
-/** The x-reposters finder's data provider. First-party costs ~55x more per read. */
-export type XEngine = "xapi" | "twitterapiio";
+/**
+ * The x-reposters finder's data provider. First-party costs ~55x more per
+ * read. twitterapi.io stopped its API on 2026-12-19; the value stays so old
+ * configs still parse.
+ */
+export type XEngine = "xapi" | "twitterapiio" | "xdataapi";
 
 /**
  * Return a copy of an x-reposters trigger config with the engine set. Shared

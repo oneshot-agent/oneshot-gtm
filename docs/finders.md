@@ -238,7 +238,7 @@ Approved rows go out when you press **Batch send…** or run `find drain <play>`
 ## Finder-specific keys
 
 - `GITHUB_TOKEN`. Without it the GitHub finders share 60 requests an hour per IP and halt on a `403`. A classic token with no scopes is enough.
-- `x-reposters`. Four OAuth1 values for the X API, or `TWITTERAPI_IO_KEY` for the third-party engine. Pick one on Setup or with `config x-engine`.
+- `x-reposters`. Four OAuth1 values for the X API, or `XDATAAPI_KEY` for the xdataapi.io engine (key at xdataapi.io/dashboard). Pick one on Setup or with `config x-engine`. The `twitterapiio` engine no longer runs: twitterapi.io stopped its API on 2026-12-19.
 - `LUMA_SESSION_COOKIE`. Optional; it only adds signed-in guest lists.
 
 `init` never asks for these. Setup and `config keys` store them in the workspace's `.env`.

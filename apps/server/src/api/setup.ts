@@ -284,6 +284,7 @@ export async function getSetupStatus(req: Request): Promise<Response> {
         X_ACCESS_TOKEN: secretSource("X_ACCESS_TOKEN"),
         X_ACCESS_SECRET: secretSource("X_ACCESS_SECRET"),
         TWITTERAPI_IO_KEY: secretSource("TWITTERAPI_IO_KEY"),
+        XDATAAPI_KEY: secretSource("XDATAAPI_KEY"),
         GITHUB_TOKEN: secretSource("GITHUB_TOKEN"),
         LUMA_SESSION_COOKIE: secretSource("LUMA_SESSION_COOKIE"),
         LINKEDIN_SESSION_COOKIE: secretSource("LINKEDIN_SESSION_COOKIE"),
