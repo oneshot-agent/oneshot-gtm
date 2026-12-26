@@ -436,6 +436,45 @@ describe("what the draft and its prompt are checked for", () => {
     }
   });
 
+  it("gives the writer the offer's text, return and steps only: no approved term, price or hypothesis the call kept", async () => {
+    const prospectId = prospect();
+    // A fitted offer as a call keeps it: its named offer, an approved term with a price, and what is only assumed.
+    const fitted = {
+      ...OFFER,
+      named: { id: "renewal-audit", version: 2 },
+      value: "VALUE-HYPOTHESIS about a tenth of renewals lapsing",
+      stall: "STALL-HYPOTHESIS that nobody owns the list",
+      verify: "VERIFY-LINE count of renewals signed late",
+      terms: "TERMS-LINE a four-week pilot at $500",
+      hypotheses: ["ASSUMED-LINE they renew forty vendors a year"],
+    };
+    ledger.setCadenceOffer({ prospectId, playName: PLAY, offer: fitted, origin: "derived" });
+    const callId = logCall(prospectId, "not_now");
+    expect(ledger.getCallOffer(callId)).toMatchObject({
+      named: fitted.named,
+      terms: fitted.terms,
+      value: fitted.value,
+      hypotheses: fitted.hypotheses,
+    });
+    responses.push(DRAFT, DRAFT);
+    await draftCallFollowup({ callId, actor: OWNER });
+    // Also when the offer is switched and the writer gets both: neither brings its terms along.
+    ledger.setCadenceOffer({
+      prospectId,
+      playName: PLAY,
+      offer: { ...fitted, offer: "Cut one vendor this quarter" },
+      origin: "derived",
+    });
+    await draftCallFollowup({ callId, actor: OWNER, revision: 1 });
+    expect(prompts[1]).toContain("CURRENT OFFER (the founder's offer for this firm now");
+    for (const prompt of prompts) {
+      expect(prompt).toContain(`RETURN (what they get back): ${OFFER.return}`);
+      expect(prompt).not.toMatch(
+        /-HYPOTHESIS|VERIFY-LINE|TERMS-LINE|ASSUMED-LINE|\$500|renewal-audit/,
+      );
+    }
+  });
+
   it("says an offer not known to be the one made on the call is only the one in force when it was logged", async () => {
     const prospectId = prospect();
     // Logged with no brief named: the call keeps the offer then in force, unverified.
