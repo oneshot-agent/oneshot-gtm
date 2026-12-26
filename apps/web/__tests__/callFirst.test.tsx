@@ -372,6 +372,43 @@ describe("first calls on the Calls page", () => {
       expect(button(switching, label)).toMatch(/^<button[^>]*disabled=""/);
   });
 
+  it("a first-call row shows the question to ask first, and facts apart from hypotheses", () => {
+    client.setQueryData(
+      briefKey(row()),
+      {
+        opener: "Hi Dana.",
+        offer: "Audit your renewals.",
+        questions: [],
+        objections: [],
+        voicemail: "Hi Dana.",
+        gatekeeper: null,
+        discovery: "When a vendor contract renews, who reads it first?",
+        pricing: "A four-week pilot on one agreed batch at $2,000.",
+        facts: ["40 vendors renew yearly"],
+        offerSnapshot: {
+          ref: "r",
+          key: "0123456789abcdef",
+          offer: "Audit your renewals",
+          steps: "a list in a week",
+          evidence: ["40 vendors renew yearly"],
+          named: { id: "vendor-renewals", version: 1 },
+          hypotheses: ["renewal dates live in one calendar"],
+        },
+      },
+      SETTLED,
+    );
+    client.setQueryData(callOfferKey(row()), offer, SETTLED);
+    const html = page(data(), 7);
+    const before = html.slice(html.indexOf('aria-label="Before you dial"'));
+    expect(before).toContain("Decision maker</span>Dana Reyes · COO · Acme");
+    expect(before).toContain("Ask first</span>When a vendor contract renews, who reads it first?");
+    expect(before).toContain("<li>40 vendors renew yearly</li>");
+    expect(before).toContain("<li>renewal dates live in one calendar</li>");
+    // Below the offer picker, and the pricing line is a path in the script.
+    expect(html.indexOf("Use this")).toBeLessThan(html.indexOf("Before you dial"));
+    expect(html).toContain('aria-pressed="false">Price</button>');
+  });
+
   it("shows no section when there are none, or the server sends none", () => {
     expect(page(data({ first: [] }))).not.toContain("First calls");
     const { first: _first, ...older } = data();

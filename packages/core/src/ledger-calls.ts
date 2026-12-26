@@ -14,6 +14,7 @@ import {
   companySizeOf,
   isCallConversation,
   isCallTechnique,
+  isNamedOfferRef,
   type CallBrief,
   type CallConfirmedNote,
   type CallOfferSnapshot,
@@ -111,15 +112,47 @@ interface CallRow {
 
 /**
  * An offer snapshot's own id: its key plus everything it holds, so two briefs
- * written from one offer with different evidence are told apart.
+ * written from one offer with different evidence, or fitted differently
+ * (another named offer version, other hypotheses or term), are told apart.
  */
 export function offerSnapshotRef(offer: Omit<CallOfferSnapshot, "ref" | "unverified">): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([offer.key, offer.offer, offer.steps, offer.return ?? "", offer.evidence]),
-    )
-    .digest("hex")
-    .slice(0, 16);
+  const held: unknown[] = [offer.key, offer.offer, offer.steps, offer.return ?? "", offer.evidence];
+  // What a fitted offer adds, only when it adds any: other refs stay as they were.
+  const fit = offerFitOf(offer);
+  if (Object.keys(fit).length > 0) {
+    held.push([
+      fit.named ? [fit.named.id, fit.named.version] : null,
+      fit.value ?? "",
+      fit.stall ?? "",
+      fit.verify ?? "",
+      fit.terms ?? "",
+      fit.hypotheses ?? [],
+    ]);
+  }
+  return createHash("sha256").update(JSON.stringify(held)).digest("hex").slice(0, 16);
+}
+
+type OfferFit = Pick<
+  CallOfferSnapshot,
+  "named" | "value" | "stall" | "verify" | "terms" | "hypotheses"
+>;
+
+/**
+ * What an offer fitted from a named offer adds to a snapshot, read from
+ * stored JSON or a snapshot in hand: each field only when it is there and
+ * reads. One list for the ref, the stored copy and the read back.
+ */
+function offerFitOf(stored: Partial<Record<keyof OfferFit, unknown>>): OfferFit {
+  return {
+    ...(isNamedOfferRef(stored.named)
+      ? { named: { id: stored.named.id, version: stored.named.version } }
+      : {}),
+    ...(typeof stored.value === "string" ? { value: stored.value } : {}),
+    ...(typeof stored.stall === "string" ? { stall: stored.stall } : {}),
+    ...(typeof stored.verify === "string" ? { verify: stored.verify } : {}),
+    ...(typeof stored.terms === "string" ? { terms: stored.terms } : {}),
+    ...(Array.isArray(stored.hypotheses) ? { hypotheses: strings(stored.hypotheses) } : {}),
+  };
 }
 
 /** A stored offer snapshot under its key: null when there is none, or it does not read. */
@@ -131,9 +164,8 @@ function offerFrom(key: string | null | undefined, json: string | null): CallOff
     offer: stored.offer,
     steps: typeof stored.steps === "string" ? stored.steps : "",
     ...(typeof stored.return === "string" ? { return: stored.return } : {}),
-    evidence: Array.isArray(stored.evidence)
-      ? stored.evidence.filter((e): e is string => typeof e === "string")
-      : [],
+    evidence: strings(stored.evidence),
+    ...offerFitOf(stored),
   };
   return {
     ...offer,
@@ -171,6 +203,7 @@ export function recordOfferShown(
     steps,
     ...(input.offer.return ? { return: input.offer.return } : {}),
     evidence,
+    ...offerFitOf(input.offer),
   };
   db.prepare(
     `INSERT INTO call_offers_shown (prospect_id, play_name, ref, offer_key, snapshot_json, shown_at)
@@ -213,6 +246,9 @@ export function offerShown(
   };
   return latest("ref", input.ref) ?? latest("offer_key", input.key);
 }
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((e): e is string => typeof e === "string") : [];
 
 /** A bridged call's live states (`CallRecordView.status`). */
 export const BRIDGE_CALL_STATUSES = [

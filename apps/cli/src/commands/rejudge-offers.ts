@@ -99,6 +99,8 @@ const RELEVANCE_KEYS = [
   "relevanceScore",
   "relevanceWhy",
   "relevanceClassifier",
+  // The ranking scores are part of a verdict: a new one without them drops the old.
+  "scores",
 ] as const;
 
 /**
@@ -507,7 +509,7 @@ export async function commandRewriteWeakOffers(
           const written = ledger.patchLiveQueuePayload({
             id: item.row.id,
             patch: isOfferSkipped(set)
-              ? offerSkipPatch(item.active, set.skipped)
+              ? offerSkipPatch(item.active, set.skipped, cfg, item.payload["offerSkip"])
               : activeOfferPatch(item.active, set.offer, set.candidates),
             // The letter was written around the old offer.
             discardDraft: true,

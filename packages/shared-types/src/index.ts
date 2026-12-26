@@ -1,6 +1,7 @@
 import type { DecisionReason } from "./learning.ts";
 import type { CallOutcome, CallRecordMode, CallScriptStyle, CallTechnique } from "./calls.ts";
 import type { LinkedInTemplateStep } from "./linkedin-template.ts";
+import type { NamedOffer } from "./named-offers.ts";
 export * from "./reply-email-view.ts";
 export * from "./linkedin-reads.ts";
 export * from "./code-answers.ts";
@@ -692,6 +693,17 @@ export interface SetupRequest {
    * entry each. Same handling as `offerExclusions`.
    */
   offerRules?: string[] | null;
+  /**
+   * The named offers each prospect's offer is fitted from. `undefined` =
+   * leave unchanged; `null` or `[]` = clear. An entry missing a field, with
+   * an id that is not slug-like, or repeating an id is a 400.
+   */
+  offers?: NamedOffer[] | null;
+  /**
+   * Commercial terms the founder has approved, one entry each; prices are
+   * allowed. Only the call guide quotes them. Same handling as `offerExclusions`.
+   */
+  approvedTerms?: string[] | null;
   /**
    * Pattern checks run on every written offer: `awareness`, `check-lead`,
    * `system-wrapper`. `undefined` = leave unchanged; `null` or `[]` = none;
@@ -2773,6 +2785,7 @@ export * from "./offer-similarity.ts";
 export * from "./linkedin-template.ts";
 export * from "./calls.ts";
 export * from "./call-followup.ts";
+export * from "./named-offers.ts";
 export * from "./prospect-metrics.ts";
 
 /** GET /api/linkedin/invites: LinkedIn invites left today (workspace share and account). */

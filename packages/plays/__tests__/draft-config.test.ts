@@ -93,6 +93,30 @@ describe("draftConfigKey", () => {
     expect(key(mixed, linkedin)).toBe(key(base, linkedin));
   });
 
+  it("reads named offers and approved terms on an offer play's first touch only", () => {
+    const intro: DraftSurface = { channel: "email", stage: "first_touch" };
+    const offer = {
+      id: "a-fictional-offer",
+      name: "A fictional offer",
+      problem: "a fictional problem",
+      question: "a fictional question?",
+      work: "fictional work",
+      verify: "a fictional check",
+    };
+    const named = { ...base, offers: [offer] } as Cfg;
+    const termed = { ...named, approvedTerms: ["a fictional term at $10"] } as Cfg;
+    expect(key(named, intro)).not.toBe(key(base, intro));
+    expect(key(termed, intro)).not.toBe(key(named, intro));
+    // A rename is no change, and nothing configured leaves every stored key as it was.
+    expect(key({ ...base, offers: [{ ...offer, name: "Renamed" }] } as Cfg, intro)).toBe(
+      key(named, intro),
+    );
+    expect(key({ ...base, offers: [], approvedTerms: [] } as Cfg, intro)).toBe(key(base, intro));
+    // A sequence keeps the offer it carries, and a play with no offer reads neither.
+    expect(key(termed)).toBe(key(base));
+    expect(key(termed, intro, "community-reply")).toBe(key(base, intro, "community-reply"));
+  });
+
   it("reads an unset greeting and subject case as Hi and sentence case", () => {
     const unset = { ...base, founderGreeting: undefined, subjectCase: undefined } as Cfg;
     expect(key(unset)).toBe(key(base));

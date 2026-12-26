@@ -46,6 +46,7 @@ const NAMED: Record<string, string> = {
   "thin-body": "too thin to send",
   "no-product-line": "never says what the product is",
   "slogan-line": "slogan line",
+  "price-not-approved": "states a price that is not an approved term",
 };
 
 export function humanizeFlag(flag: string): string {

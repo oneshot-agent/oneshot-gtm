@@ -190,7 +190,12 @@ export async function regenerateQueueRowOffer(
     ? { expect: [{ path: "$.offer.editedBy", value: typeof author === "string" ? author : null }] }
     : {};
   if (isOfferSkipped(set)) {
-    const patch = offerSkipPatch(previous, set.skipped);
+    const patch = offerSkipPatch(
+      previous,
+      set.skipped,
+      undefined,
+      safeParseJsonRecord(row.payload_json)?.["offerSkip"],
+    );
     if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
       return "not-live";
     return { skipped: set.skipped };

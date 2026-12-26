@@ -47,6 +47,31 @@ import { renderGitHubProfileLine } from "./_github-evidence.ts";
  * re-walking the same six lookups by hand.
  */
 
+/**
+ * What an offer fitted from a named offer carries for the founder and the
+ * call guide only: assumptions about the firm, the judge's scores and an
+ * approved term, which may state a price. No message is written from them.
+ */
+const OFFER_FIT_KEYS = ["named", "value", "stall", "verify", "terms", "hypotheses", "scores"];
+
+/**
+ * The queue payload as the angle prompt reads it: its text, cut to size,
+ * with `OFFER_FIT_KEYS` taken off its offer and offer candidates. A payload
+ * that carries none of them is read exactly as stored.
+ */
+export function finderSignalOf(payloadJson: string): string {
+  const parsed = tryParseJsonObject<Record<string, unknown> | null>(payloadJson, null);
+  const offers = [parsed?.["offer"], ...asList(parsed?.["offerCandidates"])].filter(isRecord);
+  const fitted = offers.filter((o) => OFFER_FIT_KEYS.some((key) => key in o));
+  if (!parsed || fitted.length === 0) return payloadJson.slice(0, DOSSIER_SLICE);
+  for (const offer of fitted) for (const key of OFFER_FIT_KEYS) delete offer[key];
+  return JSON.stringify(parsed).slice(0, DOSSIER_SLICE);
+}
+
+const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
 /** Bound each free-text evidence block so the synthesis prompt stays sized. */
 const DOSSIER_SLICE = 5000;
 const WEBREAD_SLICE = 3000;
@@ -196,7 +221,7 @@ export async function gatherAngleEvidence(
 
   // The finder's original signal: why this prospect was queued in the first place.
   const queueRow = ledger.getQueueRowForProspect(prospectId);
-  const queueSignal = queueRow ? queueRow.payload_json.slice(0, DOSSIER_SLICE) : null;
+  const queueSignal = queueRow ? finderSignalOf(queueRow.payload_json) : null;
 
   // Live GitHub, when the profile URL points there; otherwise a bounded
   // first-party read of whatever profile URL we do have.

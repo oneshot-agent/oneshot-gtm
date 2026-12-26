@@ -26,7 +26,12 @@ import {
 import { createHash } from "node:crypto";
 import { INFLUENCER_PLAY, influencerAskModeOf, influencerAsksOf } from "./_influencer-ask.ts";
 import { voiceKey } from "./_lib.ts";
-import { OFFER_PROMPT_VERSION, playMakesOffer, playMakesSequenceOffer } from "./_prospect-offer.ts";
+import {
+  OFFER_PROMPT_VERSION,
+  offerSetupHash,
+  playMakesOffer,
+  playMakesSequenceOffer,
+} from "./_prospect-offer.ts";
 
 type AppConfig = ReturnType<typeof loadConfig>;
 
@@ -92,7 +97,8 @@ function text(value: unknown): string {
  * LinkedIn copy), the founder's
  * admission, credentials, portfolio, partners and cohort, the product
  * one-liner, brief (with approved code answers) and terms, the offer
- * exclusions, whether the play (on a follow-up, its sequence) makes an offer, the member offer for the
+ * exclusions, the named offers and approved terms (a first touch of an offer play only),
+ * whether the play (on a follow-up, its sequence) makes an offer, the member offer for the
  * play that quotes it, the asks and their mode for the `influencer` play, the signature settings, and on LinkedIn the
  * workspace's writer and templates. Pure apart from the guidance and
  * code-answer reads (pass `ledger: null` to skip both).
@@ -123,6 +129,10 @@ export function draftConfigKey(
     // Spread, so an unset opening leaves every stored key as it was.
     ...(surface.channel === "email" && messageOpeningOf(cfg) !== "offer"
       ? [`opening:${messageOpeningOf(cfg)}`]
+      : []),
+    // Named offers and approved terms rewrite an unsent row's offer; a sequence keeps its own.
+    ...(surface.stage === "first_touch" && playMakesOffer(playName, cfg) && offerSetupHash(cfg)
+      ? [`setup:${offerSetupHash(cfg)}`]
       : []),
     // First-touch keys never read `followUpOfferPlays`: turning it on stales no intro.
     (

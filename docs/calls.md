@@ -73,6 +73,26 @@ The outcome's other effects are the ones in [Outcomes](#outcomes): a meeting is 
 
 Open a row to see the assigned script technique, the last relevant exchange, the goal and a suggested opening. **Script** has short spoken lines separated by delivery cues (including, for the Door Opener Sequence `dos`, a name-check cue, permission opener with control handoff, pattern-interrupt check, upfront contract, grounded background, two-tier offer and low-pressure close). Choose a response such as an existing solution, a request for email (tentative calendar invite pivot) or a timing concern. You can also switch to qualification, closing (with a post-booking prep question), a switchboard/call-screener request or voicemail. **Take notes** keeps your draft in the panel while you talk. Save it before leaving the prospect.
 
+### The call guide
+
+Above the script, before you dial, the panel shows:
+
+- **Decision maker**: the person's name, title and company.
+- **Ask first**: one short question to ask before any pitch.
+- **Facts**: the quotes from the research the prospect's offer rests on, shown only for an offer written from research.
+- **Hypotheses to test**: what the offer assumes, why the work may have stalled and what the firm could recover. None of it is known until the prospect says so.
+
+With [named offers or approved terms](./prompt-inputs.md#the-prospect-offer) in the workspace config, the brief is built on the prospect's fitted offer:
+
+- **Ask first** is the named offer's own question, adapted to this firm. After a conversation you logged, it asks what your confirmed objection, current process and next step leave open.
+- **They confirm** is what to say when they have the problem: the work you would do for them, and how success would be agreed before starting.
+- **Not a problem** is a graceful exit when they don't have it or already handle it: it asks what they do today and makes no second pitch.
+- **Price** is what to say if they ask about price: one of your approved terms, exactly as you wrote it. The model only picks which one; with no pick, it is the term the offer names. When the offer names none, or you have no approved terms, it is a fixed line that defers until the work is scoped and names no number.
+
+A price in any other spoken line is flagged under **Check the wording** (`price-not-approved`) unless it is one of your approved terms as written: an amount with a currency, an amount per month, year, week, day, hour, seat or user, an amount "flat", a percentage off, a discount, a free trial or a free month. The check is a list of written forms of a price and is advisory: it does not catch every way a price can be said.
+
+The guide is written from the version of the named offer the prospect's offer was fitted from, so editing a named offer changes no brief until the prospect's offer is fitted again. When that version is not in this workspace's ledger, the guide is written without the named offer's wording rather than with today's. Without named offers or approved terms, and for a play that makes no offer, **Ask first** is the brief's first question, the three paths are absent and no price is flagged.
+
 ### Comparing script techniques
 
 By default (`calls.scriptStyle: "split"`), each prospect is deterministically assigned one technique (`dos`, `pbo`, `context`, `value`, `question`, or `callout`) so regenerations never switch arms mid-test. Every logged call records the technique shown on its brief. Compare dials, pickups, ICP conversations, positive rate, booked rate (true conversion), dials per booking, rejection rate, and median talk duration on **Measure → Call techniques** or via:
@@ -87,7 +107,7 @@ Once you see what converts best for your audience, pin a winner in **Setup → C
 
 Above the script, **Offer** shows the offer the call is made with and the other offers written for the person. **Use this** on another one switches to it before you dial, and the brief is written again for it. The offer is the cadence's own once the person has a cadence; before that it is the one on their queue row, so a first call starts from the same offers the intro email would. After a first call that reached them, the next brief keeps the offer of the row that call closed. An offer a first email already carried cannot be switched, and neither can the offer on a row a call closed.
 
-Writing a brief uses one paid completion. The next open reuses it while the prompt and relevant evidence stay the same. A due call shares its preview with Cadences. A brief is written from the prospect's current offer and keeps a copy of it, so changing the offer writes a new brief on the next open. Older briefs keep their original offer check until you log a call with the prospect or choose **Regenerate**; either one writes the brief again in the new format. Wording flags are advisory.
+Writing a brief uses one paid completion. The next open reuses it while the prompt and relevant evidence stay the same. A due call shares its preview with Cadences. A brief is written from the prospect's current offer and keeps a copy of it, so changing the offer writes a new brief on the next open. So does a change to your approved terms, and a conversation you confirm. Older briefs keep their original offer check until you log a call with the prospect or choose **Regenerate**; either one writes the brief again in the new format. Wording flags are advisory.
 
 ## Reviewing a recorded call
 
@@ -113,7 +133,7 @@ When the call is the person's [first touch](#a-call-as-the-first-touch), the out
 
 ## What a call keeps
 
-**The offer.** Every call keeps the offer it was made with: the text, the steps, the return and the evidence, copied from the brief you read when you pressed **Call**. A bridged call copies it when it starts. A call you dial yourself notes which brief was on screen at the dial and copies its offer when you save, even if the brief was rewritten while you talked. If no brief was on screen yet, it is the first one that appears. A brief written when the prospect had no offer gives the call none, even if an offer is added before you save. Changing the prospect's offer later never changes a logged call, and saving a call again never changes its offer. **History** shows the offer beside each call.
+**The offer.** Every call keeps the offer it was made with: the text, the steps, the return and the evidence, copied from the brief you read when you pressed **Call**. A bridged call copies it when it starts. A call you dial yourself notes which brief was on screen at the dial and copies its offer when you save, even if the brief was rewritten while you talked. If no brief was on screen yet, it is the first one that appears. A brief written when the prospect had no offer gives the call none, even if an offer is added before you save. An offer fitted from a named offer also keeps which one and which version, its hypotheses and the approved term it named. Changing the prospect's offer or the named offer later never changes a logged call, and saving a call again never changes its offer. **History** shows the offer beside each call.
 
 Each time a brief is written, the offer it was written from is recorded for that prospect, with its evidence. The latest 20 per prospect are kept. This is how a call still finds the offer you read after the offer was edited and the brief replaced. Two briefs written from the same offer with different evidence are kept apart. If the brief you read can't be matched, was written before briefs recorded their offer, or the call was logged with no brief on screen, the call keeps the offer in force when it was logged, and **History** labels it **Offer when logged (not matched to a brief read)**.
 

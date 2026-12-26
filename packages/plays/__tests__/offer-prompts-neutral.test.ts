@@ -23,6 +23,12 @@ describe("the shared offer prompts stay product-neutral", () => {
     "prospect-offer": loadPrompt("prospect-offer"),
     "prospect-offer-judge": loadPrompt("prospect-offer-judge"),
     "prospect-offer-rescue": loadPrompt("prospect-offer-rescue"),
+    // As read with named offers or approved terms, and the call guide built on them.
+    "prospect-offer (named offers)": loadPrompt("prospect-offer", { sections: ["named-offers"] }),
+    "prospect-offer-judge (named offers)": loadPrompt("prospect-offer-judge", {
+      sections: ["named-offers"],
+    }),
+    "call-brief (call guide)": loadPrompt("call-brief", { sections: ["call-guide"] }),
     "the role rescue": OFFER_ROLE_RESCUE,
     ...Object.fromEntries(
       Object.entries(offerRelevanceCriteria()).map(([label, text]) => [`criteria ${label}`, text]),
@@ -33,4 +39,24 @@ describe("the shared offer prompts stay product-neutral", () => {
       for (const rx of ONE_PRODUCT) expect(body, String(rx)).not.toMatch(rx);
     });
   }
+
+  // A named offer is the founder's own: the shipped text gives none, and
+  // states no price a founder did not approve.
+  it("the named-offer sections name no offer, deal or price of their own", () => {
+    const sectioned = [
+      ["prospect-offer", "named-offers"],
+      ["prospect-offer-judge", "named-offers"],
+      ["call-brief", "call-guide"],
+    ] as const;
+    for (const [name, section] of sectioned) {
+      const plain = new Set(loadPrompt(name).split("\n"));
+      const added = loadPrompt(name, { sections: [section] })
+        .split("\n")
+        .filter((line) => !plain.has(line))
+        .join("\n");
+      expect(added.length, name).toBeGreaterThan(200);
+      expect(added, name).not.toMatch(/\p{Sc}\s?\d|\b\d+\s?(?:usd|dollars?|euros?)\b/iu);
+      expect(added, name).not.toMatch(/dormant|stalled deals?|closed[- ]lost|pipeline|sales/i);
+    }
+  });
 });

@@ -99,10 +99,12 @@ export interface QueueRowOfferOpts {
   noResearch?: boolean;
   /** Told what the read cost, so a finder run can count it. */
   onResearchCost?: (usd: number) => void;
+  /** The row is approved and about to be sent (`DeriveOfferInput.approved`). */
+  approved?: boolean;
 }
 
 type OfferableRow = Pick<QueueRow, "id" | "play_name" | "payload_json"> &
-  Partial<Pick<QueueRow, "source" | "notes">>;
+  Partial<Pick<QueueRow, "source" | "notes" | "status" | "approval_write" | "decided_at">>;
 
 function companyName(payload: JsonRecord): string | null {
   for (const key of ["company", "newCompany", "guestCompany"]) {
@@ -243,7 +245,7 @@ function offerPayloadChange(
   if (!set.changed) return null;
   if (isOfferSkipped(set)) {
     // A stale or weak set goes with it: the row is held `no-offer`, not shown one.
-    const patch = offerSkipPatch(payload["offer"], set.skipped);
+    const patch = offerSkipPatch(payload["offer"], set.skipped, undefined, payload["offerSkip"]);
     const fallback: JsonRecord = { ...payload, offerSkip: set.skipped };
     if (patch.offer === null) {
       delete fallback["offer"];
@@ -372,6 +374,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       // A set the judge passes none of reads the research first, unless
       // this pass already asked for it (a read still running is not bought twice).
       ...(opts.research || opts.noResearch ? {} : { research: offerResearchRow(row, opts) }),
+      ...(opts.approved ? { approved: true } : {}),
     });
     const ledger = getLedger();
     const change = offerPayloadChange(payload, set);
@@ -382,9 +385,53 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     }
     // Re-read after the write: callers compare payload_json against the
     // stored text to detect a concurrent change, so it must be the DB's own.
-    const written = ledger.patchLiveQueuePayload({ id: row.id, patch: change.patch });
-    const fresh = written ? ledger.getQueueRow(row.id) : null;
-    return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(change.fallback) };
+    // Bound to the offer this pass read: an edit or an approval a member saved
+    // while the writer ran is kept whole.
+    const guarded = (offer: unknown, key: string): string | null => {
+      const value = (offer as JsonRecord | undefined)?.[key];
+      return typeof value === "string" ? value : null;
+    };
+    const guards = ["editedBy", "weakApprovedAt", "derivedAt", "offer"].map((key) => ({
+      path: `$.offer.${key}`,
+      value: guarded(payload["offer"], key),
+    }));
+    // And to the review it read (state, count of approvals, time of the last
+    // decision): a refit never lands on a row approved, rejected or sent back
+    // meanwhile, even one that reads the same again.
+    const reviewed =
+      row.status === "pending" || row.status === "approved"
+        ? {
+            status: row.status,
+            ...(row.approval_write !== undefined ? { approvalWrite: row.approval_write } : {}),
+            ...(row.decided_at !== undefined ? { decidedAt: row.decided_at } : {}),
+          }
+        : null;
+    const written = ledger.patchLiveQueuePayload({
+      id: row.id,
+      patch: change.patch,
+      expect: guards,
+      ...(reviewed ? { expectReview: reviewed } : {}),
+    });
+    const fresh = ledger.getQueueRow(row.id);
+    if (written) {
+      return { ...row, payload_json: fresh?.payload_json ?? JSON.stringify(change.fallback) };
+    }
+    // Refused because the offer moved, or the row was approved or sent back
+    // meanwhile: the draft in hand reads the row as it is. Refused otherwise
+    // (sending, no longer live): the offer it was written for.
+    const live = fresh ? parsePayload(fresh)?.["offer"] : undefined;
+    const stillLive = fresh?.status === "pending" || fresh?.status === "approved";
+    const reviewedSince =
+      !!reviewed &&
+      stillLive &&
+      (fresh.status !== reviewed.status ||
+        (reviewed.approvalWrite !== undefined && fresh.approval_write !== reviewed.approvalWrite) ||
+        (reviewed.decidedAt !== undefined && fresh.decided_at !== reviewed.decidedAt));
+    const moved =
+      !!fresh &&
+      (reviewedSince ||
+        guards.some((g) => guarded(live, g.path.slice("$.offer.".length)) !== g.value));
+    return { ...row, payload_json: moved ? fresh.payload_json : JSON.stringify(change.fallback) };
   } catch (err) {
     logEvent(
       "error.swallowed",
@@ -404,7 +451,10 @@ export async function resolveQueueTargetWithOffer(
   row: QueueRow,
   opts: Pick<QueueRowOfferOpts, "noResearch"> = {},
 ): Promise<unknown> {
-  return resolveQueueTarget(await ensureQueueRowOffer(row, opts));
+  // The drain's read: an approved row is sent with the offer it was reviewed with.
+  return resolveQueueTarget(
+    await ensureQueueRowOffer(row, { ...opts, approved: row.status === "approved" }),
+  );
 }
 
 /**

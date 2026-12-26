@@ -23,6 +23,8 @@ import {
   loadGmailTokens,
   MAX_OFFER_WRITER_ROUNDS,
   followUpOfferPlaysOf,
+  approvedTermsOf,
+  namedOffersOf,
   offerChecksOf,
   offerExclusionsOf,
   offerRulesOf,
@@ -49,13 +51,16 @@ import {
   llmReasoningEffortOf,
   LLM_REASONING_EFFORTS,
 } from "@oneshot-gtm/core";
-import type {
-  DomainPoolView,
-  LinkedInReadsView,
-  LlmProvider,
-  SenderIdentityView,
-  SetupRequest,
-  WalletMode,
+import {
+  NAMED_OFFER_ID,
+  NAMED_OFFER_LIMITS,
+  saysPrice,
+  type DomainPoolView,
+  type LinkedInReadsView,
+  type LlmProvider,
+  type SenderIdentityView,
+  type SetupRequest,
+  type WalletMode,
 } from "@oneshot-gtm/shared-types";
 import {
   connectLinkedInWithCookie,
@@ -690,6 +695,8 @@ export function mergeSetupConfig(
     codeAnswerDisclosure: _disclosure,
     offerExclusions: _exclusions,
     offerRules: _rules,
+    offers: _offers,
+    approvedTerms: _terms,
     offerChecks: _checks,
     offerAnchor: _anchor,
     messageOpening: _opening,
@@ -710,6 +717,8 @@ export function mergeSetupConfig(
   const calls = mergeCalls(body.calls, current.calls);
   const offerExclusions = mergeOfferExclusions(body.offerExclusions, current.offerExclusions);
   const offerRules = mergeOfferRules(body.offerRules, current.offerRules);
+  const offers = mergeNamedOffers(body.offers, current.offers);
+  const approvedTerms = mergeApprovedTerms(body.approvedTerms, current.approvedTerms);
   const offerChecks = mergeOfferChecks(body.offerChecks, current.offerChecks);
   const offerAnchor = mergeOfferAnchor(body.offerAnchor, current.offerAnchor);
   const messageOpening = mergeMessageOpening(body.messageOpening, current.messageOpening);
@@ -728,6 +737,8 @@ export function mergeSetupConfig(
     ...(codeAnswerDisclosure ? { codeAnswerDisclosure } : {}),
     ...(offerExclusions ? { offerExclusions } : {}),
     ...(offerRules ? { offerRules } : {}),
+    ...(offers ? { offers } : {}),
+    ...(approvedTerms ? { approvedTerms } : {}),
     ...(offerChecks ? { offerChecks } : {}),
     ...(offerAnchor ? { offerAnchor } : {}),
     ...(messageOpening ? { messageOpening } : {}),
@@ -1289,21 +1300,103 @@ function mergeOfferEntries(
   incoming: string[] | null | undefined,
   current: string[] | undefined,
   read: (list: string[]) => string[],
+  max: { entries: number; chars: number } = {
+    entries: MAX_OFFER_EXCLUSIONS,
+    chars: MAX_OFFER_EXCLUSION_CHARS,
+  },
 ): string[] | undefined {
   if (incoming === undefined) return current;
   if (incoming === null) return undefined;
   if (!Array.isArray(incoming) || incoming.some((e) => typeof e !== "string")) {
     throw new SetupValidationError(`${name} must be a list of strings`);
   }
+  // Checked on what was sent: a reader that drops an over-long entry must not hide it.
+  const sent = [...new Set(incoming.map(flatText).filter(Boolean))];
+  if (sent.length > max.entries) {
+    throw new SetupValidationError(`${name} holds at most ${max.entries} entries`);
+  }
+  if (sent.some((e) => e.length > max.chars)) {
+    throw new SetupValidationError(`each ${name} entry is at most ${max.chars} characters`);
+  }
   const list = read(incoming);
-  if (list.length > MAX_OFFER_EXCLUSIONS) {
-    throw new SetupValidationError(`${name} holds at most ${MAX_OFFER_EXCLUSIONS} entries`);
+  return list.length > 0 ? list : undefined;
+}
+
+const flatText = (value: unknown): string =>
+  typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+
+/**
+ * `approvedTerms` merge: the same handling as `offerExclusions`, within
+ * `NAMED_OFFER_LIMITS`. Prices are allowed: only the call guide quotes them.
+ */
+export function mergeApprovedTerms(
+  incoming: SetupRequest["approvedTerms"],
+  current: OneShotConfig["approvedTerms"],
+): OneShotConfig["approvedTerms"] {
+  return mergeOfferEntries(
+    "approvedTerms",
+    incoming,
+    current,
+    (list) => approvedTermsOf({ approvedTerms: list }),
+    { entries: NAMED_OFFER_LIMITS.terms, chars: NAMED_OFFER_LIMITS.term },
+  );
+}
+
+const NAMED_OFFER_TEXTS = ["name", "problem", "question", "work", "verify"] as const;
+
+const isJsonObject = (e: unknown): e is Record<string, unknown> =>
+  !!e && typeof e === "object" && !Array.isArray(e);
+
+/**
+ * Named `offers` merge: `undefined` keeps the stored list, `null` or `[]`
+ * clears it. Each entry needs a slug-like id no other entry has and a
+ * `name`, `problem`, `question`, `work` and `verify`; `audience` is optional.
+ * Anything missing, repeated, over `NAMED_OFFER_LIMITS` or naming a price
+ * is a 400, so a mistake is caught at the save instead of the offer quietly not being used.
+ */
+export function mergeNamedOffers(
+  incoming: SetupRequest["offers"],
+  current: OneShotConfig["offers"],
+): OneShotConfig["offers"] {
+  if (incoming === undefined) return current;
+  if (incoming === null) return undefined;
+  // The body is untyped JSON, whatever the request type says.
+  const entries: unknown = incoming;
+  if (!Array.isArray(entries) || !entries.every(isJsonObject)) {
+    throw new SetupValidationError("offers must be a list of named offers");
   }
-  if (list.some((e) => e.length > MAX_OFFER_EXCLUSION_CHARS)) {
-    throw new SetupValidationError(
-      `each ${name} entry is at most ${MAX_OFFER_EXCLUSION_CHARS} characters`,
-    );
+  if (entries.length > NAMED_OFFER_LIMITS.offers) {
+    throw new SetupValidationError(`offers holds at most ${NAMED_OFFER_LIMITS.offers} entries`);
   }
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    const id = flatText(entry["id"]);
+    if (id.length > NAMED_OFFER_LIMITS.id || !NAMED_OFFER_ID.test(id)) {
+      throw new SetupValidationError(
+        `offers: an id is lowercase letters, digits and hyphens, at most ${NAMED_OFFER_LIMITS.id} characters`,
+      );
+    }
+    if (ids.has(id)) throw new SetupValidationError(`offers: the id ${id} is used twice`);
+    ids.add(id);
+    for (const field of NAMED_OFFER_TEXTS) {
+      if (!flatText(entry[field])) throw new SetupValidationError(`offers: ${id} needs ${field}`);
+    }
+    if (entry["audience"] != null && typeof entry["audience"] !== "string") {
+      throw new SetupValidationError(`offers: ${id}: audience must be text`);
+    }
+    for (const field of [...NAMED_OFFER_TEXTS, "audience"] as const) {
+      const max = field === "name" ? NAMED_OFFER_LIMITS.name : NAMED_OFFER_LIMITS.text;
+      if (flatText(entry[field]).length > max) {
+        throw new SetupValidationError(`offers: ${id}: ${field} is at most ${max} characters`);
+      }
+      if (field !== "name" && saysPrice(flatText(entry[field]), true)) {
+        throw new SetupValidationError(
+          `offers: ${id}: ${field} names a price; prices go in approvedTerms`,
+        );
+      }
+    }
+  }
+  const list = namedOffersOf({ offers: entries });
   return list.length > 0 ? list : undefined;
 }
 

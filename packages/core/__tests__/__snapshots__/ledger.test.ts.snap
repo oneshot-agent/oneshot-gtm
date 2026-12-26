@@ -287,6 +287,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "idx_named_offer_versions_body",
+      "sql": "CREATE UNIQUE INDEX idx_named_offer_versions_body
+          ON named_offer_versions(offer_id, body_hash)",
+      "tbl_name": "named_offer_versions",
+      "type": "index",
+    },
+    {
       "name": "idx_outbound_sends_receipt",
       "sql": "CREATE INDEX idx_outbound_sends_receipt ON outbound_sends(receipt_id)",
       "tbl_name": "outbound_sends",
@@ -1190,6 +1197,19 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
         PRIMARY KEY (calendar_id, event_id)
       )",
       "tbl_name": "meetings",
+      "type": "table",
+    },
+    {
+      "name": "named_offer_versions",
+      "sql": "CREATE TABLE named_offer_versions (
+          offer_id   TEXT NOT NULL,
+          version    INTEGER NOT NULL,
+          body_json  TEXT NOT NULL,
+          body_hash  TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (offer_id, version)
+        )",
+      "tbl_name": "named_offer_versions",
       "type": "table",
     },
     {

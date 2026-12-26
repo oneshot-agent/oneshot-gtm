@@ -1544,7 +1544,25 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
     },
   },
   {
-    // 71 is left for work already under way on another branch.
+    version: 71,
+    name: "named-offer-versions",
+    up: (db) => {
+      // One row per body a named offer has had: an edit is the next version.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS named_offer_versions (
+          offer_id   TEXT NOT NULL,
+          version    INTEGER NOT NULL,
+          body_json  TEXT NOT NULL,
+          body_hash  TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (offer_id, version)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_named_offer_versions_body
+          ON named_offer_versions(offer_id, body_hash);
+      `);
+    },
+  },
+  {
     version: 72,
     name: "call-followups",
     up: (db) => {

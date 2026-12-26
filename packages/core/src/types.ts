@@ -2,6 +2,7 @@ import type {
   CallScriptStyle,
   CallTechnique,
   DecisionReason,
+  NamedOffer,
   QueueShow,
 } from "@oneshot-gtm/shared-types";
 export interface ReceiptRecord {
@@ -603,6 +604,21 @@ export interface OneShotConfig {
    */
   offerRules?: string[];
   /**
+   * The named offers each prospect's offer is fitted from (`NamedOffer`):
+   * the problem to test, one discovery question, the work proposed if the
+   * buyer confirms, how they verify success, and who it is for. Each edit
+   * to a body is kept as the offer's next version (`ensureNamedOfferVersion`).
+   * Read through `namedOffersOf`. Absent or empty: no offer is fitted.
+   */
+  offers?: NamedOffer[];
+  /**
+   * Commercial terms the founder has approved, one entry each; prices are
+   * allowed here and nowhere else. An offer may name one as the term it
+   * would run under, and the call guide quotes one as written. No email
+   * states them. Read through `approvedTermsOf`. Absent or empty: none.
+   */
+  approvedTerms?: string[];
+  /**
    * Pattern checks run on every written offer, by name: `awareness` (it
    * leads with track, monitor, report and the like, or promises visibility,
    * insights, dashboards or alerts), `check-lead` (it leads with vet,
@@ -1117,6 +1133,8 @@ export interface QueueRow {
   revision?: number;
   /** The `revision` the row's standing approval was written against; null while not approved, or approved before approvals stored it. */
   approved_revision?: number | null;
+  /** How many times the row has been approved: one approved again since a read carries a higher count. A rejection or a return to review does not move it. */
+  approval_write?: number;
 }
 
 /** Who decided a queue row: `human` groups per-row and bulk clicks; `none` = undecided. */

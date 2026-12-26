@@ -17,6 +17,8 @@ import {
   loadConfig,
   noOfferPlaysOf,
   messageOpeningOf,
+  approvedTermsOf,
+  namedOffersOf,
   offerAnchorOf,
   offerChecksOf,
   offerExclusionsOf,
@@ -289,6 +291,105 @@ describe("offerRulesOf and offerChecksOf", () => {
     ).toEqual(["awareness", "system-wrapper"]);
     expect(offerChecksOf({ offerChecks: "awareness" })).toEqual([]);
     expect(offerChecksOf({})).toEqual([]);
+  });
+});
+
+describe("namedOffersOf and approvedTermsOf", () => {
+  const offer = {
+    id: "stalled-deals",
+    name: "Stalled deals",
+    problem: "deals that went quiet for timing are never picked up again",
+    question: "when a deal stalls on timing, who goes back to it later?",
+    work: "review an agreed batch of stalled deals and reopen the ones whose timing changed",
+    verify: "reopened deals, counted against a definition agreed before the start",
+  };
+
+  it("reads a named offer trimmed, with its audience only when given", () => {
+    expect(namedOffersOf({})).toEqual([]);
+    expect(namedOffersOf({ offers: "stalled-deals" })).toEqual([]);
+    expect(
+      namedOffersOf({
+        offers: [{ ...offer, problem: `  ${offer.problem}\n`, audience: " sales leaders " }],
+      }),
+    ).toEqual([{ ...offer, audience: "sales leaders" }]);
+    expect(namedOffersOf({ offers: [offer] })[0]).not.toHaveProperty("audience");
+  });
+
+  it("drops a malformed entry whole and keeps the rest", () => {
+    const kept = namedOffersOf({
+      offers: [
+        null,
+        "text",
+        { ...offer, id: "Stalled Deals" },
+        { ...offer, id: "no-question", question: " " },
+        { ...offer, id: "too-long", work: "w".repeat(401) },
+        { ...offer, id: "x".repeat(41) },
+        offer,
+        { ...offer, work: "a second entry under the same id" },
+        { ...offer, id: "unnamed", name: undefined },
+      ],
+    });
+    expect(kept.map((o) => o.id)).toEqual(["stalled-deals", "unnamed"]);
+    expect(kept[0]?.work).toBe(offer.work);
+    // A missing name reads as the id: the label is never what makes an offer usable.
+    expect(kept[1]?.name).toBe("unnamed");
+  });
+
+  it("keeps a named offer that is about discounts or trials and names no amount", () => {
+    const about = [
+      { ...offer, id: "unclaimed", problem: "early-payment discounts go unclaimed" },
+      { ...offer, id: "trial", audience: "teams on a free trial" },
+    ];
+    expect(namedOffersOf({ offers: about }).map((o) => o.id)).toEqual(["unclaimed", "trial"]);
+  });
+
+  it("drops a named offer that names a price: prices are approved terms", () => {
+    const priced = [
+      { ...offer, id: "flat", work: "review an agreed batch for 2,000 flat." },
+      { ...offer, id: "monthly", verify: "about 500 a month saved" },
+      { ...offer, id: "signed", problem: "deals stall over a $40k threshold" },
+      { ...offer, id: "asked", question: "would 20% off change it?" },
+      { ...offer, id: "cut", problem: "buyers hold out for a 20% discount" },
+      { ...offer, id: "cut-said", problem: "buyers hold out for a 20 percent discount" },
+      { ...offer, id: "after", work: "review a batch for 400€" },
+      { ...offer, id: "code", work: "review a batch for 400 CHF" },
+      { ...offer, id: "wide", work: "review a batch for \uFF04\uFF14\uFF10\uFF10" },
+      { ...offer, id: "split", work: "review a batch for $\u200B400" },
+      { ...offer, id: "short", verify: "under 400/mo" },
+      { ...offer, id: "paid", verify: "about 400 monthly" },
+      { ...offer, id: "weekly", verify: "about 400 per week" },
+      { ...offer, id: "hourly", work: "review a batch at 50/hr" },
+      { ...offer, id: "day", verify: "about 90 a day saved" },
+      { ...offer, id: "daily", verify: "about 90 daily" },
+    ];
+    expect(namedOffersOf({ offers: [...priced, offer] }).map((o) => o.id)).toEqual([
+      "stalled-deals",
+    ]);
+    // A count, a share or a period is no price, and a name is only a label.
+    const counted = {
+      ...offer,
+      name: "The $2,000 pilot",
+      problem: "about 18% of deals go quiet",
+      work: "review the last 12 months of deals, up to 50 of them",
+      verify: "at least 3 calls per week reach a buyer",
+    };
+    expect(namedOffersOf({ offers: [counted] })).toHaveLength(1);
+  });
+
+  it("reads approved terms like rules, and drops an over-long one instead of cutting it", () => {
+    expect(approvedTermsOf({})).toEqual([]);
+    expect(
+      approvedTermsOf({
+        approvedTerms: [
+          " a four-week pilot  at $2,000 ",
+          "",
+          7,
+          "t".repeat(301),
+          "a four-week pilot at $2,000",
+        ],
+      }),
+    ).toEqual(["a four-week pilot at $2,000"]);
+    expect(approvedTermsOf({ approvedTerms: "one term" })).toEqual(["one term"]);
   });
 });
 
