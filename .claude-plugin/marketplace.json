@@ -1,0 +1,12 @@
+{
+  "name": "oneshot-agent",
+  "owner": { "name": "Freebutter AI, LLC" },
+  "metadata": { "description": "OneShot tools and founder workflows for Claude" },
+  "plugins": [
+    {
+      "name": "oneshot-gtm",
+      "source": "./plugins/oneshot-gtm",
+      "description": "Find businesses, check fit and draft individual introductions with OneShot."
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "oneshot": {
+    "type": "http",
+    "url": "https://win.oneshotagent.com/mcp/claude"
+  }
+}
