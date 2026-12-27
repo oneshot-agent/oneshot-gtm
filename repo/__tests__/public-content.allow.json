@@ -96,6 +96,24 @@
       "rule": "pitch-phrase",
       "line": "/on-chain receipts/i",
       "reason": "The prompt guard's own denylist of product phrases."
+    },
+    {
+      "file": "plugins/oneshot-gtm/.mcp.json",
+      "rule": "oneshot-host",
+      "line": "\"url\": \"https://win.oneshotagent.com/mcp/claude\"",
+      "reason": "Public Claude connector URL required by the plugin."
+    },
+    {
+      "file": "plugins/oneshot-gtm/.claude-plugin/plugin.json",
+      "rule": "oneshot-host",
+      "line": "\"privacyPolicyUrl\": \"https://oneshotagent.com/privacy\"",
+      "reason": "Public privacy policy for the hosted connector."
+    },
+    {
+      "file": "repo/__tests__/claude-plugin.test.ts",
+      "rule": "oneshot-host",
+      "line": "oneshot: { type: \"http\", url: \"https://win.oneshotagent.com/mcp/claude\" }",
+      "reason": "Pins the exact public connector URL so changing the email approval endpoint fails the test."
     }
   ]
 }
