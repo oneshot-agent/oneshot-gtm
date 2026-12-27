@@ -10,4 +10,4 @@ In Claude Code run `/plugin marketplace add oneshot-agent/oneshot-gtm`, then `/p
 - `/oneshot-gtm:draft-outreach` Write a short first email. Leave it unsent.
 - `/oneshot-gtm:send-approved` Request approval for one message and check its decision before sending.
 
-[Paid lookups and sends](https://docs.oneshotagent.com/pricing) use workspace credits. An owner must configure a verified sending domain and an approver. An approval in OneShot is required for every send. If the connector is unavailable, check deployment and reconnect with the right workspace. [Help](https://docs.oneshotagent.com/sdk/remote-mcp) · [Privacy](https://oneshotagent.com/privacy)
+[Paid lookups and sends](https://docs.oneshotagent.com/pricing) use workspace credits. An owner must configure a verified sending domain and an approver. An approval in OneShot is required for every send. If the connector is unavailable, check deployment and reconnect with the right workspace. [Help](https://docs.oneshotagent.com/sdk/remote-mcp)

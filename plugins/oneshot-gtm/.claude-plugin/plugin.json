@@ -2,7 +2,7 @@
   "name": "oneshot-gtm",
   "version": "0.1.0",
   "description": "Find customers, review the evidence and request human approval for individual emails.",
-  "author": { "name": "Freebutter AI, LLC" },
+  "author": { "name": "OneShot" },
   "homepage": "https://oneshot-gtm.com",
   "privacyPolicyUrl": "https://oneshotagent.com/privacy",
   "repository": "https://github.com/oneshot-agent/oneshot-gtm",

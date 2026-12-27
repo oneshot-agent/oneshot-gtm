@@ -15,7 +15,7 @@ describe("Claude GTM distribution", () => {
   });
   it("keeps sending in a separate, user-invoked skill", () => {
     const skills = readdirSync(new URL("../../" + root + "skills", import.meta.url));
-    expect(skills.sort()).toEqual([
+    expect(skills.toSorted()).toEqual([
       "draft-outreach",
       "find-customers",
       "qualify-prospects",
@@ -28,6 +28,7 @@ describe("Claude GTM distribution", () => {
       if (name === "send-approved") {
         expect(text).toContain("disable-model-invocation: true");
         expect(text).toContain("oneshot_approval_get");
+        expect(text).toContain("Never fall back");
         expect(text).toContain("approval_id");
       } else expect(text).not.toContain("oneshot_email");
     }
