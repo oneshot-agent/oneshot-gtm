@@ -84,6 +84,9 @@ import type {
   LogMeetingOutcomeRequest,
   MeetingsResult,
   NavSummary,
+  Audience,
+  AudienceMeasureView,
+  NamedOffer,
   OfferMeasureView,
   OutcomeByPlay,
   OutcomeRequest,
@@ -475,6 +478,10 @@ export const api = {
     getJson<OfferMeasureView>(
       `/measure/offers${sinceDays != null ? `?sinceDays=${sinceDays}` : ""}`,
     ),
+  measureAudiences: (sinceDays?: number) =>
+    getJson<AudienceMeasureView>(
+      `/measure/audiences${sinceDays != null ? `?sinceDays=${sinceDays}` : ""}`,
+    ),
   measureSpendSeries: (sinceDays?: number) =>
     getJson<SpendSeries>(
       `/measure/spend-series${sinceDays != null ? `?sinceDays=${sinceDays}` : ""}`,
@@ -561,6 +568,9 @@ export const api = {
           model?: string;
           minConfidence?: number;
         };
+        /** The named offers an audience can be given; absent when there are none. */
+        offers?: NamedOffer[];
+        audiences?: Audience[];
         offerWriter?: {
           rounds?: number;
           fallbackModel?: string;
@@ -967,6 +977,9 @@ export const api = {
   // `call` makes the founder's call the first touch (calls on, a phone on the row).
   setQueueChannel: (id: number, channel: QueueRowView["channel"]) =>
     postJson<{ ok: boolean; channel: string }>(`/queue/${id}/channel`, { channel }),
+  // Put a pending row in another audience, or in none; its offer and draft are dropped.
+  setQueueAudience: (id: number, audience: string | null) =>
+    postJson<{ ok: boolean; audience: string | null }>(`/queue/${id}/audience`, { audience }),
   // Hand the row to another workspace's queue (started if needed); the row
   // here is rejected with a "moved to" note once the destination holds it.
   moveQueueRow: (id: number, workspace: string) =>

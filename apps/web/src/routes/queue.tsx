@@ -8,6 +8,7 @@ import {
 } from "../components/queue/DeliveryWarning.tsx";
 import { PersonPane } from "../components/person/PersonPane.tsx";
 import { ProspectOffer } from "../components/queue/ProspectOffer.tsx";
+import { RowAudience } from "../components/queue/RowAudience.tsx";
 import { ProductResearch } from "../components/queue/ProductResearch.tsx";
 import { SentRowSequenceOffer } from "../components/queue/SequenceOffer.tsx";
 import { Explain } from "../components/primitives/Explain.tsx";
@@ -1716,6 +1717,7 @@ export function QueueRow({
                   </p>
                 </div>
               )}
+              <RowAudience row={row} />
               {row.status === "sent" && row.sequenceOffer ? (
                 <SentRowSequenceOffer
                   rowId={row.id}

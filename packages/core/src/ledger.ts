@@ -214,6 +214,7 @@ import {
   ensureNamedOfferVersion as namedEnsureVersion,
   getNamedOfferVersion as namedGetVersion,
 } from "./ledger-named-offers.ts";
+import { audienceStats as readAudienceStats } from "./ledger-audience-stats.ts";
 import { offerVersionStats as offersVersionStats } from "./ledger-offer-stats.ts";
 import type { CallRecordView, DealOutcome } from "@oneshot-gtm/shared-types";
 import { normalizePhone } from "./phone-timezone.ts";
@@ -2182,6 +2183,11 @@ export class Ledger {
   /** @see ledger-calls.ts#callTechniqueStats */
   callTechniqueStats(opts?: Parameters<typeof callsCallTechniqueStats>[1]) {
     return callsCallTechniqueStats(this.db, opts);
+  }
+
+  /** @see ledger-audience-stats.ts#audienceStats */
+  audienceStats(opts?: Parameters<typeof readAudienceStats>[1]) {
+    return readAudienceStats(this.db, opts);
   }
 
   /** @see ledger-offer-stats.ts#offerVersionStats */
