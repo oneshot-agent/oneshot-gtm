@@ -243,6 +243,19 @@ it("splits by channel and stage, and skips LinkedIn while LinkedIn copy is templ
   });
 });
 
+it("under model-last learns from LinkedIn follow-ups only", () => {
+  for (const step of [undefined, 2]) {
+    const at = { channel: "linkedin" as const, ...(step ? { step } : {}) };
+    seedAngle({ angle: A, people: 61, replied: 7, ...at });
+    seedAngle({ angle: B, people: 212, replied: 4, ...at });
+  }
+  saveConfig({ ...original, linkedin: { writer: "model-last" } });
+  expect(refreshOutcomeLearning(NOW)).toBe(1);
+  expect(pending().map((p) => p.scope)).toEqual([
+    { channel: "linkedin", stage: "follow_up", basis: "replies" },
+  ]);
+});
+
 it("does nothing while the workspace's learning is paused, and keeps its daily run", () => {
   seedAngle({ angle: A, people: 61, replied: 7 });
   seedAngle({ angle: B, people: 212, replied: 4 });

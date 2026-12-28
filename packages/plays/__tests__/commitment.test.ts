@@ -17,6 +17,7 @@ const cfg = {
   founderName: "Ada",
   productOneLiner: "Chases overdue invoices",
   noOfferPlays: ["design-partner-loi"],
+  followUpOfferPlays: ["design-partner-loi"],
 };
 const PROMISE = "Your team decides when it is done.  If it is late, you don't pay.";
 const surface = { channel: "email", stage: "first_touch" } as const;
@@ -55,7 +56,7 @@ describe("commitment", () => {
       expect(commitmentOf({ commitment })).toBeNull();
   });
 
-  it("puts the rules and the promise in a first email's prompt, also in a play without offers", async () => {
+  it("puts the rules and the promise in a first email's prompt, also when only its follow-ups make an offer", async () => {
     saveConfig(cfg);
     const without = await system();
     expect(without).not.toContain("COMMITMENT");
@@ -73,6 +74,12 @@ describe("commitment", () => {
     expect(commitmentRules(own, "show-hn")).toContain("COMMITMENT");
     expect(commitmentRules(own)).toContain("COMMITMENT");
     expect(commitmentRules({}, "show-hn")).toBe("");
+    // The workspace's own no-offer plays, unless their follow-ups offer.
+    const none = { ...own, noOfferPlays: ["show-hn"] };
+    expect(commitmentRules(none, "show-hn")).toBe("");
+    expect(commitmentRules({ ...none, followUpOfferPlays: ["show-hn"] }, "show-hn")).toContain(
+      "COMMITMENT",
+    );
   });
 
   it("stales drafts and offers when it changes, and changes no stored key while unset", () => {
