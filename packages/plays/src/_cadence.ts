@@ -5857,6 +5857,7 @@ async function buildLinkedInMessage(
     playName,
     history: prior,
   });
+  const closesWithoutOffer = which === "last" && emailed && facts.makesOffer && !facts.closeOffer;
   const lines = [
     `FOUNDER: ${ctx.cfg.founderName ?? ""}`,
     ...(ctx.cfg.founderCohort?.trim() ? [`SENDER_COHORT: ${ctx.cfg.founderCohort.trim()}`] : []),
@@ -5888,7 +5889,7 @@ async function buildLinkedInMessage(
         : "last message — a short, graceful close"
     }`,
     ...(which === "last"
-      ? emailed && facts.makesOffer && !facts.closeOffer
+      ? closesWithoutOffer
         ? [
             "NO OFFER: the emails' offer went unanswered and no other passed. Close without naming an outcome, an offer or a goal.",
           ]
@@ -5903,7 +5904,10 @@ async function buildLinkedInMessage(
   const input = lines.join("\n");
   stampLearningInput(learned, input);
   const drafted = await draftWithRepair({
-    system: loadPrompt("linkedin-message") + commitmentRules(ctx.cfg, playName),
+    // A close that must name no job carries no promise about one.
+    system:
+      loadPrompt("linkedin-message") +
+      (closesWithoutOffer ? "" : commitmentRules(ctx.cfg, playName)),
     context: input,
     lint: (text) => [
       ...(which === "first"

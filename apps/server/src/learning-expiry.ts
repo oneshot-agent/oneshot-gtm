@@ -25,7 +25,7 @@ export function expireLearningProposals(now = Date.now()): number {
   const counts = getLedger().learning.expirePending({
     now: new Date(now).toISOString(),
     before: new Date(now - days * 86_400_000).toISOString(),
-    templatedLinkedIn: linkedinWriterOf(cfg) === "template",
+    templatedLinkedIn: linkedinWriterOf(cfg, "invite") === "template",
   });
   const total = counts.expired + counts["sequence-ended"] + counts.template;
   if (total > 0)

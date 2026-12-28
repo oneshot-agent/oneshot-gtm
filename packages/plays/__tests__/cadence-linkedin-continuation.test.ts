@@ -17,6 +17,8 @@ let linkedinCfg: Record<string, unknown> = { writer: "model" };
 let noteText = "Hi Dana, good to see another person working on review. How is it going?";
 const promptNames: string[] = [];
 const modelInputs: string[] = [];
+const modelSystems: string[] = [];
+let commitment: string | null = null;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -29,6 +31,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       productOneLiner: "a GTM workspace",
       linkedinContinuation: continuationOn,
       linkedin: linkedinCfg,
+      ...(commitment ? { commitment } : {}),
     }),
     linkedInConversationFor: () => null,
     linkedInOutreachAccount: () => ({ workspace: "alpha", accountId: "acct-1" }),
@@ -47,6 +50,7 @@ vi.mock("@oneshot-gtm/intel", async () => {
     },
     complete: async (input: { messages: Array<{ content: string }> }) => {
       modelInputs.push(input.messages[1]!.content);
+      modelSystems.push(input.messages[0]!.content);
       return { content: noteText };
     },
   };
@@ -91,6 +95,7 @@ async function withLinkedInConfig<T>(
   }
 }
 await import("../src/repo-interest.ts"); // registers a one-step email sequence
+const { commitmentHash } = await import("../src/_prospect-offer.ts");
 
 const PLAY = "repo-interest";
 let prospectId: number;
@@ -224,6 +229,8 @@ beforeEach(() => {
   noteText = "Hi Dana, good to see another person working on review. How is it going?";
   promptNames.length = 0;
   modelInputs.length = 0;
+  modelSystems.length = 0;
+  commitment = null;
   calls = [];
   prospectId = newProspect();
 });
@@ -1581,7 +1588,12 @@ describe("templates: the default writer", () => {
   const NEXT = "get every host's no-show rebooked before the week is out";
 
   /** The email intro went out with this evidence (and offer, ranked first of `ranked`); the invite step is due. */
-  function started(metadata: Record<string, unknown>, offer?: string, ranked: string[] = []): void {
+  function started(
+    metadata: Record<string, unknown>,
+    offer?: string,
+    ranked: string[] = [],
+    stamp: Record<string, unknown> = {},
+  ): void {
     ledger.recordSequenceEvent({
       prospectId,
       playName: PLAY,
@@ -1597,7 +1609,11 @@ describe("templates: the default writer", () => {
       ...(ranked.length > 0
         ? {
             offerCandidates: [offer ?? "", ...ranked].map(
-              (o) => ({ offer: o, steps: "drafts them", relevance: "relevant" }) as never,
+              (o) =>
+                Object.assign(
+                  { offer: o, steps: "drafts them", relevance: "relevant" },
+                  stamp,
+                ) as never,
             ),
           }
         : {}),
@@ -1678,10 +1694,29 @@ describe("templates: the default writer", () => {
     started({ repo: "acme/widgets" }, OFFER);
     await invite((await shown()).body, "already_connected");
     await send(await shown());
-    linkedinCfg = { writer: "model" };
+    linkedinCfg = { writer: "model-last" };
+    commitment = "If it is late, you don't pay.";
     await shown();
     expect(modelInputs.at(-1)).toContain("NO OFFER:");
     expect(modelInputs.at(-1)).not.toContain(OFFER);
+    // Nor is it told to name a job and promise something about it.
+    expect(modelSystems.at(-1)).not.toContain("COMMITMENT");
+  });
+
+  it("model-last writes the close from the next offer and the commitment, after a templated opener", async () => {
+    linkedinCfg = { writer: "model-last" };
+    commitment = "If it is late, you don't pay.";
+    started({ repo: "acme/widgets" }, OFFER, [NEXT], {
+      commitmentHash: commitmentHash({ commitment }),
+    });
+    await invite((await shown()).body, "already_connected");
+    await send(await shown());
+    expect(modelInputs).toEqual([]);
+    await shown();
+    expect(modelInputs.at(-1)).toContain(NEXT);
+    expect(modelSystems.at(-1)).toContain(
+      `COMMITMENT (the only source of any promise in this message): ${commitment}`,
+    );
   });
 
   it("the /cadences view shows the close that is drafted", async () => {

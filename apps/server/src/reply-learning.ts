@@ -397,7 +397,7 @@ export async function refreshReplyLearning(): Promise<void> {
     const run: ProposeRun = {
       excluded,
       proposedAreas: new Set(),
-      templatedLinkedIn: linkedinWriterOf(loadConfig()) === "template",
+      templatedLinkedIn: linkedinWriterOf(loadConfig(), "invite") === "template",
       newSends: (area, since) =>
         area.stage === "reply"
           ? new Set(

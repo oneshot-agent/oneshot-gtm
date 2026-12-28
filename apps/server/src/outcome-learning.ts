@@ -59,7 +59,7 @@ export function refreshOutcomeLearning(now = Date.now()): number {
     const run: ProposeRun = {
       excluded: new Set(ledger.learning.excludedPreferenceTexts()),
       proposedAreas: new Set(),
-      templatedLinkedIn: linkedinWriterOf(loadConfig()) === "template",
+      templatedLinkedIn: linkedinWriterOf(loadConfig(), "invite") === "template",
       newSends: (area, since) =>
         area.channel && (area.stage === "first_touch" || area.stage === "follow_up")
           ? ledger.learning.draftEvidenceSendsSince(area.channel, area.stage, since, {

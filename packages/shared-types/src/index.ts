@@ -683,8 +683,8 @@ export interface SetupRequest {
   founderAdmission?: string;
   /** What you offer someone who has not adopted on their own; the builder plays' last follow-up offers it instead of a plain breakup. */
   pilotOffer?: string;
-  /** What the founder answers for on every job; blank clears it. */
-  commitment?: string;
+  /** What the founder answers for on every job; blank or `null` clears it. */
+  commitment?: string | null;
   /**
    * Kinds of goal never offered to a prospect, one plain-language entry each.
    * `undefined` = leave unchanged; `null` or `[]` = clear. Entries are

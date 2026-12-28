@@ -711,8 +711,11 @@ describe("POST /api/setup — offerJudge", () => {
     expect(refused.status).toBe(400);
     expect(refused.error).toMatch(/commitment must be text/);
     expect(saveConfigMock).not.toHaveBeenCalled();
-    expect(await post({ commitment: " " })).toEqual({ status: 200 });
-    expect(savedCfg().commitment).toBeNull();
+    for (const cleared of [" ", null]) {
+      saveConfigMock.mockClear();
+      expect(await post({ commitment: cleared })).toEqual({ status: 200 });
+      expect(savedCfg().commitment).toBeNull();
+    }
   });
 
   it("offerAnchor: saved as given, absent keeps, null clears, an unknown value refused", async () => {

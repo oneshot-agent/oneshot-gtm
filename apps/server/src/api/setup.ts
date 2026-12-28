@@ -780,7 +780,12 @@ export function mergeSetupConfig(
       ? { pilotOffer: mergeString(body.pilotOffer, current.pilotOffer ?? null) }
       : {}),
     ...(body.commitment !== undefined || current.commitment !== undefined
-      ? { commitment: mergeString(body.commitment ?? undefined, current.commitment ?? null) }
+      ? {
+          commitment: mergeString(
+            body.commitment === null ? "" : body.commitment,
+            current.commitment ?? null,
+          ),
+        }
       : {}),
     productBrief: mergeString(body.productBrief, current.productBrief),
     // Optional field: absent on both sides stays absent, so a body that does
