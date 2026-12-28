@@ -554,9 +554,14 @@ describe("reply options API", () => {
     review.upsert("test", { ...t, messages: [...t.messages, before, copy("delivered", at)] });
     expect(await check()).toMatchObject({ status: "sent", sentAt: at });
     expect(sdk).toHaveBeenCalledTimes(calls);
-    // A slower check answers after it: the send stays confirmed.
-    review.updateSend(t.key, { ...review.get(t.key)!.send!, status: "pending" });
+    // A slower check answers after it: the send stays confirmed, and a draft saved since is kept.
+    const { drafts: cleared, send } = review.get(t.key)!;
+    const typed = { ...cleared!, edits: { ...cleared!.edits, direct: "One more thing" } };
+    review.saveDrafts(t.key, typed, cleared!.revision);
+    expect(review.updateSend(t.key, { ...send!, status: "pending" }).status).toBe("sent");
+    review.updateSend(t.key, { ...send!, status: "sent" });
     const after = review.get(t.key)!;
+    expect(after.drafts?.edits.direct).toBe("One more thing");
     expect(after.send?.status).toBe("sent");
     expect(after.messages.map((m) => m.id)).toEqual(["in", "before", "delivered"]);
   });

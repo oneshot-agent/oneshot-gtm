@@ -639,9 +639,8 @@ async function sendLinkedIn(
                 : undefined,
           }
         : { ...send, requestId, status: "pending", error: undefined };
-    store.updateSend(t.key, next);
     if (next.status === "sent") void refreshLinkedInInbox(true).catch(() => {});
-    return next;
+    return store.updateSend(t.key, next);
   } catch (e) {
     // The send id already ran (a check after an answer that never arrived):
     // OneShot names the original request, read instead. Nothing is resent.
@@ -655,8 +654,7 @@ async function sendLinkedIn(
       status: knownFailure(e) ? "failed" : "uncertain",
       error: err.message,
     };
-    store.updateSend(t.key, next);
-    return next;
+    return store.updateSend(t.key, next);
   }
 }
 /**
@@ -711,8 +709,7 @@ export async function replySendRoute(req: Request) {
             error: undefined,
             sentAt: delivered.at,
           };
-          review.updateSend(t.key, next);
-          return jsonResponse(next, 200, req);
+          return jsonResponse(review.updateSend(t.key, next), 200, req);
         }
         const token = review.claim(`send:${t.key}`, 60_000);
         if (!token) return jsonResponse(t.send, 200, req);
@@ -736,8 +733,7 @@ export async function replySendRoute(req: Request) {
             sentAt: undefined,
             ...outcome,
           };
-          review.updateSend(t.key, next);
-          return jsonResponse(next, 200, req);
+          return jsonResponse(review.updateSend(t.key, next), 200, req);
         }
       }
       return jsonResponse(t.send, 200, req);
@@ -805,8 +801,7 @@ export async function replySendRoute(req: Request) {
       error: result.error,
       sentAt: confirmed ? new Date().toISOString() : undefined,
     };
-    review.updateSend(t.key, next);
-    return jsonResponse(next, 200, req);
+    return jsonResponse(review.updateSend(t.key, next), 200, req);
   } catch (e) {
     return failure(req, e);
   }

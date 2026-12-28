@@ -374,13 +374,13 @@ export class ReplyReviewStore {
       })
       .immediate();
   }
-  updateSend(key: string, send: ReplySendState) {
-    this.db
+  /** Save a send's new state and return the one now stored: a confirmed send is final. */
+  updateSend(key: string, send: ReplySendState): ReplySendState {
+    return this.db
       .transaction(() => {
         const t = this.get(key);
-        if (t?.send?.id !== send.id) return;
-        // A slower check that began before the send was confirmed.
-        if (t.send.status === "sent" && send.status !== "sent") return;
+        if (t?.send?.id !== send.id) return send;
+        if (t.send.status === "sent") return t.send;
         this.db
           .query("UPDATE review_threads SET send=? WHERE key=?")
           .run(JSON.stringify(send), key);
@@ -398,6 +398,7 @@ export class ReplyReviewStore {
             .query("UPDATE review_threads SET drafts=? WHERE key=?")
             .run(JSON.stringify(empty), key);
         }
+        return send;
       })
       .immediate();
   }
