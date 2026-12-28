@@ -720,6 +720,9 @@ export function mergeSetupConfig(
   const offerExclusions = mergeOfferExclusions(body.offerExclusions, current.offerExclusions);
   const offerRules = mergeOfferRules(body.offerRules, current.offerRules);
   const offers = mergeNamedOffers(body.offers, current.offers);
+  // The body is untyped JSON, whatever the request type says.
+  if (body.commitment != null && typeof body.commitment !== "string")
+    throw new SetupValidationError("commitment must be text");
   const audiences = mergeAudiences(body, { audiences: current.audiences, offers });
   const approvedTerms = mergeApprovedTerms(body.approvedTerms, current.approvedTerms);
   const offerChecks = mergeOfferChecks(body.offerChecks, current.offerChecks);
@@ -777,7 +780,7 @@ export function mergeSetupConfig(
       ? { pilotOffer: mergeString(body.pilotOffer, current.pilotOffer ?? null) }
       : {}),
     ...(body.commitment !== undefined || current.commitment !== undefined
-      ? { commitment: mergeString(body.commitment, current.commitment ?? null) }
+      ? { commitment: mergeString(body.commitment ?? undefined, current.commitment ?? null) }
       : {}),
     productBrief: mergeString(body.productBrief, current.productBrief),
     // Optional field: absent on both sides stays absent, so a body that does
@@ -1177,8 +1180,8 @@ function mergeLinkedInWriter(
 ): LinkedInSettings["writer"] {
   if (incoming === undefined) return current;
   if (incoming === null) return undefined;
-  if (incoming !== "template" && incoming !== "model")
-    throw new SetupValidationError("linkedin.writer must be one of template, model");
+  if (incoming !== "template" && incoming !== "model" && incoming !== "model-last")
+    throw new SetupValidationError("linkedin.writer must be one of template, model, model-last");
   return incoming;
 }
 

@@ -105,6 +105,7 @@ import {
   autoReplyConfigOf,
   sliceText,
   linkedinTemplatesOf,
+  commitmentOf,
   linkedinWriterOf,
   callsOf,
   defaultPhoneCountry,
@@ -5791,7 +5792,7 @@ async function templateCompany(
   which: "first" | "last",
   now: Date,
 ): Promise<string | null> {
-  if (which !== "first" || linkedinWriterOf(ctx.cfg) === "model") return null;
+  if (which !== "first" || linkedinWriterOf(ctx.cfg, which) === "model") return null;
   const founderText = linkedinTemplatesOf(ctx.cfg).firstMessageFounder;
   if (!founderText || !templatePlaceholders(founderText).includes("company")) return null;
   if (!isFounderOrCeoTitle(effectiveTitle(ctx.prospect))) return null;
@@ -5907,7 +5908,11 @@ async function buildLinkedInMessage(
     lint: (text) => [
       ...(which === "first"
         ? lintLinkedInFirstMessage(text, { clause })
-        : lintLinkedInClose(text, { context: input, clause })),
+        : lintLinkedInClose(text, {
+            // A number the commitment gives is the founder's own.
+            context: `${input}\n${commitmentOf(ctx.cfg) ?? ""}`,
+            clause,
+          })),
       // The prompt tells the model not to thank them for connecting; this holds
       // it to that, through a repair round, on the already-connected path only.
       ...(alreadyConnected ? lintAlreadyConnected(text) : []),

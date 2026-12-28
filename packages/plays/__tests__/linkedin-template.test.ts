@@ -25,6 +25,21 @@ describe("LinkedIn template config", () => {
     expect(linkedinWriterOf({ linkedin: { writer: "model" } })).toBe("model");
   });
 
+  it("model-last hands the model the last message and leaves the rest to the templates", () => {
+    const cfg = { linkedin: { writer: "model-last" as const } };
+    expect((["invite", "first", "last"] as const).map((s) => linkedinWriterOf(cfg, s))).toEqual([
+      "template",
+      "template",
+      "model",
+    ]);
+    // Read for the whole workspace, some of its copy is the model's.
+    expect(linkedinWriterOf(cfg)).toBe("model");
+    const facts = { name: "Dana", offer: "an offer" };
+    expect(templatedLinkedIn("last", cfg, facts)).toBeNull();
+    for (const kind of ["note", "first", "friend"] as const)
+      expect(templatedLinkedIn(kind, cfg, facts)).toEqual(templatedLinkedIn(kind, {}, facts));
+  });
+
   it("ships defaults that use no phrase the email lint bans", () => {
     for (const [step, text] of Object.entries(DEFAULT_LINKEDIN_TEMPLATES)) {
       expect(slopFlags(text), step).toEqual([]);

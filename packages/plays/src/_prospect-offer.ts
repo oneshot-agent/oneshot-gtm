@@ -203,6 +203,8 @@ export interface ProspectOffer {
    * every offer from before the field reads.
    */
   setupHash?: string;
+  /** Hash of the `commitment` it was written under; absent when there was none. */
+  commitmentHash?: string;
   /** Set when the founder wrote or edited it. Never re-derived. */
   editedBy?: string;
   /**
@@ -605,6 +607,12 @@ export function offerInputHash(
 function commitmentPart(cfg: { commitment?: unknown }): string[] {
   const commitment = commitmentOf(cfg);
   return commitment ? [commitment] : [];
+}
+
+/** What an offer written now is stamped with (`commitmentHash`); null without a commitment. */
+export function commitmentHash(cfg: { commitment?: unknown }): string | null {
+  const commitment = commitmentOf(cfg);
+  return commitment ? createHash("sha256").update(commitment).digest("hex").slice(0, 16) : null;
 }
 
 /** Hash of the product config an offer's claims rest on. */
@@ -2213,6 +2221,7 @@ export async function deriveOffers(
   const rulesHash = offerRulesHash(cfg);
   // Stamped only with a setup: without one an offer is stored as it always was.
   const setupHash = offerSetupHash(cfg);
+  const promise = commitmentHash(cfg);
   const setupStamp = setupHash ? { setupHash } : {};
   const offers: ProspectOffer[] = kept.slice(0, OFFER_COUNT).map((o) =>
     Object.assign(o, {
@@ -2222,6 +2231,7 @@ export async function deriveOffers(
       exclusionsHash,
       rulesHash,
       ...setupStamp,
+      ...(promise ? { commitmentHash: promise } : {}),
       derivedAt,
     }),
   );

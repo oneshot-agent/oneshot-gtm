@@ -11,7 +11,7 @@ import { evidenceWithSubject } from "./_linkedin-evidence.ts";
 /**
  * LinkedIn copy from the workspace's templates (the shipped defaults for any
  * step it leaves unset), or null when the workspace has the model write it
- * (`linkedin.writer: "model"`). No model call: the same facts give the same
+ * (`linkedin.writer`: `"model"`, or `"model-last"` for the last message). No model call: the same facts give the same
  * text.
  */
 export function templatedLinkedIn(
@@ -27,7 +27,7 @@ export function templatedLinkedIn(
     title?: string | null | undefined;
   },
 ): ChosenLinkedInTemplate | null {
-  if (linkedinWriterOf(cfg) === "model") return null;
+  if (linkedinWriterOf(cfg, kind === "last" ? "last" : "first") === "model") return null;
   const values: LinkedInTemplateFacts = {
     first_name: firstNameFrom(facts.name),
     evidence: evidenceWithSubject(facts.evidence),

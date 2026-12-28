@@ -589,7 +589,7 @@ export const api = {
         linkedin?: {
           accountKey?: string;
           invitesPerDay?: number;
-          writer?: "template" | "model";
+          writer?: "template" | "model" | "model-last";
           templates?: Partial<Record<LinkedInTemplateStep, string>>;
         };
         calls?: Partial<CallsSettingsView>;

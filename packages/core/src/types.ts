@@ -1296,7 +1296,7 @@ export interface TriggerRow {
 }
 
 /** Who writes LinkedIn notes and messages: fixed templates (default) or the model. */
-export type LinkedInWriter = "template" | "model";
+export type LinkedInWriter = "template" | "model" | "model-last";
 
 /** The steps a LinkedIn template can be set for. */
 export const LINKEDIN_TEMPLATE_SLOTS = [
