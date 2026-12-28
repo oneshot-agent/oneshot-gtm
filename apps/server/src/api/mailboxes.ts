@@ -20,6 +20,7 @@ import type {
 import { isAllowedOrigin } from "../members.ts";
 import { jsonResponse } from "../server.ts";
 import { autoReplyViewOf } from "./_auto-reply-view.ts";
+import { refreshLiveInbox } from "./inbox.ts";
 
 /** Build the workspace-local mailbox health and threaded inbox view of the threads in `scope`. */
 export function mailboxInboxView(
@@ -192,10 +193,11 @@ export async function mailboxHistoryRoute(req: Request): Promise<Response> {
   }
 }
 
-/** Force a mailbox sync and return the refreshed mailbox inbox view. */
+/** Read every mailbox again, synced and live, and return the refreshed mailbox inbox view. */
 export async function mailboxRefreshRoute(req: Request): Promise<Response> {
   if (!allowed(req)) return jsonResponse({ error: "forbidden origin" }, 403, req);
   await syncSmartleadMailboxes(true);
+  await refreshLiveInbox();
   return jsonResponse(mailboxInboxView({}), 200, req);
 }
 

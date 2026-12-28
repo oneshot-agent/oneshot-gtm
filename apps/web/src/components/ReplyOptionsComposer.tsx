@@ -10,6 +10,7 @@ import {
   type ReplyThread,
   type ReplyVariant,
 } from "@oneshot-gtm/shared-types";
+import { refreshReplies } from "../lib/refreshReplies.ts";
 import { api } from "../api/client.ts";
 import { IS_DEMO } from "../api/demo.ts";
 import { Button } from "./primitives/Button.tsx";
@@ -70,10 +71,7 @@ export function ReplyOptionsComposer({ thread: t }: { thread: ReplyThread }) {
   useEffect(() => {
     if (t.send?.status === "failed" || t.send?.status === "sent") sendId.current = null;
   }, [t.send?.status]);
-  const invalidate = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: ["replies"] }),
-    [queryClient],
-  );
+  const invalidate = useCallback(() => refreshReplies(queryClient), [queryClient]);
   const update = (next: ReplyDraftSet) => {
     editVersion.current++;
     latest.current = next;

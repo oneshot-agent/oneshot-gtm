@@ -2089,8 +2089,10 @@ export interface InboxResult {
   /** Threaded matched view: one entry per prospect with a recorded reply. */
   conversations?: ConversationView[];
   hasMore: boolean;
-  /** Present when the inbox fetch failed; replies will be empty. */
+  /** Present when the inbox fetch failed; replies are then the last ones read, if any. */
   error?: string;
+  /** The mailboxes are being read behind this answer: ask again soon. */
+  refreshing?: boolean;
 }
 
 export type InboxArchiveRequest =

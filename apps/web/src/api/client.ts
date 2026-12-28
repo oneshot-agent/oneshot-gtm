@@ -175,6 +175,9 @@ export async function getJson<T>(path: string, init?: { signal?: AbortSignal }):
   return (await res.json()) as T;
 }
 
+/** A Replies read waits for the one before it (`refreshReplies`), so none may hang. */
+const repliesRead = () => ({ signal: AbortSignal.timeout(60_000) });
+
 /** A refused request, with the fields the server sent beside its `error`. */
 export class ApiError extends Error {
   readonly body: Record<string, unknown>;
@@ -376,10 +379,10 @@ export const api = {
     const qs = q.toString();
     return getJson<{ receipts: ReceiptView[] }>(`/receipts${qs ? `?${qs}` : ""}`);
   },
-  replies: () => getJson<RepliesResult>("/replies"),
-  unmatchedReplies: () => getJson<UnmatchedRepliesResult>("/replies/unmatched"),
+  replies: () => getJson<RepliesResult>("/replies", repliesRead()),
+  unmatchedReplies: () => getJson<UnmatchedRepliesResult>("/replies/unmatched", repliesRead()),
   replyThread: (key: string) =>
-    getJson<ReplyThread>(`/replies/thread?key=${encodeURIComponent(key)}`),
+    getJson<ReplyThread>(`/replies/thread?key=${encodeURIComponent(key)}`, repliesRead()),
   replyLearning: () => getJson<ReplyLearningStatus>("/replies/learning"),
   updateReplyLearning: (change: ReplyLearningUpdate) =>
     postJson<ReplyLearningStatus>("/replies/learning", change),

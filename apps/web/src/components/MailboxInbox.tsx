@@ -7,6 +7,7 @@ import type {
   MailboxHealthView,
   MailboxThreadView,
 } from "@oneshot-gtm/shared-types";
+import { refreshReplies } from "../lib/refreshReplies.ts";
 import { api } from "../api/client.ts";
 import { Button } from "./primitives/Button.tsx";
 import { Input } from "./primitives/Field.tsx";
@@ -118,7 +119,7 @@ function MailboxConnectionForm({
     onSuccess: () => {
       toast.success("Mailbox connected");
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
-      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(queryClient);
       void queryClient.invalidateQueries({ queryKey: ["nav-summary"] });
       onDone();
     },

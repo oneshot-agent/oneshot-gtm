@@ -2628,6 +2628,8 @@ export async function listInbox(opts?: {
    * mail (hundreds of full-message fetches per mailbox) needs far longer.
    */
   deadlineMs?: number;
+  /** Called with the error of each source skipped while others answered. */
+  onSourceFailed?: (message: string) => void;
 }): Promise<AnnotatedInboxListResult> {
   const deadlineMs = opts?.deadlineMs ?? INBOX_SOURCE_TIMEOUT_MS;
   if (demoMode()) {
@@ -2701,6 +2703,7 @@ export async function listInbox(opts?: {
         { source: source.label, message_120: ((err as Error).message ?? "").slice(0, 120) },
         "warn",
       );
+      opts?.onSourceFailed?.((err as Error).message ?? "");
       return null;
     }
   });
@@ -2730,7 +2733,12 @@ export async function listInbox(opts?: {
  */
 export async function listRepliesFrom(
   addresses: string[],
-  opts?: { limitPerSource?: number; deadlineMs?: number; maxPagesPerSource?: number },
+  opts?: {
+    limitPerSource?: number;
+    deadlineMs?: number;
+    maxPagesPerSource?: number;
+    onSourceFailed?: (message: string) => void;
+  },
 ): Promise<AnnotatedInboxEmail[]> {
   if (addresses.length === 0 || demoMode()) return [];
   const deadlineMs = opts?.deadlineMs ?? INBOX_SOURCE_TIMEOUT_MS;
@@ -2773,6 +2781,7 @@ export async function listRepliesFrom(
         { source: identity.id, message_120: ((err as Error).message ?? "").slice(0, 120) },
         "warn",
       );
+      opts?.onSourceFailed?.((err as Error).message ?? "");
       return null;
     }
   });

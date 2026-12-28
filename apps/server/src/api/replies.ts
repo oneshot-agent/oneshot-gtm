@@ -123,31 +123,12 @@ function failure(req: Request, e: unknown) {
   );
 }
 
-const repliesInFlight = new Map<string, Promise<unknown>>();
-
-/** Requests that arrive while the same list is being read share that read. */
-function sharedRead<T>(key: string, read: () => Promise<T>): Promise<T> {
-  const running = repliesInFlight.get(key) as Promise<T> | undefined;
-  if (running) return running;
-  const pending = read().finally(() => {
-    if (repliesInFlight.get(key) === pending) repliesInFlight.delete(key);
-  });
-  repliesInFlight.set(key, pending);
-  return pending;
-}
-
-function viewerCacheKey(viewer: LinkedInViewer): string {
-  return viewer.onlyUser ? `u:${viewer.onlyUser}` : "owner";
-}
-
 export async function repliesRoute(req: Request) {
   void refreshLinkedInInbox().catch((e) =>
     logEvent("linkedin.capture.failed", { message: (e as Error).message }, "warn"),
   );
   try {
-    const viewer = linkedInViewer(req);
-    const replies = await sharedRead(viewerCacheKey(viewer), () => collectReplies(req, viewer));
-    return jsonResponse(replies, 200, req);
+    return jsonResponse(await collectReplies(req, linkedInViewer(req), [], "latest"), 200, req);
   } catch (e) {
     return failure(req, e);
   }
@@ -156,8 +137,7 @@ export async function repliesRoute(req: Request) {
 /** Email with no matched prospect, as list rows: read only when the page's filter asks for it. */
 export async function unmatchedRepliesRoute(req: Request) {
   try {
-    const replies = await sharedRead("unmatched", () => collectUnmatchedReplies(req));
-    return jsonResponse(replies, 200, req);
+    return jsonResponse(await collectUnmatchedReplies(req, "latest"), 200, req);
   } catch (e) {
     return failure(req, e);
   }
@@ -605,6 +585,28 @@ function knownFailure(e: unknown) {
       [400, 401, 403, 404, 422, 429].includes(error.statusCode))
   );
 }
+/** Provider clocks run a little apart from this one. */
+const CLOCK_SLACK_MS = 60_000;
+
+/**
+ * The conversation's own copy of an unconfirmed send. A send saved without its
+ * start time counts only messages after the last one received.
+ */
+function deliveredMessage(t: ReplyThread, send: ReplySendState) {
+  const lastInbound = t.messages.findLast((m) => m.direction === "inbound" && !m.deleted);
+  const since = send.startedAt
+    ? Date.parse(send.startedAt) - CLOCK_SLACK_MS
+    : Date.parse(lastInbound?.at ?? "");
+  return t.messages.find(
+    (m) =>
+      m.direction === "outbound" &&
+      !m.deleted &&
+      !m.id.startsWith("sent:") &&
+      m.body.trim() === send.body.trim() &&
+      Date.parse(m.at) > since,
+  );
+}
+
 async function sendLinkedIn(
   t: ReplyThread,
   send: ReplySendState,
@@ -705,6 +707,17 @@ export async function replySendRoute(req: Request) {
     if (b.check === true) {
       if (!t.send) throw new Error("No send to check");
       if (t.channel === "linkedin" && ["pending", "uncertain"].includes(t.send.status)) {
+        const delivered = deliveredMessage(t, t.send);
+        if (delivered) {
+          const next: ReplySendState = {
+            ...t.send,
+            status: "sent",
+            error: undefined,
+            sentAt: delivered.at,
+          };
+          review.updateSend(t.key, next);
+          return jsonResponse(next, 200, req);
+        }
         const token = review.claim(`send:${t.key}`, 60_000);
         if (!token) return jsonResponse(t.send, 200, req);
         try {
@@ -761,6 +774,7 @@ export async function replySendRoute(req: Request) {
         body,
         variant: t.drafts.selected,
         generationId: t.drafts.id,
+        startedAt: new Date().toISOString(),
       },
       Number(b.revision),
     );

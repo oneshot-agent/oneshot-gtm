@@ -21,6 +21,7 @@ import type {
   ReplyStateRequest,
   LinkedInAccountView,
 } from "@oneshot-gtm/shared-types";
+import { refreshReplies } from "../lib/refreshReplies.ts";
 import { api } from "../api/client.ts";
 import { repliesQueryOptions } from "../api/queries.ts";
 import { IS_DEMO } from "../api/demo.ts";
@@ -74,7 +75,11 @@ function InboxPage() {
   const [editingMailbox, setEditingMailbox] = useState<string | null>(null);
   const { connect } = Route.useSearch();
   const queryClient = useQueryClient();
-  const inbox = useQuery({ queryKey: ["replies"], queryFn: api.replies, refetchInterval: 60_000 });
+  const inbox = useQuery({
+    queryKey: ["replies"],
+    queryFn: api.replies,
+    refetchInterval: (q) => (q.state.data?.refreshing ? 10_000 : 60_000),
+  });
   useEffect(() => {
     if (!connect || !inbox.data) return;
     const missing = inbox.data.mailboxes.find(
@@ -127,14 +132,10 @@ function InboxPage() {
   const refresh = useMutation({
     mutationFn: async () => {
       const results = await Promise.allSettled([
-        inbox.data?.mailboxes.length ? api.mailboxRefresh() : Promise.resolve(),
+        api.mailboxRefresh(),
         api.linkedinAction({ action: "refresh" }),
       ]);
-      await Promise.all([
-        inbox.refetch(),
-        wantsUnmatched ? unmatched.refetch() : undefined,
-        queryClient.invalidateQueries({ queryKey: ["replies", "thread"] }),
-      ]);
+      await refreshReplies(queryClient);
       for (const r of results)
         if (r.status === "rejected")
           toast.error(
@@ -576,14 +577,14 @@ function LinkedInConnections({ accounts }: { accounts: LinkedInAccountView[] }) 
     if (!status.data || ["pending", "verifying"].includes(status.data.status ?? "pending")) return;
     if (status.data.status === "completed") {
       toast.success("LinkedIn connected");
-      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(queryClient);
     } else {
       toast.error(
         status.data.failure_reason === "duplicate_member"
           ? "OneShot rejected the permission upgrade for an existing connection. See connection details."
           : (status.data.failure_reason ?? `Connection ${status.data.status}`),
       );
-      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(queryClient);
     }
     setIntent(null);
     setConnectUrl(null);
@@ -592,7 +593,7 @@ function LinkedInConnections({ accounts }: { accounts: LinkedInAccountView[] }) 
     mutationFn: (accountKey: string) => api.linkedinAction({ action: "backfill", accountKey }),
     onSuccess: () => {
       toast.message("Backfill started. Progress is saved and shared across workspaces.");
-      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(queryClient);
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -614,10 +615,10 @@ function LinkedInConnections({ accounts }: { accounts: LinkedInAccountView[] }) 
         setIntent({ id: result.intent_id, accountKey: request.accountKey });
         window.open(result.url, "_blank", "noopener,noreferrer");
       }
-      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(queryClient);
     },
     onError: () => {
-      void queryClient.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(queryClient);
     },
   });
   const attentionCount = accounts.filter((a) => linkedInConnectionView(a).attention).length;
@@ -968,7 +969,7 @@ function ThreadRow({
   const composerRef = useRef<HTMLDivElement>(null);
   const latestMessageId = t.messages.findLast((message) => !message.deleted)?.id;
   const profileUrl = linkedinUrlFor({ linkedinUrl: t.profileUrl });
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["replies"] });
+  const invalidate = () => refreshReplies(queryClient);
   const state = useMutation({
     mutationFn: (action: ReplyStateRequest["action"]) =>
       api.replyState({

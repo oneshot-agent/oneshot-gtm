@@ -12,6 +12,7 @@ import {
   resolveIdentities,
   sqliteToIso,
   trackSend,
+  withDeadline,
   type MailboxThreadScope,
   type ReplyKind,
   notifySlackBounceRecorded,
@@ -41,6 +42,7 @@ import { jsonResponse } from "../server.ts";
 import { gatherReplyContext } from "./_reply-research.ts";
 import { mailboxInboxView } from "./mailboxes.ts";
 import { autoReplyViews } from "./_auto-reply-view.ts";
+import { noteWrite } from "./shared-list.ts";
 
 /**
  * Classification of the inbound being answered: the persisted kind when the
@@ -94,31 +96,53 @@ function cadenceRank(status: string): number {
  * account) within the same second: enough, with the scheduler's own poll,
  * to trip Gmail's per-user-per-minute query-cost quota on all mailboxes at
  * once. One in-flight promise is handed to concurrent callers, and the result
- * is reused for `LIVE_INBOX_TTL_MS`; failures are never cached. Reads only:
+ * is reused for `LIVE_INBOX_TTL_MS`. Reads only:
  * the opportunistic capture below still runs per request against whatever
  * this returns.
  */
 const LIVE_INBOX_TTL_MS = 30_000;
+/** The longest wait between background reads while a provider refuses them for quota. */
+const LIVE_INBOX_MAX_SPACING_MS = 300_000;
+/** How long a list waits for the first read since the server started. */
+const LIVE_INBOX_FIRST_READ_MS = 1_000;
+const QUOTA_ERROR = /RESOURCE_EXHAUSTED|quota|rate.?limit|\(429\)/i;
+
 type LiveInbox = { emails: Awaited<ReturnType<typeof listInbox>>["emails"]; hasMore: boolean };
-let liveInbox: { at: number; promise: Promise<LiveInbox>; settled: boolean } | null = null;
+interface LiveInboxState {
+  running: Promise<LiveInbox> | null;
+  latest: LiveInbox | null;
+  /** When the last read finished, and whether it failed. */
+  readAt: number | null;
+  failed: boolean;
+  /** Reads in a row that a provider refused for quota. */
+  quotaRefusals: number;
+}
+const newLiveInbox = (): LiveInboxState => ({
+  running: null,
+  latest: null,
+  readAt: null,
+  failed: false,
+  quotaRefusals: 0,
+});
+let liveInbox = newLiveInbox();
 
 /** Test-only: forget the shared live read between cases. */
 export function _resetLiveInboxCache(): void {
-  liveInbox = null;
+  liveInbox = newLiveInbox();
 }
 
-function fetchLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox> {
-  const now = Date.now();
-  // A read still in flight is always shared, however long it has been
-  // running (the per-source deadlines can add up past the TTL); the TTL
-  // only governs how long a SETTLED result is reused.
-  if (liveInbox && (!liveInbox.settled || now - liveInbox.at < LIVE_INBOX_TTL_MS)) {
-    return liveInbox.promise;
-  }
+/** Read the live window now, or join the read already running. */
+function readLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox> {
+  const state = liveInbox;
+  if (state.running) return state.running;
+  let overQuota = false;
+  const onSourceFailed = (message: string) => {
+    overQuota ||= QUOTA_ERROR.test(message);
+  };
   const promise = (async (): Promise<LiveInbox> => {
     // Wide window: matching only runs over what's fetched, and mailbox noise
     // would bury a genuine prospect reply in a small one.
-    const result = await listInbox({ limit: 200 });
+    const result = await listInbox({ limit: 200, onSourceFailed });
     let emails = result.emails;
     // Truthful truncation signal. The page must never present a clamped
     // window as the entire mailbox.
@@ -130,7 +154,7 @@ function fetchLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox
     try {
       const repliedEmails = ledger.listRepliedProspectEmails();
       if (repliedEmails.length > 0) {
-        const targeted = await listRepliesFrom(repliedEmails);
+        const targeted = await listRepliesFrom(repliedEmails, { onSourceFailed });
         const seen = new Set(emails.map((e) => e.id));
         const extra = targeted.filter((e) => !seen.has(e.id));
         if (extra.length > 0) {
@@ -148,61 +172,79 @@ function fetchLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox
     }
     return { emails, hasMore };
   })();
-  const entry = { at: now, promise, settled: false };
-  liveInbox = entry;
+  state.running = promise;
+  const finish = (failed: boolean) => {
+    state.running = null;
+    // The reuse window starts when the result exists, not when the read began.
+    state.readAt = Date.now();
+    state.failed = failed;
+    state.quotaRefusals = overQuota ? state.quotaRefusals + 1 : 0;
+    noteWrite();
+  };
   promise.then(
-    () => {
-      // The reuse window starts when the result exists, not when the read began.
-      entry.settled = true;
-      entry.at = Date.now();
+    (read) => {
+      state.latest = read;
+      finish(false);
     },
-    () => {
-      // A failed read must not be served to the next caller.
-      if (liveInbox === entry) liveInbox = null;
+    (err) => {
+      const message = (err as Error)?.message ?? "";
+      onSourceFailed(message);
+      logEvent("inbox.list_failed", { message_120: message.slice(0, 120) }, "warn");
+      finish(true);
     },
   );
   return promise;
 }
 
+/**
+ * What a list answers with. "wait" reads the provider unless the last read is
+ * recent; "latest" answers from the last read at once and starts the next one
+ * behind it, further apart while a provider is refusing for quota.
+ */
+export type LiveInboxMode = "wait" | "latest";
+interface LiveInboxRead {
+  inbox: LiveInbox | null;
+  failed: boolean;
+  refreshing: boolean;
+}
+
+async function liveInboxFor(
+  mode: LiveInboxMode,
+  ledger: ReturnType<typeof getLedger>,
+): Promise<LiveInboxRead> {
+  const state = liveInbox;
+  const age = state.readAt === null ? Infinity : Date.now() - state.readAt;
+  if (mode === "wait") {
+    if (!state.running && state.latest && !state.failed && age < LIVE_INBOX_TTL_MS)
+      return { inbox: state.latest, failed: false, refreshing: false };
+    try {
+      return { inbox: await readLiveInbox(ledger), failed: false, refreshing: false };
+    } catch {
+      return { inbox: null, failed: true, refreshing: false };
+    }
+  }
+  const spacing = Math.min(LIVE_INBOX_TTL_MS * 2 ** state.quotaRefusals, LIVE_INBOX_MAX_SPACING_MS);
+  if (!state.running && age >= spacing) readLiveInbox(ledger).catch(() => {});
+  if (state.running && state.readAt === null)
+    await withDeadline(state.running, LIVE_INBOX_FIRST_READ_MS, "first inbox read").catch(() => {});
+  return { inbox: state.latest, failed: state.failed, refreshing: state.running !== null };
+}
+
+/** Read the live window now, for a list asked for right after. Its failure shows on that list. */
+export async function refreshLiveInbox(): Promise<void> {
+  await readLiveInbox(getLedger()).catch(() => {});
+}
+
 /** `mailboxThreads` limits the synced mailbox threads read; everything else is always listed. */
 export async function collectInbox(
   mailboxThreads: MailboxThreadScope = "all",
+  mode: LiveInboxMode = "wait",
 ): Promise<InboxResult> {
   const ledger = getLedger();
-
-  let emails: LiveInbox["emails"];
-  let hasMore = false;
-  try {
-    const live = await fetchLiveInbox(ledger);
-    emails = live.emails;
-    hasMore = live.hasMore;
-  } catch (err) {
-    logEvent(
-      "inbox.list_failed",
-      { message_120: ((err as Error)?.message ?? "").slice(0, 120) },
-      "warn",
-    );
-    // The live window is gone, but the ledger isn't: conversations still
-    // render so a mailbox outage never empties the matched view.
-    let conversations: ConversationView[] = [];
-    try {
-      conversations = buildConversations(
-        ledger,
-        cadenceIndex(ledger),
-        ledger.getInboxThreads(),
-        ledger.listLatestOutcomeRecordedAtByProspect(),
-      );
-    } catch {
-      // degraded twice over. Return the error state alone.
-    }
-    return {
-      ...mailboxInboxView(mailboxThreads),
-      replies: [],
-      conversations,
-      hasMore: false,
-      error: "couldn't reach the inbox",
-    };
-  }
+  // Without a live window the ledger still lists every matched conversation.
+  const live = await liveInboxFor(mode, ledger);
+  const emails = live.inbox?.emails ?? [];
+  const hasMore = live.inbox?.hasMore ?? false;
 
   const byEmail = cadenceIndex(ledger);
 
@@ -278,7 +320,7 @@ export async function collectInbox(
   const selfAddresses = new Set(
     gmailIdentities.map((i) => (i.address ?? "").trim().toLowerCase()).filter((a) => a.length > 0),
   );
-  if (gmailIdentities.some((i) => !i.address)) {
+  if (emails.length > 0 && gmailIdentities.some((i) => !i.address)) {
     try {
       selfAddresses.add((await getGmailProfile()).emailAddress.trim().toLowerCase());
     } catch {
@@ -390,6 +432,8 @@ export async function collectInbox(
       .filter((c) => c.items.some((i) => i.kind === "reply")),
     hasMore,
     ...mailboxInboxView(mailboxThreads),
+    ...(live.failed ? { error: "couldn't reach the inbox" } : {}),
+    ...(live.refreshing ? { refreshing: true } : {}),
   };
 }
 

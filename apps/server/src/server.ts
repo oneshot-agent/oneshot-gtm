@@ -118,6 +118,7 @@ import {
 } from "./api/meetings.ts";
 import { listCalendarsRoute } from "./api/calendar-setup.ts";
 import { llmModelsRoute } from "./api/llm-models.ts";
+import { noteWrite, sharedList } from "./api/shared-list.ts";
 import { smartleadAccountsRoute } from "./api/smartlead.ts";
 import { deriveBriefRoute } from "./api/derive-brief.ts";
 import { deriveIcpRoute } from "./api/derive-icp.ts";
@@ -273,8 +274,8 @@ const routes: RouteEntry[] = [
   route("POST", "/api/cadences/send-batch", sendCadenceBatchRoute),
   route("GET", "/api/receipts", listReceipts),
   route("GET", "/api/receipts/:id", getReceipt),
-  route("GET", "/api/replies", repliesRoute),
-  route("GET", "/api/replies/unmatched", unmatchedRepliesRoute),
+  route("GET", "/api/replies", sharedList("replies", repliesRoute)),
+  route("GET", "/api/replies/unmatched", sharedList("unmatched", unmatchedRepliesRoute)),
   route("GET", "/api/replies/thread", replyThreadRoute),
   route("GET", "/api/replies/prospects", replyProspectsRoute),
   route("POST", "/api/replies/state", replyStateRoute),
@@ -535,7 +536,8 @@ export function buildFetchHandler(): (req: Request) => Promise<Response> | Respo
       // call whose Origin is neither loopback nor an allowed host is refused
       // before dispatch. No Origin (curl, the CLI, server-side fetch) passes
       // as before.
-      if (req.method !== "GET" && req.method !== "HEAD") {
+      const mutating = req.method !== "GET" && req.method !== "HEAD";
+      if (mutating) {
         const origin = req.headers.get("origin") ?? "";
         if (!isAllowedOrigin(origin) || req.headers.get("sec-fetch-site") === "cross-site") {
           return jsonResponse({ error: "forbidden: cross-site request" }, 403, req);
@@ -546,6 +548,7 @@ export function buildFetchHandler(): (req: Request) => Promise<Response> | Respo
         return jsonResponse({ error: "not found", path: url.pathname }, 404, req);
       }
       try {
+        if (mutating) noteWrite();
         const res = await match.handler(req, match.params);
         // Inject CORS headers if not already set
         for (const [k, v] of Object.entries(corsHeaders(req))) {
@@ -554,6 +557,8 @@ export function buildFetchHandler(): (req: Request) => Promise<Response> | Respo
         return res;
       } catch (err) {
         return jsonResponse({ error: (err as Error).message ?? "internal error" }, 500, req);
+      } finally {
+        if (mutating) noteWrite();
       }
     }
 

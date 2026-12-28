@@ -371,9 +371,13 @@ function newMailboxThreads(): MailboxThreadScope {
 }
 
 /** The email conversations behind `scope`, read from the mailboxes and the ledger. */
-async function readInbox(req: Request, scope: MailboxThreadScope): Promise<InboxResult> {
+async function readInbox(
+  req: Request,
+  scope: MailboxThreadScope,
+  live: inboxApi.LiveInboxMode,
+): Promise<InboxResult> {
   return Object.hasOwn(inboxApi, "collectInbox") && typeof inboxApi.collectInbox === "function"
-    ? await inboxApi.collectInbox(scope)
+    ? await inboxApi.collectInbox(scope, live)
     : ((await (await inboxApi.listInboxRoute(req)).json()) as InboxResult);
 }
 
@@ -477,11 +481,14 @@ function summarize(t: ReplyThread): ReplyThread {
  * of thousands of these, so the default list leaves them out and this one
  * sends only what a list row shows.
  */
-export async function collectUnmatchedReplies(req: Request): Promise<UnmatchedRepliesResult> {
+export async function collectUnmatchedReplies(
+  req: Request,
+  live: inboxApi.LiveInboxMode = "wait",
+): Promise<UnmatchedRepliesResult> {
   // A demo's default list already holds every conversation.
   if (demoMode()) return { threads: [] };
   const workspace = currentWorkspaceName();
-  const { incoming } = await collectEmail(req, workspace, "new");
+  const { incoming } = await collectEmail(req, workspace, "new", live);
   const matchedInboundIds = new Set(
     incoming
       .filter((t) => t.prospectId != null)
@@ -505,9 +512,18 @@ export async function collectUnmatchedReplies(req: Request): Promise<UnmatchedRe
  * prospect are always read; `mailbox` adds the ones named, or with "new" every
  * one that changed since they were last all read.
  */
-async function collectEmail(req: Request, workspace: string, mailbox: string[] | "new") {
+async function collectEmail(
+  req: Request,
+  workspace: string,
+  mailbox: string[] | "new",
+  live: inboxApi.LiveInboxMode,
+) {
   const startedAt = new Date().toISOString();
-  const inbox = await readInbox(req, mailbox === "new" ? newMailboxThreads() : { keys: mailbox });
+  const inbox = await readInbox(
+    req,
+    mailbox === "new" ? newMailboxThreads() : { keys: mailbox },
+    live,
+  );
   const ledger = getLedger();
   const incoming = emailThreads(
     inbox,
@@ -550,16 +566,18 @@ export async function refreshMailboxThread(threadKey: string): Promise<void> {
  * member may see, saved to the review store first. Email from anyone else is
  * `collectUnmatchedReplies`. `viewer` null lists every LinkedIn account's
  * conversations: only the background pre-draft passes it, and it returns
- * nothing to a browser. `mailbox` is as for `collectEmail`.
+ * nothing to a browser. `mailbox` is as for `collectEmail`, `live` as for
+ * `collectInbox`.
  */
 export async function collectReplies(
   req: Request,
   viewer: LinkedInViewer | null = linkedInViewer(req),
   mailbox: string[] | "new" = [],
+  live: inboxApi.LiveInboxMode = "wait",
 ): Promise<RepliesResult> {
   const workspace = currentWorkspaceName();
   if (demoMode()) {
-    const inbox = await readInbox(req, "all");
+    const inbox = await readInbox(req, "all", live);
     const linkedin =
       demoFixture<Pick<RepliesResult, "threads" | "accounts">>("linkedin-replies.json");
     return {
@@ -573,7 +591,7 @@ export async function collectReplies(
       error: inbox.error,
     };
   }
-  const { inbox, prospects } = await collectEmail(req, workspace, mailbox);
+  const { inbox, prospects } = await collectEmail(req, workspace, mailbox, live);
   const review = getReplyReviewStore();
   const linkedIn = linkedInThreads(
     viewer ?? undefined,
@@ -637,5 +655,6 @@ export async function collectReplies(
     workspace,
     hasMore: inbox.hasMore,
     error: inbox.error,
+    refreshing: inbox.refreshing,
   };
 }
