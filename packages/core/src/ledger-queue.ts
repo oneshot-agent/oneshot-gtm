@@ -59,7 +59,7 @@ export interface DequeueOpts {
 }
 
 /** The audience a row's payload names; NULL for none, or a payload that is not JSON. */
-const ROW_AUDIENCE = `CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.audience') END`;
+export const ROW_AUDIENCE = `CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.audience') END`;
 
 const QUEUE_STATUSES: readonly QueueStatus[] = [
   "pending",

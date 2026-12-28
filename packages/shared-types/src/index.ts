@@ -2806,6 +2806,7 @@ export * from "./linkedin-template.ts";
 export * from "./calls.ts";
 export * from "./call-followup.ts";
 export * from "./audiences.ts";
+export * from "./audience-stats.ts";
 export * from "./named-offers.ts";
 export * from "./offer-stats.ts";
 export * from "./prospect-metrics.ts";

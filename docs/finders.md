@@ -263,7 +263,7 @@ Set `play: "design-partner-loi"` and `buyerType` (`enterprise`, `government` or 
 
 ### More than one kind of buyer
 
-One list often holds two kinds of firm that need a different person and a different offer. Set `audiences` in the workspace config and each company goes to the first one whose `firm` rule it meets.
+One list often holds two kinds of firm that need a different person and a different offer. Add them under Audiences on the Setup page, or as `audiences` in the workspace config, and each company goes to the first one whose `firm` rule it meets.
 
 ```json
 {
@@ -297,6 +297,8 @@ One list often holds two kinds of firm that need a different person and a differ
 - `jobTitles`, `angles` and `offerId` replace the finder's titles, its `yourEdge` and the workspace's list of named offers. Leave one out and the audience uses the workspace's.
 - `share` splits the day's [first messages](./sending.md#sharing-the-day-between-audiences).
 - A company is worked under one audience at a time. Only one rejected there can be found again for another.
+
+A pending row shows its audience and what placed the company there. You can change it on the row; its offer and draft are dropped, because they were written for the old one. Measure counts companies, emails, replies and calls per audience. A person counts once, by the label of their latest own reply; automatic replies and unsubscribes are left out.
 
 Other finders don't sort by audience yet. Their rows use the workspace's own ICP and offers.
 

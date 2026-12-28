@@ -12,6 +12,7 @@ import { EmailTransportSection } from "../components/setup/EmailTransportSection
 import { CalendarSection } from "../components/setup/CalendarSection.tsx";
 import { CallsSection } from "../components/setup/CallsSection.tsx";
 import { FounderSection } from "../components/setup/FounderSection.tsx";
+import { AudiencesSection } from "../components/setup/AudiencesSection.tsx";
 import { IcpSection } from "../components/setup/IcpSection.tsx";
 import { LlmSection } from "../components/setup/LlmSection.tsx";
 import { NotificationsSection } from "../components/setup/NotificationsSection.tsx";
@@ -240,6 +241,7 @@ function Sections({
     <>
       <FounderSection {...common} />
       <IcpSection {...common} proposedIcp={proposedIcp} packLabel={packLabel} />
+      <AudiencesSection {...common} />
       <SocialProofSection {...common} />
       <ProductBriefSection {...common} />
       <VoiceSection {...common} />

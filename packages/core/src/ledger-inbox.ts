@@ -28,7 +28,7 @@ function canonEmail(email: string): string {
  * NULL on failure): same transaction-scoped visibility any other in-flight
  * write has.
  */
-const INBOX_REPLY_TRIAGE_PENDING = "__triage_pending__";
+export const INBOX_REPLY_TRIAGE_PENDING = "__triage_pending__";
 
 /** How many ids one `IN (...)` statement binds: well under SQLite's variable limit. */
 const IN_CHUNK = 400;

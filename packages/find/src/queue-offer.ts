@@ -402,6 +402,8 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       path: `$.offer.${key}`,
       value: guarded(payload["offer"], key),
     }));
+    // And to the audience it was written for.
+    const audience = { path: "$.audience", value: guarded(payload, "audience") };
     // And to the review it read (state, count of approvals, time of the last
     // decision): a refit never lands on a row approved, rejected or sent back
     // meanwhile, even one that reads the same again.
@@ -416,7 +418,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     const written = ledger.patchLiveQueuePayload({
       id: row.id,
       patch: change.patch,
-      expect: guards,
+      expect: [...guards, audience],
       ...(reviewed ? { expectReview: reviewed } : {}),
     });
     const fresh = ledger.getQueueRow(row.id);
@@ -426,7 +428,8 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     // Refused because the offer moved, or the row was approved or sent back
     // meanwhile: the draft in hand reads the row as it is. Refused otherwise
     // (sending, no longer live): the offer it was written for.
-    const live = fresh ? parsePayload(fresh)?.["offer"] : undefined;
+    const livePayload = fresh ? parsePayload(fresh) : undefined;
+    const live = livePayload?.["offer"];
     const stillLive = fresh?.status === "pending" || fresh?.status === "approved";
     const reviewedSince =
       !!reviewed &&
@@ -437,6 +440,7 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
     const moved =
       !!fresh &&
       (reviewedSince ||
+        guarded(livePayload, "audience") !== audience.value ||
         guards.some((g) => guarded(live, g.path.slice("$.offer.".length)) !== g.value));
     return { ...row, payload_json: moved ? fresh.payload_json : JSON.stringify(change.fallback) };
   } catch (err) {

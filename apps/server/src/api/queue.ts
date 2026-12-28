@@ -24,6 +24,7 @@ import {
   queueDraftAbsent,
 } from "@oneshot-gtm/core";
 import {
+  audiencesOf,
   currentNoOfferPlays,
   currentWorkspaceName,
   describeLiveCadence,
@@ -1020,6 +1021,8 @@ const LIST_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   "amount",
   "amountUsd",
   "angle",
+  "audience",
+  "audienceEvidence",
   "authorUrl",
   "businessType",
   "buyerType",
@@ -3626,6 +3629,58 @@ export async function withdrawInviteRoute(
     ledger.linkedInSendAttempts.noteFailed(withdrawKey, err);
     return jsonResponse({ error: (err as Error).message ?? "withdraw failed" }, 502, req);
   }
+}
+
+/**
+ * POST /api/queue/:id/audience `{audience: id | null}`: put a pending row in
+ * another of the workspace's audiences, or in none. Its offer, draft and fit
+ * verdict were about the old one, so they go in the same write; the caller
+ * regenerates, and the member's pick stands in for the verdict. An approved row is refused: its approval was for that text.
+ */
+export async function setQueueAudienceRoute(
+  req: Request,
+  params: Record<string, string>,
+): Promise<Response> {
+  const id = Number.parseInt(params["id"] ?? "", 10);
+  if (!Number.isFinite(id)) return jsonResponse({ error: "bad id" }, 400, req);
+  let audience: unknown;
+  try {
+    audience = ((await req.json()) as { audience?: unknown } | null)?.audience;
+  } catch {
+    audience = undefined;
+  }
+  if (audience !== null && typeof audience !== "string") {
+    return jsonResponse({ error: "body must be {audience: id or null}" }, 400, req);
+  }
+  if (audience !== null && !audiencesOf(loadConfig()).some((a) => a.id === audience)) {
+    return jsonResponse({ error: `no audience ${audience} in this workspace` }, 400, req);
+  }
+  const ledger = getLedger();
+  const row = ledger.getQueueRow(id);
+  if (!row) return jsonResponse({ error: `row #${id} not found` }, 404, req);
+  if (row.status !== "pending") {
+    return jsonResponse({ error: "only a pending row can change audience" }, 409, req);
+  }
+  if (queueRowAudience(row) === audience) return jsonResponse({ ok: true, audience }, 200, req);
+  const moved = ledger.patchLiveQueuePayload({
+    id,
+    patch: {
+      audience,
+      audienceEvidence: null,
+      offer: null,
+      offerCandidates: null,
+      offerSkip: null,
+      icpVerdict: null,
+      icpVerdictReason: null,
+      fitReason: null,
+      fitReasonSource: null,
+    },
+    expectReview: { status: "pending" },
+    discardDraft: true,
+  });
+  return moved
+    ? jsonResponse({ ok: true, audience }, 200, req)
+    : jsonResponse({ error: "row changed meanwhile; refresh and try again" }, 409, req);
 }
 
 /**

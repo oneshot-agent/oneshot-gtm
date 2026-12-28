@@ -336,6 +336,7 @@ describe("queueOfferRoute", () => {
         id: 5,
         patch: { offerSkip: state.skipped, offer: null, offerCandidates: null },
         discardDraftOnOfferChange: true,
+        expect: [{ path: "$.audience", value: null }],
       },
     ]);
   });
@@ -358,7 +359,12 @@ describe("queueOfferRoute", () => {
     const res = await queueOfferRoute(post({ regenerate: true }), { id: "5" });
     expect(res.status).toBe(422);
     expect(state.written).toEqual([
-      { id: 5, patch: { offerSkip: state.skipped }, discardDraftOnOfferChange: true },
+      {
+        id: 5,
+        patch: { offerSkip: state.skipped },
+        discardDraftOnOfferChange: true,
+        expect: [{ path: "$.audience", value: null }],
+      },
     ]);
   });
 

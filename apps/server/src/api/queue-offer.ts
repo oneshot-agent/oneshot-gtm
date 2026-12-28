@@ -21,6 +21,7 @@ import {
   offerSetupHash,
   offerSkipPatch,
   playMakesOffer,
+  queueRowAudience,
   type OfferSkip,
   type ProspectOffer,
 } from "@oneshot-gtm/plays";
@@ -139,7 +140,8 @@ export async function queueOfferRoute(
   // The new offer replaces the stored one whole: an approval or judge label
   // the old one carried must not survive the JSON merge patch.
   const patch = activeOfferPatch(storedOffer(row.payload_json), offer, candidates);
-  if (!ledger.patchLiveQueuePayload({ id, patch, ...STALE_DRAFT })) {
+  const expect = [sameAudience(row)];
+  if (!ledger.patchLiveQueuePayload({ id, patch, ...STALE_DRAFT, expect })) {
     return jsonResponse({ error: "row is no longer pending or approved" }, 409, req);
   }
   return jsonResponse({ offer, candidates }, 200, req);
@@ -190,9 +192,14 @@ export async function regenerateQueueRowOffer(
   if (!set) return "no-offer";
   const previous = storedOffer(row.payload_json);
   const author = (previous as { editedBy?: unknown } | null)?.editedBy;
-  const guard = opts.unlessFounderWrote
-    ? { expect: [{ path: "$.offer.editedBy", value: typeof author === "string" ? author : null }] }
-    : {};
+  const guard = {
+    expect: [
+      sameAudience(row),
+      ...(opts.unlessFounderWrote
+        ? [{ path: "$.offer.editedBy", value: typeof author === "string" ? author : null }]
+        : []),
+    ],
+  };
   if (isOfferSkipped(set)) {
     const patch = offerSkipPatch(
       previous,
@@ -222,6 +229,11 @@ export async function regenerateQueueRowOffer(
   if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
     return "not-live";
   return { offer: set.offer, candidates };
+}
+
+/** Holds a write to the audience the offer was written for: the row may have changed it since. */
+function sameAudience(row: { payload_json: string }): { path: string; value: string | null } {
+  return { path: "$.audience", value: queueRowAudience(row) };
 }
 
 /** The row's written offers and its active one, as stored: what New offers replaces. */

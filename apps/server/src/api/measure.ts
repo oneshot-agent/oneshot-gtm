@@ -5,6 +5,7 @@ import {
   getLedger,
   loadConfig,
   logEvent,
+  audiencesOf,
   namedOffersOf,
   outcomeToValueTag,
   readLinkedInMeasure,
@@ -19,6 +20,7 @@ import type {
   FunnelDay,
   FunnelFinderDay,
   FunnelView,
+  AudienceMeasureView,
   OfferMeasureView,
   OutcomeByPlay,
   OutcomeRequest,
@@ -137,6 +139,34 @@ export function measureOffers(req: Request): Response {
     offers: getLedger()
       .offerVersionStats(since ? { sinceIso: since.toISOString() } : {})
       .map((row) => Object.assign(row, { name: (row.named && names.get(row.named.id)) || null })),
+  };
+  return jsonResponse(payload, 200, req);
+}
+
+/**
+ * Results by audience (`GET /api/measure/audiences`), for the people first
+ * contacted in the window. Empty with no `audiences` set: the read goes
+ * through every sent row. Filter: `sinceDays`.
+ */
+export function measureAudiences(req: Request): Response {
+  const sinceDays = readPeriodDays(req);
+  const since = sinceDays == null ? null : new Date(Date.now() - sinceDays * 24 * 3600 * 1000);
+  if (sinceDays != null && sinceDays <= 0) {
+    return jsonResponse({ error: "sinceDays must be a positive number" }, 400, req);
+  }
+  if (since && !Number.isFinite(since.getTime())) {
+    return jsonResponse({ error: "sinceDays is out of range" }, 400, req);
+  }
+  const names = new Map(audiencesOf(loadConfig()).map((a) => [a.id, a.name]));
+  const payload: AudienceMeasureView = {
+    audiences:
+      names.size === 0
+        ? []
+        : getLedger()
+            .audienceStats(since ? { sinceIso: since.toISOString() } : {})
+            .map((row) =>
+              Object.assign(row, { name: (row.audience && names.get(row.audience)) || null }),
+            ),
   };
   return jsonResponse(payload, 200, req);
 }

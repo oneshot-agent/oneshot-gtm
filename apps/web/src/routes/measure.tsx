@@ -1,5 +1,6 @@
 import { Explain } from "../components/primitives/Explain.tsx";
 import { CallTechniqueSection } from "../components/CallTechniqueSection.tsx";
+import { AudienceResultsSection } from "../components/AudienceResultsSection.tsx";
 import { OfferResultsSection } from "../components/OfferResultsSection.tsx";
 import { LinkedInFunnelSection } from "../components/LinkedInFunnelSection.tsx";
 import { ProspectsPerDaySection } from "../components/ProspectsPerDaySection.tsx";
@@ -415,6 +416,7 @@ function MeasurePage() {
       </section>
 
       <CallTechniqueSection sinceDays={sinceDays} />
+      <AudienceResultsSection sinceDays={sinceDays} />
       <OfferResultsSection sinceDays={sinceDays} />
       <LinkedInFunnelSection sinceDays={sinceDays} />
     </div>
