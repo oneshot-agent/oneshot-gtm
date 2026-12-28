@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { WORKSPACE_SPECIFIC_PAYLOAD_KEYS, portableQueuePayload } from "../src/queue-portable.ts";
+import {
+  companyDedupeKey,
+  WORKSPACE_SPECIFIC_PAYLOAD_KEYS,
+  portableQueuePayload,
+} from "../src/queue-portable.ts";
 
 // What a "move to workspace X" carries: the person and the research, never
 // the sender's positioning or the verdicts written against the source ICP.
@@ -59,4 +63,13 @@ it("leaves behind research the source workspace's budget refused, and carries re
   });
   const real = { name: "Dana", productResearch: { status: "complete" } };
   expect(portableQueuePayload(real)).toEqual(real);
+});
+
+it("a row found again for an audience arrives under the company's own key, and without the audience", () => {
+  expect(companyDedupeKey("list-page:acme.example@finance")).toBe("list-page:acme.example");
+  expect(companyDedupeKey("list-page:acme.example")).toBe("list-page:acme.example");
+  expect(companyDedupeKey("email:dana@acme.example")).toBe("email:dana@acme.example");
+  expect(
+    portableQueuePayload({ name: "Dana", audience: "finance", audienceEvidence: "has a CFO" }),
+  ).toEqual({ name: "Dana" });
 });

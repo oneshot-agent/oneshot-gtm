@@ -231,6 +231,14 @@ describe("sharing out the day's first messages", () => {
     const found = ledger.companyQueueRows([PLAY], "list-page:acme.example");
     expect(found.map((r) => r.audience)).toEqual([null, "b"]);
     expect(ledger.companyQueueRows(["show-hn"], "list-page:acme.example")).toEqual([]);
+    const id = add("list-page:beta.example", "a");
+    const taken = () => ledger.companyQueueRows([PLAY], "list-page:beta.example")[0]!.taken;
+    ledger.setQueueStatus({ id, status: "rejected" });
+    expect(taken()).toBe(0);
+    (ledger as unknown as { db: { exec(sql: string): void } }).db.exec(
+      `INSERT INTO queue_moves(move_id, queue_id, state, started_at) VALUES ('m', ${id}, 'pending', '2026-12-01T00:00:00Z')`,
+    );
+    expect(taken()).toBe(1);
   });
 
   it("reads a prospect's audience from the row they came from", () => {

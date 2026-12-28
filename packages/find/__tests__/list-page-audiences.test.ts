@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // and who is looked for. Paid steps are mocked.
 
 interface Row {
-  sent?: number;
+  taken?: number;
   status: string;
   payload_json: string;
 }
@@ -26,7 +26,7 @@ vi.mock("@oneshot-gtm/core", async () => {
           .filter(([k]) => k === key || k.startsWith(`${key}@`))
           .map(([, row]) => ({
             status: row.status,
-            sent: row.sent ?? 0,
+            taken: row.taken ?? 0,
             audience: (JSON.parse(row.payload_json) as { audience?: string }).audience ?? null,
           })),
       enqueueTarget: (row: { payload: Record<string, unknown>; dedupeKey: string }) => {
@@ -63,9 +63,11 @@ vi.mock("../src/_sdk-safe.ts", () => ({
 }));
 
 const contacts: Array<Record<string, unknown>> = [];
+let contactFails = false;
 vi.mock("../src/_contact.ts", () => ({
   resolveVerifyEnrichQualify: async (args: Record<string, unknown>) => {
     contacts.push(args);
+    if (contactFails) return { ok: false, reason: "not-found", costUsd: 0.01 };
     return {
       ok: true,
       fullName: args["fullName"],
@@ -186,7 +188,7 @@ describe("list-page audiences", () => {
     rows.clear();
     rows.set("list-page:with.example", {
       status: "rejected",
-      sent: 1,
+      taken: 1,
       payload_json: JSON.stringify({ audience: "without" }),
     });
     expect(await run(["with.example"])).toMatchObject({ enqueued: 0, droppedDuplicate: 1 });
@@ -220,6 +222,16 @@ describe("list-page audiences", () => {
       });
       expect(await run(["with.example"])).toMatchObject({ enqueued: 0, droppedDuplicate: 1 });
     }
+  });
+
+  it("remembers a company's dead end for the audience it was in, not for the next", async () => {
+    contactFails = true;
+    expect(await run(["with.example"])).toMatchObject({ enqueued: 0 });
+    contactFails = false;
+    expect(await run(["with.example"])).toMatchObject({ enqueued: 0, droppedDuplicate: 1 });
+    // The same titles, another audience.
+    config = { ...config, audiences: [{ ...having, id: "renamed" }] };
+    expect(await run(["with.example"])).toMatchObject({ enqueued: 1 });
   });
 
   it("runs as before with no audiences", async () => {

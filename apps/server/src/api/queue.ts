@@ -54,6 +54,7 @@ import {
 import {
   drainQueue,
   isDudDomain,
+  companyDedupeKey,
   portableQueuePayload,
   rankPendingRows,
   type RankableRow,
@@ -1633,7 +1634,8 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
     return jsonResponse({ error: "valid community thread required" }, 400, req);
   const notes = `moved from ${movedFrom.workspace}`;
   const ledger = getLedger();
-  const dedupeKey = body.dedupeKey.trim();
+  // The audience it was worked in stays behind, so its key is the company's own again.
+  const dedupeKey = companyDedupeKey(body.dedupeKey.trim());
   const moveId = typeof body.movedFrom.moveId === "string" ? body.movedFrom.moveId : null;
   if (reported && (!moveId || typeof body.toLedger !== "string")) {
     return jsonResponse(
