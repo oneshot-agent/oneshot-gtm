@@ -519,13 +519,11 @@ async function collectEmail(req: Request, workspace: string, mailbox: string[] |
   return { inbox, incoming, prospects };
 }
 
-/** As long as the list waits for one mailbox. */
 const THREAD_SYNC_TIMEOUT_MS = 15_000;
 
 /**
- * Save the current state of one mailbox thread, reading no other conversation.
- * Its mailbox is synced first (at most once a minute): the page drafts from
- * what this saves. When that fails, the stored mail is still shown.
+ * Save the current state of one mailbox thread. Its mailbox is synced first:
+ * the page drafts from what this saves.
  */
 export async function refreshMailboxThread(threadKey: string): Promise<void> {
   if (demoMode()) return;
