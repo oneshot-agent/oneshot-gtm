@@ -230,6 +230,7 @@ import {
   type PendingQueueMove,
   prospectHasReplied as queueProspectHasReplied,
   QueueStore,
+  type DequeueOpts,
   queueShowIsExact,
 } from "./ledger-queue.ts";
 import {
@@ -2769,6 +2770,16 @@ export class Ledger {
     return this.queue.getQueueRowForProspect(prospectId);
   }
 
+  /** @see ledger-queue.ts#QueueStore.companyQueueRows */
+  companyQueueRows(playNames: readonly string[], dedupeKey: string) {
+    return this.queue.companyQueueRows(playNames, dedupeKey);
+  }
+
+  /** @see ledger-queue.ts#QueueStore.prospectAudience */
+  prospectAudience(prospectId: number, playName?: string | null): string | null {
+    return this.queue.prospectAudience(prospectId, playName);
+  }
+
   /** @see ledger-queue.ts#QueueStore.unsentQueueRowFor */
   unsentQueueRowFor(prospectId: number, playName?: string | null): QueueRow | null {
     return this.queue.unsentQueueRowFor(prospectId, playName);
@@ -3009,7 +3020,7 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.dequeueApproved */
-  dequeueApproved(opts: { playName: string; limit?: number; leaseSeconds?: number }): QueueRow[] {
+  dequeueApproved(opts: DequeueOpts): QueueRow[] {
     return this.queue.dequeueApproved(opts);
   }
 

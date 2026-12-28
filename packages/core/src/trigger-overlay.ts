@@ -1,3 +1,5 @@
+import { audienceIdOf, audiencesOf } from "./audiences.ts";
+import { loadConfig } from "./config.ts";
 import { getLedger } from "./ledger.ts";
 
 type GetTrigger = (name: string) => { config_json: string | null } | null | undefined;
@@ -120,6 +122,16 @@ export function resolveTriggerOverlay(
   } else {
     delete resolved["firstTouchSplit"];
   }
+  // An audience's own angles replace the finder's: those were written for
+  // whoever the finder looks for, not for this kind of buyer.
+  const audienceId = audienceIdOf(target);
+  const angles = audienceId
+    ? audiencesOf(loadConfig()).find((a) => a.id === audienceId)?.angles
+    : undefined;
+  // Written where the draft reads them: `yourEdge`, unless only `yourClaim` is filled in.
+  const filled = (key: string): boolean => String(resolved[key] ?? "").trim() !== "";
+  if (angles)
+    resolved[!filled("yourEdge") && filled("yourClaim") ? "yourClaim" : "yourEdge"] = angles;
   return resolved;
 }
 

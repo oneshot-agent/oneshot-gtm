@@ -1264,7 +1264,7 @@ export async function applyPersonResearch(
       playName: row.play_name,
       payload,
       patch,
-      icp: opts.icp === undefined ? resolveIcp() : opts.icp,
+      icp: opts.icp === undefined ? resolveIcp(undefined, payload) : opts.icp,
       evidence: row.notes,
     });
     verdict = judged.verdict;
@@ -1344,7 +1344,6 @@ export async function researchNewQueueRowPeople(input: {
     .filter((row) => ownsSource(row.source));
   const startedAt = Date.now();
   const initialResultCostUsd = input.result.costUsd;
-  const icp = resolveIcp();
   let reserved = 0;
   let timedOut = false;
   await parallelMap(rows, 3, async (row) => {
@@ -1397,7 +1396,6 @@ export async function researchNewQueueRowPeople(input: {
       input.result.costUsd += researched.costUsd;
       const applied = await applyPersonResearch(ledger, row, researched.dossier, {
         rejudge: true,
-        icp,
         remainingUsd: Math.max(0, remainingUsd - researched.costUsd),
         result: input.result,
       });
@@ -1523,7 +1521,10 @@ export async function applyPersonResearchToProspect(
       playName: opts.playName ?? prospect.source ?? "research-prospects",
       payload,
       patch,
-      icp: opts.icp === undefined ? resolveIcp() : opts.icp,
+      icp:
+        opts.icp === undefined
+          ? resolveIcp(undefined, { audience: ledger.prospectAudience(prospect.id) })
+          : opts.icp,
     });
     verdict = judged.verdict;
     if (judged.verdict === "pass" || judged.verdict === "reject") {

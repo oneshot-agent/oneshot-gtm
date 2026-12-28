@@ -261,6 +261,45 @@ Set `play: "design-partner-loi"` and `buyerType` (`enterprise`, `government` or 
 - When the people search finds no one, the company's [team pages](#website-team-pages) are read for a wanted title.
 - People the page names are kept as context and never emailed.
 
+### More than one kind of buyer
+
+One list often holds two kinds of firm that need a different person and a different offer. Set `audiences` in the workspace config and each company goes to the first one whose `firm` rule it meets.
+
+```json
+{
+  "audiences": [
+    {
+      "id": "no-finance-team",
+      "name": "No finance team",
+      "who": "Owners of small manufacturers who do the books themselves",
+      "jobTitles": ["Owner", "Managing Director"],
+      "firm": { "without": ["Finance Manager", "Controller"] },
+      "offerId": "overdue-invoices"
+    },
+    {
+      "id": "finance-team",
+      "name": "Has a finance team",
+      "who": "Finance leads at manufacturers with their own finance team",
+      "jobTitles": ["CFO", "Finance Director"],
+      "firm": { "with": ["Finance Manager", "Controller"] },
+      "angles": "For a finance lead whose team chases by hand: the chasing takes the week",
+      "offerId": "disputed-invoices",
+      "share": 2
+    }
+  ]
+}
+```
+
+- `who` is read wherever the ICP would be, for people in that audience only.
+- `firm` takes `with` or `without`, up to four titles. One people search at the company, one row, answers it. An audience with no `firm` takes every company that reaches it, so put it last.
+- `without` means no one was found. The people search misses some, so the row says the firm is unconfirmed.
+- A company that meets no rule is skipped and left for 30 days. After a failed search it is tried again on the next run.
+- `jobTitles`, `angles` and `offerId` replace the finder's titles, its `yourEdge` and the workspace's list of named offers. Leave one out and the audience uses the workspace's.
+- `share` splits the day's [first messages](./sending.md#sharing-the-day-between-audiences).
+- A company is worked under one audience at a time. Only one rejected there can be found again for another.
+
+Other finders don't sort by audience yet. Their rows use the workspace's own ICP and offers.
+
 ### Companies you list yourself
 
 A source can name its companies instead of a page: `{companies, signal}` with no `url`. Each company needs a `name` and a `domain`; `https://`, `www.` and any path are stripped. Nothing is fetched, extracted or verified, since you wrote the list. A company's own `signal` replaces the source's on its row. Everything after that is the same as for a page: the people search at the domain, `jobTitles`, dedupe and `limit`.

@@ -24,6 +24,8 @@ export const WORKSPACE_SPECIFIC_PAYLOAD_KEYS: readonly string[] = [
   "icpVerdictReason",
   "angle",
   "emailOverride",
+  "audience",
+  "audienceEvidence",
 ];
 
 /** Provenance stamped on a moved row: read by the review UI, never by a classifier. */
@@ -44,4 +46,13 @@ export function portableQueuePayload(payload: unknown): Record<string, unknown> 
     out[key] = value;
   }
   return out;
+}
+
+/**
+ * True for a company found again for another audience (`list-page:<company>@<audience>`).
+ * Such a row stays here: elsewhere it would stand beside the row under the
+ * company's own key, and on the way back it would reopen that one instead.
+ */
+export function isAudienceRetryKey(dedupeKey: string): boolean {
+  return dedupeKey.startsWith("list-page:") && dedupeKey.includes("@");
 }

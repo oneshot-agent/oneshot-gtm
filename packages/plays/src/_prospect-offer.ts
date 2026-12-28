@@ -33,6 +33,7 @@ import {
   followUpOfferPlaysOf,
   getLedger,
   isPersonResearchDossier,
+  configForTarget,
   loadConfig,
   noOfferPlaysOf,
   logEvent,
@@ -1741,7 +1742,13 @@ export async function judgeOffers(
     onCost?: (usd: number) => void;
   } = {},
 ): Promise<Array<OfferJudgement | null> | null> {
-  const verdicts = await judgeOffersByEngine(offers, research, row, cfg, opts);
+  const verdicts = await judgeOffersByEngine(
+    offers,
+    research,
+    row,
+    configForTarget(cfg, row),
+    opts,
+  );
   const checks = offerChecksOf(cfg);
   if (!verdicts || checks.length === 0) return verdicts;
   return verdicts.map((v, i) => {
@@ -2033,7 +2040,7 @@ function lintReply(
 export async function deriveOffers(
   input: DeriveOfferInput & { fetchImpl?: typeof fetch },
 ): Promise<DerivedOffers> {
-  const cfg = input.cfg ?? loadConfig();
+  const cfg = configForTarget(input.cfg ?? loadConfig(), input.target);
   if (!offerPlayAllowed(input.playName, cfg, input.sequence)) return { offers: [], skip: null };
   // The steps may claim only what the product brief says the product does.
   // With no brief there is nothing to ground them in.
@@ -2611,7 +2618,7 @@ export function lintOfferAngle(
 export async function deriveOfferAngles(
   input: DeriveOfferInput & { offer: Pick<ProspectOffer, "offer" | "steps" | "return"> },
 ): Promise<string[] | null> {
-  const cfg = input.cfg ?? loadConfig();
+  const cfg = configForTarget(input.cfg ?? loadConfig(), input.target);
   if (!cfg.productBrief?.trim()) return [];
   const t = input.target as JsonRecord;
   const research = offerResearchText(t, input.dossier);
@@ -2710,7 +2717,7 @@ export function offerAnglesWritten(offer: Pick<ProspectOffer, "angles">): boolea
 export async function deriveOfferSet(
   input: DeriveOfferInput,
 ): Promise<OfferSet | OfferSkipped | null> {
-  const cfg = input.cfg ?? loadConfig();
+  const cfg = configForTarget(input.cfg ?? loadConfig(), input.target);
   const { offers, skip } = await deriveOffers({ ...input, cfg });
   if (offers.length === 0) return skip ? { skipped: skip } : null;
   const offer = await withOfferAngles(offers[0]!, { ...input, cfg });
@@ -2745,7 +2752,7 @@ export function offerCandidatesOf(payload: Record<string, unknown>): ProspectOff
 export async function ensureOfferSet(
   input: DeriveOfferInput,
 ): Promise<((OfferSet | OfferSkipped) & { changed: boolean }) | null> {
-  const cfg = input.cfg ?? loadConfig();
+  const cfg = configForTarget(input.cfg ?? loadConfig(), input.target);
   if (!offerPlayAllowed(input.playName, cfg, input.sequence)) return null;
   const t = input.target as JsonRecord;
   const stored = t["offer"];
@@ -2802,7 +2809,7 @@ export async function offerForDraft(input: DeriveOfferInput): Promise<ProspectOf
 export async function offerSetForDraft(
   input: DeriveOfferInput,
 ): Promise<((OfferSet | OfferSkipped) & { derived: boolean }) | null> {
-  const cfg = input.cfg ?? loadConfig();
+  const cfg = configForTarget(input.cfg ?? loadConfig(), input.target);
   if (!offerPlayAllowed(input.playName, cfg, input.sequence)) return null;
   const t = input.target as JsonRecord;
   const stored = t["offer"];

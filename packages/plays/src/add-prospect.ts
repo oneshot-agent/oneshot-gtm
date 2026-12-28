@@ -2,7 +2,7 @@ import { deepResearchPerson, getLedger, loadConfig } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { type ProfileIntroTarget, runProfileIntro } from "./profile-intro.ts";
 import { generateFitReason } from "./_fit-reason.ts";
-import { queueDraftConfigKey } from "./_draft-config.ts";
+import { queueRowDraftKey } from "./_draft-config.ts";
 
 const PLAY_NAME = "profile-intro";
 
@@ -230,7 +230,7 @@ export async function runProspectResearch(queueId: number): Promise<void> {
     // 4. Draft the intro (dry-run: prepare→draft→lint, never sends). The
     // config it is written under is read first: a setup saved while it drafts
     // leaves it stale, never current.
-    const configKey = queueDraftConfigKey(row.play_name, row.channel);
+    const configKey = queueRowDraftKey(row);
     const { drafted } = await runProfileIntro({ dryRun: true, targets: [target] });
     const draft = drafted[0];
     // runEmailPlay never throws per-target: an LLM/provider failure comes back

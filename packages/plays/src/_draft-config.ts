@@ -13,6 +13,9 @@
  * say. Saving setup needs no hook: the next comparison sees the new key.
  */
 import {
+  audienceIdOf,
+  audiencesOf,
+  configForAudience,
   founderGreetingOf,
   getLedger,
   linkedinWriterOf,
@@ -20,6 +23,7 @@ import {
   messageOpeningOf,
   offerExclusionsOf,
   productBriefText,
+  safeParseJsonRecord,
   subjectCaseOf,
   type Ledger,
 } from "@oneshot-gtm/core";
@@ -98,17 +102,23 @@ function text(value: unknown): string {
  * admission, credentials, portfolio, partners and cohort, the product
  * one-liner, brief (with approved code answers) and terms, the offer
  * exclusions, the named offers and approved terms (a first touch of an offer play only),
+ * the row's audience as those settings apply to it, and its angles (a first touch),
  * whether the play (on a follow-up, its sequence) makes an offer, the member offer for the
  * play that quotes it, the asks and their mode for the `influencer` play, the signature settings, and on LinkedIn the
  * workspace's writer and templates. Pure apart from the guidance and
  * code-answer reads (pass `ledger: null` to skip both).
  */
 export function draftConfigKey(
-  cfg: AppConfig,
-  input: { surface: DraftSurface; playName: string },
+  workspaceCfg: AppConfig,
+  input: { surface: DraftSurface; playName: string; audienceId?: string | null },
   ledger: Ledger | null = safeLedger(),
 ): string {
   const { surface, playName } = input;
+  const cfg = configForAudience(workspaceCfg, input.audienceId);
+  const angles =
+    surface.stage === "first_touch" && input.audienceId
+      ? audiencesOf(cfg).find((a) => a.id === input.audienceId)?.angles
+      : undefined;
   const card = text(cfg.founderVoice);
   const parts = [
     DRAFT_PROMPT_VERSION,
@@ -134,6 +144,8 @@ export function draftConfigKey(
     ...(surface.stage === "first_touch" && playMakesOffer(playName, cfg) && offerSetupHash(cfg)
       ? [`setup:${offerSetupHash(cfg)}`]
       : []),
+    // An audience's angles replace the finder's on its unsent rows.
+    ...(angles ? [`angles:${angles}`] : []),
     // First-touch keys never read `followUpOfferPlays`: turning it on stales no intro.
     (
       surface.stage === "follow_up"
@@ -168,18 +180,18 @@ function safeLedger(): Ledger | null {
 
 /**
  * `draftConfigKey` for many drafts read under one config (a page of rows):
- * each surface and play is hashed once.
+ * each surface, play and audience is hashed once.
  */
 export function draftConfigKeyer(
   cfg: AppConfig = loadConfig(),
   ledger: Ledger | null = safeLedger(),
-): (surface: DraftSurface, playName: string) => string {
+): (surface: DraftSurface, playName: string, audienceId?: string | null) => string {
   const memo = new Map<string, string>();
-  return (surface, playName) => {
-    const k = `${surface.channel}|${surface.stage}|${playName}`;
+  return (surface, playName, audienceId) => {
+    const k = `${surface.channel}|${surface.stage}|${playName}|${audienceId ?? ""}`;
     let key = memo.get(k);
     if (key === undefined) {
-      key = draftConfigKey(cfg, { surface, playName }, ledger);
+      key = draftConfigKey(cfg, { surface, playName, audienceId: audienceId ?? null }, ledger);
       memo.set(k, key);
     }
     return key;
@@ -251,27 +263,60 @@ export function cadenceDraftIsStale(
   return draftIsStale(draft, keyOf(surface, playName));
 }
 
+/** What `queueDraftConfigKeys` files a key under: the channel, and the audience when there is one. */
+export function queueDraftKeyName(
+  channel: DraftSurface["channel"],
+  audienceId: string | null,
+): string {
+  return audienceId ? `${channel}|${audienceId}` : channel;
+}
+
 /**
- * Today's keys for a play's queue drafts, one per first-touch channel: read
+ * Today's keys for a play's queue drafts, one per first-touch channel and audience: read
  * before a batch drafts, so a setup saved while it drafts leaves its drafts
- * stale, never current. Look one up with `queueDraftSurface(channel).channel`.
+ * stale, never current. Look one up with `queueDraftKeyName`.
  */
 export function queueDraftConfigKeys(
   playName: string,
   cfg: AppConfig = loadConfig(),
-): ReadonlyMap<DraftSurface["channel"], string> {
+): ReadonlyMap<string, string> {
   const keyOf = draftConfigKeyer(cfg);
   const channels: Array<DraftSurface["channel"]> = ["email", "linkedin", "x"];
+  const audiences = [null, ...audiencesOf(cfg).map((a) => a.id)];
   return new Map(
-    channels.map((channel) => [channel, keyOf({ channel, stage: "first_touch" }, playName)]),
+    channels.flatMap((channel) =>
+      audiences.map((id) => [
+        queueDraftKeyName(channel, id),
+        keyOf({ channel, stage: "first_touch" }, playName, id),
+      ]),
+    ),
   );
 }
 
-/** Today's key for a queue row's draft, from its play and channel. */
+/** The audience a queue row was put in; null for none, or a payload that is not JSON. */
+export function queueRowAudience(row: { payload_json: string }): string | null {
+  // Most rows carry none: parsed only when the key is there.
+  if (!row.payload_json.includes('"audience"')) return null;
+  return audienceIdOf(safeParseJsonRecord(row.payload_json));
+}
+
+/** Today's key for a queue draft of this play and channel, outside any audience. */
 export function queueDraftConfigKey(
   playName: string,
   channel: string | null | undefined,
   cfg: AppConfig = loadConfig(),
 ): string {
   return draftConfigKey(cfg, { surface: queueDraftSurface(channel), playName });
+}
+
+/** Today's key for a queue row's draft, from its play, channel and audience. */
+export function queueRowDraftKey(
+  row: { play_name: string; channel: string | null | undefined; payload_json: string },
+  cfg: AppConfig = loadConfig(),
+): string {
+  return draftConfigKey(cfg, {
+    surface: queueDraftSurface(row.channel),
+    playName: row.play_name,
+    audienceId: queueRowAudience(row),
+  });
 }

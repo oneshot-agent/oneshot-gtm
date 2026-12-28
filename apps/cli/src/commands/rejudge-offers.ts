@@ -1,5 +1,6 @@
 import {
   getLedger,
+  configForTarget,
   loadConfig,
   offerAnchorOf,
   offerExclusionsOf,
@@ -509,7 +510,12 @@ export async function commandRewriteWeakOffers(
           const written = ledger.patchLiveQueuePayload({
             id: item.row.id,
             patch: isOfferSkipped(set)
-              ? offerSkipPatch(item.active, set.skipped, cfg, item.payload["offerSkip"])
+              ? offerSkipPatch(
+                  item.active,
+                  set.skipped,
+                  configForTarget(cfg, item.payload),
+                  item.payload["offerSkip"],
+                )
               : activeOfferPatch(item.active, set.offer, set.candidates),
             // The letter was written around the old offer.
             discardDraft: true,

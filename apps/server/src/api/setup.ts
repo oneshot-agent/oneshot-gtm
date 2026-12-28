@@ -25,6 +25,7 @@ import {
   followUpOfferPlaysOf,
   approvedTermsOf,
   namedOffersOf,
+  parseAudiences,
   offerChecksOf,
   offerExclusionsOf,
   offerRulesOf,
@@ -696,6 +697,7 @@ export function mergeSetupConfig(
     offerExclusions: _exclusions,
     offerRules: _rules,
     offers: _offers,
+    audiences: _audiences,
     approvedTerms: _terms,
     offerChecks: _checks,
     offerAnchor: _anchor,
@@ -718,6 +720,7 @@ export function mergeSetupConfig(
   const offerExclusions = mergeOfferExclusions(body.offerExclusions, current.offerExclusions);
   const offerRules = mergeOfferRules(body.offerRules, current.offerRules);
   const offers = mergeNamedOffers(body.offers, current.offers);
+  const audiences = mergeAudiences(body, { audiences: current.audiences, offers });
   const approvedTerms = mergeApprovedTerms(body.approvedTerms, current.approvedTerms);
   const offerChecks = mergeOfferChecks(body.offerChecks, current.offerChecks);
   const offerAnchor = mergeOfferAnchor(body.offerAnchor, current.offerAnchor);
@@ -738,6 +741,7 @@ export function mergeSetupConfig(
     ...(offerExclusions ? { offerExclusions } : {}),
     ...(offerRules ? { offerRules } : {}),
     ...(offers ? { offers } : {}),
+    ...(audiences ? { audiences } : {}),
     ...(approvedTerms ? { approvedTerms } : {}),
     ...(offerChecks ? { offerChecks } : {}),
     ...(offerAnchor ? { offerAnchor } : {}),
@@ -1398,6 +1402,24 @@ export function mergeNamedOffers(
   }
   const list = namedOffersOf({ offers: entries });
   return list.length > 0 ? list : undefined;
+}
+
+/**
+ * `audiences` merge: `undefined` keeps the stored list, `null` or `[]`
+ * clears it. Any fault is a 400, and so is removing a named offer an
+ * audience still uses: its people would be left without one.
+ */
+export function mergeAudiences(
+  body: Pick<SetupRequest, "audiences" | "offers">,
+  after: Pick<OneShotConfig, "audiences" | "offers">,
+): OneShotConfig["audiences"] {
+  if (body.audiences === undefined && body.offers === undefined) return after.audiences;
+  const { audiences, errors } = parseAudiences({
+    audiences: body.audiences === undefined ? after.audiences : body.audiences,
+    offers: after.offers,
+  });
+  if (errors.length > 0) throw new SetupValidationError(`audiences: ${errors[0]}`);
+  return audiences.length > 0 ? audiences : undefined;
 }
 
 /**

@@ -1,5 +1,6 @@
 import {
   abortRun,
+  audienceIdOf,
   cancelReasonOf,
   channelOf,
   getLedger,
@@ -14,7 +15,9 @@ import {
   MANUAL_PLAYS,
   PLAYS,
   queueDraftConfigKeys,
+  queueDraftKeyName,
   queueDraftSurface,
+  queueRowAudience,
   verifyAndFilterTargets,
 } from "@oneshot-gtm/plays";
 import { backfillProspectId, heldByLiveDrain } from "@oneshot-gtm/find";
@@ -174,6 +177,8 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
       const claimedAt = new Date().toISOString();
       // The config the batch is drafted under, read before drafting starts.
       let configKeys: ReadonlyMap<string, string> | undefined;
+      /** The targets left after verification, in the order `indexToDedupeKey` counts them. */
+      let dispatched: readonly unknown[] = [];
 
       try {
         // Verify emails BEFORE dispatch so undeliverable rows are dropped
@@ -283,6 +288,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           : undefined;
 
         send({ kind: "stage", stage: body.dryRun ? "drafting" : "drafting + sending" });
+        dispatched = filteredBody.targets;
         if (indexToDedupeKey.size > 0) {
           try {
             configKeys = queueDraftConfigKeys(playName);
@@ -417,6 +423,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               drafted,
               dryRun: body.dryRun,
               indexToDedupeKey,
+              targets: dispatched,
               ...(configKeys ? { configKeys } : {}),
               ...(claimedRows.length > 0 ? { marker: claimedAt } : {}),
             });
@@ -854,12 +861,13 @@ function configKey(
   keys: ReadonlyMap<string, string> | undefined,
   sent: boolean,
   playName: string,
-  rowChannel: string | null | undefined,
+  row: { channel: string | null | undefined; payload_json: string },
 ): { configKey?: string } {
   if (sent || !keys) return {};
   const drafted = queueDraftSurface(MANUAL_PLAYS[playName]?.channel ?? "email").channel;
-  if (queueDraftSurface(rowChannel).channel !== drafted) return {};
-  const key = keys.get(drafted);
+  if (queueDraftSurface(row.channel).channel !== drafted) return {};
+  // An audience removed since reads as none, as its settings do.
+  const key = keys.get(queueDraftKeyName(drafted, queueRowAudience(row))) ?? keys.get(drafted);
   return key ? { configKey: key } : {};
 }
 
@@ -869,6 +877,8 @@ export function persistDraftsToQueue(input: {
   drafted: DraftedView[];
   dryRun: boolean;
   indexToDedupeKey: ReadonlyMap<number, string>;
+  /** The targets as dispatched, by the index `indexToDedupeKey` uses. */
+  targets?: readonly unknown[];
   /**
    * The play's draft config keys per channel (`queueDraftConfigKeys`), read
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
@@ -890,6 +900,8 @@ export function persistDraftsToQueue(input: {
     // The target index is now stored in originalTargetIndex to map back safely
     const dedupeKey = input.indexToDedupeKey.get(draft.originalTargetIndex ?? i);
     if (!dedupeKey) continue;
+    // A target edited into another audience than its row's was not written for the row: no key.
+    const target = input.targets?.[draft.originalTargetIndex ?? i];
     try {
       const row = ledger.getQueueRowByDedupe(input.playName, dedupeKey);
       if (!row) continue;
@@ -914,7 +926,9 @@ export function persistDraftsToQueue(input: {
             ...(draft.askKey ? { askKey: draft.askKey } : {}),
             ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
             // An unsent draft carries the config it was written under.
-            ...configKey(input.configKeys, draft.sent, input.playName, row.channel),
+            ...(target === undefined || audienceIdOf(target) === queueRowAudience(row)
+              ? configKey(input.configKeys, draft.sent, input.playName, row)
+              : {}),
             // Replacing the draft must not reset the drain's one-redraft bound.
             ...(!draft.sent && heldByLiveDrain(current) ? { drainHeld: true } : {}),
           },

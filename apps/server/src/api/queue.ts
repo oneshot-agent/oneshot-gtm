@@ -54,6 +54,7 @@ import {
 import {
   drainQueue,
   isDudDomain,
+  isAudienceRetryKey,
   portableQueuePayload,
   rankPendingRows,
   type RankableRow,
@@ -104,7 +105,8 @@ import {
   liveInviteFromEvents,
   draftConfigKeyer,
   draftIsStale,
-  queueDraftConfigKey,
+  queueRowDraftKey,
+  queueRowAudience,
   queueDraftSurface,
   STALE_DRAFT_FLAG,
   STALE_DRAFT_REASON,
@@ -461,12 +463,15 @@ export function toView(
  * known connection sends no text and never is.
  */
 function unsentDraftIsStale(
-  row: Pick<QueueRow, "status" | "channel" | "play_name">,
+  row: Pick<QueueRow, "status" | "channel" | "play_name" | "payload_json">,
   parsed: Partial<LastDraft>,
   keyOf: ReturnType<typeof draftConfigKeyer>,
 ): boolean {
   if (row.status === "sent" || parsed.sent === true || parsed.knownConnection) return false;
-  return draftIsStale(parsed, keyOf(queueDraftSurface(row.channel), row.play_name));
+  return draftIsStale(
+    parsed,
+    keyOf(queueDraftSurface(row.channel), row.play_name, queueRowAudience(row)),
+  );
 }
 
 /**
@@ -1683,9 +1688,17 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
       landed();
       return moveId ? ledger.asNamedImport(movedFrom, write) : write();
     });
+  // The company may be worked here for an audience, under a key of its own.
+  const refuseWorkedCompany = (): void => {
+    const other = ledger
+      .companyQueueRows([playName], dedupeKey)
+      .find((r) => !r.own && (r.taken || r.status !== "rejected"));
+    if (other) throw new Refused("this company is already worked here for another audience");
+  };
   let inserted: number | null;
   try {
     inserted = writing(() => {
+      refuseWorkedCompany();
       const id = ledger.enqueueTarget({
         playName,
         payload,
@@ -1718,6 +1731,7 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
   let reopened: number;
   try {
     reopened = writing(() => {
+      refuseWorkedCompany();
       const existing = ledger.getQueueRowByDedupe(playName, dedupeKey);
       if (!existing) throw new Refused("could not enqueue the row");
       if (
@@ -1976,6 +1990,16 @@ export async function moveQueueRowRoute(
   }
   if (!portableOf(row)) {
     return jsonResponse({ error: "row payload is not a JSON object" }, 400, req);
+  }
+  if (isAudienceRetryKey(row.dedupe_key)) {
+    return jsonResponse(
+      {
+        error:
+          "this company was found again for another audience, and such a row cannot be moved; add the person in the other workspace instead",
+      },
+      409,
+      req,
+    );
   }
 
   // The destination must exist, not be us, run, and be able to report.
@@ -2567,7 +2591,7 @@ async function regenerateDraftInner(
   if (channelOf(row.channel) === "call") return answer({ error: FIRST_CALL_ROW }, 400);
   // Read before anything is awaited (the row's offer, then the draft): a
   // setup saved meanwhile leaves this draft stale, never current.
-  const configKey = queueDraftConfigKey(row.play_name, row.channel);
+  const configKey = queueRowDraftKey(row);
   let target: unknown;
   try {
     // The row's offer is made current first: the draft opens with it. A row
@@ -3019,11 +3043,7 @@ export async function sendDraftRoute(
   if (parsed.sent === true) return jsonResponse({ error: "draft already sent" }, 400, req);
   // Written under another config than today's: the founder confirms, or
   // regenerates. A known connection sends no text, whatever the draft says.
-  if (
-    !confirmStale &&
-    !sendsNoText(row, parsed) &&
-    draftIsStale(parsed, queueDraftConfigKey(row.play_name, row.channel))
-  ) {
+  if (!confirmStale && !sendsNoText(row, parsed) && draftIsStale(parsed, queueRowDraftKey(row))) {
     return jsonResponse(
       { error: `${STALE_DRAFT_FLAG}: ${STALE_DRAFT_REASON}`, stale: true },
       409,
@@ -3411,7 +3431,7 @@ async function sendKnownConnectionRow(
   try {
     if (!input.connection) {
       // Read before the note is drafted: a setup saved meanwhile leaves it stale.
-      const configKey = queueDraftConfigKey(row.play_name, row.channel);
+      const configKey = queueRowDraftKey(row);
       const note = await draftLinkedInNote(firstTouch);
       const kept = whileClaimed(ledger, id, claimedAt, () => {
         ledger.setQueueDraft({

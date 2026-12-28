@@ -1,6 +1,7 @@
 import { currentMember } from "../members.ts";
 import {
   getLedger,
+  configForTarget,
   loadConfig,
   queueDraftAbsent,
   safeParseJsonRecord,
@@ -14,7 +15,10 @@ import {
   isOfferSkipped,
   isProspectOffer,
   offerCandidatesOf,
+  offerExclusionsHash,
   offerProductHash,
+  offerRulesHash,
+  offerSetupHash,
   offerSkipPatch,
   playMakesOffer,
   type OfferSkip,
@@ -193,19 +197,23 @@ export async function regenerateQueueRowOffer(
     const patch = offerSkipPatch(
       previous,
       set.skipped,
-      undefined,
+      configForTarget(loadConfig(), payload),
       safeParseJsonRecord(row.payload_json)?.["offerSkip"],
     );
     if (!getLedger().patchLiveQueuePayload({ id: row.id, patch, ...STALE_DRAFT, ...guard }))
       return "not-live";
     return { skipped: set.skipped };
   }
+  const cfg = configForTarget(loadConfig(), payload);
   const candidates = opts.keepStrong
     ? mergeKeptOffers(
         set.candidates,
         previous,
         storedCandidates(row.payload_json),
-        offerProductHash(loadConfig()),
+        offerProductHash(cfg),
+        offerExclusionsHash(cfg),
+        offerRulesHash(cfg),
+        offerSetupHash(cfg),
       )
     : set.candidates;
   // The new offer replaces the stored one whole: an approval or judge label

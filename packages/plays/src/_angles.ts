@@ -13,6 +13,7 @@ import {
   demoDayOf,
   describeDemoDay,
   getLedger,
+  configForTarget,
   loadConfig,
   logEvent,
   overlayOfferAngles,
@@ -76,8 +77,8 @@ export function edgeKey(edge: string): string {
  * Lives here (not in the server's rotate module) so the drain can stamp the
  * same value on the drafts it persists.
  */
-export function positioningFingerprint(edge: string): string {
-  const cfg = loadConfig();
+export function positioningFingerprint(edge: string, target?: unknown): string {
+  const cfg = configForTarget(loadConfig(), target);
   const positioning = {
     product: cfg.productOneLiner,
     brief: productBriefText(cfg),

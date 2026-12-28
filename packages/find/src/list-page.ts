@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  audiencesOf,
   getLedger,
+  loadConfig,
   logEvent,
   type PersonResult,
   platformPauseReason,
@@ -8,6 +10,7 @@ import {
 } from "@oneshot-gtm/core";
 import { complete, LlmTruncatedError, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { sanitizeCompanyDomain } from "./_accelerator-search-adapter.ts";
+import { routeFirm } from "./_audience-route.ts";
 import { icpFields, type QualifiedContact, resolveVerifyEnrichQualify } from "./_contact.ts";
 import { isDuplicate } from "./_dedupe.ts";
 import { resolveIcp } from "./_filter.ts";
@@ -18,6 +21,7 @@ import { persistRoleRejection } from "./_qualify.ts";
 import { roundRobin } from "./_rank.ts";
 import { safeCompanySearch, safePeopleSearch } from "./_sdk-safe.ts";
 import { type SignalVerifyConfig, verifySignal } from "./_signal-verify.ts";
+import type { Audience } from "@oneshot-gtm/shared-types";
 import type { FinderResult, ListPageCompany, RunOpts } from "./_types.ts";
 import { titleMatches } from "./_titles.ts";
 import { findTeamPageContact, gatePerson, isInferredPick, nameSourceFields } from "./_team-page.ts";
@@ -660,17 +664,42 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
   const ledger = getLedger();
   const dedupeScope = dedupePlayNames(PLAY_NAME);
   const yourEdge = (opts.yourEdge ?? "").trim();
-  const jobTitles = (opts.jobTitles ?? []).map((t) => t.trim()).filter(Boolean);
+  const runTitles = (opts.jobTitles ?? []).map((t) => t.trim()).filter(Boolean);
+  const audiences = audiencesOf(loadConfig());
   // Order ranks candidates but does not change who matches: sort for the key.
-  const titlesHash = createHash("sha256")
-    .update(JSON.stringify(jobTitles.map((t) => t.toLowerCase()).toSorted()))
-    .digest("hex");
+  const hashOf = (value: unknown): string =>
+    createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 12);
+  const titlesHash = (titles: readonly string[]): string =>
+    hashOf(titles.map((t) => t.toLowerCase()).toSorted());
   /**
    * Where a company that came to nothing for these titles is remembered for a
    * while. Turning `teamPageFirstListed` on widens who counts, so its misses are kept apart.
    */
-  const missKey = (dedupeKey: string): string =>
-    `list-page-miss:${dedupeKey}:${titlesHash.slice(0, 12)}${opts.teamPageFirstListed ? ":first-listed" : ""}`;
+  const missKey = (
+    dedupeKey: string,
+    titles: readonly string[],
+    audience: Audience | null = null,
+  ): string =>
+    `list-page-miss:${dedupeKey}${audience ? `:${audience.id}` : ""}:${titlesHash(titles)}${opts.teamPageFirstListed ? ":first-listed" : ""}`;
+  /** Where a company that fits no audience is remembered, while their rules stay as they are. */
+  const noAudienceKey = (dedupeKey: string): string =>
+    `list-page-miss:${dedupeKey}:audiences:${hashOf(audiences.map((a) => a.firm ?? null))}`;
+  /**
+   * The audiences a company was rejected in, or `taken`. With audiences, a
+   * company only ever rejected may be looked at again for one it was not
+   * rejected in. Any other row of it is someone being worked, or already
+   * contacted, whichever audience they are in; so is a row from before
+   * audiences, which was judged for the company as a whole.
+   */
+  const rejectedAudiences = (dedupeKey: string): Set<string> | "taken" => {
+    const seen = new Set<string>();
+    for (const row of ledger.companyQueueRows(dedupeScope, dedupeKey)) {
+      if (audiences.length === 0 || row.status !== "rejected" || row.taken || !row.audience)
+        return "taken";
+      seen.add(row.audience);
+    }
+    return seen;
+  };
 
   // Read every list first, keeping the companies still to work: not queued
   // already, not named by an earlier list, and not a recent title miss. All
@@ -732,17 +761,16 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
     const pending: Pending[] = [];
     for (const company of companies) {
       const dedupeKey = `list-page:${company.domain ?? `name:${slugify(company.name)}`}`;
-      if (
-        claimed.has(dedupeKey) ||
-        dedupeScope.some((p) => ledger.isQueueDuplicate(p, dedupeKey))
-      ) {
+      if (claimed.has(dedupeKey) || rejectedAudiences(dedupeKey) === "taken") {
         result.droppedDuplicate++;
         continue;
       }
       claimed.add(dedupeKey);
       if (
-        (jobTitles.length > 0 || opts.teamPageFirstListed) &&
-        ledger.getProductResearchCache(missKey(dedupeKey), TITLE_MISS_TTL_MS)
+        audiences.length > 0
+          ? ledger.getProductResearchCache(noAudienceKey(dedupeKey), TITLE_MISS_TTL_MS)
+          : (runTitles.length > 0 || opts.teamPageFirstListed) &&
+            ledger.getProductResearchCache(missKey(dedupeKey, runTitles), TITLE_MISS_TTL_MS)
       ) {
         result.droppedDuplicate++;
         continue;
@@ -756,7 +784,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
   // instead of finishing the first before the second starts.
   const total = [...bySource.values()].reduce((n, list) => n + list.length, 0);
   let worked = 0;
-  for (const { source, rowSource, company, dedupeKey } of roundRobin(bySource, total)) {
+  for (const { source, rowSource, company, dedupeKey: companyKey } of roundRobin(bySource, total)) {
     if (worked >= limit) {
       result.halted = `limit (${limit})`;
       return result;
@@ -793,6 +821,58 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       continue;
     }
 
+    let dedupeKey = companyKey;
+    let audience: Audience | null = null;
+    let audienceEvidence: string | null = null;
+    if (audiences.length > 0) {
+      const routed = await routeFirm({
+        audiences,
+        domain,
+        playName: PLAY_NAME,
+        budgetUsd: opts.maxCostUsd == null ? null : opts.maxCostUsd - result.costUsd,
+      });
+      result.costUsd += routed.costUsd;
+      if (routed.outcome === "unknown") {
+        result.droppedEnrichment++;
+        continue;
+      }
+      if (!routed.audience) {
+        result.droppedLowSignal = (result.droppedLowSignal ?? 0) + 1;
+        ledger.setProductResearchCache(
+          noAudienceKey(companyKey),
+          JSON.stringify({ domain, reason: "no-audience", at: new Date().toISOString() }),
+        );
+        continue;
+      }
+      audience = routed.audience;
+      audienceEvidence = routed.evidence;
+      const rejected = rejectedAudiences(companyKey);
+      if (rejected === "taken" || rejected.has(audience.id)) {
+        result.droppedDuplicate++;
+        continue;
+      }
+      // The company's own key until a rejected row holds it, so an older build
+      // still sees the company as worked (`companyQueueRows` reads them together).
+      if (rejected.size > 0) dedupeKey = `${companyKey}@${audience.id}`;
+      if (opts.maxCostUsd != null && result.costUsd >= opts.maxCostUsd) {
+        result.halted = `max-cost cap (${opts.maxCostUsd})`;
+        return result;
+      }
+    }
+    const audienceFields = {
+      ...(audience ? { audience: audience.id } : {}),
+      ...(audienceEvidence ? { audienceEvidence } : {}),
+    };
+    const jobTitles = audience?.jobTitles ?? runTitles;
+    if (
+      audience &&
+      (jobTitles.length > 0 || opts.teamPageFirstListed) &&
+      ledger.getProductResearchCache(missKey(companyKey, jobTitles, audience), TITLE_MISS_TTL_MS)
+    ) {
+      result.droppedDuplicate++;
+      continue;
+    }
+
     // A company's own signal (an inline list's "named target account") wins.
     const signal = company.signal ?? source.signal;
     let verified: { status: "confirmed" | "unconfirmed"; url?: string } | null = null;
@@ -806,7 +886,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         persistRoleRejection({
           playName: PLAY_NAME,
           dedupeKey,
-          payload: { company: company.name, signal },
+          payload: { company: company.name, signal, ...audienceFields },
           source: rowSource,
           kind: "signal",
           reason: `${check.url} lists subprocessors without ${source.verify.names.join(" / ")}`,
@@ -822,11 +902,11 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
 
     const evidence = company.context ? `${signal}: ${company.context}` : signal;
     const found = await findOwner({
-      opts,
+      opts: { ...opts, jobTitles },
       domain,
       companyName: company.name,
       evidence,
-      icp,
+      icp: audience?.who ?? icp,
       isDup: (email) => isDuplicate({ playName: dedupeScope, dedupeKey, prospectEmail: email }),
       budgetUsd: opts.maxCostUsd == null ? null : opts.maxCostUsd - result.costUsd,
     });
@@ -838,7 +918,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         // Not a verdict on the company, so no rejected row, but the same
         // search would buy the same dead end: left alone like a title miss.
         ledger.setProductResearchCache(
-          missKey(dedupeKey),
+          missKey(companyKey, jobTitles, audience),
           JSON.stringify({ domain, reason, at: new Date().toISOString() }),
         );
       }
@@ -849,14 +929,14 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         // good on the strength of one search.
         result.droppedRole = (result.droppedRole ?? 0) + 1;
         ledger.setProductResearchCache(
-          missKey(dedupeKey),
+          missKey(companyKey, jobTitles, audience),
           JSON.stringify({ domain, at: new Date().toISOString() }),
         );
       } else if (reason === "role" && isInferredPick(contact?.nameSource)) {
         // An inferred pick's rejection is about that person: left alone like a miss.
         result.droppedRole = (result.droppedRole ?? 0) + 1;
         ledger.setProductResearchCache(
-          missKey(dedupeKey),
+          missKey(companyKey, jobTitles, audience),
           JSON.stringify({ domain, reason, at: new Date().toISOString() }),
         );
       } else if (reason === "role") {
@@ -866,7 +946,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         persistRoleRejection({
           playName: PLAY_NAME,
           dedupeKey,
-          payload: { company: company.name, signal },
+          payload: { company: company.name, signal, ...audienceFields },
           source: rowSource,
           reason: (contact && !contact.ok ? contact.detail : null) ?? "off-ICP role",
           dryRun: opts.dryRun,
@@ -897,18 +977,29 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       ...(verified?.url ? { signalEvidenceUrl: verified.url } : {}),
       ...(listContact ? { listContact: listContact.slice(0, CONTEXT_CHARS) } : {}),
       ...nameSourceFields(contact.nameSource),
+      ...audienceFields,
       companyDomain: domain,
       launchUrl: `https://${domain}`,
       ...(source.url ? { sourceUrl: source.url } : {}),
     };
-    const id = enqueueScoredTarget(ledger, {
-      playName: route.playName,
-      payload,
-      dedupeKey,
-      source: rowSource,
-      notes: evidence.slice(0, 300),
-      channel: contact.channel,
-    });
+    const enqueue = (): number | null =>
+      enqueueScoredTarget(ledger, {
+        playName: route.playName,
+        payload,
+        dedupeKey,
+        source: rowSource,
+        notes: evidence.slice(0, 300),
+        channel: contact.channel,
+      });
+    // Read again with the write: another run may have put the company in an
+    // audience of its own while this one looked for the person.
+    const id =
+      dedupeKey === companyKey
+        ? enqueue()
+        : ledger.inTransaction(() => {
+            const now = rejectedAudiences(companyKey);
+            return now === "taken" || now.has(audience!.id) ? null : enqueue();
+          });
     if (id != null) result.enqueued++;
     else result.droppedDuplicate++;
   }

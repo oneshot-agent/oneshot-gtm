@@ -661,6 +661,44 @@ describe("POST /api/setup — offerJudge", () => {
     }
   });
 
+  it("audiences: checked against the offers the save leaves, and an offer one uses stays", async () => {
+    const offer = {
+      id: "vendor-renewals",
+      name: "Vendor renewals",
+      problem: "p",
+      question: "q",
+      work: "w",
+      verify: "v",
+    };
+    const audience = { id: "finance", name: "Finance", who: "Finance leads", offerId: offer.id };
+    expect(await post({ offers: [offer], audiences: [audience] })).toEqual({ status: 200 });
+    expect(savedCfg().audiences).toEqual([audience]);
+    current = { ...current, offers: [offer], audiences: [audience] };
+
+    const refused: Array<[body: Record<string, unknown>, error: RegExp]> = [
+      [{ audiences: "finance" }, /audiences: must be a list/],
+      [{ audiences: [{ ...audience, offerId: "gone" }] }, /finance: there is no named offer gone/],
+      [{ audiences: [audience, audience] }, /the id finance is used twice/],
+      [{ offers: [] }, /finance: there is no named offer vendor-renewals/],
+    ];
+    for (const [body, error] of refused) {
+      saveConfigMock.mockClear();
+      const res = await post(body as never);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(res.error).toMatch(error);
+      expect(saveConfigMock).not.toHaveBeenCalled();
+    }
+
+    saveConfigMock.mockClear();
+    expect(await post({ founderName: "Janet" })).toEqual({ status: 200 });
+    expect(savedCfg().audiences).toEqual([audience]);
+    for (const body of [{ audiences: null }, { audiences: [], offers: [] }]) {
+      saveConfigMock.mockClear();
+      expect(await post(body)).toEqual({ status: 200 });
+      expect(savedCfg().audiences).toBeUndefined();
+    }
+  });
+
   it("offerAnchor: saved as given, absent keeps, null clears, an unknown value refused", async () => {
     expect(await post({ offerAnchor: "prefer-product" })).toEqual({ status: 200 });
     expect(savedCfg().offerAnchor).toBe("prefer-product");

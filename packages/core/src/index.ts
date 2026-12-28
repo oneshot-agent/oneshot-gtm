@@ -15,6 +15,7 @@ export {
   withSendFence,
 } from "./send-fence.ts";
 export * from "./config.ts";
+export * from "./audiences.ts";
 export * from "./opening.ts";
 export * from "./do-not-contact.ts";
 export * from "./title-employer.ts";

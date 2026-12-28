@@ -139,7 +139,7 @@ vi.mock("@oneshot-gtm/plays", async () => {
     isRedraftProofFlag: (f: string) =>
       ["off-icp", "already-enrolled", "already-contacted"].includes(f),
     // Today's draft config key is "cfg-now"; a draft without it reads stale.
-    queueDraftConfigKey: () => "cfg-now",
+    queueRowDraftKey: () => "cfg-now",
     draftIsStale: (d: { configKey?: unknown } | null, current: string) => d?.configKey !== current,
   };
 });

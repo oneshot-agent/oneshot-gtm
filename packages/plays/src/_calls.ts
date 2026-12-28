@@ -41,6 +41,7 @@ import {
   doNotContactMatch,
   doNotContactOf,
   getLedger,
+  configForAudience,
   loadConfig,
   logEvent,
   memberPhoneKey,
@@ -522,7 +523,8 @@ function callGuideOf(
 
 /** One local read of the evidence for the prompt, its cache key and the research tab. */
 function briefInputs(input: BriefInput) {
-  const { prospect, playName, cfg } = input;
+  const { prospect, playName } = input;
+  const cfg = configForAudience(input.cfg, getLedger().prospectAudience(prospect.id, playName));
   const offer =
     input.sequenceOffer !== undefined
       ? input.sequenceOffer

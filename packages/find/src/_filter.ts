@@ -1,4 +1,4 @@
-import { getLedger, loadConfig, logEvent } from "@oneshot-gtm/core";
+import { configForTarget, getLedger, loadConfig, logEvent } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 
 export interface IcpFilterResult {
@@ -17,13 +17,13 @@ export interface IcpFilterResult {
 }
 
 /**
- * Resolve the ICP one-liner: explicit override beats config.
+ * Resolve the ICP one-liner: explicit override beats config. A `target` in
+ * one of the workspace's audiences is judged against that audience's.
  * Returns null if neither is set: caller should fall back to "match all".
  */
-export function resolveIcp(override?: string): string | null {
+export function resolveIcp(override?: string, target?: unknown): string | null {
   if (override && override.trim().length > 0) return override.trim();
-  const cfg = loadConfig();
-  return cfg.icpOneLiner;
+  return configForTarget(loadConfig(), target).icpOneLiner;
 }
 
 /**
