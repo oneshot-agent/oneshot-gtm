@@ -112,6 +112,14 @@ function seed(channel: "email" | "linkedin" = "email") {
   review.upsert("test", t);
   return t;
 }
+/** The conversation's copy of the drafted reply. */
+const copy = (id: string, at: string) => ({
+  id,
+  direction: "outbound" as const,
+  body: "My edited answer",
+  at,
+  human: true,
+});
 beforeEach(() => {
   for (const table of [
     "reply_learning_state",
@@ -526,6 +534,36 @@ describe("reply options API", () => {
     expect(sdk.mock.calls[1]![1]).toEqual({ kind: "wait", requestId: "request-1" });
     expect(review.get(t.key)?.drafts?.edits.direct).toBe("");
     expect(review.get(t.key)?.needsReply).toBe(false);
+  });
+  it("confirms a pending LinkedIn send from the message already in the conversation", async () => {
+    const t = seed("linkedin");
+    review.saveDrafts(t.key, drafts(), null);
+    sdk.mockResolvedValue({ request_id: "request-1", status: "processing" });
+    await replySendRoute(req({ key: t.key, sendId: "1234567890123456", revision: 1 }));
+    const check = async () =>
+      (await replySendRoute(req({ key: t.key, check: true }))).json() as Promise<{
+        status: string;
+      }>;
+    // The same words sent before this send say nothing about it.
+    const before = copy("before", new Date(Date.now() - 20_000).toISOString());
+    review.upsert("test", { ...t, messages: [...t.messages, before] });
+    expect(await check()).toMatchObject({ status: "pending" });
+    const calls = sdk.mock.calls.length;
+
+    const at = new Date(Date.now() + 1_000).toISOString();
+    review.upsert("test", { ...t, messages: [...t.messages, before, copy("delivered", at)] });
+    expect(await check()).toMatchObject({ status: "sent", sentAt: at });
+    expect(sdk).toHaveBeenCalledTimes(calls);
+    // A slower check answers after it: the send stays confirmed, and a draft saved since is kept.
+    const { drafts: cleared, send } = review.get(t.key)!;
+    const typed = { ...cleared!, edits: { ...cleared!.edits, direct: "One more thing" } };
+    review.saveDrafts(t.key, typed, cleared!.revision);
+    expect(review.updateSend(t.key, { ...send!, status: "pending" }).status).toBe("sent");
+    review.updateSend(t.key, { ...send!, status: "sent" });
+    const after = review.get(t.key)!;
+    expect(after.drafts?.edits.direct).toBe("One more thing");
+    expect(after.send?.status).toBe("sent");
+    expect(after.messages.map((m) => m.id)).toEqual(["in", "before", "delivered"]);
   });
   it("reuses the original idempotency key after an ambiguous submission and blocks new sends", async () => {
     const t = seed("linkedin");

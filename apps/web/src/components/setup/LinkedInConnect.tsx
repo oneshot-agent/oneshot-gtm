@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Check, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { LinkedInReadsView } from "@oneshot-gtm/shared-types";
+import { refreshReplies } from "../../lib/refreshReplies.ts";
 import { api } from "../../api/client.ts";
 import { IS_DEMO } from "../../api/demo.ts";
 import {
@@ -166,7 +167,7 @@ export function LinkedInConnect({
     void qc.invalidateQueries({ queryKey: ["setup"] });
     void qc.invalidateQueries({ queryKey: ["doctor"] });
     void qc.invalidateQueries({ queryKey: ["linkedin-login-state"] });
-    void qc.invalidateQueries({ queryKey: ["replies"] });
+    void refreshReplies(qc);
   };
 
   const dropTab = () => {
@@ -320,7 +321,7 @@ export function LinkedInConnect({
     setIntentId(null);
     setConnectUrl(null);
     if (status === "completed") {
-      void qc.invalidateQueries({ queryKey: ["replies"] });
+      void refreshReplies(qc);
       // The account just connected may itself read profiles: ask the server
       // again (a new request, not one already in flight from before the
       // connect) before opening the browser sign-in the stale view asked for.

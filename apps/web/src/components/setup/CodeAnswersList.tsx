@@ -3,6 +3,7 @@ import { Check, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import type { CodeAnswer } from "@oneshot-gtm/shared-types";
+import { refreshReplies } from "../../lib/refreshReplies.ts";
 import { api } from "../../api/client.ts";
 import { IS_DEMO } from "../../api/demo.ts";
 import {
@@ -36,7 +37,7 @@ export function CodeAnswersList({ repoConfigured }: { repoConfigured: boolean })
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["code-answers"] });
     // An approved answer changes the brief every reply is written from.
-    void qc.invalidateQueries({ queryKey: ["replies"] });
+    void refreshReplies(qc);
   };
   const approve = useMutation({
     mutationFn: (vars: { id: string; text?: string }) => api.approveCodeAnswer(vars.id, vars.text),

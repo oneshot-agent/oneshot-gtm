@@ -57,6 +57,7 @@ export interface ReplySendState {
   generationId: string;
   requestId?: string;
   error?: string;
+  startedAt?: string;
   sentAt?: string;
 }
 export interface ReplyThread {
@@ -152,10 +153,14 @@ export interface RepliesResult {
   workspace: string;
   hasMore: boolean;
   error?: string;
+  /** Email is being read behind this answer: ask again soon. */
+  refreshing?: boolean;
 }
 /** Email from people no prospect is matched to, as summaries (`ReplyThread.summary`). */
 export interface UnmatchedRepliesResult {
   threads: ReplyThread[];
+  /** As on `RepliesResult`. */
+  refreshing?: boolean;
 }
 export interface ReplyStateRequest {
   key: string;
