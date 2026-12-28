@@ -1,6 +1,7 @@
 import type { DecisionReason } from "./learning.ts";
 import type { CallOutcome, CallRecordMode, CallScriptStyle, CallTechnique } from "./calls.ts";
 import type { LinkedInTemplateStep } from "./linkedin-template.ts";
+import type { Audience } from "./audiences.ts";
 import type { NamedOffer } from "./named-offers.ts";
 export * from "./reply-email-view.ts";
 export * from "./linkedin-reads.ts";
@@ -699,6 +700,12 @@ export interface SetupRequest {
    * an id that is not slug-like, or repeating an id is a 400.
    */
   offers?: NamedOffer[] | null;
+  /**
+   * The kinds of buyer this workspace sells to. `undefined` = leave
+   * unchanged; `null` or `[]` = clear. A malformed entry, a repeated id or an
+   * offer the workspace does not have is a 400.
+   */
+  audiences?: Audience[] | null;
   /**
    * Commercial terms the founder has approved, one entry each; prices are
    * allowed. Only the call guide quotes them. Same handling as `offerExclusions`.
@@ -2798,6 +2805,7 @@ export * from "./offer-similarity.ts";
 export * from "./linkedin-template.ts";
 export * from "./calls.ts";
 export * from "./call-followup.ts";
+export * from "./audiences.ts";
 export * from "./named-offers.ts";
 export * from "./offer-stats.ts";
 export * from "./prospect-metrics.ts";

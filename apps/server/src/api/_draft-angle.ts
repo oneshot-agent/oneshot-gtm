@@ -1,5 +1,6 @@
 import {
   isPersonResearchDossier,
+  configForTarget,
   loadConfig,
   personRecordFromResearch,
   productBriefText,
@@ -60,7 +61,7 @@ export async function draftAngleFor(input: {
     return;
   }
   const target = input.target as Record<string, unknown>;
-  const cfg = loadConfig();
+  const cfg = configForTarget(loadConfig(), target);
   const field = edgeFieldOf(target);
   const edge = field ? String(target[field]) : "";
   const angles = splitEdgeAngles(edge);
@@ -70,7 +71,7 @@ export async function draftAngleFor(input: {
     icp: cfg.icpOneLiner,
     edge,
   };
-  const fingerprint = positioningFingerprint(edge);
+  const fingerprint = positioningFingerprint(edge, target);
   const previous = input.previous;
   const current = previous?.fingerprint === fingerprint ? previous : undefined;
   if (!input.rotate && current) return current;

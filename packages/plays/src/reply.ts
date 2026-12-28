@@ -1,4 +1,6 @@
 import {
+  configForAudience,
+  getLedger,
   loadConfig,
   productBriefText,
   stripQuotedChain,
@@ -445,7 +447,10 @@ export interface DraftInboxReplyResult {
  * errors; the route maps that to a 4xx message.
  */
 export async function draftInboxReply(input: DraftInboxReplyInput): Promise<DraftInboxReplyResult> {
-  const cfg = loadConfig();
+  const cfg = configForAudience(
+    loadConfig(),
+    input.matched?.prospectId ? getLedger().prospectAudience(input.matched.prospectId) : null,
+  );
   const system = loadPrompt("reply-email") + signatureDirective();
 
   const prior: PriorStepRow[] =

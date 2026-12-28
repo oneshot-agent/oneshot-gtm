@@ -2,6 +2,7 @@ import type {
   CallScriptStyle,
   CallTechnique,
   DecisionReason,
+  Audience,
   NamedOffer,
   QueueShow,
 } from "@oneshot-gtm/shared-types";
@@ -611,6 +612,14 @@ export interface OneShotConfig {
    * Read through `namedOffersOf`. Absent or empty: no offer is fitted.
    */
   offers?: NamedOffer[];
+  /**
+   * The kinds of buyer this workspace sells to (`Audience`), in order: the
+   * list finder puts each firm in the first one whose `firm` rule it meets,
+   * its people are judged against that audience's `who` and get its offer,
+   * and the day's first messages are shared out by `share`. Read through
+   * `audiencesOf`. Absent or empty: one audience, `icpOneLiner`.
+   */
+  audiences?: Audience[];
   /**
    * Commercial terms the founder has approved, one entry each; prices are
    * allowed here and nowhere else. An offer may name one as the term it

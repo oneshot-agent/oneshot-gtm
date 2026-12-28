@@ -12,7 +12,7 @@
  * the block argues against fit, and that null is respected. An invented
  * mismatch in a human's mouth is worse than an empty box.
  */
-import { loadConfig, logEvent } from "@oneshot-gtm/core";
+import { configForTarget, loadConfig, logEvent } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import { describeTargetForAngle } from "./_angles.ts";
@@ -151,7 +151,8 @@ export function describeDossierForReject(dossier: string | null | undefined): st
 export async function generateRejectReason(
   input: GenerateRejectReasonInput,
 ): Promise<RejectReasonResult> {
-  const icp = input.icp?.trim() ?? loadConfig().icpOneLiner?.trim() ?? "";
+  const icp =
+    input.icp?.trim() ?? configForTarget(loadConfig(), input.payload).icpOneLiner?.trim() ?? "";
   if (!icp) return NOTHING;
   const hintText = s(input.hint?.text).slice(0, 300);
   const hintCategory = rejectCategory(input.hint?.decisionReason);

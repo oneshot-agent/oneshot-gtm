@@ -45,6 +45,8 @@ vi.mock("@oneshot-gtm/core", async () => {
     },
     getLedger: () => ({
       isQueueDuplicate: (_play: string, key: string) => queued.has(key),
+      companyQueueRows: (_plays: string[], key: string) =>
+        queued.has(key) ? [{ status: "pending", audience: null }] : [],
       enqueueTarget: (row: EnqueuedRow) => {
         enqueued.push(row);
         return enqueued.length;

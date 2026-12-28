@@ -12,6 +12,8 @@ import {
   isSendDeferred,
   logEvent,
   withSendFence,
+  audiencesOf,
+  loadConfig,
   isLinkedInSendPending,
   tryReserveDailySpend,
   type LinkedInGuardReason,
@@ -51,7 +53,7 @@ import {
   EMAIL_MISMATCH_FLAG,
   WEAK_OFFER_FLAG,
   draftIsStale,
-  queueDraftConfigKey,
+  queueRowDraftKey,
   isRedraftProofFlag,
 } from "@oneshot-gtm/plays";
 import {
@@ -166,10 +168,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
   const noteDeferral = (reason: string): void => {
     deferredReasons[reason] = (deferredReasons[reason] ?? 0) + 1;
   };
+  const shares = audiencesOf(loadConfig()).map((a) => ({ audience: a.id, share: a.share ?? 1 }));
   for (;;) {
     const need = limit - rows.length;
     if (need <= 0) break;
-    const batch = ledger.dequeueApproved({ playName: opts.playName, limit: need });
+    const batch = ledger.dequeueApproved({ playName: opts.playName, limit: need, shares });
     for (const row of batch) {
       // A first call is made and logged on the Calls page: nothing to draft or send.
       if (channelOf(row.channel) === "call") continue;
@@ -339,7 +342,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
       outcome.drained++;
       try {
         // Read before the row is drafted: a setup saved meanwhile leaves it stale.
-        const configKey = queueDraftConfigKey(row.play_name, row.channel);
+        const configKey = queueRowDraftKey(row);
         let draft: DrainDraft;
         try {
           // The provider is called only while this drain still holds the row's claim.
@@ -888,7 +891,7 @@ async function dispatchLinkedIn(
     saved && !wasConnection && (!Array.isArray(saved.flags) || saved.flags.length === 0)
       ? saved
       : null;
-  const stale = !!clean && draftIsStale(clean, queueDraftConfigKey(row.play_name, row.channel));
+  const stale = !!clean && draftIsStale(clean, queueRowDraftKey(row));
   const reviewed = stale ? null : clean;
   const note: LinkedInNoteDraft = reviewed
     ? {

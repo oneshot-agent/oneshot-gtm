@@ -24,6 +24,8 @@ export const WORKSPACE_SPECIFIC_PAYLOAD_KEYS: readonly string[] = [
   "icpVerdictReason",
   "angle",
   "emailOverride",
+  "audience",
+  "audienceEvidence",
 ];
 
 /** Provenance stamped on a moved row: read by the review UI, never by a classifier. */

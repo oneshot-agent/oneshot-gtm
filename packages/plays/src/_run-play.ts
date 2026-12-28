@@ -11,6 +11,7 @@ import {
   mergeProductDossier,
   isRunCancelled,
   isSendDeferred,
+  configForTarget,
   loadConfig,
   logEvent,
   parallelMap,
@@ -288,8 +289,8 @@ export async function runEmailPlay<T, X = Record<string, never>>(
     sendMarker?: string;
   },
 ): Promise<{ drafted: Array<PlayDraft<T, X>> }> {
-  const cfg = loadConfig();
-  if (!cfg.founderName || !cfg.productOneLiner) {
+  const workspaceCfg = loadConfig();
+  if (!workspaceCfg.founderName || !workspaceCfg.productOneLiner) {
     throw new Error("founder profile incomplete. Run: oneshot-gtm config founder");
   }
 
@@ -320,6 +321,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
     opts.targets,
     concurrency,
     async (target, index) => {
+      const cfg = configForTarget(workspaceCfg, target);
       try {
         // Guard #0: required-field shape check, before Guard #1's paid
         // `prepare` call. Mirrors the web form's client-side
@@ -635,7 +637,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
                 ...(angleSelection.method === "arm" ? { assignment: "arm" as const } : {}),
                 // The same fingerprint the rotate module stamps, so a
                 // later regenerate/rotate treats this as a current pick.
-                fingerprint: positioningFingerprint(rawTarget[edgeField] as string),
+                fingerprint: positioningFingerprint(rawTarget[edgeField] as string, rawTarget),
                 history: [],
               }
             : undefined;

@@ -14,7 +14,9 @@ import {
   MANUAL_PLAYS,
   PLAYS,
   queueDraftConfigKeys,
+  queueDraftKeyName,
   queueDraftSurface,
+  queueRowAudience,
   verifyAndFilterTargets,
 } from "@oneshot-gtm/plays";
 import { backfillProspectId, heldByLiveDrain } from "@oneshot-gtm/find";
@@ -854,12 +856,13 @@ function configKey(
   keys: ReadonlyMap<string, string> | undefined,
   sent: boolean,
   playName: string,
-  rowChannel: string | null | undefined,
+  row: { channel: string | null | undefined; payload_json: string },
 ): { configKey?: string } {
   if (sent || !keys) return {};
   const drafted = queueDraftSurface(MANUAL_PLAYS[playName]?.channel ?? "email").channel;
-  if (queueDraftSurface(rowChannel).channel !== drafted) return {};
-  const key = keys.get(drafted);
+  if (queueDraftSurface(row.channel).channel !== drafted) return {};
+  // An audience removed since reads as none, as its settings do.
+  const key = keys.get(queueDraftKeyName(drafted, queueRowAudience(row))) ?? keys.get(drafted);
   return key ? { configKey: key } : {};
 }
 
@@ -914,7 +917,7 @@ export function persistDraftsToQueue(input: {
             ...(draft.askKey ? { askKey: draft.askKey } : {}),
             ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
             // An unsent draft carries the config it was written under.
-            ...configKey(input.configKeys, draft.sent, input.playName, row.channel),
+            ...configKey(input.configKeys, draft.sent, input.playName, row),
             // Replacing the draft must not reset the drain's one-redraft bound.
             ...(!draft.sent && heldByLiveDrain(current) ? { drainHeld: true } : {}),
           },

@@ -9,9 +9,11 @@ import {
   draftWriterOf,
   type DraftDiscardReason,
 } from "./ledger-drafts.ts";
+import { safeParseJsonRecord } from "./json.ts";
 import { extractBusinessAddress } from "./mail-address.ts";
 import { humanDecisionWhereSql } from "./labels.ts";
 import { toSqliteUtc } from "./time.ts";
+import { audienceIdOf } from "./audiences.ts";
 import { channelOf, OUTREACH_CHANNELS, type OutreachChannel, rowChannelFor } from "./channels.ts";
 import { CONTACTED_ELSEWHERE_FLAG } from "./shared-db.ts";
 import { canonicalLinkedInProfileKey } from "./ledger-prospects.ts";
@@ -41,6 +43,23 @@ import type {
  * store only updates prospect_id. Cadence reply handlers use their own QueueStore
  * to expire breakup-revive rows.
  */
+
+/** An audience's weight in the day's first messages (`Audience.share`). */
+export interface AudienceShare {
+  audience: string;
+  share: number;
+}
+
+export interface DequeueOpts {
+  playName: string;
+  limit?: number;
+  leaseSeconds?: number;
+  /** Share the rows out by audience. Absent or empty: the oldest first. */
+  shares?: readonly AudienceShare[];
+}
+
+/** The audience a row's payload names; NULL for none, or a payload that is not JSON. */
+const ROW_AUDIENCE = `CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.audience') END`;
 
 const QUEUE_STATUSES: readonly QueueStatus[] = [
   "pending",
@@ -484,6 +503,12 @@ export type PendingQueueMove = {
 
 /** A move whose destination has not yet said whether it imported the row. */
 const UNREPORTED = "state = 'pending'";
+
+/** An approved row a drain may take: play name, then the oldest lease still held. */
+const CLAIMABLE = `play_name = ? AND status = 'approved' AND sent_at IS NULL
+  AND channel IS NOT 'call'
+  AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
+  AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})`;
 
 /** The workspace a move's reservation note names (`moved to <workspace> #<8 hex>`). */
 const notedDestination = (note: string | null): string | null =>
@@ -995,6 +1020,12 @@ export class QueueStore {
         )
         .get(prospectId, playName ?? null) as QueueRow) ?? null
     );
+  }
+
+  /** The audience a prospect was put in, from the queue row they came from; null for none. */
+  prospectAudience(prospectId: number): string | null {
+    const row = this.sentRowFor(prospectId) ?? this.unsentQueueRowFor(prospectId);
+    return audienceIdOf(row ? safeParseJsonRecord(row.payload_json) : null);
   }
 
   /** A prospect's approved rows waiting for their first call (channel `call`, unsent). */
@@ -1629,12 +1660,92 @@ export class QueueStore {
   }
 
   /**
+   * The rows of one company in these plays: under its own key, and under
+   * `<key>@<audience>` for each audience it was worked in, also one that has
+   * since been renamed or removed.
+   */
+  companyQueueRows(
+    playNames: readonly string[],
+    dedupeKey: string,
+  ): Array<{ status: QueueStatus; audience: string | null }> {
+    return this.db
+      .query(
+        `SELECT status, ${ROW_AUDIENCE} AS audience FROM target_queue
+          WHERE play_name IN (SELECT value FROM json_each(?1))
+            AND (dedupe_key = ?2 OR (dedupe_key > ?2 || '@' AND dedupe_key < ?2 || 'A'))`,
+      )
+      .all(JSON.stringify(playNames), dedupeKey) as Array<{
+      status: QueueStatus;
+      audience: string | null;
+    }>;
+  }
+
+  /**
+   * Up to `limit` approved rows, each the oldest of the audience furthest
+   * below its share of the day's first messages: those sent since local
+   * midnight, those another drain holds now, and those picked here. Rows in
+   * no listed audience are one group of weight 1. A group with no rows left
+   * leaves its places to the others.
+   */
+  private approvedByShare(
+    playName: string,
+    cutoff: string,
+    limit: number,
+    shares: readonly AudienceShare[],
+  ): QueueRow[] {
+    const listed = JSON.stringify(shares.map((s) => s.audience));
+    const group = `CASE WHEN ${ROW_AUDIENCE} IN (SELECT value FROM json_each(?)) THEN ${ROW_AUDIENCE} ELSE '' END`;
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const used = new Map(
+      (
+        this.db
+          .query(
+            `SELECT ${group} AS audience, COUNT(*) AS n FROM target_queue
+              WHERE channel IS NOT 'call'
+                AND ((status = 'sent' AND sent_at >= ?)
+                  OR (status = 'approved' AND sent_at IS NULL AND drain_claimed_at >= ?))
+              GROUP BY 1`,
+          )
+          .all(listed, midnight.toISOString(), cutoff) as Array<{ audience: string; n: number }>
+      ).map((r) => [r.audience, r.n]),
+    );
+    const groups = [...shares, { audience: "", share: 1 }].map(({ audience, share }) => ({
+      share,
+      used: used.get(audience) ?? 0,
+      ids: (
+        this.db
+          .query(
+            `SELECT id FROM target_queue
+              WHERE ${CLAIMABLE} AND ${group} = ?
+              ORDER BY found_at ASC, id ASC LIMIT ?`,
+          )
+          .all(playName, cutoff, listed, audience, limit) as Array<{ id: number }>
+      ).map((r) => r.id),
+    }));
+    const picked: number[] = [];
+    while (picked.length < limit) {
+      let next: (typeof groups)[number] | null = null;
+      for (const g of groups) {
+        if (g.ids.length === 0) continue;
+        if (!next || (g.used + 1) / g.share < (next.used + 1) / next.share) next = g;
+      }
+      if (!next) break;
+      picked.push(next.ids.shift()!);
+      next.used++;
+    }
+    return picked.map(
+      (id) => this.db.query("SELECT * FROM target_queue WHERE id = ?").get(id) as QueueRow,
+    );
+  }
+
+  /**
    * Atomic claim-and-return: SELECT + `drain_claimed_at` UPDATE in one
    * transaction so concurrent drains can't overlap. 15-min lease self-heals a
    * crashed drain; held/error rows back off for the lease duration. A row
    * waiting for its first call (channel `call`) is never claimed.
    */
-  dequeueApproved(opts: { playName: string; limit?: number; leaseSeconds?: number }): QueueRow[] {
+  dequeueApproved(opts: DequeueOpts): QueueRow[] {
     // Never longer than the shared lease: the payload and channel writers
     // treat a claim older than it as expired.
     const leaseSeconds = Math.min(opts.leaseSeconds ?? DRAIN_LEASE_SECONDS, DRAIN_LEASE_SECONDS);
@@ -1642,17 +1753,15 @@ export class QueueStore {
     const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
     const txn = this.db.transaction((): QueueRow[] => {
-      const rows = this.db
-        .query(
-          `SELECT * FROM target_queue
-           WHERE play_name = ? AND status = 'approved' AND sent_at IS NULL
-             AND channel IS NOT 'call'
-             AND (drain_claimed_at IS NULL OR drain_claimed_at < ?)
-             AND NOT EXISTS (SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id AND m.${UNREPORTED})
-           ORDER BY found_at ASC, id ASC
-           LIMIT ?`,
-        )
-        .all(opts.playName, cutoff, limit) as QueueRow[];
+      const shares = opts.shares;
+      const rows = shares?.length
+        ? this.approvedByShare(opts.playName, cutoff, limit, shares)
+        : (this.db
+            .query(
+              `SELECT * FROM target_queue
+               WHERE ${CLAIMABLE} ORDER BY found_at ASC, id ASC LIMIT ?`,
+            )
+            .all(opts.playName, cutoff, limit) as QueueRow[]);
       if (rows.length === 0) return [];
       const ids = rows.map((r) => r.id);
       const placeholders = ids.map(() => "?").join(",");

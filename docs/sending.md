@@ -52,6 +52,12 @@ The abort bounds how long this side waits and asks Google to stop; it does not p
 
 Gmail replies go through the same claim. A reply sent without a request ID is keyed by its text and the message it answers, so the same text in answer to two emails is two replies. The Sent check confirms a reply from a copy to the same recipient with the same subject whose In-Reply-To names the same message. A copy with the subject but no In-Reply-To neither confirms the reply nor lets it be resent: it is flagged for you. When several sends to one person within half an hour match the same way, each is confirmed only if Sent holds a copy for every one of them; otherwise they are flagged for you and not resent. A retry goes to the recipient the first attempt was claimed for, and after an unknown outcome it also stays in the first attempt's thread. The token refresh before a send has the same 30-second deadline, and since nothing was sent, a refresh cut off there is a definite failure.
 
+## Sharing the day between audiences
+
+With [audiences](./finders.md#more-than-one-kind-of-buyer) set, a drain takes the next approved row from the audience furthest below its `share` of the day's first messages, oldest first within it. `share` is a weight and defaults to 1: with weights of 1 and 2, the second gets two of every three.
+
+An audience with nothing approved leaves its places to the others. Rows in no audience count together as one group of weight 1. Follow-ups are not shared out: they go when they are due, and they use the same mailbox caps.
+
 ## Replies
 
 The inbox poll reads the OneShot inbox, every authorised Gmail account and every Smartlead mailbox. A reply stops the cadence whichever identity sent. A reply delayed by an outage is picked up later, not lost, and one you already archived still counts.

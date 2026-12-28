@@ -4,7 +4,7 @@
  * rows with no gate reason; enqueue-time precedence lives in
  * `packages/find/src/_fit-reason.ts`.
  */
-import { loadConfig, logEvent, sliceText } from "@oneshot-gtm/core";
+import { configForTarget, loadConfig, logEvent, sliceText } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import type { FitReasonSource } from "@oneshot-gtm/shared-types";
 import { describeTargetForAngle } from "./_angles.ts";
@@ -70,7 +70,8 @@ export interface GenerateFitReasonInput {
  * without blocking enqueue or backfill. No configured ICP means no call.
  */
 export async function generateFitReason(input: GenerateFitReasonInput): Promise<string | null> {
-  const icp = input.icp?.trim() ?? loadConfig().icpOneLiner?.trim() ?? "";
+  const icp =
+    input.icp?.trim() ?? configForTarget(loadConfig(), input.payload).icpOneLiner?.trim() ?? "";
   if (!icp) return null;
   const evidence = describeTargetForAngle(
     (input.payload && typeof input.payload === "object" ? input.payload : {}) as object,
