@@ -33,12 +33,15 @@ export function RowAudience({ row }: { row: QueueRowView }) {
           <Select
             aria-label="Audience"
             className="max-w-[260px]"
-            value={audiences.some((a) => a.id === id) ? id! : ""}
+            value={id ?? ""}
             disabled={change.isPending || row.isSending}
             onChange={(e) => change.mutate(e.target.value || null)}
             {...readOnly}
           >
             <option value="">None</option>
+            {id && !audiences.some((a) => a.id === id) && (
+              <option value={id}>{id} (removed)</option>
+            )}
             {audiences.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}

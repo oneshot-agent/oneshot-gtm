@@ -55,6 +55,7 @@ import {
 import {
   drainQueue,
   isDudDomain,
+  companyDedupeKey,
   portableQueuePayload,
   rankPendingRows,
   type RankableRow,
@@ -1636,7 +1637,8 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
     return jsonResponse({ error: "valid community thread required" }, 400, req);
   const notes = `moved from ${movedFrom.workspace}`;
   const ledger = getLedger();
-  const dedupeKey = body.dedupeKey.trim();
+  // The audience it was worked in stays behind, so its key is the company's own again.
+  const dedupeKey = companyDedupeKey(body.dedupeKey.trim());
   const moveId = typeof body.movedFrom.moveId === "string" ? body.movedFrom.moveId : null;
   if (reported && (!moveId || typeof body.toLedger !== "string")) {
     return jsonResponse(
@@ -3613,9 +3615,9 @@ export async function withdrawInviteRoute(
 
 /**
  * POST /api/queue/:id/audience `{audience: id | null}`: put a pending row in
- * another of the workspace's audiences, or in none. Its offer and draft were
- * written for the old one, so they go in the same write; the caller
- * regenerates. An approved row is refused: its approval was for that text.
+ * another of the workspace's audiences, or in none. Its offer, draft and fit
+ * verdict were about the old one, so they go in the same write; the caller
+ * regenerates, and the member's pick stands in for the verdict. An approved row is refused: its approval was for that text.
  */
 export async function setQueueAudienceRoute(
   req: Request,
@@ -3650,6 +3652,10 @@ export async function setQueueAudienceRoute(
       offer: null,
       offerCandidates: null,
       offerSkip: null,
+      icpVerdict: null,
+      icpVerdictReason: null,
+      fitReason: null,
+      fitReasonSource: null,
     },
     expectReview: { status: "pending" },
     discardDraft: true,

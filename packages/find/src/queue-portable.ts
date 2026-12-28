@@ -47,3 +47,8 @@ export function portableQueuePayload(payload: unknown): Record<string, unknown> 
   }
   return out;
 }
+
+/** A row's key without the audience a company was found again for (`list-page:<company>@<audience>`). */
+export function companyDedupeKey(dedupeKey: string): string {
+  return dedupeKey.startsWith("list-page:") ? dedupeKey.split("@", 1)[0]! : dedupeKey;
+}

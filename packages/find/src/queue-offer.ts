@@ -402,6 +402,8 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
       path: `$.offer.${key}`,
       value: guarded(payload["offer"], key),
     }));
+    // And to the audience it was written for.
+    guards.push({ path: "$.audience", value: guarded(payload, "audience") });
     // And to the review it read (state, count of approvals, time of the last
     // decision): a refit never lands on a row approved, rejected or sent back
     // meanwhile, even one that reads the same again.

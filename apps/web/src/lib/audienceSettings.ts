@@ -1,8 +1,8 @@
 import { AUDIENCE_LIMITS, type Audience, type SetupRequest } from "@oneshot-gtm/shared-types";
 
-/** One audience as the form holds it: lists as comma-separated text, numbers as text. */
+/** One audience as the form holds it: lists as text with one title per line, numbers as text. */
 export interface AudienceDraft {
-  /** Set once saved, and kept when the name changes: queue rows refer to it. */
+  /** Given when it is added and never reused: queue rows and results refer to it. */
   id: string;
   name: string;
   who: string;
@@ -17,7 +17,7 @@ export interface AudienceDraft {
 /** The section's draft, flattened to one primitive as `useConfigSection` keeps it. */
 export type AudienceSectionValues = { audiences: string };
 
-export const NEW_AUDIENCE: AudienceDraft = {
+const EMPTY: AudienceDraft = {
   id: "",
   name: "",
   who: "",
@@ -29,9 +29,14 @@ export const NEW_AUDIENCE: AudienceDraft = {
   share: "1",
 };
 
+/** A blank audience with an id no other one had, also one removed since. */
+export function newAudience(): AudienceDraft {
+  return { ...EMPTY, id: `audience-${crypto.randomUUID().slice(0, 8)}` };
+}
+
 const titles = (text: string): string[] =>
   text
-    .split(/[,\n]/)
+    .split("\n")
     .map((t) => t.trim())
     .filter(Boolean);
 
@@ -49,9 +54,9 @@ export function audienceSectionValues(cfg: { audiences?: Audience[] }): Audience
       id: a.id,
       name: a.name,
       who: a.who,
-      jobTitles: (a.jobTitles ?? []).join(", "),
+      jobTitles: (a.jobTitles ?? []).join("\n"),
       rule: a.firm?.with ? "with" : a.firm?.without ? "without" : "any",
-      firmTitles: (a.firm?.with ?? a.firm?.without ?? []).join(", "),
+      firmTitles: (a.firm?.with ?? a.firm?.without ?? []).join("\n"),
       angles: a.angles ?? "",
       offerId: a.offerId ?? "",
       share: String(a.share ?? 1),
@@ -59,24 +64,11 @@ export function audienceSectionValues(cfg: { audiences?: Audience[] }): Audience
   );
 }
 
-/** A slug of the name that no other audience has. */
-function idFor(name: string, taken: ReadonlySet<string>): string {
-  const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  const base = words.join("-").slice(0, AUDIENCE_LIMITS.id - 3) || "audience";
-  const slug = base.endsWith("-") ? base.slice(0, -1) : base;
-  let id = slug;
-  for (let n = 2; taken.has(id); n++) id = `${slug}-${n}`;
-  return id;
-}
-
 export function audienceSectionRequest(values: AudienceSectionValues): SetupRequest {
   const drafts = audienceDrafts(values);
-  const taken = new Set(drafts.map((d) => d.id).filter(Boolean));
   const audiences: Audience[] = [];
   for (const d of drafts) {
-    const id = d.id || idFor(d.name, taken);
-    taken.add(id);
-    const audience: Audience = { id, name: d.name.trim(), who: d.who.trim() };
+    const audience: Audience = { id: d.id, name: d.name.trim(), who: d.who.trim() };
     const wanted = titles(d.jobTitles);
     if (wanted.length > 0) audience.jobTitles = wanted;
     if (d.rule !== "any") audience.firm = { [d.rule]: titles(d.firmTitles) };

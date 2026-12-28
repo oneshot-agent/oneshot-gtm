@@ -177,6 +177,8 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
       const claimedAt = new Date().toISOString();
       // The config the batch is drafted under, read before drafting starts.
       let configKeys: ReadonlyMap<string, string> | undefined;
+      /** The targets left after verification, in the order `indexToDedupeKey` counts them. */
+      let dispatched: readonly unknown[] = [];
 
       try {
         // Verify emails BEFORE dispatch so undeliverable rows are dropped
@@ -286,6 +288,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
           : undefined;
 
         send({ kind: "stage", stage: body.dryRun ? "drafting" : "drafting + sending" });
+        dispatched = filteredBody.targets;
         if (indexToDedupeKey.size > 0) {
           try {
             configKeys = queueDraftConfigKeys(playName);
@@ -420,7 +423,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               drafted,
               dryRun: body.dryRun,
               indexToDedupeKey,
-              targets: body.targets,
+              targets: dispatched,
               ...(configKeys ? { configKeys } : {}),
               ...(claimedRows.length > 0 ? { marker: claimedAt } : {}),
             });

@@ -5,7 +5,7 @@ import {
   audienceSectionRequest,
   audienceSectionValues,
   audienceValues,
-  NEW_AUDIENCE,
+  newAudience,
   sharePercent,
   unreachable,
   type AudienceDraft,
@@ -53,12 +53,7 @@ export function AudiencesSection({ cfg, onDirtyChange }: SectionProps) {
         const blocked = unreachable(drafts, i);
         const percent = sharePercent(drafts, i);
         return (
-          <fieldset
-            // The position is the identity: a new audience has no id yet.
-            // eslint-disable-next-line react/no-array-index-key
-            key={i}
-            className="m-0 flex flex-col gap-4 border border-ink-rule p-4"
-          >
+          <fieldset key={d.id} className="m-0 flex flex-col gap-4 border border-ink-rule p-4">
             <legend className="px-1 font-mono text-[11px] text-ink-muted">
               {d.name.trim() || "New audience"}
             </legend>
@@ -69,11 +64,12 @@ export function AudiencesSection({ cfg, onDirtyChange }: SectionProps) {
               <Field label="Name" hint="For you. Never shown to a prospect.">
                 <Input value={d.name} onChange={(e) => edit(i, { name: e.target.value })} />
               </Field>
-              <Field label="Titles to look for" hint="Most wanted first, separated by commas.">
-                <Input
+              <Field label="Titles to look for" hint="Most wanted first, one per line.">
+                <Textarea
                   value={d.jobTitles}
                   onChange={(e) => edit(i, { jobTitles: e.target.value })}
-                  placeholder="CFO, Finance Director"
+                  placeholder={"CFO\nFinance Director"}
+                  rows={3}
                 />
               </Field>
             </div>
@@ -102,14 +98,15 @@ export function AudiencesSection({ cfg, onDirtyChange }: SectionProps) {
                   label="Titles it checks"
                   hint={
                     d.rule === "without"
-                      ? "The people search misses some, so nobody found is not proof."
-                      : "One of them is enough."
+                      ? "One per line. The people search misses some, so nobody found is not proof."
+                      : "One per line. One of them is enough."
                   }
                 >
-                  <Input
+                  <Textarea
                     value={d.firmTitles}
                     onChange={(e) => edit(i, { firmTitles: e.target.value })}
-                    placeholder="Finance Manager, Controller"
+                    placeholder={"Finance Manager\nController"}
+                    rows={3}
                   />
                 </Field>
               )}
@@ -177,7 +174,7 @@ export function AudiencesSection({ cfg, onDirtyChange }: SectionProps) {
           <Button
             type="button"
             variant="secondary"
-            onClick={() => put([...drafts, NEW_AUDIENCE])}
+            onClick={() => put([...drafts, newAudience()])}
             {...readOnly}
           >
             Add audience

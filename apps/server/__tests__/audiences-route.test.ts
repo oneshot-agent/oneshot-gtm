@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLedger, loadConfig, saveConfig } from "@oneshot-gtm/core";
 import type { AudienceMeasureView } from "@oneshot-gtm/shared-types";
 import { measureAudiences } from "../src/api/measure.ts";
+import { queueOfferRoute } from "../src/api/queue-offer.ts";
 import { setQueueAudienceRoute } from "../src/api/queue.ts";
 
 // `POST /api/queue/:id/audience` and `GET /api/measure/audiences`.
@@ -14,8 +15,13 @@ const raw = (): Database => new Database(`${process.env["ONESHOT_GTM_HOME"]}/led
 let n = 0;
 
 beforeEach(() => {
+  const db = raw();
+  db.exec("DELETE FROM target_queue; DELETE FROM sequence_events; DELETE FROM inbox_replies;");
+  db.exec("DELETE FROM calls;");
+  db.close();
   saveConfig({
     ...base,
+    productBrief: "Chases overdue invoices.",
     audiences: [
       { id: "a", name: "First", who: "Owners" },
       { id: "b", name: "Second", who: "Finance leads" },
@@ -49,6 +55,9 @@ describe("changing a row's audience", () => {
       offer: { offer: "x" },
       offerCandidates: [],
       offerSkip: { why: "y" },
+      icpVerdict: "reject",
+      icpVerdictReason: "not an owner",
+      fitReason: "f",
     });
     ledger.setQueueDraft({
       id,
@@ -59,6 +68,25 @@ describe("changing a row's audience", () => {
     expect(ledger.getQueueRow(id)!.last_draft_json).toBeNull();
     expect(await change(id, { audience: null })).toMatchObject({ status: 200 });
     expect(payloadOf(id)).toEqual({ name: "P" });
+  });
+
+  it("an offer written for the old audience cannot land after the change", async () => {
+    const id = queue({ name: "P", audience: "a" });
+    const read = ledger.getQueueRow(id)!;
+    await change(id, { audience: "b" });
+    // The offer route read the row before the change and writes after it.
+    const stale = vi.spyOn(ledger, "getQueueRow").mockReturnValueOnce(read);
+    const res = await queueOfferRoute(
+      new Request(`http://localhost/api/queue/${id}/offer`, {
+        method: "POST",
+        headers: { "content-type": "application/json", host: "127.0.0.1:3030" },
+        body: JSON.stringify({ offer: "chase each overdue invoice until it is paid" }),
+      }),
+      { id: String(id) },
+    );
+    stale.mockRestore();
+    expect(res.status).toBe(409);
+    expect(payloadOf(id)).toEqual({ name: "P", audience: "b" });
   });
 
   it("refuses an unknown audience, a bad body and a row that is not pending", async () => {
@@ -140,7 +168,16 @@ describe("results by audience", () => {
     ]);
   });
 
+  it("keeps someone whose send was marked replied since", async () => {
+    contacted("called@acme.example", "a", 1);
+    const db = raw();
+    db.exec("UPDATE sequence_events SET status = 'replied'");
+    db.close();
+    expect(await read()).toEqual([expect.objectContaining({ people: 1, emails: 1 })]);
+  });
+
   it("keeps to people first contacted in the window, and is empty without audiences", async () => {
+    contacted("new@sigma.example", "b", 1);
     contacted("old@omega.example", "b", 1, 40);
     const second = { audience: "b", people: 2 };
     expect(await read()).toContainEqual(expect.objectContaining(second));

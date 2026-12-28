@@ -65,6 +65,7 @@ const readOffer = (text: string | null = null, weakApprovedAt: string | null = n
     { path: "$.offer.weakApprovedAt", value: weakApprovedAt },
     { path: "$.offer.derivedAt", value: null },
     { path: "$.offer.offer", value: text },
+    { path: "$.audience", value: null },
   ],
 });
 

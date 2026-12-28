@@ -17,7 +17,7 @@ export function audienceStats(db: Database, opts: { sinceIso?: string } = {}): A
       `WITH touched AS (
          SELECT prospect_id, MIN(created_at) AS first_at,
                 SUM(channel = 'email') AS emails
-           FROM sequence_events WHERE status = 'sent'
+           FROM sequence_events WHERE status IN ('sent', 'delivered', 'replied')
           GROUP BY prospect_id HAVING first_at >= ?1
        ), latest AS (
          SELECT prospect_id, MAX(id) AS id FROM target_queue

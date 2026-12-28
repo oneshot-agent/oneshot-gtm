@@ -675,8 +675,12 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
    * Where a company that came to nothing for these titles is remembered for a
    * while. Turning `teamPageFirstListed` on widens who counts, so its misses are kept apart.
    */
-  const missKey = (dedupeKey: string, titles: readonly string[]): string =>
-    `list-page-miss:${dedupeKey}:${titlesHash(titles)}${opts.teamPageFirstListed ? ":first-listed" : ""}`;
+  const missKey = (
+    dedupeKey: string,
+    titles: readonly string[],
+    audience: Audience | null = null,
+  ): string =>
+    `list-page-miss:${dedupeKey}${audience ? `:${audience.id}` : ""}:${titlesHash(titles)}${opts.teamPageFirstListed ? ":first-listed" : ""}`;
   /** Where a company that fits no audience is remembered, while their rules stay as they are. */
   const noAudienceKey = (dedupeKey: string): string =>
     `list-page-miss:${dedupeKey}:audiences:${hashOf(audiences.map((a) => a.firm ?? null))}`;
@@ -690,7 +694,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
   const rejectedAudiences = (dedupeKey: string): Set<string> | "taken" => {
     const seen = new Set<string>();
     for (const row of ledger.companyQueueRows(dedupeScope, dedupeKey)) {
-      if (audiences.length === 0 || row.status !== "rejected" || row.sent || !row.audience)
+      if (audiences.length === 0 || row.status !== "rejected" || row.taken || !row.audience)
         return "taken";
       seen.add(row.audience);
     }
@@ -863,7 +867,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
     if (
       audience &&
       (jobTitles.length > 0 || opts.teamPageFirstListed) &&
-      ledger.getProductResearchCache(missKey(dedupeKey, jobTitles), TITLE_MISS_TTL_MS)
+      ledger.getProductResearchCache(missKey(companyKey, jobTitles, audience), TITLE_MISS_TTL_MS)
     ) {
       result.droppedDuplicate++;
       continue;
@@ -914,7 +918,7 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         // Not a verdict on the company, so no rejected row, but the same
         // search would buy the same dead end: left alone like a title miss.
         ledger.setProductResearchCache(
-          missKey(dedupeKey, jobTitles),
+          missKey(companyKey, jobTitles, audience),
           JSON.stringify({ domain, reason, at: new Date().toISOString() }),
         );
       }
@@ -925,14 +929,14 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
         // good on the strength of one search.
         result.droppedRole = (result.droppedRole ?? 0) + 1;
         ledger.setProductResearchCache(
-          missKey(dedupeKey, jobTitles),
+          missKey(companyKey, jobTitles, audience),
           JSON.stringify({ domain, at: new Date().toISOString() }),
         );
       } else if (reason === "role" && isInferredPick(contact?.nameSource)) {
         // An inferred pick's rejection is about that person: left alone like a miss.
         result.droppedRole = (result.droppedRole ?? 0) + 1;
         ledger.setProductResearchCache(
-          missKey(dedupeKey, jobTitles),
+          missKey(companyKey, jobTitles, audience),
           JSON.stringify({ domain, reason, at: new Date().toISOString() }),
         );
       } else if (reason === "role") {

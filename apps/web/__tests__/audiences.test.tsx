@@ -12,7 +12,7 @@ import {
   audienceSectionRequest,
   audienceSectionValues,
   audienceValues,
-  NEW_AUDIENCE,
+  newAudience,
   sharePercent,
   unreachable,
 } from "../src/lib/audienceSettings.ts";
@@ -38,29 +38,30 @@ describe("Audiences section", () => {
     expect(audienceSectionRequest(audienceSectionValues({}))).toEqual({ audiences: [] });
   });
 
-  it("gives a new audience an id from its name, never one in use, and keeps a saved one", () => {
-    const drafts = audienceDrafts(audienceSectionValues({ audiences }));
-    const named = { ...NEW_AUDIENCE, name: "Finance", who: "x" };
-    const sent = audienceSectionRequest(
-      audienceValues([{ ...drafts[1]!, name: "Renamed" }, named, named, { ...named, name: "!!" }]),
-    );
-    expect(sent.audiences!.map((a) => a.id)).toEqual([
-      "finance",
-      "finance-2",
-      "finance-3",
-      "audience",
-    ]);
+  it("gives each new audience an id of its own when it is added, whatever its name becomes", () => {
+    const [one, two] = [newAudience(), newAudience()];
+    expect(one.id).toMatch(/^audience-[0-9a-f]{8}$/);
+    expect(one.id).not.toBe(two.id);
+    const sent = audienceSectionRequest(audienceValues([{ ...one, name: "Finance", who: "x" }]));
+    expect(sent.audiences).toEqual([{ id: one.id, name: "Finance", who: "x" }]);
+  });
+
+  it("keeps a title that has a comma in it", () => {
+    const comma = [{ ...audiences[0]!, jobTitles: ["Vice President, Finance", "CFO"] }];
+    const values = audienceSectionValues({ audiences: comma });
+    const edited = audienceValues([{ ...audienceDrafts(values)[0]!, share: "3" }]);
+    expect(audienceSectionRequest(edited).audiences![0]!.jobTitles).toEqual(comma[0]!.jobTitles);
   });
 
   it.each([
     [{ name: "" }, "New audience: Give it a name."],
     [{ who: " " }, "A: Describe who it is."],
     [{ rule: "with" as const }, "A: List the titles the company rule checks."],
-    [{ rule: "with" as const, firmTitles: "a,b,c,d,e" }, "at most 4 titles"],
+    [{ rule: "with" as const, firmTitles: "a\nb\nc\nd\ne" }, "at most 4 titles"],
     [{ share: "0" }, "A: Share is a number above 0"],
     [{ share: "" }, "A: Share is a number above 0"],
   ])("holds the save on %j", (patch, error) => {
-    const values = audienceValues([{ ...NEW_AUDIENCE, name: "A", who: "x", ...patch }]);
+    const values = audienceValues([{ ...newAudience(), name: "A", who: "x", ...patch }]);
     expect(audienceSectionErrors(values).audiences).toContain(error);
   });
 
@@ -69,7 +70,7 @@ describe("Audiences section", () => {
     expect(unreachable(drafts, 0)).toBeNull();
     expect(unreachable(drafts, 1)).toContain("Finance team takes every company first");
     expect([0, 1].map((i) => sharePercent(drafts, i))).toEqual(["67%", "33%"]);
-    expect(sharePercent([{ ...NEW_AUDIENCE, share: "x" }], 0)).toBeNull();
+    expect(sharePercent([{ ...newAudience(), share: "x" }], 0)).toBeNull();
   });
 
   it("renders each audience with the workspace's offers to pick from", () => {
@@ -80,7 +81,7 @@ describe("Audiences section", () => {
         onDirtyChange={() => {}}
       />,
     );
-    expect(html).toContain("Owner, Managing Director");
+    expect(html).toContain("Owner\nManaging Director");
     expect(html).toContain("Offer one");
     expect(html).toContain("Move up");
     expect(html).toContain("nobody found is not proof");
@@ -105,6 +106,9 @@ describe("a queue row's audience", () => {
     const html = render({ status: "sent", payload: { audience: "old-one" } });
     expect(html).not.toContain("<select");
     expect(html).toContain("old-one");
+    const pending = render({ payload: { audience: "old-one" } });
+    expect(pending).toContain('<option value="old-one" selected="">old-one (removed)</option>');
+    expect(pending).toContain('<option value="">None</option>');
   });
 
   it("shows nothing in a workspace without audiences", () => {
