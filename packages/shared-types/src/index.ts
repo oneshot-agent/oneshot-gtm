@@ -1572,6 +1572,9 @@ export type FitReasonSource = "company-gate" | "person-gate" | "generated" | "no
  */
 export const TITLE_COMPANY_FLAG = "title-company-conflict";
 
+/** Draft flag and hold code of a first email not written: nobody has read the company. */
+export const COMPANY_UNREAD_FLAG = "company-unread";
+
 /**
  * Draft flags that HOLD a draft from auto-send but are deliberately overridable
  * by a founder on a manual "send this one". They mean "needs a human glance,"

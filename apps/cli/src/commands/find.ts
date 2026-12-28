@@ -186,6 +186,11 @@ export async function commandFindDrain(opts: {
     note(
       `held for a title that names another employer: ${title} row(s) back to pending. Confirm they work there, or reject the row, on /queue.`,
     );
+  const unread = result.held?.["company-unread"] ?? 0;
+  if (unread > 0)
+    note(
+      `not written, their company could not be read: ${unread} row(s) back to pending. Check the company's web domain on /queue.`,
+    );
   const weak = result.held?.["weak-offer"] ?? 0;
   if (weak > 0)
     note(

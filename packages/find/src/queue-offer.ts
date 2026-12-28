@@ -28,6 +28,7 @@ import {
   resolveTriggerOverlay,
   type QueueRow,
   titleCompanyHold,
+  triggerConfigForSource,
   withDeadline,
 } from "@oneshot-gtm/core";
 import {
@@ -132,6 +133,39 @@ export function needsCompanyResearch(playName: string, payload: JsonRecord): boo
   if (prior && typeof prior === "object" && skippedForCost(prior)) return true;
   const at = prior && typeof prior === "object" ? Date.parse(String(prior["researchedAt"])) : NaN;
   return !(Number.isFinite(at) && Date.now() - at < RESEARCH_RETRY_AFTER_MS);
+}
+
+function finderReadsCompanies(source: string | null | undefined): boolean {
+  return triggerConfigForSource(source)?.["productResearch"] !== false;
+}
+
+/** True when `requireCompanyResearch` forbids writing this row's first email yet. */
+export function companyUnread(
+  row: Pick<QueueRow, "play_name" | "payload_json" | "source">,
+  cfg: { requireCompanyResearch?: unknown } = loadConfig(),
+): boolean {
+  if (cfg.requireCompanyResearch !== true || productResearchSkipsPlay(row.play_name)) return false;
+  const payload = parsePayload(row);
+  if (!payload || (!queueRowCompanyDomain(payload) && !companyName(payload))) return false;
+  const status = (payload["productResearch"] as JsonRecord | null | undefined)?.["status"];
+  return status !== "complete" && status !== "partial" && finderReadsCompanies(row.source);
+}
+
+/** Whether the drain reads this row's company before drafting it. */
+function drainReadsCompany(row: QueueRow): boolean {
+  const payload = parsePayload(row);
+  if (!payload || !finderReadsCompanies(row.source)) return false;
+  const status = (payload["productResearch"] as JsonRecord | null | undefined)?.["status"];
+  if (status !== undefined && status !== "unavailable") return false;
+  if (payload["offer"] && playMakesOffer(row.play_name)) return false;
+  // Held for the founder before it is sent, and the company may be the wrong one.
+  if (titleCompanyHold(payload)) return false;
+  return needsCompanyResearch(row.play_name, payload);
+}
+
+/** Whether a later drain may still find the row read: its read runs, broke, or never got its turn. */
+export function companyReadPending(row: QueueRow): boolean {
+  return readsRunning.has(row.id) || drainReadsCompany(row);
 }
 
 /** What one company read gave the row. */
@@ -275,8 +309,9 @@ const readsRunning = new Set<number>();
 export const DRAIN_RESEARCH_WAIT_MS = 60_000;
 
 /**
- * Company research the finder's budget refused, read for a batch about to be
- * drafted. Only a stored refusal asks for it: a finder may have research off.
+ * Company research the finder never bought (its budget refused it, or the run
+ * ended first), read for a batch about to be drafted. A row whose finder has
+ * research off is left alone, and so is one whose read brought something back.
  * A row with an offer is left alone: new research rewrites a reviewed offer.
  * `tried` are the rows a read was started for: their draft must not buy it
  * again. `running` is a read that outlived the wait, for the caller to keep its spend
@@ -285,17 +320,8 @@ export const DRAIN_RESEARCH_WAIT_MS = 60_000;
 export async function researchRefusedRows(
   rows: readonly QueueRow[],
 ): Promise<{ rows: QueueRow[]; tried: Set<number>; running: Promise<unknown> | null }> {
-  const wanted = rows.filter((row) => {
-    const payload = parsePayload(row);
-    const prior = payload?.["productResearch"] as JsonRecord | undefined;
-    if (!payload || !prior || !skippedForCost(prior)) return false;
-    // Another process asking for the same read is refused by its payment hold.
-    if (readsRunning.has(row.id)) return false;
-    if (payload["offer"] && playMakesOffer(row.play_name)) return false;
-    // Held for the founder before it is sent, and the company may be the wrong one.
-    if (titleCompanyHold(payload)) return false;
-    return needsCompanyResearch(row.play_name, payload);
-  });
+  // Another process asking for the same read is refused by its payment hold.
+  const wanted = rows.filter((row) => !readsRunning.has(row.id) && drainReadsCompany(row));
   const tried = new Set<number>();
   if (wanted.length === 0) return { rows: [...rows], tried, running: null };
   const out = new Map(rows.map((row) => [row.id, row]));
@@ -367,7 +393,13 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   const stored = parsePayload(row);
   if (!stored) return row;
   try {
-    if (!playMakesOffer(row.play_name)) return row;
+    if (!playMakesOffer(row.play_name)) {
+      if (!opts.research || !finderReadsCompanies(row.source)) return row;
+      const read = await researchQueueRowCompany(row, stored, opts);
+      if (!read.researched) return row;
+      const live = read.written ? getLedger().getQueueRow(row.id)?.payload_json : undefined;
+      return { ...row, payload_json: live ?? JSON.stringify(read.payload) };
+    }
     const researched = opts.research
       ? await researchQueueRowCompany(row, stored, opts)
       : { payload: stored, written: false };

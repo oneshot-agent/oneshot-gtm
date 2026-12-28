@@ -62,6 +62,7 @@ import {
   rederiveQueueRow,
   resolveQueueTarget,
   CLICK_RESEARCH_WAIT_MS,
+  companyUnread,
   ensureQueueRowOffer,
   onlyResearchWritesSince,
   safeEnrichCompany,
@@ -2573,6 +2574,10 @@ export async function regenerateQueueDraft(
   }
 }
 
+/** Why Regenerate wrote nothing (`requireCompanyResearch`). */
+const COMPANY_UNREAD =
+  "Nothing is known about their company yet, so no email was written. Try again in a minute; if it still fails, check the company's web domain.";
+
 async function regenerateDraftInner(
   id: number,
   opts: RegenerateDraftOpts,
@@ -2606,6 +2611,8 @@ async function regenerateDraftInner(
       research: true,
       researchWaitMs: CLICK_RESEARCH_WAIT_MS,
     });
+    if ((channelOf(row.channel) ?? "email") === "email" && companyUnread(row))
+      return answer({ error: COMPANY_UNREAD }, 409);
     target = resolveQueueTarget(row);
   } catch (err) {
     const error =

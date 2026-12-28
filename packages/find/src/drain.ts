@@ -59,11 +59,17 @@ import {
 import {
   CADENCE_REVIEW_FLAG,
   CADENCE_SEND_UNRESOLVED,
+  COMPANY_UNREAD_FLAG,
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
-import { researchRefusedRows, resolveQueueTargetWithOffer } from "./queue-offer.ts";
+import {
+  companyReadPending,
+  companyUnread,
+  researchRefusedRows,
+  resolveQueueTargetWithOffer,
+} from "./queue-offer.ts";
 
 export interface DrainOpts {
   playName: string;
@@ -92,6 +98,7 @@ type DrainDraft = DraftedRow & {
     | typeof EMAIL_MISMATCH_FLAG
     | typeof TITLE_COMPANY_FLAG
     | typeof LIVE_ELSEWHERE_FLAG
+    | typeof COMPANY_UNREAD_FLAG
     | typeof FLAGGED_HOLD;
 };
 
@@ -119,7 +126,8 @@ export interface DrainOutcome {
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
    * offer could be written; `title-company-conflict`: their title names
    * another employer than the company; `live-elsewhere`: another workspace's sequence
-   * with them is live; `flagged`: any other send-time flag). They go back to
+   * with them is live; `company-unread`: their company could not be read and
+   * the workspace writes no first email without it; `flagged`: any other send-time flag). They go back to
    * pending with their draft. `cadence-review` holds only follow-ups: the
    * intro was already sent, but its provenance is unproven or another cadence is live.
    */
@@ -321,6 +329,11 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         defer(dispatchStopped);
         continue;
       }
+      const unread = !accepted && channelOf(row.channel) === "email" && companyUnread(row);
+      if (unread && !opts.dryRun && companyReadPending(row)) {
+        defer("their company is still being read");
+        continue;
+      }
       // The batch was read up to a lease ago: a row moved, rejected or sent
       // since is skipped. The sending marker, claimed only while the row is
       // still approved and unsent, keeps a move from reserving it until the
@@ -348,17 +361,19 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
           // The provider is called only while this drain still holds the row's claim.
           draft =
             accepted ??
-            (opts.dryRun
-              ? await dispatchOneTarget(opts, row)
-              : await withSendFence(
-                  { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
-                  () => {
-                    // A title hold stops the send after its draft: no research for it either.
-                    const held = !!titleCompanyHold(JSON.parse(row.payload_json));
-                    return dispatchOneTarget(opts, row, held || researchTried.has(row.id));
-                  },
-                  () => stillClaimed(row.id, claimedAt),
-                ));
+            (unread
+              ? unreadDraft(row)
+              : opts.dryRun
+                ? await dispatchOneTarget(opts, row)
+                : await withSendFence(
+                    { ledger: ledger.ledgerFile(), queueId: row.id, marker: claimedAt },
+                    () => {
+                      // A title hold stops the send after its draft: no research for it either.
+                      const held = !!titleCompanyHold(JSON.parse(row.payload_json));
+                      return dispatchOneTarget(opts, row, held || researchTried.has(row.id));
+                    },
+                    () => stillClaimed(row.id, claimedAt),
+                  ));
         } catch (err) {
           // Daily caps exhausted: leave this row (and the rest of the batch)
           // approved with their reviewed drafts intact. The 15-min drain lease
@@ -698,10 +713,33 @@ function heldForReview(row: QueueRow, flags: readonly string[]): boolean {
   return flags.some(isRedraftProofFlag) || heldByLiveDrain(row);
 }
 
-/** A refusal a redraft might clear: any flag but an error or the timed `contacted-elsewhere`. */
+/** A refusal a redraft might clear: any flag but an error, `company-unread` (nothing was written) or the timed `contacted-elsewhere`. */
 function spendsRedraft(flags: readonly string[]): boolean {
   if (flags.some(isErrorFlag)) return false;
-  return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG);
+  return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG && f !== COMPANY_UNREAD_FLAG);
+}
+
+/** The row's own draft, if it has one, held because its company was never read. */
+function unreadDraft(row: QueueRow): DrainDraft {
+  // The title hold is why such a row was not read, and what the founder must settle.
+  const hold = titleCompanyHold(JSON.parse(row.payload_json))
+    ? TITLE_COMPANY_FLAG
+    : COMPANY_UNREAD_FLAG;
+  let saved: Partial<DrainDraft> = {};
+  try {
+    saved = JSON.parse(row.last_draft_json ?? "{}") as DrainDraft;
+  } catch {
+    saved = {};
+  }
+  return {
+    subject: saved.subject ?? "",
+    body: saved.body ?? "",
+    flags: [hold],
+    sent: false,
+    receiptIds: [],
+    needsReview: true,
+    hold,
+  };
 }
 
 function matchingDraft(row: QueueRow, sent: DrainDraft): Partial<DrainDraft> {

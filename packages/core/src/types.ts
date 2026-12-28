@@ -710,6 +710,12 @@ export interface OneShotConfig {
    */
   followUpOfferPlays?: string[];
   /**
+   * Never write a queue row's first email before its company has been read
+   * (`companyUnread` in find). Not for a row with no company to read, nor
+   * for a finder whose `productResearch` is off. Default off.
+   */
+  requireCompanyResearch?: boolean;
+  /**
    * What an organization's members get when it offers the founder's product
    * to them (credits, setup, an extended trial), in the founder's own words.
    * The `multiplier` play quotes it verbatim and refuses to draft without

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueueRow } from "@oneshot-gtm/core";
 
 // The company read a finder's budget refused, bought by the drain before it
@@ -29,7 +29,7 @@ vi.mock("../src/_product-research.ts", async () => ({
   researchQueueRowProduct: (row: QueueRow) => read(row),
 }));
 
-const { getLedger } = await import("@oneshot-gtm/core");
+const { getLedger, loadConfig, saveConfig } = await import("@oneshot-gtm/core");
 const { drainQueue } = await import("../src/drain.ts");
 const { DRAIN_RESEARCH_WAIT_MS, researchRefusedRows } = await import("../src/queue-offer.ts");
 
@@ -47,6 +47,7 @@ let n = 0;
 function approve(
   extra: Record<string, unknown> = { productResearch: refused },
   channel: "email" | "linkedin" = "email",
+  source = "test",
 ): number {
   const ledger = getLedger();
   n++;
@@ -54,7 +55,7 @@ function approve(
     playName: PLAY,
     payload: { name: `Sam ${n}`, email: `sam${n}@alpha.example`, company: "Alpha", ...extra },
     dedupeKey: `research-${n}`,
-    source: "test",
+    source,
     channel,
   })!;
   ledger.setQueueStatus({ id, status: "approved", decidedBy: "human" });
@@ -85,7 +86,7 @@ describe("drain research", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("buys nothing for a dry run, a row never researched, or one with an offer", async () => {
+  it("buys nothing for a dry run, a finder with research off, or a row with an offer", async () => {
     approve();
     await drain(true);
     getLedger().setQueueStatus({
@@ -93,8 +94,12 @@ describe("drain research", () => {
       status: "rejected",
       decidedBy: "human",
     });
-    // Its finder may have research switched off.
-    approve({});
+    getLedger().upsertTrigger({
+      name: "job-change",
+      enabled: true,
+      configJson: JSON.stringify({ productResearch: false }),
+    });
+    approve({}, "email", "find:job-change");
     makesOffer = true;
     const offered = { productResearch: refused, offer: { offer: "x", steps: "a" } };
     const row = getLedger().getQueueRow(approve(offered))!;
@@ -107,6 +112,94 @@ describe("drain research", () => {
     getLedger().setQueueStatus({ id: row.id, status: "rejected", decidedBy: "human" });
     await drain();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it("reads a row its finder never got to", async () => {
+    const id = approve({});
+    await drain();
+    expect(run.mock.calls[0]![0].targets[0].productResearch).toEqual(dossier);
+    expect(stored(id).productResearch).toEqual(dossier);
+  });
+
+  describe("requireCompanyResearch", () => {
+    const base = loadConfig();
+    beforeEach(() => saveConfig({ ...base, requireCompanyResearch: true }));
+    afterEach(() => saveConfig(base));
+    const row = (id: number) => getLedger().getQueueRow(id)!;
+
+    it("writes nothing about a company that could not be read, and hands it back", async () => {
+      const failed = { ...refused, warning: "external research failed" };
+      read.mockResolvedValue({ dossier: failed, costUsd: 0.01, cached: false });
+      const id = approve({});
+      const out = await drain();
+      expect(run).not.toHaveBeenCalled();
+      expect(out.held).toEqual({ "company-unread": 1 });
+      expect(row(id).status).toBe("pending");
+      expect(JSON.parse(row(id).last_draft_json!)).toMatchObject({
+        flags: ["company-unread"],
+        sent: false,
+      });
+    });
+
+    it("leaves a row whose read broke for the next drain", async () => {
+      read.mockRejectedValue(new Error("network"));
+      const id = approve({});
+      const out = await drain();
+      expect(run).not.toHaveBeenCalled();
+      expect(out.deferred).toBe(1);
+      expect(row(id).status).toBe("approved");
+    });
+
+    it("leaves approved the rows whose read is slow or never got its turn", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const land: Array<() => void> = [];
+      try {
+        read.mockImplementation(
+          () =>
+            new Promise((resolve) =>
+              land.push(() => resolve({ dossier, costUsd: 0.01, cached: false })),
+            ),
+        );
+        const ids = Array.from({ length: 6 }, () => approve({}));
+        const done = drain();
+        await vi.waitFor(() => expect(land).toHaveLength(5));
+        await vi.advanceTimersByTimeAsync(DRAIN_RESEARCH_WAIT_MS);
+        const out = await done;
+        expect(run).not.toHaveBeenCalled();
+        expect(out.deferred).toBe(6);
+        expect(ids.map((id) => row(id).status)).toEqual(ids.map(() => "approved"));
+      } finally {
+        for (const finish of land) finish();
+        await vi.waitFor(() => expect(release).toHaveBeenCalled());
+        vi.useRealTimers();
+      }
+    });
+
+    it("hands back a row with an offer and one with a title conflict, never waiting on a read", async () => {
+      makesOffer = true;
+      const offered = approve({ offer: { offer: "x", steps: "a" } });
+      const title = approve({ title: "Controller at Cedar Craft" });
+      const out = await drain();
+      expect(read).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(out.held).toEqual({ "company-unread": 1, "title-company-conflict": 1 });
+      expect([row(offered).status, row(title).status]).toEqual(["pending", "pending"]);
+    });
+
+    it("drafts a read company, and a row with none to read", async () => {
+      approve({});
+      approve({ company: undefined, email: "sam@gmail.com" });
+      await drain();
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+
+    it("a dry run neither reads nor drafts an unread company", async () => {
+      const id = approve({});
+      await drain(true);
+      expect(read).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(row(id).status).toBe("approved");
+    });
   });
 
   it("stores a failed read, so the next drain does not buy it again at once", async () => {

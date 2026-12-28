@@ -47,6 +47,7 @@ vi.mock("../src/api/_play-dispatch.ts", () => ({
   },
 }));
 
+const { loadConfig, saveConfig } = await import("@oneshot-gtm/core");
 const { regenerateQueueDraft } = await import("../src/api/queue.ts");
 const { _resetResearchWrites } = await import("../../../packages/find/src/_product-research.ts");
 
@@ -177,5 +178,32 @@ describe("regenerate while its own company research lands", () => {
     expect(out.status).toBe(409);
     expect(out.body).toEqual({ error: "send completed (or started) during regenerate" });
     expect(savedDraft()).toBeNull();
+  });
+});
+
+describe("requireCompanyResearch", () => {
+  const base = loadConfig();
+  afterEach(() => saveConfig(base));
+  const land = async (dossier: ProductResearchDossier) => {
+    await vi.waitFor(() => expect(landResearch).not.toBeNull());
+    landResearch!(dossier);
+  };
+
+  it("writes no email while the company is unread, then drafts from the read", async () => {
+    saveConfig({ ...base, requireCompanyResearch: true });
+    const first = await regenerateQueueDraft(rowId);
+    expect(first).toMatchObject({ status: 409, body: { error: expect.stringMatching(/company/) } });
+    expect(savedDraft()).toBeNull();
+    await researchLands();
+    expect((await regenerateQueueDraft(rowId)).status).toBe(200);
+    expect(savedDraft()?.body).toBe("a fresh draft");
+  });
+
+  it("reads the company of a play that makes no offer too", async () => {
+    saveConfig({ ...base, noOfferPlays: ["show-hn"] });
+    const out = regenerateQueueDraft(rowId);
+    await land(pages);
+    expect((await out).status).toBe(200);
+    expect(JSON.parse(ledger.getQueueRow(rowId)!.payload_json).productResearch).toEqual(pages);
   });
 });
