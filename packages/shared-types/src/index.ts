@@ -683,6 +683,8 @@ export interface SetupRequest {
   founderAdmission?: string;
   /** What you offer someone who has not adopted on their own; the builder plays' last follow-up offers it instead of a plain breakup. */
   pilotOffer?: string;
+  /** What the founder answers for on every job; blank or `null` clears it. */
+  commitment?: string | null;
   /**
    * Kinds of goal never offered to a prospect, one plain-language entry each.
    * `undefined` = leave unchanged; `null` or `[]` = clear. Entries are
@@ -746,7 +748,8 @@ export interface SetupRequest {
   /**
    * LinkedIn copy. `invitesPerDay` is never touched by a save.
    * - `writer`: `template` (the default) fills fixed text per step; `model`
-   *   has the model write each note and message. `undefined` = leave
+   *   has the model write each note and message; `model-last` has it write
+   *   the last message only. `undefined` = leave
    *   unchanged; `null` = clear (back to templates); anything else is a 400.
    * - `templates`: text per step. `undefined` = leave all unchanged; `null` =
    *   clear all. Per step: absent keeps it, blank removes it (the shipped
@@ -759,7 +762,7 @@ export interface SetupRequest {
     /** Shared account key used for this workspace's sends and profile reads. */
     accountKey?: string | null;
     templates?: Partial<Record<LinkedInTemplateStep, string>> | null;
-    writer?: "template" | "model" | null;
+    writer?: "template" | "model" | "model-last" | null;
   };
   /**
    * The dialler. `undefined` = leave unchanged. Each key present replaces the

@@ -31,7 +31,6 @@ import {
   LLM_REASONING_EFFORTS,
   OFFER_CHECKS,
   type LinkedInTemplates,
-  type LinkedInWriter,
   type LlmReasoningEffort,
   type MessageOpening,
   type OfferAnchor,
@@ -197,6 +196,12 @@ export function messageOpeningOf(cfg: { messageOpening?: unknown }): MessageOpen
   return cfg.messageOpening === "problem" || cfg.messageOpening === "mixed"
     ? cfg.messageOpening
     : "offer";
+}
+
+/** The workspace's `commitment`, on one line; null when it makes none. */
+export function commitmentOf(cfg: { commitment?: unknown }): string | null {
+  const text = typeof cfg.commitment === "string" ? cfg.commitment.replace(/\s+/g, " ").trim() : "";
+  return text || null;
 }
 
 /** One of `LLM_REASONING_EFFORTS`; anything else is undefined, the default behaviour. */
@@ -642,11 +647,19 @@ export function callRecordModeOf(value: unknown): CallRecordMode {
   return value === false ? false : value === "always" ? "always" : "ask";
 }
 
-/** Who writes LinkedIn copy: only the exact string `model` turns templates off. */
-export function linkedinWriterOf(cfg: { linkedin?: unknown }): LinkedInWriter {
-  return (cfg.linkedin as { writer?: unknown } | undefined)?.writer === "model"
-    ? "model"
-    : "template";
+/**
+ * Who writes this LinkedIn step: the workspace's template, or the model.
+ * `model-last` leaves the invite and the first message to the templates.
+ * Without a step, `model` when the model writes any of them. Absent or
+ * unrecognized reads as `template`.
+ */
+export function linkedinWriterOf(
+  cfg: { linkedin?: unknown },
+  step?: "invite" | "first" | "last",
+): "template" | "model" {
+  const writer = (cfg.linkedin as { writer?: unknown } | undefined)?.writer;
+  if (writer === "model") return "model";
+  return writer === "model-last" && (!step || step === "last") ? "model" : "template";
 }
 
 const DEFAULTS: OneShotConfig = {

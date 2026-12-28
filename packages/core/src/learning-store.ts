@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
+import { linkedinWriterOf } from "./config.ts";
 import type {
   LearningChannel,
   LearningEvidence,
@@ -119,13 +120,18 @@ const staleUpdate = (reason: LearningStaleReason) =>
   `UPDATE learning_proposals SET status='stale', decided_at=?, decided_json='${JSON.stringify({ reason })}'
     WHERE status='pending'`;
 
-/** The learned-guidance areas a templated LinkedIn workspace never drafts from, style and reply-based alike. */
-export const TEMPLATED_LINKEDIN_SCOPE_KEYS = [
-  "pref:linkedin:first_touch",
-  "pref:linkedin:follow_up",
-  "pref:linkedin:first_touch:replies",
-  "pref:linkedin:follow_up:replies",
-] as const;
+/**
+ * The learned-guidance areas no LinkedIn draft of this workspace reads,
+ * because templates write those steps; style and reply-based alike. Under
+ * `model-last` the model writes the last message, which reads follow-up guidance.
+ */
+export function templatedLinkedInAreas(cfg: { linkedin?: unknown }): ReadonlySet<string> {
+  const stages = [
+    ...(linkedinWriterOf(cfg, "invite") === "template" ? ["first_touch"] : []),
+    ...(linkedinWriterOf(cfg, "last") === "template" ? ["follow_up"] : []),
+  ];
+  return new Set(stages.flatMap((s) => [`pref:linkedin:${s}`, `pref:linkedin:${s}:replies`]));
+}
 
 /** Lower-cased, punctuation collapsed: the identity of a learned text. */
 export function normalizeLearnedText(s: string): string {
@@ -455,14 +461,14 @@ export class LearningStore {
    * pending prospect angle whose prospect has no live sequence (active,
    * paused, or replied: a reply's drafts read the angle too) and no
    * pending or approved queue row goes stale as `sequence-ended`; with
-   * `templatedLinkedIn`, a pending LinkedIn first-touch or follow-up
-   * preference goes stale as `template`. Idempotent: only pending rows
+   * `templatedAreas` (`templatedLinkedInAreas`), a pending preference in one
+   * of them goes stale as `template`. Idempotent: only pending rows
    * move. Returns the count per reason.
    */
   expirePending(input: {
     now: string;
     before: string;
-    templatedLinkedIn: boolean;
+    templatedAreas: ReadonlySet<string>;
   }): Record<Exclude<LearningStaleReason, "superseded">, number> {
     const prospectId = "json_extract(learning_proposals.scope_json, '$.prospectId')";
     return this.db
@@ -485,13 +491,13 @@ export class LearningStore {
                                           AND json_extract(q.payload_json, '$.linkedinUrl') = TRIM(p.linkedin_url))))`,
           )
           .run(input.now).changes;
-        const template = input.templatedLinkedIn
+        const template = input.templatedAreas.size
           ? this.db
               .query(
                 `${staleUpdate("template")} AND kind='preference'
-                   AND scope_key IN (${TEMPLATED_LINKEDIN_SCOPE_KEYS.map(() => "?").join(",")})`,
+                   AND scope_key IN (${Array.from(input.templatedAreas, () => "?").join(",")})`,
               )
-              .run(input.now, ...TEMPLATED_LINKEDIN_SCOPE_KEYS).changes
+              .run(input.now, ...input.templatedAreas).changes
           : 0;
         return { expired, "sequence-ended": sequenceEnded, template };
       })

@@ -5,11 +5,10 @@ import {
   getLinkedInInboxStore,
   getReplyReviewStore,
   learningScopeKey,
-  linkedinWriterOf,
   loadConfig,
   logEvent,
   normalizeLearnedText,
-  TEMPLATED_LINKEDIN_SCOPE_KEYS,
+  templatedLinkedInAreas,
   tryReserveDailySpend,
   type AcceptedCandidate,
   type DraftObservation,
@@ -178,8 +177,8 @@ export interface ProposeRun {
   excluded: ReadonlySet<string>;
   /** Areas (`learningScopeKey`) that got a proposal this run: one each. */
   proposedAreas: Set<string>;
-  /** The workspace's LinkedIn copy is templates: no LinkedIn draft reads learned guidance. */
-  templatedLinkedIn: boolean;
+  /** Areas no draft reads, because LinkedIn templates write those steps (`templatedLinkedInAreas`). */
+  templatedAreas: ReadonlySet<string>;
   /** Evidence sends in the area after `since` (its last proposal or decision). */
   newSends(
     area: { channel: LearningChannel | null; stage: LearningStage; basis?: "replies" },
@@ -220,8 +219,7 @@ export function proposePreference(
   };
   const area = learningScopeKey("preference", scope);
   if (run.proposedAreas.has(area)) return "skipped";
-  if (run.templatedLinkedIn && (TEMPLATED_LINKEDIN_SCOPE_KEYS as readonly string[]).includes(area))
-    return "skipped";
+  if (run.templatedAreas.has(area)) return "skipped";
   const since = ledger.learning.preferenceAreaWatermark(area);
   if (
     since !== null &&
@@ -397,7 +395,7 @@ export async function refreshReplyLearning(): Promise<void> {
     const run: ProposeRun = {
       excluded,
       proposedAreas: new Set(),
-      templatedLinkedIn: linkedinWriterOf(loadConfig()) === "template",
+      templatedAreas: templatedLinkedInAreas(loadConfig()),
       newSends: (area, since) =>
         area.stage === "reply"
           ? new Set(

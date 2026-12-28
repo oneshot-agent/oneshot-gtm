@@ -9,6 +9,7 @@ import {
   learningKeyOf,
   learningScopeKey,
   normalizeLearnedText,
+  templatedLinkedInAreas,
 } from "../src/learning-store.ts";
 
 // Unified learning proposals (issue #813): one store for every learned
@@ -460,8 +461,12 @@ describe("expirePending", () => {
   const NOW = "2026-10-20T00:00:00.000Z";
   const WEEK_AGO = "2026-10-13T00:00:00.000Z";
   const RECENT = "2026-10-19T00:00:00.000Z";
-  const sweep = (templatedLinkedIn = false) =>
-    ledger.learning.expirePending({ now: NOW, before: WEEK_AGO, templatedLinkedIn });
+  const sweep = (writer = "model") =>
+    ledger.learning.expirePending({
+      now: NOW,
+      before: WEEK_AGO,
+      templatedAreas: templatedLinkedInAreas({ linkedin: { writer } }),
+    });
   const prospect = (email: string) => ledger.upsertProspect({ email, name: "Ada" });
 
   it("retires what waited past the cutoff as expired, once, and leaves newer rows", () => {
@@ -537,8 +542,16 @@ describe("expirePending", () => {
       at("c", { channel: "linkedin", stage: "reply" }),
       at("d", { channel: "email", stage: "first_touch" }),
     ];
-    expect(sweep(false).template).toBe(0);
-    expect(sweep(true).template).toBe(2);
+    expect(sweep("model").template).toBe(0);
+    // Only the last message is the model's: it reads follow-up guidance.
+    expect(sweep("model-last").template).toBe(1);
+    expect(rows.map((p) => ledger.learning.get(p.id)?.status)).toEqual([
+      "stale",
+      "pending",
+      "pending",
+      "pending",
+    ]);
+    expect(sweep("template").template).toBe(1);
     expect(rows.map((p) => ledger.learning.get(p.id)?.status)).toEqual([
       "stale",
       "stale",

@@ -30,6 +30,7 @@ const identityHits = (body: string) => grams(body).filter((g) => IDENTITY.has(sh
 
 const SHARED = [
   "_humanizer",
+  "_commitment",
   "icp-filter",
   "icp-filter-person",
   "reply-email",

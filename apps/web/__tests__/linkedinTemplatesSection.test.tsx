@@ -69,6 +69,7 @@ describe("LinkedIn section request", () => {
       linkedin: { templates: { note: "Hi {first_name}.", friendNote: "" } },
     });
     expect(linkedinSectionRequest({ writer: "model" })).toEqual({ linkedin: { writer: "model" } });
+    expect(linkedinSectionValues({ writer: "model-last" }).writer).toBe("model-last");
     expect(linkedinSectionRequest({})).toEqual({});
   });
 

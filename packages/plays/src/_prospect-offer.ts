@@ -33,6 +33,7 @@ import {
   followUpOfferPlaysOf,
   getLedger,
   isPersonResearchDossier,
+  commitmentOf,
   configForTarget,
   loadConfig,
   noOfferPlaysOf,
@@ -202,6 +203,8 @@ export interface ProspectOffer {
    * every offer from before the field reads.
    */
   setupHash?: string;
+  /** Hash of the `commitment` it was written under; absent when there was none. */
+  commitmentHash?: string;
   /** Set when the founder wrote or edited it. Never re-derived. */
   editedBy?: string;
   /**
@@ -581,7 +584,7 @@ function firstString(t: JsonRecord, keys: string[]): string {
 
 export function offerInputHash(
   research: string,
-  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer">,
+  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer" | "commitment">,
   /** The prompt version the hash is for: an older one to check a kept offer. */
   version: string = OFFER_PROMPT_VERSION,
 ): string {
@@ -593,19 +596,37 @@ export function offerInputHash(
         cfg.productOneLiner ?? "",
         productBriefText(cfg) ?? "",
         cfg.pilotOffer ?? "",
+        ...commitmentPart(cfg),
       ].join("\u0000"),
     )
     .digest("hex")
     .slice(0, 16);
 }
 
+/** Spread into an offer's hashes: nothing when no commitment is set, so stored offers stay current. */
+function commitmentPart(cfg: { commitment?: unknown }): string[] {
+  const commitment = commitmentOf(cfg);
+  return commitment ? [commitment] : [];
+}
+
+/** What an offer written now is stamped with (`commitmentHash`); null without a commitment. */
+export function commitmentHash(cfg: { commitment?: unknown }): string | null {
+  const commitment = commitmentOf(cfg);
+  return commitment ? createHash("sha256").update(commitment).digest("hex").slice(0, 16) : null;
+}
+
 /** Hash of the product config an offer's claims rest on. */
 export function offerProductHash(
-  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer">,
+  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer" | "commitment">,
 ): string {
   return createHash("sha256")
     .update(
-      [cfg.productOneLiner ?? "", productBriefText(cfg) ?? "", cfg.pilotOffer ?? ""].join("\u0000"),
+      [
+        cfg.productOneLiner ?? "",
+        productBriefText(cfg) ?? "",
+        cfg.pilotOffer ?? "",
+        ...commitmentPart(cfg),
+      ].join("\u0000"),
     )
     .digest("hex")
     .slice(0, 16);
@@ -652,7 +673,7 @@ export function offerConfigIsCurrent(
     Partial<ProspectOffer>,
     "version" | "judgedVersion" | "productHash" | "exclusionsHash"
   >,
-  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer"> & {
+  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer" | "commitment"> & {
     offerExclusions?: unknown;
   },
 ): boolean {
@@ -674,7 +695,7 @@ function approvedOfferStands(
   stored: unknown,
   target: JsonRecord,
   dossier: string | null | undefined,
-  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer">,
+  cfg: Pick<AppConfig, "productOneLiner" | "productBrief" | "pilotOffer" | "commitment">,
 ): stored is ProspectOffer {
   return (
     isProspectOffer(stored) &&
@@ -1299,6 +1320,7 @@ function offerUserMessage(input: DeriveOfferInput, cfg: AppConfig, research: str
     `PRODUCT: ${cfg.productOneLiner ?? ""}`,
     `PRODUCT BRIEF:\n${productBriefText(cfg, undefined, { max: BRIEF_MAX }) ?? ""}`,
     ...(cfg.pilotOffer?.trim() ? [`OFFER TERMS: ${cfg.pilotOffer.trim()}`] : []),
+    ...(commitmentOf(cfg) ? [`COMMITMENT: ${commitmentOf(cfg)}`] : []),
     ...neverOfferBlock(offerExclusionsOf(cfg)),
     ...offerRulesBlock(offerRulesOf(cfg)),
     ...anchorBlock(offerAnchorOf(cfg)),
@@ -2051,12 +2073,17 @@ export async function deriveOffers(
   const setup = base && input.thread?.length ? { ...base, namedOptional: true } : base;
   const fitting = setup ? { setup, versions: namedOfferVersions(setup) } : null;
   const maxTokens = setup ? FITTED_WRITER_MAX_TOKENS : WRITER_MAX_TOKENS;
+  const sections = [
+    ...(setup ? ["named-offers"] : []),
+    ...(commitmentOf(cfg) ? ["commitment"] : []),
+  ];
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: setup
-        ? loadPrompt("prospect-offer", { sections: ["named-offers"] })
-        : loadPrompt("prospect-offer"),
+      content:
+        sections.length > 0
+          ? loadPrompt("prospect-offer", { sections })
+          : loadPrompt("prospect-offer"),
     },
     { role: "user", content: offerUserMessage(input, cfg, research) },
   ];
@@ -2194,6 +2221,7 @@ export async function deriveOffers(
   const rulesHash = offerRulesHash(cfg);
   // Stamped only with a setup: without one an offer is stored as it always was.
   const setupHash = offerSetupHash(cfg);
+  const promise = commitmentHash(cfg);
   const setupStamp = setupHash ? { setupHash } : {};
   const offers: ProspectOffer[] = kept.slice(0, OFFER_COUNT).map((o) =>
     Object.assign(o, {
@@ -2203,6 +2231,7 @@ export async function deriveOffers(
       exclusionsHash,
       rulesHash,
       ...setupStamp,
+      ...(promise ? { commitmentHash: promise } : {}),
       derivedAt,
     }),
   );

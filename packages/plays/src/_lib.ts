@@ -1517,8 +1517,10 @@ export async function draftEmailFromPrompt(opts: {
    * (the `multiplier` play's verbatim member offer) survives the rewrite.
    */
   extraLint?: (draft: DraftedEmail) => string[];
+  /** `commitmentRules` for the play, when its messages carry the founder's commitment. */
+  commitment?: string;
 }): Promise<DraftedEmail> {
-  const system = loadPrompt(opts.promptName) + signatureDirective();
+  const system = loadPrompt(opts.promptName) + signatureDirective() + (opts.commitment ?? "");
   const messages: DraftMessages = [
     { role: "system", content: system },
     { role: "user", content: withVoiceLines(opts.inputBlock) },

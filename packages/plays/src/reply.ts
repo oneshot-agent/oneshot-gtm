@@ -7,6 +7,7 @@ import {
   angleBlockFromJson,
 } from "@oneshot-gtm/core";
 import { complete, type LlmMessage, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
+import { commitmentRules } from "./_commitment.ts";
 import { getPriorStepsForProspect, type PriorStepRow } from "./_cadence.ts";
 import {
   bodyWordsForLint,
@@ -453,7 +454,10 @@ export async function draftInboxReply(input: DraftInboxReplyInput): Promise<Draf
       ? getLedger().prospectAudience(input.matched.prospectId, input.matched.playName)
       : null,
   );
-  const system = loadPrompt("reply-email") + signatureDirective();
+  const system =
+    loadPrompt("reply-email") +
+    signatureDirective() +
+    commitmentRules(cfg, input.matched?.playName);
 
   const prior: PriorStepRow[] =
     input.matched?.prospectId && input.matched.playName

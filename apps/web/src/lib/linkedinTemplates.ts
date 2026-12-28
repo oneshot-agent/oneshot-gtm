@@ -9,7 +9,7 @@ import {
   type SetupRequest,
 } from "@oneshot-gtm/shared-types";
 
-export type LinkedInWriterChoice = "template" | "model";
+export type LinkedInWriterChoice = "template" | "model" | "model-last";
 
 /** The Setup section's draft: who writes, plus one flat text per step. */
 export type LinkedInSectionValues = { writer: LinkedInWriterChoice } & Record<
@@ -30,7 +30,7 @@ export function linkedinSectionValues(saved?: {
   writer?: LinkedInWriterChoice;
   templates?: Partial<Record<LinkedInTemplateStep, string>>;
 }): LinkedInSectionValues {
-  const out = { writer: saved?.writer === "model" ? "model" : "template" } as LinkedInSectionValues;
+  const out = { writer: saved?.writer ?? "template" } as LinkedInSectionValues;
   for (const f of LINKEDIN_TEMPLATE_FIELDS) out[f.step] = saved?.templates?.[f.step] ?? "";
   return out;
 }

@@ -583,6 +583,15 @@ export interface OneShotConfig {
    */
   pilotOffer?: string | null;
   /**
+   * What the founder answers for on every job, in plain words and without an
+   * amount: who decides it is done, what happens when it isn't, what they
+   * cover when their work goes wrong. With it, every email, model-written
+   * LinkedIn message, reply and call brief of a play that sells is written
+   * under the rules in `_commitment.md`, and offers are jobs taken over. The
+   * only source of any promise in a message. Absent or null: nothing changes.
+   */
+  commitment?: string | null;
+  /**
    * Kinds of goal the founder never offers a prospect, one plain-language
    * entry each ("recruiting: hiring, sourcing, vetting or interviewing people
    * for the prospect's own open roles"). The offer writer is told never to
@@ -1287,7 +1296,7 @@ export interface TriggerRow {
 }
 
 /** Who writes LinkedIn notes and messages: fixed templates (default) or the model. */
-export type LinkedInWriter = "template" | "model";
+export type LinkedInWriter = "template" | "model" | "model-last";
 
 /** The steps a LinkedIn template can be set for. */
 export const LINKEDIN_TEMPLATE_SLOTS = [

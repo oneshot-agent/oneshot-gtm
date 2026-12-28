@@ -131,8 +131,9 @@ describe("linkedin.writer on /setup", () => {
     const model = withLinkedIn({ invitesPerDay: 5, writer: "model" });
     expect(merge(model, { linkedin: { writer: "template" } }).linkedin?.writer).toBe("template");
     expect(merge(model, { linkedin: { writer: null } }).linkedin).toEqual({ invitesPerDay: 5 });
+    expect(merge(set, { linkedin: { writer: "model-last" } }).linkedin?.writer).toBe("model-last");
     expect(() => merge(set, { linkedin: { writer: "llm" as never } })).toThrow(
-      /linkedin.writer must be one of template, model/,
+      /linkedin.writer must be one of template, model, model-last/,
     );
   });
 });

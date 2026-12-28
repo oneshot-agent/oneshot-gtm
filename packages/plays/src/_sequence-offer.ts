@@ -41,6 +41,7 @@ import {
   isProspectOffer,
   offerCandidatesOf,
   offerConfigIsCurrent,
+  commitmentHash,
   offerExclusionsCurrent,
   offerHoldsSend,
   offerProductHash,
@@ -641,10 +642,18 @@ export async function deriveSequenceOffer(input: {
  * today's `offerExclusions`. Written under an older prompt or brief is fine:
  * the founder reads the close before it goes.
  */
-function closeOfferUsable(offer: ProspectOffer, cfg: { offerExclusions?: unknown }): boolean {
+function closeOfferUsable(
+  offer: ProspectOffer,
+  cfg: { offerExclusions?: unknown; commitment?: unknown },
+): boolean {
   if (typeof offer.editedBy === "string" && !!offer.editedBy?.trim()) return true;
   return (
-    offer.relevance === "relevant" && !offerHoldsSend(offer) && offerExclusionsCurrent(offer, cfg)
+    offer.relevance === "relevant" &&
+    !offerHoldsSend(offer) &&
+    offerExclusionsCurrent(offer, cfg) &&
+    // Never sent, so nothing is lost by writing it again: one from before the
+    // commitment was not chosen as a job the founder can answer for.
+    (offer.commitmentHash ?? null) === commitmentHash(cfg)
   );
 }
 
@@ -683,7 +692,7 @@ function offersMade(
  */
 export function pickCloseOffer(
   record: Pick<SequenceOfferRecord, "offer" | "offerCandidates" | "closeOffer">,
-  cfg: { offerExclusions?: unknown },
+  cfg: { offerExclusions?: unknown; commitment?: unknown },
   thread: ReadonlyArray<OfferThreadEmail> = [],
 ): ProspectOffer | null {
   if (!record.offer) return null;

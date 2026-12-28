@@ -699,6 +699,25 @@ describe("POST /api/setup — offerJudge", () => {
     }
   });
 
+  it("commitment: saved trimmed, absent keeps, blank clears, anything but text refused", async () => {
+    expect(await post({ commitment: "  You don't pay if it is late. " })).toEqual({ status: 200 });
+    expect(savedCfg().commitment).toBe("You don't pay if it is late.");
+    current = { ...current, commitment: "You don't pay if it is late." };
+    saveConfigMock.mockClear();
+    expect(await post({ founderName: "Janet" })).toEqual({ status: 200 });
+    expect(savedCfg().commitment).toBe("You don't pay if it is late.");
+    saveConfigMock.mockClear();
+    const refused = await post({ commitment: 3 } as never);
+    expect(refused.status).toBe(400);
+    expect(refused.error).toMatch(/commitment must be text/);
+    expect(saveConfigMock).not.toHaveBeenCalled();
+    for (const cleared of [" ", null]) {
+      saveConfigMock.mockClear();
+      expect(await post({ commitment: cleared })).toEqual({ status: 200 });
+      expect(savedCfg().commitment).toBeNull();
+    }
+  });
+
   it("offerAnchor: saved as given, absent keeps, null clears, an unknown value refused", async () => {
     expect(await post({ offerAnchor: "prefer-product" })).toEqual({ status: 200 });
     expect(savedCfg().offerAnchor).toBe("prefer-product");

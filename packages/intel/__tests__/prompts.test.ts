@@ -135,6 +135,7 @@ const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
 describe("loadPrompt — optional sections", () => {
   const SECTIONED = [
     ["prospect-offer", "named-offers", "## With NAMED OFFERS or APPROVED TERMS"],
+    ["prospect-offer", "commitment", "## A job the founder takes over"],
     ["prospect-offer-judge", "named-offers", "## Scores"],
     ["call-brief", "call-guide", "- discovery:"],
   ] as const;
@@ -153,8 +154,11 @@ describe("loadPrompt — optional sections", () => {
       expect(loadPrompt(name)).toBe(without);
       const withSection = loadPrompt(name, { sections: [section] });
       expect(withSection).toContain(marker);
-      // The whole file, less only its marker lines.
-      expect(withSection).toBe(raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\r?\n/gm, ""));
+      // With every section it has: the whole file, less only its marker lines.
+      const every = [...raw.matchAll(/<!-- when:([a-z-]+) -->/g)].map((m) => m[1]!);
+      expect(loadPrompt(name, { sections: every })).toBe(
+        raw.replace(/^<!-- (?:when:[a-z-]+|end) -->\r?\n/gm, ""),
+      );
       // Cached apart: asking for the section never changes the plain read.
       expect(loadPrompt(name)).toBe(without);
       expect(loadPrompt(name, { sections: ["no-such-section"] })).toBe(without);

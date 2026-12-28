@@ -105,6 +105,7 @@ import {
   autoReplyConfigOf,
   sliceText,
   linkedinTemplatesOf,
+  commitmentOf,
   linkedinWriterOf,
   callsOf,
   defaultPhoneCountry,
@@ -118,6 +119,7 @@ import {
   type LinkedInPendingSend,
 } from "@oneshot-gtm/core";
 import { classifyReplyIntent, complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
+import { commitmentRules } from "./_commitment.ts";
 import { readAutoReply, stopLiveCadences } from "./_auto-reply.ts";
 import { callBriefText, callStepPayload } from "./_calls.ts";
 import {
@@ -4456,7 +4458,10 @@ export function buildFollowUpEmail(opts: {
   hardBanAllow?: (ctx: CadenceContext) => readonly string[];
 }): SequenceStep["builder"] {
   return async (ctx: CadenceContext) => {
-    const system = loadPrompt(opts.promptName, { humanizer: "followup" }) + signatureDirective();
+    const system =
+      loadPrompt(opts.promptName, { humanizer: "followup" }) +
+      signatureDirective() +
+      commitmentRules(ctx.cfg, opts.playName);
     // Optional first-name field: prompt rule lets the LLM occasionally open
     // with the greeting and the name. Absent when name is null / (unknown) / handle.
     const firstName = firstNameFrom(ctx.prospect.name);
@@ -5787,7 +5792,7 @@ async function templateCompany(
   which: "first" | "last",
   now: Date,
 ): Promise<string | null> {
-  if (which !== "first" || linkedinWriterOf(ctx.cfg) === "model") return null;
+  if (which !== "first" || linkedinWriterOf(ctx.cfg, which) === "model") return null;
   const founderText = linkedinTemplatesOf(ctx.cfg).firstMessageFounder;
   if (!founderText || !templatePlaceholders(founderText).includes("company")) return null;
   if (!isFounderOrCeoTitle(effectiveTitle(ctx.prospect))) return null;
@@ -5852,6 +5857,7 @@ async function buildLinkedInMessage(
     playName,
     history: prior,
   });
+  const closesWithoutOffer = which === "last" && emailed && facts.makesOffer && !facts.closeOffer;
   const lines = [
     `FOUNDER: ${ctx.cfg.founderName ?? ""}`,
     ...(ctx.cfg.founderCohort?.trim() ? [`SENDER_COHORT: ${ctx.cfg.founderCohort.trim()}`] : []),
@@ -5883,7 +5889,7 @@ async function buildLinkedInMessage(
         : "last message — a short, graceful close"
     }`,
     ...(which === "last"
-      ? emailed && facts.makesOffer && !facts.closeOffer
+      ? closesWithoutOffer
         ? [
             "NO OFFER: the emails' offer went unanswered and no other passed. Close without naming an outcome, an offer or a goal.",
           ]
@@ -5898,12 +5904,19 @@ async function buildLinkedInMessage(
   const input = lines.join("\n");
   stampLearningInput(learned, input);
   const drafted = await draftWithRepair({
-    system: loadPrompt("linkedin-message"),
+    // A close that must name no job carries no promise about one.
+    system:
+      loadPrompt("linkedin-message") +
+      (closesWithoutOffer ? "" : commitmentRules(ctx.cfg, playName)),
     context: input,
     lint: (text) => [
       ...(which === "first"
         ? lintLinkedInFirstMessage(text, { clause })
-        : lintLinkedInClose(text, { context: input, clause })),
+        : lintLinkedInClose(text, {
+            // A number the commitment gives is the founder's own.
+            context: `${input}\n${commitmentOf(ctx.cfg) ?? ""}`,
+            clause,
+          })),
       // The prompt tells the model not to thank them for connecting; this holds
       // it to that, through a repair round, on the already-connected path only.
       ...(alreadyConnected ? lintAlreadyConnected(text) : []),

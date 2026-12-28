@@ -166,6 +166,8 @@ A step on a channel the person has no address for is skipped, in any cadence.
 
 Every note and message is a template with the person's details filled in. No model writes them, so the same facts always give the same text. Set your own wording on **Setup → LinkedIn copy**; a step you leave blank uses the default.
 
+The last message is the one that names an offer. To have the model write that one from the person's offer and [what you answer for](./prompt-inputs.md), and keep templates for the rest, choose **Templates, and the model for the last message** there, or set `linkedin.writer` to `"model-last"`.
+
 | Step                                    | Used when                                                             | Default                                                                                                                                            |
 | --------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Connection request                      | we know why they surfaced                                             | `Hi {first_name}, saw {evidence}. Would be good to connect.`                                                                                       |

@@ -27,26 +27,25 @@ export function LinkedInTemplatesSection({ cfg, onDirtyChange }: SectionProps) {
     validate: linkedinSectionErrors,
     onDirtyChange,
   });
-  const byModel = s.values.writer === "model";
+  const hints: Record<LinkedInWriterChoice, string> = {
+    template: "Each note and message is the template for its step, filled in.",
+    model: "The model writes each note and message. The templates below are kept, unused.",
+    "model-last":
+      "The model writes the last message, from this person's offer and what you answer for. The rest are the templates below.",
+  };
 
   return (
     <SectionShell
       {...s.shell}
       lede="The text of every LinkedIn note and message, in place of model-written copy. A blank step uses the default shown in it."
     >
-      <Field
-        label="Written by"
-        hint={
-          byModel
-            ? "The model writes each note and message. The templates below are kept, unused."
-            : "Each note and message is the template for its step, filled in."
-        }
-      >
+      <Field label="Written by" hint={hints[s.values.writer]}>
         <Select
           value={s.values.writer}
           onChange={(e) => s.set("writer", e.target.value as LinkedInWriterChoice)}
         >
           <option value="template">Templates (default)</option>
+          <option value="model-last">Templates, and the model for the last message</option>
           <option value="model">Model</option>
         </Select>
       </Field>

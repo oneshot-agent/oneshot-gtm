@@ -61,6 +61,7 @@ import {
   type QueueRow,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
+import { commitmentRules } from "./_commitment.ts";
 import { allowedSpanPattern, firstNameFrom, lintEmail, voiceBlock } from "./_lib.ts";
 import { callTechniqueBlock, callTechniqueFor } from "./_call-technique.ts";
 import { queueRowEmail } from "./_first-call.ts";
@@ -644,9 +645,9 @@ function briefInputs(input: BriefInput) {
     ...(angleBlock ? ["", angleBlock] : []),
     ...(voice ? ["", voice.text] : []),
   ].join("\n");
-  const system = fitted
-    ? loadPrompt("call-brief", { sections: ["call-guide"] })
-    : loadPrompt("call-brief");
+  const system =
+    (fitted ? loadPrompt("call-brief", { sections: ["call-guide"] }) : loadPrompt("call-brief")) +
+    commitmentRules(cfg, playName);
   // The facts the brief lists are part of what it says: with none, the key is as it was.
   const facts = checkedEvidence(offer);
   const contextKey = createHash("sha256")

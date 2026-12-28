@@ -132,7 +132,7 @@ const {
   sequenceOfferRecord,
   writeSequenceOffer,
 } = await import("../src/_sequence-offer.ts");
-const { OFFER_PROMPT_VERSION, offerBlock, offerProductHash, offerSetForDraft } =
+const { commitmentHash, OFFER_PROMPT_VERSION, offerBlock, offerProductHash, offerSetForDraft } =
   await import("../src/_prospect-offer.ts");
 
 const PLAY = "seq-offer-play";
@@ -979,6 +979,13 @@ describe("the close offer", () => {
     // The founder's own stands whatever its label.
     const own = { ...weak, editedBy: "founder" as const };
     expect(pickCloseOffer({ ...r, offerCandidates: [active, own] }, cfg)?.offer).toBe(second.offer);
+    // One written before today's commitment, or under another, is written again; the founder's own stays.
+    const promise = { ...cfg, commitment: "If it is late, you don't pay." };
+    const stamped = { ...r.offerCandidates[1]!, commitmentHash: commitmentHash(promise)! };
+    expect(pickCloseOffer(r, promise)).toBeNull();
+    expect(pickCloseOffer({ ...r, offerCandidates: [active, stamped] }, promise)).toBe(stamped);
+    expect(pickCloseOffer({ ...r, offerCandidates: [active, stamped] }, cfg)).toBeNull();
+    expect(pickCloseOffer({ ...r, offerCandidates: [active, own] }, promise)).not.toBeNull();
   });
 
   it("with none to pick, writes one around every offer already made and the thread", async () => {
