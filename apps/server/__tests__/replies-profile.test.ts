@@ -24,6 +24,7 @@ vi.mock("@oneshot-gtm/core", () => ({
   replyAvoidTermsOf: () => [],
   replyContextVersion: () => "context",
 }));
+vi.mock("../src/api/mailboxes.ts", () => ({ mailboxInboxView: () => ({}) }));
 vi.mock("../src/api/inbox.ts", () => ({
   listInboxRoute: async () => Response.json(mocks.inbox),
 }));

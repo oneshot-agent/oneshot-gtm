@@ -41,10 +41,13 @@ export const mailboxHash = (value: string): string =>
   createHash("sha256").update(value).digest("hex").slice(0, 32);
 
 /**
- * Which threads to read: every one, or the threads whose inbound mail is matched
+ * Which threads to read: every one, a single one, or the threads whose inbound mail is matched
  * to a prospect plus the named ones and those stored or changed since a time.
  */
-export type MailboxThreadScope = "all" | { keys?: string[]; storedSince?: string };
+export type MailboxThreadScope =
+  | "all"
+  | { only: string }
+  | { keys?: string[]; storedSince?: string };
 
 /** Workspace-local storage. No credentials and no global/shared database. */
 export class MailboxStore {
@@ -240,6 +243,7 @@ export class MailboxStore {
   /** Every message of the threads in `scope`, unordered. */
   inThreads(scope: MailboxThreadScope): MailboxMessage[] {
     if (scope === "all") return this.all();
+    if ("only" in scope) return this.thread(scope.only);
     const rows = this.db
       .query(
         `SELECT data FROM mailbox_messages WHERE thread_key IN (

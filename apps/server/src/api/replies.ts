@@ -169,7 +169,7 @@ export async function replyThreadRoute(req: Request) {
     const viewer = linkedInViewer(req);
     const key = new URL(req.url).searchParams.get("key");
     const t = thread(key, viewer);
-    if (t.mailboxThreadKey) await refreshMailboxThread(req, t.mailboxThreadKey);
+    if (t.mailboxThreadKey) refreshMailboxThread(t.mailboxThreadKey);
     return jsonResponse(withProspect(thread(key, viewer)), 200, req);
   } catch (e) {
     return failure(req, e);

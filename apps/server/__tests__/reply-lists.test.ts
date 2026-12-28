@@ -113,6 +113,25 @@ it("opens an unmatched thread in full, with mail that arrived since it was liste
   expect((await open("email:default:mailbox:nowhere")).status).toBe(400);
 });
 
+it("reads and saves only the thread it opens", async () => {
+  const id = ledger.upsertProspect({ email: "known@example.org", name: "Known" });
+  const known = receive("known", { prospectId: id });
+  const other = receive("other", { prospectId: id });
+  await listed();
+  for (const name of ["known", "other"])
+    receive(`${name}-later`, {
+      threadKey: `mailbox:${name}`,
+      prospectId: id,
+      at: "2026-12-01T11:00:00.000Z",
+    });
+  const read = vi.spyOn(ledger.mailboxes, "inThreads");
+  const t = await body<ReplyThread>(open(known));
+  expect(t.messages).toHaveLength(2);
+  expect(t.matchedProspect?.name).toBe("Known");
+  expect(read.mock.results.flatMap((r) => r.value)).toHaveLength(2);
+  expect(review.get(other)?.messages).toHaveLength(1);
+});
+
 it("moves a thread to the default list once it is matched", async () => {
   const key = receive("stranger");
   expect((await unmatched()).map((t) => t.key)).toEqual([key]);

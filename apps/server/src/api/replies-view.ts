@@ -33,6 +33,7 @@ import type {
 import { backfillStatus } from "../linkedin-backfill.ts";
 import { linkedInViewer } from "../members.ts";
 import * as inboxApi from "./inbox.ts";
+import { mailboxInboxView } from "./mailboxes.ts";
 
 import { emailThreads } from "@oneshot-gtm/shared-types";
 
@@ -515,9 +516,15 @@ async function collectEmail(req: Request, workspace: string, mailbox: string[] |
   return { inbox, incoming, prospects };
 }
 
-/** Save the current state of one mailbox thread. */
-export async function refreshMailboxThread(req: Request, threadKey: string): Promise<void> {
-  if (!demoMode()) await collectEmail(req, currentWorkspaceName(), [threadKey]);
+/** Save the current state of one mailbox thread, reading no other conversation. */
+export function refreshMailboxThread(threadKey: string): void {
+  if (demoMode()) return;
+  const workspace = currentWorkspaceName();
+  const { mailboxThreads } = mailboxInboxView({ only: threadKey });
+  saveThreads(
+    emailThreads({ replies: [], conversations: [], hasMore: false, mailboxThreads }, workspace),
+    workspace,
+  );
 }
 
 /**
