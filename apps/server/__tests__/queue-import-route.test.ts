@@ -18,6 +18,7 @@ type Row = {
 
 let enqueueResult: number | null = 51;
 let existing: Row | null = null;
+let companyRows: Array<{ own: number; taken: number; status: string }> = [];
 const calls = {
   enqueue: [] as Array<Record<string, unknown>>,
   status: [] as Array<Record<string, unknown>>,
@@ -44,6 +45,7 @@ vi.mock("@oneshot-gtm/core", async () => {
         return enqueueResult;
       },
       getQueueRowByDedupe: () => existing,
+      companyQueueRows: () => companyRows,
       setQueueStatus: (input: Record<string, unknown>) => {
         calls.status.push(input);
       },
@@ -240,6 +242,23 @@ describe("POST /api/queue/import", () => {
       expect(calls.enqueue).toHaveLength(2);
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses a company worked here for another audience, and takes one only rejected there", async () => {
+    try {
+      companyRows = [
+        { own: 1, taken: 0, status: "rejected" },
+        { own: 0, taken: 1, status: "rejected" },
+      ];
+      const refused = await importQueueRowRoute(req(good));
+      expect(refused.status).toBe(409);
+      expect(((await refused.json()) as { error: string }).error).toContain("another audience");
+      expect(calls.enqueue).toHaveLength(0);
+      companyRows[1]!.taken = 0;
+      expect((await importQueueRowRoute(req(good))).status).toBe(201);
+    } finally {
+      companyRows = [];
     }
   });
 

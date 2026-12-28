@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  companyDedupeKey,
+  isAudienceRetryKey,
   WORKSPACE_SPECIFIC_PAYLOAD_KEYS,
   portableQueuePayload,
 } from "../src/queue-portable.ts";
@@ -65,10 +65,10 @@ it("leaves behind research the source workspace's budget refused, and carries re
   expect(portableQueuePayload(real)).toEqual(real);
 });
 
-it("a row found again for an audience arrives under the company's own key, and without the audience", () => {
-  expect(companyDedupeKey("list-page:acme.example@finance")).toBe("list-page:acme.example");
-  expect(companyDedupeKey("list-page:acme.example")).toBe("list-page:acme.example");
-  expect(companyDedupeKey("email:dana@acme.example")).toBe("email:dana@acme.example");
+it("knows a company found again for an audience, and leaves the audience behind on a move", () => {
+  expect(isAudienceRetryKey("list-page:acme.example@finance")).toBe(true);
+  expect(isAudienceRetryKey("list-page:acme.example")).toBe(false);
+  expect(isAudienceRetryKey("email:dana@acme.example")).toBe(false);
   expect(
     portableQueuePayload({ name: "Dana", audience: "finance", audienceEvidence: "has a CFO" }),
   ).toEqual({ name: "Dana" });

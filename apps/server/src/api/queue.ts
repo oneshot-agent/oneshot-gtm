@@ -54,7 +54,7 @@ import {
 import {
   drainQueue,
   isDudDomain,
-  companyDedupeKey,
+  isAudienceRetryKey,
   portableQueuePayload,
   rankPendingRows,
   type RankableRow,
@@ -1634,8 +1634,7 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
     return jsonResponse({ error: "valid community thread required" }, 400, req);
   const notes = `moved from ${movedFrom.workspace}`;
   const ledger = getLedger();
-  // The audience it was worked in stays behind, so its key is the company's own again.
-  const dedupeKey = companyDedupeKey(body.dedupeKey.trim());
+  const dedupeKey = body.dedupeKey.trim();
   const moveId = typeof body.movedFrom.moveId === "string" ? body.movedFrom.moveId : null;
   if (reported && (!moveId || typeof body.toLedger !== "string")) {
     return jsonResponse(
@@ -1689,9 +1688,17 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
       landed();
       return moveId ? ledger.asNamedImport(movedFrom, write) : write();
     });
+  // The company may be worked here for an audience, under a key of its own.
+  const refuseWorkedCompany = (): void => {
+    const other = ledger
+      .companyQueueRows([playName], dedupeKey)
+      .find((r) => !r.own && (r.taken || r.status !== "rejected"));
+    if (other) throw new Refused("this company is already worked here for another audience");
+  };
   let inserted: number | null;
   try {
     inserted = writing(() => {
+      refuseWorkedCompany();
       const id = ledger.enqueueTarget({
         playName,
         payload,
@@ -1724,6 +1731,7 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
   let reopened: number;
   try {
     reopened = writing(() => {
+      refuseWorkedCompany();
       const existing = ledger.getQueueRowByDedupe(playName, dedupeKey);
       if (!existing) throw new Refused("could not enqueue the row");
       if (
@@ -1982,6 +1990,16 @@ export async function moveQueueRowRoute(
   }
   if (!portableOf(row)) {
     return jsonResponse({ error: "row payload is not a JSON object" }, 400, req);
+  }
+  if (isAudienceRetryKey(row.dedupe_key)) {
+    return jsonResponse(
+      {
+        error:
+          "this company was found again for another audience, and such a row cannot be moved; add the person in the other workspace instead",
+      },
+      409,
+      req,
+    );
   }
 
   // The destination must exist, not be us, run, and be able to report.

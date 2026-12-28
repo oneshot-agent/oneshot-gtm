@@ -380,6 +380,15 @@ describe("POST /api/queue/:id/move", () => {
     expect(statusCalls).toEqual([]);
   });
 
+  it("refuses a company found again for another audience, and writes nothing", async () => {
+    row!.dedupe_key = "list-page:acme.example@finance";
+    const res = await moveQueueRowRoute(req({ workspace: "alpha" }), { id: "746" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/another audience/);
+    expect(importBodies).toEqual([]);
+    expect(statusCalls).toEqual([]);
+  });
+
   it("restores the row as its reservation found it when the destination refuses", async () => {
     row!.notes = "looks good";
     importReply = {
