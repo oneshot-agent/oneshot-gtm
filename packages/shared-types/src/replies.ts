@@ -72,6 +72,8 @@ export interface ReplyThread {
   /** True when the displayed email history spans multiple provider threads. */
   combinedEmailHistory?: boolean;
   messages: ReplyMessage[];
+  /** A list row only: the last message is shortened and drafts are blanked. Load the thread to open it. */
+  summary?: true;
   lastActivityAt: string;
   archivedAt: string | null;
   snoozedUntil: string | null;
@@ -150,6 +152,10 @@ export interface RepliesResult {
   workspace: string;
   hasMore: boolean;
   error?: string;
+}
+/** Email from people no prospect is matched to, as summaries (`ReplyThread.summary`). */
+export interface UnmatchedRepliesResult {
+  threads: ReplyThread[];
 }
 export interface ReplyStateRequest {
   key: string;

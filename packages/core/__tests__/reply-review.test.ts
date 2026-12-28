@@ -181,3 +181,55 @@ it("keeps uncertain sends and prevents a second send or stale autosave", () => {
   expect(() => store.saveDrafts(t.key, draft(), 1)).toThrow("changed");
   expect(store.beginSend(t.key, send, 1).status).toBe("sent");
 });
+
+describe("listing and saving many conversations", () => {
+  const named = (key: string, over: Partial<ReplyThread> = {}) => ({ ...thread(), key, ...over });
+
+  it("lists by prospect match and by what can still be drafted", () => {
+    store.upsertMany([
+      { scope: "email", thread: named("matched") },
+      { scope: "email", thread: named("unmatched", { prospectId: null }) },
+      { scope: "email", thread: named("automatic", { prospectId: null, canGenerate: false }) },
+      { scope: "email", thread: named("old", { lastActivityAt: "2026-01-01T00:00:00Z" }) },
+      { scope: "email", thread: named("undated", { lastActivityAt: "someday" }) },
+      { scope: "other", thread: named("elsewhere") },
+    ]);
+    const keys = (filter?: Parameters<typeof store.list>[2]) =>
+      store
+        .list("email", now, filter)
+        .map((t) => t.key)
+        .toSorted();
+    expect(keys()).toHaveLength(5);
+    expect(keys({ matched: true })).toEqual(["matched", "old", "undated"]);
+    expect(keys({ matched: false })).toEqual(["automatic", "unmatched"]);
+    expect(keys({ draftableSince: "2026-09-01T00:00:00Z" })).toEqual([
+      "matched",
+      "undated",
+      "unmatched",
+    ]);
+  });
+
+  it("writes only conversations that changed", () => {
+    const items = ["a", "b"].map((key) => ({ scope: "email", thread: named(key) }));
+    store.upsertMany(items);
+    const writes = () => store.db.query<{ n: number }, []>("SELECT total_changes() AS n").get()!.n;
+    const before = writes();
+    store.upsertMany(items);
+    store.upsert("email", items[0]!.thread);
+    expect(writes()).toBe(before);
+    store.upsertMany([items[0]!, { scope: "email", thread: named("b", { subject: "Changed" }) }]);
+    expect(writes()).toBe(before + 1);
+    expect(store.get("b")?.subject).toBe("Changed");
+  });
+
+  it("still brings back an archived conversation when a reply arrives", () => {
+    const t = named("a");
+    store.upsertMany([{ scope: "email", thread: t }]);
+    store.setState("a", "archive", ["in-1"], now);
+    store.upsertMany([{ scope: "email", thread: t }]);
+    expect(store.get("a", now)?.archivedAt).not.toBeNull();
+    const reply = { ...t.messages[0]!, id: "in-2", at: new Date(now + 1000).toISOString() };
+    store.upsertMany([{ scope: "email", thread: { ...t, messages: [...t.messages, reply] } }]);
+    expect(store.get("a", now)?.archivedAt).toBeNull();
+  });
+});

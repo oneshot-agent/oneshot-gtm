@@ -547,6 +547,13 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
       "type": "index",
     },
     {
+      "name": "mailbox_messages_matched",
+      "sql": "CREATE INDEX mailbox_messages_matched ON mailbox_messages(thread_key)
+       WHERE direction = 'inbound' AND prospect_id IS NOT NULL",
+      "tbl_name": "mailbox_messages",
+      "type": "index",
+    },
+    {
       "name": "mailbox_messages_rfc",
       "sql": "CREATE INDEX mailbox_messages_rfc ON mailbox_messages(identity_id, message_id)",
       "tbl_name": "mailbox_messages",

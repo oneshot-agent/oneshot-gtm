@@ -40,6 +40,12 @@ export interface MailboxCheckpoint {
 export const mailboxHash = (value: string): string =>
   createHash("sha256").update(value).digest("hex").slice(0, 32);
 
+/**
+ * Which threads to read: every one, or the threads whose inbound mail is matched
+ * to a prospect plus the named ones and those with a message stored since a time.
+ */
+export type MailboxThreadScope = "all" | { keys?: string[]; storedSince?: string };
+
 /** Workspace-local storage. No credentials and no global/shared database. */
 export class MailboxStore {
   /** Initialize the workspace-local mailbox tables and compatibility columns. */
@@ -84,6 +90,11 @@ export class MailboxStore {
     db.exec(
       `CREATE INDEX IF NOT EXISTS mailbox_messages_unsubscribe ON mailbox_messages(prospect_id)
        WHERE direction = 'inbound' AND json_extract(data, '$.kind') = 'unsubscribe'`,
+    );
+    // Matched threads are a small share of a mailbox: most mail has no prospect.
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS mailbox_messages_matched ON mailbox_messages(thread_key)
+       WHERE direction = 'inbound' AND prospect_id IS NOT NULL`,
     );
   }
 
@@ -221,6 +232,21 @@ export class MailboxStore {
         )
         .all(...identityIds) as { data: string }[]
     ).map((r) => JSON.parse(r.data));
+  }
+
+  /** Every message of the threads in `scope`, unordered. */
+  inThreads(scope: MailboxThreadScope): MailboxMessage[] {
+    if (scope === "all") return this.all();
+    const rows = this.db
+      .query(
+        `SELECT data FROM mailbox_messages WHERE thread_key IN (
+           SELECT thread_key FROM mailbox_messages WHERE direction='inbound' AND prospect_id IS NOT NULL
+           UNION SELECT value FROM json_each(?)
+           UNION SELECT thread_key FROM mailbox_messages
+             WHERE rowid IN (SELECT rowid FROM mailbox_messages WHERE stored_at>=?))`,
+      )
+      .all(JSON.stringify(scope.keys ?? []), scope.storedSince ?? null) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data));
   }
 
   /** Return all stored mailbox messages with the newest first. */

@@ -9,12 +9,35 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReplyRowLabel } from "../src/components/ReplyRowLabel.tsx";
 import {
+  mergeReplies,
+  needsUnmatchedEmail,
   replyHasLabel,
   replyInTab,
   replyInView,
   replyLabelOptions,
   replyNeedsAttention,
 } from "../src/lib/replies.ts";
+
+describe("unmatched email", () => {
+  it("is asked for only by the filters that show it", () => {
+    for (const match of ["matched", "missing-identity", "no-prospect", "ambiguous", "unassigned"])
+      expect(needsUnmatchedEmail(match, "all")).toBe(false);
+    expect(needsUnmatchedEmail("all", "all")).toBe(true);
+    expect(needsUnmatchedEmail("no-match", "email")).toBe(true);
+    expect(needsUnmatchedEmail("no-match", "linkedin")).toBe(false);
+  });
+  it("merges newest first and keeps the full copy of a thread just matched", () => {
+    const row = (key: string, day: number, over: Partial<ReplyThread> = {}) =>
+      ({ key, lastActivityAt: `2026-12-0${day}T00:00:00Z`, ...over }) as ReplyThread;
+    const full = row("moved", 2, { prospectId: 7 });
+    const merged = mergeReplies(
+      [full, row("listed", 1)],
+      [row("new", 3, { summary: true }), row("moved", 2, { summary: true })],
+    );
+    expect(merged.map((t) => t.key)).toEqual(["new", "moved", "listed"]);
+    expect(merged[1]).toBe(full);
+  });
+});
 
 describe("unified reply views", () => {
   it("removes snoozed conversations from attention and restores them when due", () => {

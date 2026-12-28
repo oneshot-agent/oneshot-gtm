@@ -1302,8 +1302,9 @@ export class LinkedInInboxStore {
   ): Map<string, StoredLinkedInReplyLabel> {
     const rows = this.db
       .query<MessageIntentRow, [string, string]>(
-        `SELECT mi.* FROM message_intents mi
-          JOIN messages m ON m.account_key = mi.account_key AND m.id = mi.message_id
+        // CROSS JOIN: the conversation's messages first, not every label on the account.
+        `SELECT mi.* FROM messages m
+          CROSS JOIN message_intents mi ON m.account_key = mi.account_key AND m.id = mi.message_id
           WHERE m.account_key = ? AND m.conversation_id = ? AND mi.intent IS NOT NULL`,
       )
       .all(accountKey, conversationId);

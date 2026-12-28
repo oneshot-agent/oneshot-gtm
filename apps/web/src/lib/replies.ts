@@ -4,6 +4,21 @@ import {
   type ReplyIntent,
   type ReplyThread,
 } from "@oneshot-gtm/shared-types";
+/**
+ * The match filters that show email no prospect is matched to. The default
+ * list has every other conversation, so only these load it.
+ */
+export function needsUnmatchedEmail(match: string, channel: string): boolean {
+  return channel !== "linkedin" && (match === "all" || match === "no-match");
+}
+/** Both lists as one, newest first. A thread in both was just matched: the full copy wins. */
+export function mergeReplies(listed: ReplyThread[], unmatched: ReplyThread[]): ReplyThread[] {
+  if (!unmatched.length) return listed;
+  const keys = new Set(listed.map((t) => t.key));
+  return [...listed, ...unmatched.filter((t) => !keys.has(t.key))].toSorted((a, b) =>
+    b.lastActivityAt.localeCompare(a.lastActivityAt),
+  );
+}
 export type ReplyView = "inbox" | "snoozed" | "archived";
 export function replyInView(
   t: Pick<ReplyThread, "archivedAt" | "snoozedUntil">,

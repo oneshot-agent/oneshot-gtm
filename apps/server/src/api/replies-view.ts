@@ -17,12 +17,18 @@ import {
   sameLinkedInMessageCopy,
   carryReplacedLinkedInAttendees,
 } from "@oneshot-gtm/core";
-import type { LinkedInMessage, LinkedInThreadRecord, LinkedInViewer } from "@oneshot-gtm/core";
+import type {
+  LinkedInMessage,
+  LinkedInThreadRecord,
+  LinkedInViewer,
+  MailboxThreadScope,
+} from "@oneshot-gtm/core";
 import type {
   InboxResult,
   ReplyMessage,
   RepliesResult,
   ReplyThread,
+  UnmatchedRepliesResult,
 } from "@oneshot-gtm/shared-types";
 import { backfillStatus } from "../linkedin-backfill.ts";
 import { linkedInViewer } from "../members.ts";
@@ -255,12 +261,31 @@ function loadProspectsMap(
   return out;
 }
 
-interface ThreadContextShared {
+/** What every thread's version reads alike, loaded once for a batch. */
+export interface ThreadContextShared {
   cfg: ReturnType<typeof loadConfig>;
   brief: string | null;
   learning: number;
   avoidTerms: ReturnType<typeof replyAvoidTermsOf>;
   prospects: Map<number, ReturnType<ReturnType<typeof getLedger>["getProspectById"]>>;
+}
+
+export function sharedThreadContext(
+  threads: readonly ReplyThread[],
+  workspace: string,
+): ThreadContextShared {
+  const cfg = loadConfig();
+  return {
+    cfg,
+    brief: productBriefText(cfg),
+    learning: guidanceVersionOrZero(),
+    avoidTerms: replyAvoidTermsOf(cfg),
+    prospects: loadProspectsMap(
+      threads
+        .filter((t) => t.prospectId != null && t.workspace === workspace)
+        .map((t) => t.prospectId!),
+    ),
+  };
 }
 
 export function threadContextVersion(
@@ -312,65 +337,41 @@ function guidanceVersionOrZero(): number {
 
 /**
  * When every conversation was last read into the review store (0: not since
- * boot). A member's list leaves out other members' LinkedIn accounts, so it
- * does not count.
+ * boot). A member's list leaves out other members' LinkedIn accounts, and the
+ * default list leaves out unmatched mailbox threads, so neither counts.
  */
 let collectedAt = 0;
 export function repliesCollectedAt(): number {
   return collectedAt;
 }
 
+const MAILBOX_READ_KEY = "replies:mailbox-read-at";
+/** A stored message can still be reclassified for a while: read that much again. */
+const MAILBOX_READ_OVERLAP_MS = 86_400_000;
+
 /**
- * Every conversation the request's member may see, saved to the review store
- * first. `viewer` null lists every LinkedIn account's conversations: only the
- * background pre-draft passes it, and it returns nothing to a browser.
+ * The mailbox threads that changed since they were last all read into the
+ * review store. Everything the first time; the time is kept in the ledger, so
+ * a restart does not read the whole mailbox again.
  */
-export async function collectReplies(
-  req: Request,
-  viewer: LinkedInViewer | null = linkedInViewer(req),
-): Promise<RepliesResult> {
-  const inbox: InboxResult =
-    Object.hasOwn(inboxApi, "collectInbox") && typeof inboxApi.collectInbox === "function"
-      ? await inboxApi.collectInbox()
-      : ((await (await inboxApi.listInboxRoute(req)).json()) as InboxResult);
-  const workspace = currentWorkspaceName();
-  if (demoMode()) {
-    const linkedin =
-      demoFixture<Pick<RepliesResult, "threads" | "accounts">>("linkedin-replies.json");
-    return {
-      threads: [...emailThreads(inbox, workspace), ...(linkedin?.threads ?? [])].toSorted((a, b) =>
-        b.lastActivityAt.localeCompare(a.lastActivityAt),
-      ),
-      accounts: linkedin?.accounts ?? [],
-      mailboxes: inbox.mailboxes ?? [],
-      workspace,
-      hasMore: inbox.hasMore,
-      error: inbox.error,
-    };
-  }
-  const ledger = getLedger();
+function newMailboxThreads(): MailboxThreadScope {
+  const at = getLedger().mailboxes?.state<string>(MAILBOX_READ_KEY);
+  return at
+    ? { storedSince: new Date(Date.parse(at) - MAILBOX_READ_OVERLAP_MS).toISOString() }
+    : "all";
+}
+
+/** The email conversations behind `scope`, read from the mailboxes and the ledger. */
+async function readInbox(req: Request, scope: MailboxThreadScope): Promise<InboxResult> {
+  return Object.hasOwn(inboxApi, "collectInbox") && typeof inboxApi.collectInbox === "function"
+    ? await inboxApi.collectInbox(scope)
+    : ((await (await inboxApi.listInboxRoute(req)).json()) as InboxResult);
+}
+
+/** Save freshly read conversations, with the version their drafts are checked against. */
+function saveThreads(incoming: ReplyThread[], workspace: string): ThreadContextShared["prospects"] {
   const review = getReplyReviewStore();
-  const incoming = [
-    ...emailThreads(inbox, workspace, (email) => ledger.getProspectByEmail(email)?.id ?? null),
-    ...linkedInThreads(
-      viewer ?? undefined,
-      carryOverReplacedChats(replacedLinkedInChats(getLinkedInInboxStore(), viewer ?? undefined)),
-    ),
-  ];
-  // Hoist config, brief, learning guidance version, and prospect lookups out of
-  // the per-thread loop, and commit all upserts in a single SQLite transaction.
-  const cfg = loadConfig();
-  const incomingProspectIds = incoming
-    .filter((t) => t.prospectId != null && t.workspace === workspace)
-    .map((t) => t.prospectId!);
-  const prospects = loadProspectsMap(incomingProspectIds, ledger);
-  const sharedCtx: ThreadContextShared = {
-    cfg,
-    brief: productBriefText(cfg),
-    learning: guidanceVersionOrZero(),
-    avoidTerms: replyAvoidTermsOf(cfg),
-    prospects,
-  };
+  const sharedCtx = sharedThreadContext(incoming, workspace);
   const toUpsert: Array<{ scope: string; thread: ReplyThread }> = [];
   for (const t of incoming) {
     t.contextVersion = threadContextVersion(t, workspace, sharedCtx);
@@ -381,44 +382,22 @@ export async function collectReplies(
   } else {
     for (const item of toUpsert) review.upsert(item.scope, item.thread);
   }
-  if (!viewer || viewer.onlyUser) collectedAt = Date.now();
-  // Retain older unmatched email threads even after they leave the live provider window.
-  const matchedInboundIds = new Set(
-    incoming
-      .filter((t) => t.channel === "email" && t.prospectId != null)
-      .flatMap((t) => t.messages.filter((m) => m.direction === "inbound").map((m) => m.id)),
-  );
-  const retainedEmail = review
-    .list(`email:${workspace}`)
-    .filter(
-      (t) =>
-        t.prospectId != null ||
-        !t.messages.some((m) => m.direction === "inbound" && matchedInboundIds.has(m.id)),
-    );
-  const linkedInKeys = incoming.filter((t) => t.channel === "linkedin").map((t) => t.key);
-  const linkedInByKey =
-    typeof review.getMany === "function"
-      ? review.getMany(linkedInKeys)
-      : new Map(
-          linkedInKeys
-            .map((key) => [key, review.get(key)] as const)
-            .filter((entry): entry is readonly [string, ReplyThread] => entry[1] != null),
-        );
-  const threads = [
-    ...retainedEmail,
-    ...linkedInKeys.map((key) => linkedInByKey.get(key)!).filter(Boolean),
-  ];
+  return sharedCtx.prospects;
+}
+
+/** Name the prospect a listed conversation belongs to, from its current record. */
+function applyProspects(
+  threads: ReplyThread[],
+  workspace: string,
+  prospects: ThreadContextShared["prospects"],
+): void {
   // Batch-load any retained email prospect IDs not already in `prospects`.
   const missingIds = threads
     .filter(
       (t) => t.prospectId != null && t.workspace === workspace && !prospects.has(t.prospectId),
     )
     .map((t) => t.prospectId!);
-  if (missingIds.length > 0) {
-    for (const [id, p] of loadProspectsMap(missingIds, ledger)) {
-      prospects.set(id, p);
-    }
-  }
+  for (const [id, p] of loadProspectsMap(missingIds)) prospects.set(id, p);
   for (const t of threads) {
     // Resolve saved conversations against this workspace only, including records
     // outside the live provider window and fields cleared since the last sync.
@@ -437,6 +416,158 @@ export async function collectReplies(
       t.profileUrl = t.profileUrl || prospect?.linkedin_url || null;
     }
   }
+}
+
+/** `t` with its prospect's current name, company and profile. */
+export function withProspect(t: ReplyThread): ReplyThread {
+  applyProspects([t], currentWorkspaceName(), new Map());
+  return t;
+}
+
+const newestFirst = (threads: ReplyThread[]): ReplyThread[] =>
+  threads.toSorted((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+
+/** Longer than any list preview, with the quoted mail below it cut off. */
+const SUMMARY_BODY_CHARS = 300;
+
+/** Enough to show that a draft exists. */
+const mark = (text: string) => (text.trim() ? "…" : "");
+
+/** What the list shows of a conversation: `replyThreadRoute` returns the rest. */
+function summarize(t: ReplyThread): ReplyThread {
+  const last = t.messages.findLast((m) => !m.deleted) ?? t.messages.at(-1);
+  const {
+    email: _email,
+    contextVersion: _version,
+    matchedProspect: _prospect,
+    mailboxThreadKey: _mailbox,
+    ...rest
+  } = t;
+  return {
+    ...rest,
+    summary: true,
+    contextVersion: "",
+    messages: last ? [{ ...last, body: last.body.slice(0, SUMMARY_BODY_CHARS) }] : [],
+    drafts: t.drafts && {
+      ...t.drafts,
+      read: "",
+      steer: "",
+      moves: {},
+      originals: { direct: "", technical: "", warm: "" },
+      edits: {
+        direct: mark(t.drafts.edits.direct),
+        technical: mark(t.drafts.edits.technical),
+        warm: mark(t.drafts.edits.warm),
+      },
+    },
+  };
+}
+
+/**
+ * Email no prospect is matched to, as summaries. A sending mailbox holds tens
+ * of thousands of these, so the default list leaves them out and this one
+ * sends only what a list row shows.
+ */
+export async function collectUnmatchedReplies(req: Request): Promise<UnmatchedRepliesResult> {
+  // A demo's default list already holds every conversation.
+  if (demoMode()) return { threads: [] };
+  const workspace = currentWorkspaceName();
+  const { incoming } = await collectEmail(req, workspace, "new");
+  const matchedInboundIds = new Set(
+    incoming
+      .filter((t) => t.prospectId != null)
+      .flatMap((t) => t.messages.filter((m) => m.direction === "inbound").map((m) => m.id)),
+  );
+  // An unmatched thread stays listed after it leaves the live provider window,
+  // unless the same reply is now in a matched one.
+  const threads = getReplyReviewStore()
+    .list(`email:${workspace}`, Date.now(), { matched: false })
+    .filter(
+      (t) =>
+        t.prospectId == null &&
+        !t.messages.some((m) => m.direction === "inbound" && matchedInboundIds.has(m.id)),
+    );
+  applyProspects(threads, workspace, new Map());
+  return { threads: newestFirst(threads).map(summarize) };
+}
+
+/**
+ * Read the email conversations and save them. Mailbox threads matched to a
+ * prospect are always read; `mailbox` adds the ones named, or with "new" every
+ * one that changed since they were last all read.
+ */
+async function collectEmail(req: Request, workspace: string, mailbox: string[] | "new") {
+  const startedAt = new Date().toISOString();
+  const inbox = await readInbox(req, mailbox === "new" ? newMailboxThreads() : { keys: mailbox });
+  const ledger = getLedger();
+  const incoming = emailThreads(
+    inbox,
+    workspace,
+    (email) => ledger.getProspectByEmail(email)?.id ?? null,
+  );
+  const prospects = saveThreads(incoming, workspace);
+  if (mailbox === "new") ledger.mailboxes?.setState(MAILBOX_READ_KEY, startedAt);
+  return { inbox, incoming, prospects };
+}
+
+/** Save the current state of one mailbox thread. */
+export async function refreshMailboxThread(req: Request, threadKey: string): Promise<void> {
+  if (!demoMode()) await collectEmail(req, currentWorkspaceName(), [threadKey]);
+}
+
+/**
+ * Every conversation with a prospect and every LinkedIn one the request's
+ * member may see, saved to the review store first. Email from anyone else is
+ * `collectUnmatchedReplies`. `viewer` null lists every LinkedIn account's
+ * conversations: only the background pre-draft passes it, and it returns
+ * nothing to a browser. `mailbox` is as for `collectEmail`.
+ */
+export async function collectReplies(
+  req: Request,
+  viewer: LinkedInViewer | null = linkedInViewer(req),
+  mailbox: string[] | "new" = [],
+): Promise<RepliesResult> {
+  const workspace = currentWorkspaceName();
+  if (demoMode()) {
+    const inbox = await readInbox(req, "all");
+    const linkedin =
+      demoFixture<Pick<RepliesResult, "threads" | "accounts">>("linkedin-replies.json");
+    return {
+      threads: [...emailThreads(inbox, workspace), ...(linkedin?.threads ?? [])].toSorted((a, b) =>
+        b.lastActivityAt.localeCompare(a.lastActivityAt),
+      ),
+      accounts: linkedin?.accounts ?? [],
+      mailboxes: inbox.mailboxes ?? [],
+      workspace,
+      hasMore: inbox.hasMore,
+      error: inbox.error,
+    };
+  }
+  const { inbox, prospects } = await collectEmail(req, workspace, mailbox);
+  const review = getReplyReviewStore();
+  const linkedIn = linkedInThreads(
+    viewer ?? undefined,
+    carryOverReplacedChats(replacedLinkedInChats(getLinkedInInboxStore(), viewer ?? undefined)),
+  );
+  for (const [id, p] of saveThreads(linkedIn, workspace)) prospects.set(id, p);
+  if (mailbox === "new" && (!viewer || viewer.onlyUser)) collectedAt = Date.now();
+  const matchedEmail = review
+    .list(`email:${workspace}`, Date.now(), { matched: true })
+    .filter((t) => t.prospectId != null);
+  const linkedInKeys = linkedIn.map((t) => t.key);
+  const linkedInByKey =
+    typeof review.getMany === "function"
+      ? review.getMany(linkedInKeys)
+      : new Map(
+          linkedInKeys
+            .map((key) => [key, review.get(key)] as const)
+            .filter((entry): entry is readonly [string, ReplyThread] => entry[1] != null),
+        );
+  const threads = [
+    ...matchedEmail,
+    ...linkedInKeys.map((key) => linkedInByKey.get(key)!).filter(Boolean),
+  ];
+  applyProspects(threads, workspace, prospects);
   // Every member sees which accounts are connected and whether they work:
   // a workspace may send from any of them. Import detail and provider errors
   // go to the member who connected the account, like its messages.
@@ -470,7 +601,7 @@ export async function collectReplies(
       };
     });
   return {
-    threads: threads.toSorted((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+    threads: newestFirst(threads),
     accounts,
     mailboxes: inbox.mailboxes ?? [],
     workspace,

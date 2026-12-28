@@ -33,7 +33,7 @@ const restoreConversationMock = vi.fn();
 const inboxArchivesMock = vi.fn(() => new Map<number, string>());
 const mailboxGetMock = vi.fn();
 const ledger = {
-  mailboxes: { get: mailboxGetMock, all: () => [] },
+  mailboxes: { get: mailboxGetMock, inThreads: () => [] },
   listInboxArchives: inboxArchivesMock,
   archiveInboxConversation: archiveConversationMock,
   restoreInboxConversation: restoreConversationMock,

@@ -37,6 +37,8 @@ import { replyCompany, replyPreview } from "../lib/replyPreview.ts";
 import { timeAgo } from "../lib/cn.ts";
 import { readOnly } from "../lib/readOnly.ts";
 import {
+  mergeReplies,
+  needsUnmatchedEmail,
   replyHasLabel,
   replyInTab,
   replyLabelOptions,
@@ -82,7 +84,23 @@ function InboxPage() {
     setEditingMailbox(missing?.identityId ?? null);
     void navigate({ to: "/inbox", search: {}, replace: true });
   }, [connect, inbox.data, inbox.isFetching, navigate]);
-  const threads = inbox.data?.threads ?? EMPTY_THREADS;
+  const wantsUnmatched = !IS_DEMO && needsUnmatchedEmail(match, channel);
+  const unmatched = useQuery({
+    queryKey: ["replies", "unmatched"],
+    queryFn: api.unmatchedReplies,
+    enabled: wantsUnmatched,
+    refetchInterval: 60_000,
+  });
+  const threads = useMemo(
+    () =>
+      mergeReplies(
+        inbox.data?.threads ?? EMPTY_THREADS,
+        (wantsUnmatched && unmatched.data?.threads) || EMPTY_THREADS,
+      ),
+    [inbox.data, unmatched.data, wantsUnmatched],
+  );
+  const loading = inbox.isLoading || (wantsUnmatched && unmatched.isLoading);
+  const loadError = inbox.error ?? (wantsUnmatched ? unmatched.error : null);
   const searchLower = search.toLowerCase();
   const scoped = useMemo(
     () =>
@@ -111,7 +129,7 @@ function InboxPage() {
         inbox.data?.mailboxes.length ? api.mailboxRefresh() : Promise.resolve(),
         api.linkedinAction({ action: "refresh" }),
       ]);
-      await inbox.refetch();
+      await Promise.all([inbox.refetch(), wantsUnmatched ? unmatched.refetch() : undefined]);
       for (const r of results)
         if (r.status === "rejected")
           toast.error(
@@ -329,9 +347,9 @@ function InboxPage() {
           ))}
         </div>
       </div>
-      {(inbox.error || inbox.data?.error) && (
+      {(loadError || inbox.data?.error) && (
         <p role="alert" className="px-6 py-3 text-[12px] text-ink-blocked-2">
-          {inbox.error?.message ?? inbox.data?.error}. Saved conversations remain available.
+          {loadError?.message ?? inbox.data?.error}. Saved conversations remain available.
         </p>
       )}
       <div className={`replies-workspace ${selected ? "has-selection" : ""}`}>
@@ -359,7 +377,7 @@ function InboxPage() {
                 queueScrollTop.current = event.currentTarget.scrollTop;
             }}
           >
-            {inbox.isLoading ? (
+            {loading ? (
               <p className="replies-empty">Loading conversations…</p>
             ) : visible.length === 0 ? (
               <p className="replies-empty">
@@ -476,11 +494,10 @@ function InboxPage() {
           }}
         >
           {selected ? (
-            <ThreadRow
+            <SelectedThread
               key={selected.key}
               thread={selected}
-              expanded
-              onToggle={() => {
+              onClose={() => {
                 restoreQueueFocus.current = true;
                 setExpanded(null);
               }}
@@ -874,6 +891,40 @@ function LinkedInConnections({ accounts }: { accounts: LinkedInAccountView[] }) 
         </div>
       </div>
     </details>
+  );
+}
+
+/** The open conversation. A list summary is loaded in full before anything can act on it. */
+function SelectedThread({ thread, onClose }: { thread: ReplyThread; onClose: () => void }) {
+  const full = useQuery({
+    queryKey: ["replies", "thread", thread.key],
+    queryFn: () => api.replyThread(thread.key),
+    enabled: !!thread.summary,
+    refetchInterval: 60_000,
+  });
+  const t = thread.summary ? full.data : thread;
+  if (t) return <ThreadRow thread={t} expanded onToggle={onClose} />;
+  return (
+    <article className="replies-thread">
+      <div className="replies-thread-header">
+        <button
+          type="button"
+          className="replies-back"
+          onClick={onClose}
+          aria-label="Back to conversations"
+        >
+          <ArrowLeft size={18} />
+        </button>
+        <div className="replies-recipient">
+          <h2>
+            <Pii kind="name">{thread.name}</Pii>
+          </h2>
+          <p role={full.error ? "alert" : "status"}>
+            {full.error?.message ?? "Loading conversation…"}
+          </p>
+        </div>
+      </div>
+    </article>
   );
 }
 

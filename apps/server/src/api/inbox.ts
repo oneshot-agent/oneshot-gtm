@@ -12,6 +12,7 @@ import {
   resolveIdentities,
   sqliteToIso,
   trackSend,
+  type MailboxThreadScope,
   type ReplyKind,
   notifySlackBounceRecorded,
   notifySlackReplyReceived,
@@ -163,7 +164,10 @@ function fetchLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox
   return promise;
 }
 
-export async function collectInbox(): Promise<InboxResult> {
+/** `mailboxThreads` limits the synced mailbox threads read; everything else is always listed. */
+export async function collectInbox(
+  mailboxThreads: MailboxThreadScope = "all",
+): Promise<InboxResult> {
   const ledger = getLedger();
 
   let emails: LiveInbox["emails"];
@@ -192,7 +196,7 @@ export async function collectInbox(): Promise<InboxResult> {
       // degraded twice over. Return the error state alone.
     }
     return {
-      ...mailboxInboxView(),
+      ...mailboxInboxView(mailboxThreads),
       replies: [],
       conversations,
       hasMore: false,
@@ -385,7 +389,7 @@ export async function collectInbox(): Promise<InboxResult> {
       )
       .filter((c) => c.items.some((i) => i.kind === "reply")),
     hasMore,
-    ...mailboxInboxView(),
+    ...mailboxInboxView(mailboxThreads),
   };
 }
 
