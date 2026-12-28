@@ -127,7 +127,7 @@ describe("results by audience", () => {
     db.close();
     return prospectId;
   };
-  const reply = (prospectId: number, kind: string, intent: string | null, at: string) => {
+  const reply = (prospectId: number, kind: string | null, intent: string | null, at: string) => {
     const db = raw();
     db.query(
       `INSERT INTO inbox_replies(id, thread_key, prospect_id, from_email, body, received_at, kind, intent)
@@ -166,6 +166,34 @@ describe("results by audience", () => {
       expect.objectContaining({ audience: "b", name: "Second", people: 1, replied: 0, labels: [] }),
       expect.objectContaining({ audience: null, name: null, people: 1 }),
     ]);
+  });
+
+  it("reads the latest reply by its instant, an old or half-labelled one too", async () => {
+    const one = contacted("one@acme.example", "a", 1);
+    reply(one, "human", "not_now", "2026-12-01T12:00:00+02:00");
+    reply(one, "human", "interested", "2026-12-01T11:00:00Z");
+    const two = contacted("two@beta.example", "a", 1);
+    reply(two, "human", "__triage_pending__", "2026-12-01T10:00:00Z");
+    const three = contacted("three@gamma.example", "a", 1);
+    reply(three, null, null, "2026-12-01T10:00:00Z");
+    expect((await read())[0]).toMatchObject({
+      replied: 3,
+      labels: [
+        { label: null, count: 2 },
+        { label: "interested", count: 1 },
+      ],
+    });
+  });
+
+  it("puts a person under the audience of the row sent last, whichever was queued first", async () => {
+    const id = contacted("one@acme.example", "a", 1);
+    const older = queue({ email: "one@acme.example", audience: "b" });
+    ledger.setQueueProspectId(older, id);
+    ledger.setQueueStatus({ id: older, status: "sent" });
+    const db = raw();
+    db.query("UPDATE target_queue SET sent_at = '2026-12-01T10:00:00Z' WHERE id = ?").run(older);
+    db.close();
+    expect(await read()).toEqual([expect.objectContaining({ audience: "a", people: 1 })]);
   });
 
   it("keeps someone whose send was marked replied since", async () => {

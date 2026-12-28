@@ -111,6 +111,12 @@ describe("a queue row's audience", () => {
     expect(pending).toContain('<option value="">None</option>');
   });
 
+  it("still lets a row leave the last audience once it is removed", () => {
+    const html = render({ payload: { audience: "old-one" } }, {});
+    expect(html).toContain("old-one (removed)");
+    expect(html).toContain('<option value="">None</option>');
+  });
+
   it("shows nothing in a workspace without audiences", () => {
     expect(render({ payload: {} }, {})).toBe("");
   });

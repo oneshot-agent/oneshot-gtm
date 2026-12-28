@@ -48,7 +48,11 @@ export function portableQueuePayload(payload: unknown): Record<string, unknown> 
   return out;
 }
 
-/** A row's key without the audience a company was found again for (`list-page:<company>@<audience>`). */
-export function companyDedupeKey(dedupeKey: string): string {
-  return dedupeKey.startsWith("list-page:") ? dedupeKey.split("@", 1)[0]! : dedupeKey;
+/**
+ * True for a company found again for another audience (`list-page:<company>@<audience>`).
+ * Such a row stays here: elsewhere it would stand beside the row under the
+ * company's own key, and on the way back it would reopen that one instead.
+ */
+export function isAudienceRetryKey(dedupeKey: string): boolean {
+  return dedupeKey.startsWith("list-page:") && dedupeKey.includes("@");
 }

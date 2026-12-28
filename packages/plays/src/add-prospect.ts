@@ -2,7 +2,7 @@ import { deepResearchPerson, getLedger, loadConfig } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { type ProfileIntroTarget, runProfileIntro } from "./profile-intro.ts";
 import { generateFitReason } from "./_fit-reason.ts";
-import { queueRowDraftKey } from "./_draft-config.ts";
+import { queueRowAudience, queueRowDraftKey } from "./_draft-config.ts";
 
 const PLAY_NAME = "profile-intro";
 
@@ -271,10 +271,14 @@ export async function runProspectResearch(queueId: number): Promise<void> {
     ) {
       return;
     }
+    // Picked on the queue while the research ran. The draft's key was read
+    // before that, so it reads stale for the audience it was not written for.
+    const audience = queueRowAudience(fresh);
     ledger.updateQueuePayload({
       id: queueId,
       payload: {
         ...target,
+        ...(audience ? { audience } : {}),
         ...(fitReason ? { fitReason, fitReasonSource: "generated" as const } : {}),
         ...(JSON.parse(fresh.payload_json).businessAddress
           ? { businessAddress: JSON.parse(fresh.payload_json).businessAddress }

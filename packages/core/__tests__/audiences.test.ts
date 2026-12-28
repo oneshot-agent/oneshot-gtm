@@ -206,6 +206,14 @@ describe("sharing out the day's first messages", () => {
     expect(groups(rows)).toBe("babb");
   });
 
+  it("still counts a message whose row was rejected after it went out", () => {
+    const sent = add("a-sent", "a");
+    ledger.setQueueStatus({ id: sent, status: "sent" });
+    ledger.setQueueStatus({ id: sent, status: "rejected" });
+    fill("ab");
+    expect(groups(ledger.dequeueApproved({ playName: PLAY, limit: 1, shares: equal }))).toBe("b");
+  });
+
   it("counts the rows another drain holds", () => {
     fill("aabb");
     expect(groups(ledger.dequeueApproved({ playName: PLAY, limit: 1, shares: equal }))).toBe("a");
@@ -229,7 +237,10 @@ describe("sharing out the day's first messages", () => {
     add("list-page:acme.example.other");
     add("list-page:acme.exampleA");
     const found = ledger.companyQueueRows([PLAY], "list-page:acme.example");
-    expect(found.map((r) => r.audience)).toEqual([null, "b"]);
+    expect(found.map((r) => [r.audience, r.own])).toEqual([
+      [null, 1],
+      ["b", 0],
+    ]);
     expect(ledger.companyQueueRows(["show-hn"], "list-page:acme.example")).toEqual([]);
     const id = add("list-page:beta.example", "a");
     const taken = () => ledger.companyQueueRows([PLAY], "list-page:beta.example")[0]!.taken;

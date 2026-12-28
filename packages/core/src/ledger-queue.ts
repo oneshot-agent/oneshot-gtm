@@ -1674,15 +1674,15 @@ export class QueueStore {
    * `<key>@<audience>` for each audience it was worked in, also one that has
    * since been renamed or removed. `taken` for a row that was sent, also when
    * rejected since, and for one moved to another workspace: its rejection is
-   * the move, not a verdict.
+   * the move, not a verdict. `own` for the row under the company's own key.
    */
   companyQueueRows(
     playNames: readonly string[],
     dedupeKey: string,
-  ): Array<{ status: QueueStatus; audience: string | null; taken: number }> {
+  ): Array<{ status: QueueStatus; audience: string | null; taken: number; own: number }> {
     return this.db
       .query(
-        `SELECT status, ${ROW_AUDIENCE} AS audience,
+        `SELECT status, ${ROW_AUDIENCE} AS audience, dedupe_key = ?2 AS own,
                 (sent_at IS NOT NULL OR EXISTS (
                   SELECT 1 FROM queue_moves m WHERE m.queue_id = target_queue.id
                      AND m.state IN ('pending', 'imported'))) AS taken
@@ -1694,6 +1694,7 @@ export class QueueStore {
       status: QueueStatus;
       audience: string | null;
       taken: number;
+      own: number;
     }>;
   }
 
@@ -1720,7 +1721,7 @@ export class QueueStore {
           .query(
             `SELECT ${group} AS audience, COUNT(*) AS n FROM target_queue
               WHERE channel IS NOT 'call'
-                AND ((status = 'sent' AND sent_at >= ?)
+                AND (sent_at >= ?
                   OR (status = 'approved' AND sent_at IS NULL AND drain_claimed_at >= ?))
               GROUP BY 1`,
           )

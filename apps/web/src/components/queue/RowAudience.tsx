@@ -29,7 +29,7 @@ export function RowAudience({ row }: { row: QueueRowView }) {
     <div className="flex flex-col gap-1 text-[12.5px] leading-5 text-ink-muted">
       <div className="flex items-center gap-2">
         <span>Audience</span>
-        {row.status === "pending" && audiences.length > 0 ? (
+        {row.status === "pending" ? (
           <Select
             aria-label="Audience"
             className="max-w-[260px]"

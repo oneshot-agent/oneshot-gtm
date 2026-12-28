@@ -361,6 +361,22 @@ describe("ensureQueueRowOffer", () => {
     });
   });
 
+  it.each([
+    ["moved to another audience meanwhile, reads the row as it is", null, "b", true],
+    ["refused with its audience unchanged, reads the offer written for it", "a", "a", false],
+  ])("a row %s", async (_name, before, after, live) => {
+    const offer = { offer: "x", steps: "a, b" };
+    ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: true });
+    ledger.patchLiveQueuePayload.mockReturnValueOnce(false);
+    const stored = { name: "Dana", audience: after };
+    ledger.getQueueRow.mockReturnValueOnce({ id: 7, payload_json: JSON.stringify(stored) });
+    const read = { name: "Dana", ...(before ? { audience: before } : {}) };
+    const out = await ensureQueueRowOffer({ ...row, payload_json: JSON.stringify(read) });
+    expect(JSON.parse(out.payload_json)).toEqual(
+      live ? stored : { ...read, offer, offerCandidates: [offer] },
+    );
+  });
+
   it("drops the skip when an offer is written", async () => {
     const offer = { offer: "x", steps: "a, b" };
     ensureOfferSet.mockResolvedValue({ offer, candidates: [offer], changed: true });

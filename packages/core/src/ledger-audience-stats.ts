@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { CALL_CONVERSATION_OUTCOMES, type AudienceStats } from "@oneshot-gtm/shared-types";
+import { INBOX_REPLY_TRIAGE_PENDING } from "./ledger-inbox.ts";
 import { ROW_AUDIENCE } from "./ledger-queue.ts";
 import { toSqliteUtc } from "./time.ts";
 
@@ -20,11 +21,16 @@ export function audienceStats(db: Database, opts: { sinceIso?: string } = {}): A
            FROM sequence_events WHERE status IN ('sent', 'delivered', 'replied')
           GROUP BY prospect_id HAVING first_at >= ?1
        ), latest AS (
-         SELECT prospect_id, MAX(id) AS id FROM target_queue
-          WHERE status = 'sent' AND prospect_id IN (SELECT prospect_id FROM touched)
-          GROUP BY prospect_id
+         SELECT prospect_id, id FROM (
+           SELECT prospect_id, id, ROW_NUMBER() OVER (
+                    PARTITION BY prospect_id ORDER BY julianday(sent_at) DESC, id DESC) AS nth
+             FROM target_queue
+            WHERE (status = 'sent' OR sent_at IS NOT NULL)
+              AND prospect_id IN (SELECT prospect_id FROM touched))
+          WHERE nth = 1
        ), answers AS (
-         SELECT prospect_id, intent, received_at AS at FROM inbox_replies WHERE kind = 'human'
+         SELECT prospect_id, NULLIF(intent, ?3) AS intent, received_at AS at
+           FROM inbox_replies WHERE COALESCE(kind, 'human') = 'human'
          UNION ALL
          SELECT prospect_id, intent, occurred_at FROM channel_events WHERE event_type = 'reply'
        )
@@ -34,7 +40,7 @@ export function audienceStats(db: Database, opts: { sinceIso?: string } = {}): A
               touched.emails AS emails,
               (SELECT COUNT(*) FROM answers a WHERE a.prospect_id = p.id) AS answers,
               (SELECT a.intent FROM answers a WHERE a.prospect_id = p.id
-                ORDER BY a.at DESC LIMIT 1) AS label,
+                ORDER BY julianday(a.at) DESC LIMIT 1) AS label,
               (SELECT COUNT(*) FROM calls c
                 WHERE c.prospect_id = p.id AND c.outcome IS NOT NULL) AS calls,
               (SELECT COUNT(*) FROM calls c WHERE c.prospect_id = p.id
@@ -43,7 +49,7 @@ export function audienceStats(db: Database, opts: { sinceIso?: string } = {}): A
          JOIN latest ON latest.prospect_id = touched.prospect_id
          JOIN prospects p ON p.id = touched.prospect_id`,
     )
-    .all(since, spoke) as Array<{
+    .all(since, spoke, INBOX_REPLY_TRIAGE_PENDING) as Array<{
     audience: string | null;
     firm: string;
     emails: number;
