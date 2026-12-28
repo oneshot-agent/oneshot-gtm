@@ -1573,6 +1573,13 @@ export type FitReasonSource = "company-gate" | "person-gate" | "generated" | "no
 export const TITLE_COMPANY_FLAG = "title-company-conflict";
 
 /**
+ * The draft flag, and the drain's hold code, of a first email not written
+ * because the company's research has not been read (`requireCompanyResearch`).
+ * It blocks a send: regenerating reads the company and clears it.
+ */
+export const COMPANY_UNREAD_FLAG = "company-unread";
+
+/**
  * Draft flags that HOLD a draft from auto-send but are deliberately overridable
  * by a founder on a manual "send this one". They mean "needs a human glance,"
  * not "broken copy." Unlike lint flags (em-dash, rule-of-three, …) or dedup

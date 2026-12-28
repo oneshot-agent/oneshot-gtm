@@ -37,6 +37,7 @@ const NAMED: Record<string, string> = {
   "email-at-former-employer": "their address is at a company they have left",
   "email-mismatch": "the address matches none of their current companies",
   "title-company-conflict": "their title names another employer",
+  "company-unread": "nothing is known about their company yet",
   "already-enrolled": "already in a cadence",
   "already-contacted": "already contacted",
   "off-icp": "off ICP",

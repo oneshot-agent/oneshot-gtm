@@ -28,6 +28,7 @@ import {
   resolveTriggerOverlay,
   type QueueRow,
   titleCompanyHold,
+  triggerConfigForSource,
   withDeadline,
 } from "@oneshot-gtm/core";
 import {
@@ -132,6 +133,33 @@ export function needsCompanyResearch(playName: string, payload: JsonRecord): boo
   if (prior && typeof prior === "object" && skippedForCost(prior)) return true;
   const at = prior && typeof prior === "object" ? Date.parse(String(prior["researchedAt"])) : NaN;
   return !(Number.isFinite(at) && Date.now() - at < RESEARCH_RETRY_AFTER_MS);
+}
+
+/** False when the finder the row came from has company research switched off. */
+function finderReadsCompanies(source: string | null | undefined): boolean {
+  return triggerConfigForSource(source)?.["productResearch"] !== false;
+}
+
+/**
+ * True when the workspace asks for the company's research before a first
+ * email is written (`requireCompanyResearch`) and this row has none it can
+ * use. Never for a row with no company to read, or a finder with research off.
+ */
+export function companyUnread(
+  row: Pick<QueueRow, "play_name" | "payload_json" | "source">,
+  cfg: { requireCompanyResearch?: unknown } = loadConfig(),
+): boolean {
+  if (cfg.requireCompanyResearch !== true || productResearchSkipsPlay(row.play_name)) return false;
+  const payload = parsePayload(row);
+  if (!payload || (!queueRowCompanyDomain(payload) && !companyName(payload))) return false;
+  const status = (payload["productResearch"] as JsonRecord | null | undefined)?.["status"];
+  return status !== "complete" && status !== "partial" && finderReadsCompanies(row.source);
+}
+
+/** True when a read of the row's company came back empty in the last day: another would too. */
+export function companyReadFailed(row: Pick<QueueRow, "play_name" | "payload_json">): boolean {
+  const payload = parsePayload(row);
+  return !!payload && !!payload["productResearch"] && !needsCompanyResearch(row.play_name, payload);
 }
 
 /** What one company read gave the row. */
@@ -275,8 +303,9 @@ const readsRunning = new Set<number>();
 export const DRAIN_RESEARCH_WAIT_MS = 60_000;
 
 /**
- * Company research the finder's budget refused, read for a batch about to be
- * drafted. Only a stored refusal asks for it: a finder may have research off.
+ * Company research the finder never bought (its budget refused it, or the run
+ * ended first), read for a batch about to be drafted. A row whose finder has
+ * research off is left alone, and so is one whose read brought something back.
  * A row with an offer is left alone: new research rewrites a reviewed offer.
  * `tried` are the rows a read was started for: their draft must not buy it
  * again. `running` is a read that outlived the wait, for the caller to keep its spend
@@ -288,7 +317,8 @@ export async function researchRefusedRows(
   const wanted = rows.filter((row) => {
     const payload = parsePayload(row);
     const prior = payload?.["productResearch"] as JsonRecord | undefined;
-    if (!payload || !prior || !skippedForCost(prior)) return false;
+    if (!payload || !finderReadsCompanies(row.source)) return false;
+    if (prior && prior["status"] !== "unavailable") return false;
     // Another process asking for the same read is refused by its payment hold.
     if (readsRunning.has(row.id)) return false;
     if (payload["offer"] && playMakesOffer(row.play_name)) return false;
@@ -367,7 +397,14 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   const stored = parsePayload(row);
   if (!stored) return row;
   try {
-    if (!playMakesOffer(row.play_name)) return row;
+    if (!playMakesOffer(row.play_name)) {
+      if (!opts.research || !finderReadsCompanies(row.source)) return row;
+      // No offer to write, but its first email is written from the company too.
+      const read = await researchQueueRowCompany(row, stored, opts);
+      if (!read.researched) return row;
+      const live = read.written ? getLedger().getQueueRow(row.id)?.payload_json : undefined;
+      return { ...row, payload_json: live ?? JSON.stringify(read.payload) };
+    }
     const researched = opts.research
       ? await researchQueueRowCompany(row, stored, opts)
       : { payload: stored, written: false };
