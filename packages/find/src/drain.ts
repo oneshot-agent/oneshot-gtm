@@ -330,7 +330,7 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         continue;
       }
       const unread = !accepted && channelOf(row.channel) === "email" && companyUnread(row);
-      if (unread && !opts.dryRun && companyReadPending(row, researchTried.has(row.id))) {
+      if (unread && !opts.dryRun && companyReadPending(row)) {
         defer("their company is still being read");
         continue;
       }

@@ -150,6 +150,31 @@ describe("drain research", () => {
       expect(row(id).status).toBe("approved");
     });
 
+    it("leaves approved the rows whose read is slow or never got its turn", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const land: Array<() => void> = [];
+      try {
+        read.mockImplementation(
+          () =>
+            new Promise((resolve) =>
+              land.push(() => resolve({ dossier, costUsd: 0.01, cached: false })),
+            ),
+        );
+        const ids = Array.from({ length: 6 }, () => approve({}));
+        const done = drain();
+        await vi.waitFor(() => expect(land).toHaveLength(5));
+        await vi.advanceTimersByTimeAsync(DRAIN_RESEARCH_WAIT_MS);
+        const out = await done;
+        expect(run).not.toHaveBeenCalled();
+        expect(out.deferred).toBe(6);
+        expect(ids.map((id) => row(id).status)).toEqual(ids.map(() => "approved"));
+      } finally {
+        for (const finish of land) finish();
+        await vi.waitFor(() => expect(release).toHaveBeenCalled());
+        vi.useRealTimers();
+      }
+    });
+
     it("hands back a row with an offer and one with a title conflict, never waiting on a read", async () => {
       makesOffer = true;
       const offered = approve({ offer: { offer: "x", steps: "a" } });

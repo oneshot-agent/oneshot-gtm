@@ -151,14 +151,21 @@ export function companyUnread(
   return status !== "complete" && status !== "partial" && finderReadsCompanies(row.source);
 }
 
-/** Whether a later drain could still find the row read: a read runs, or broke without an answer. */
-export function companyReadPending(
-  row: Pick<QueueRow, "id" | "play_name" | "payload_json">,
-  tried: boolean,
-): boolean {
-  if (readsRunning.has(row.id)) return true;
+/** Whether the drain reads this row's company before drafting it. */
+function drainReadsCompany(row: QueueRow): boolean {
   const payload = parsePayload(row);
-  return tried && !!payload && needsCompanyResearch(row.play_name, payload);
+  if (!payload || !finderReadsCompanies(row.source)) return false;
+  const status = (payload["productResearch"] as JsonRecord | null | undefined)?.["status"];
+  if (status !== undefined && status !== "unavailable") return false;
+  if (payload["offer"] && playMakesOffer(row.play_name)) return false;
+  // Held for the founder before it is sent, and the company may be the wrong one.
+  if (titleCompanyHold(payload)) return false;
+  return needsCompanyResearch(row.play_name, payload);
+}
+
+/** Whether a later drain may still find the row read: its read runs, broke, or never got its turn. */
+export function companyReadPending(row: QueueRow): boolean {
+  return readsRunning.has(row.id) || drainReadsCompany(row);
 }
 
 /** What one company read gave the row. */
@@ -313,18 +320,8 @@ export const DRAIN_RESEARCH_WAIT_MS = 60_000;
 export async function researchRefusedRows(
   rows: readonly QueueRow[],
 ): Promise<{ rows: QueueRow[]; tried: Set<number>; running: Promise<unknown> | null }> {
-  const wanted = rows.filter((row) => {
-    const payload = parsePayload(row);
-    const prior = payload?.["productResearch"] as JsonRecord | undefined;
-    if (!payload || !finderReadsCompanies(row.source)) return false;
-    if (prior && prior["status"] !== "unavailable") return false;
-    // Another process asking for the same read is refused by its payment hold.
-    if (readsRunning.has(row.id)) return false;
-    if (payload["offer"] && playMakesOffer(row.play_name)) return false;
-    // Held for the founder before it is sent, and the company may be the wrong one.
-    if (titleCompanyHold(payload)) return false;
-    return needsCompanyResearch(row.play_name, payload);
-  });
+  // Another process asking for the same read is refused by its payment hold.
+  const wanted = rows.filter((row) => !readsRunning.has(row.id) && drainReadsCompany(row));
   const tried = new Set<number>();
   if (wanted.length === 0) return { rows: [...rows], tried, running: null };
   const out = new Map(rows.map((row) => [row.id, row]));
