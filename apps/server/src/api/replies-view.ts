@@ -345,17 +345,22 @@ export function repliesCollectedAt(): number {
   return collectedAt;
 }
 
-const MAILBOX_READ_KEY = "replies:mailbox-read-at";
-/** A stored message can still be reclassified for a while: read that much again. */
+/**
+ * When each mailbox store was last read into the review store. Kept in memory:
+ * the two are separate databases, so after a restart (a restored ledger, say)
+ * the first read must go through every thread again.
+ */
+const mailboxReadAt = new WeakMap<object, string>();
+/** Another process can stamp a message before its write lands: read that much again. */
 const MAILBOX_READ_OVERLAP_MS = 86_400_000;
 
 /**
  * The mailbox threads that changed since they were last all read into the
- * review store. Everything the first time; the time is kept in the ledger, so
- * a restart does not read the whole mailbox again.
+ * review store. Everything the first time after a start.
  */
 function newMailboxThreads(): MailboxThreadScope {
-  const at = getLedger().mailboxes?.state<string>(MAILBOX_READ_KEY);
+  const store = getLedger().mailboxes;
+  const at = store && mailboxReadAt.get(store);
   return at
     ? { storedSince: new Date(Date.parse(at) - MAILBOX_READ_OVERLAP_MS).toISOString() }
     : "all";
@@ -506,7 +511,7 @@ async function collectEmail(req: Request, workspace: string, mailbox: string[] |
     (email) => ledger.getProspectByEmail(email)?.id ?? null,
   );
   const prospects = saveThreads(incoming, workspace);
-  if (mailbox === "new") ledger.mailboxes?.setState(MAILBOX_READ_KEY, startedAt);
+  if (mailbox === "new" && ledger.mailboxes) mailboxReadAt.set(ledger.mailboxes, startedAt);
   return { inbox, incoming, prospects };
 }
 

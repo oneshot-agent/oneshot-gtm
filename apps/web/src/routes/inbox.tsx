@@ -1,5 +1,5 @@
 import { linkedInConnectionView } from "../lib/linkedinConnection.ts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../design/replies.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -73,6 +73,7 @@ function InboxPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editingMailbox, setEditingMailbox] = useState<string | null>(null);
   const { connect } = Route.useSearch();
+  const queryClient = useQueryClient();
   const inbox = useQuery({ queryKey: ["replies"], queryFn: api.replies, refetchInterval: 60_000 });
   useEffect(() => {
     if (!connect || !inbox.data) return;
@@ -129,7 +130,11 @@ function InboxPage() {
         inbox.data?.mailboxes.length ? api.mailboxRefresh() : Promise.resolve(),
         api.linkedinAction({ action: "refresh" }),
       ]);
-      await Promise.all([inbox.refetch(), wantsUnmatched ? unmatched.refetch() : undefined]);
+      await Promise.all([
+        inbox.refetch(),
+        wantsUnmatched ? unmatched.refetch() : undefined,
+        queryClient.invalidateQueries({ queryKey: ["replies", "thread"] }),
+      ]);
       for (const r of results)
         if (r.status === "rejected")
           toast.error(
@@ -173,17 +178,22 @@ function InboxPage() {
     observer.observe(queue);
     return () => observer.disconnect();
   }, []);
-  useLayoutEffect(() => {
-    if (selectedKey && queueRef.current?.clientHeight === 0) {
+  // Narrow layout: the open conversation replaces the list, so focus follows it.
+  const focusDetail = useCallback(() => {
+    if (queueRef.current?.clientHeight === 0)
       detailRef.current
         ?.querySelector<HTMLElement>(".replies-thread-body")
         ?.focus({ preventScroll: true });
-    } else if (!selectedKey && restoreQueueFocus.current) {
+  }, []);
+  useLayoutEffect(() => {
+    if (selectedKey) {
+      focusDetail();
+    } else if (restoreQueueFocus.current) {
       const button = selectedButtonRef.current;
       (button?.isConnected ? button : queueRef.current)?.focus({ preventScroll: true });
       restoreQueueFocus.current = false;
     }
-  }, [selectedKey]);
+  }, [selectedKey, focusDetail]);
   return (
     <div className={`replies-page ${selected ? "has-selection" : ""}`}>
       <div
@@ -497,6 +507,7 @@ function InboxPage() {
             <SelectedThread
               key={selected.key}
               thread={selected}
+              onLoaded={focusDetail}
               onClose={() => {
                 restoreQueueFocus.current = true;
                 setExpanded(null);
@@ -895,7 +906,16 @@ function LinkedInConnections({ accounts }: { accounts: LinkedInAccountView[] }) 
 }
 
 /** The open conversation. A list summary is loaded in full before anything can act on it. */
-function SelectedThread({ thread, onClose }: { thread: ReplyThread; onClose: () => void }) {
+function SelectedThread({
+  thread,
+  onClose,
+  onLoaded,
+}: {
+  thread: ReplyThread;
+  onClose: () => void;
+  /** A summary's full conversation is on the page: once per opening, not per poll. */
+  onLoaded: () => void;
+}) {
   const full = useQuery({
     queryKey: ["replies", "thread", thread.key],
     queryFn: () => api.replyThread(thread.key),
@@ -903,6 +923,10 @@ function SelectedThread({ thread, onClose }: { thread: ReplyThread; onClose: () 
     refetchInterval: 60_000,
   });
   const t = thread.summary ? full.data : thread;
+  const loadedKey = thread.summary ? full.data?.key : undefined;
+  useLayoutEffect(() => {
+    if (loadedKey) onLoaded();
+  }, [loadedKey, onLoaded]);
   if (t) return <ThreadRow thread={t} expanded onToggle={onClose} />;
   return (
     <article className="replies-thread">

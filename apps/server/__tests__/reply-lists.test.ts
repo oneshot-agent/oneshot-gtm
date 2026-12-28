@@ -135,6 +135,44 @@ it("reads the whole mailbox once, then only threads with newly stored mail", asy
   expect(read.mock.results[0]!.value).toHaveLength(1);
 });
 
+it("reads an old thread again when its stored mail changed without a new message", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T12:00:00Z") });
+  receive("old", { bounces: [] });
+  receive("untouched", { bounces: [] });
+  expect((await unmatched()).map((t) => t.needsReply)).toEqual([true, true]);
+  vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
+  await unmatched();
+  const message = ledger.mailboxes.get("mailbox:message:old")!;
+  ledger.mailboxes.reclassify(message, "auto", []);
+  const read = vi.spyOn(ledger.mailboxes, "inThreads");
+  expect((await unmatched()).filter((t) => t.needsReply).map((t) => t.name)).toEqual([
+    "untouched@example.org",
+  ]);
+  expect(read.mock.results[0]!.value).toHaveLength(1);
+
+  vi.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+  await unmatched();
+  ledger.mailboxes.markHistoryComplete("mailbox:untouched");
+  await unmatched();
+  expect(read.mock.results.at(-1)!.value).toHaveLength(1);
+});
+
+it("reads the whole mailbox again after a restart, so a restored ledger wins", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T12:00:00Z") });
+  const key = receive("stranger");
+  await unmatched();
+  // The review store keeps a reply the restored ledger does not have.
+  receive("later", { threadKey: "mailbox:stranger", at: "2026-12-01T11:00:00.000Z" });
+  await unmatched();
+  expect(review.get(key)?.messages).toHaveLength(2);
+  ledger.close();
+  ledger = new Ledger(":memory:");
+  receive("stranger");
+  vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
+  await unmatched();
+  expect(review.get(key)?.messages).toHaveLength(1);
+});
+
 it("does not hide an unmatched thread whose new reply the page has not shown", async () => {
   const key = receive("stranger");
   await unmatched();
