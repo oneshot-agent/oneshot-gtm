@@ -8,6 +8,7 @@ vi.mock("../src/linkedin-sync.ts", () => ({ refreshLinkedInInbox: async () => {}
 vi.mock("../src/api/replies-view.ts", () => ({
   collectReplies: (...a: unknown[]) => collect(...a),
   repliesCollectedAt: () => collectedAt,
+  sharedThreadContext: () => ({}),
   threadContextVersion: (t: { contextVersion: string }) => t.contextVersion,
 }));
 vi.mock("@oneshot-gtm/plays", async () => ({
@@ -237,7 +238,7 @@ describe("background reply drafts", () => {
     seed("email:default:next", { lastActivityAt: ago(0.2) });
     const lease = review.claim("generate:email:default:open")!;
     expect(await predraftReplies()).toMatchObject({ drafted: 1, busy: 1 });
-    expect(collect).toHaveBeenCalledWith(expect.any(Request), null);
+    expect(collect).toHaveBeenCalledWith(expect.any(Request), null, "new");
     expect(review.get("email:default:open")!.drafts).toBeNull();
     expect(review.get("email:default:next")!.drafts).toMatchObject({ generated: true });
     review.release("generate:email:default:open", lease);

@@ -40,6 +40,12 @@ export interface MailboxCheckpoint {
 export const mailboxHash = (value: string): string =>
   createHash("sha256").update(value).digest("hex").slice(0, 32);
 
+/**
+ * Which threads to read: every one, or the threads whose inbound mail is matched
+ * to a prospect plus the named ones and those stored or changed since a time.
+ */
+export type MailboxThreadScope = "all" | { keys?: string[]; storedSince?: string };
+
 /** Workspace-local storage. No credentials and no global/shared database. */
 export class MailboxStore {
   /** Initialize the workspace-local mailbox tables and compatibility columns. */
@@ -62,6 +68,9 @@ export class MailboxStore {
       CREATE TABLE IF NOT EXISTS mailbox_state (key TEXT PRIMARY KEY, data TEXT NOT NULL);
     `);
     addColumnIfMissing(db, "mailbox_threads", "last_read_at", "TEXT");
+    // When stored mail changed without a new message: a new classification, or
+    // its history marked complete. `stored_at` stays put, the bounce poll windows on it.
+    addColumnIfMissing(db, "mailbox_threads", "changed_at", "TEXT");
     addColumnIfMissing(db, "mailbox_messages", "needs_processing", "INTEGER NOT NULL DEFAULT 1");
     // When this workspace stored the row, as opposed to `at`, the message's own
     // date. The bounce poll windows on this, so a delivery notice imported by a
@@ -84,6 +93,11 @@ export class MailboxStore {
     db.exec(
       `CREATE INDEX IF NOT EXISTS mailbox_messages_unsubscribe ON mailbox_messages(prospect_id)
        WHERE direction = 'inbound' AND json_extract(data, '$.kind') = 'unsubscribe'`,
+    );
+    // Matched threads are a small share of a mailbox: most mail has no prospect.
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS mailbox_messages_matched ON mailbox_messages(thread_key)
+       WHERE direction = 'inbound' AND prospect_id IS NOT NULL`,
     );
   }
 
@@ -223,6 +237,22 @@ export class MailboxStore {
     ).map((r) => JSON.parse(r.data));
   }
 
+  /** Every message of the threads in `scope`, unordered. */
+  inThreads(scope: MailboxThreadScope): MailboxMessage[] {
+    if (scope === "all") return this.all();
+    const rows = this.db
+      .query(
+        `SELECT data FROM mailbox_messages WHERE thread_key IN (
+           SELECT thread_key FROM mailbox_messages WHERE direction='inbound' AND prospect_id IS NOT NULL
+           UNION SELECT value FROM json_each(?2)
+           UNION SELECT thread_key FROM mailbox_messages
+             WHERE rowid IN (SELECT rowid FROM mailbox_messages WHERE stored_at>=?1)
+           UNION SELECT thread_key FROM mailbox_threads WHERE changed_at>=?1)`,
+      )
+      .all(scope.storedSince ?? null, JSON.stringify(scope.keys ?? [])) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data));
+  }
+
   /** Return all stored mailbox messages with the newest first. */
   all(): MailboxMessage[] {
     return (
@@ -316,7 +346,9 @@ export class MailboxStore {
 
   /** Mark a thread's provider-history import as complete. */
   markHistoryComplete(key: string): void {
-    this.db.query("UPDATE mailbox_threads SET history_complete=1 WHERE thread_key=?").run(key);
+    this.db
+      .query("UPDATE mailbox_threads SET history_complete=1,changed_at=? WHERE thread_key=?")
+      .run(new Date().toISOString(), key);
   }
 
   /** Snapshot-based mutations never hide or read a newly arrived message. */
@@ -399,6 +431,10 @@ export class MailboxStore {
             message.id,
           );
         this.db.query("UPDATE inbox_replies SET kind=? WHERE id=?").run(kind, message.id);
+        if (message.kind !== kind)
+          this.db
+            .query("UPDATE mailbox_threads SET changed_at=? WHERE thread_key=?")
+            .run(new Date().toISOString(), message.threadKey);
       })
       .immediate();
   }

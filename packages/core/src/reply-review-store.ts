@@ -12,7 +12,15 @@ import type {
 import { ReplyLearningStore } from "./reply-learning-store.ts";
 import { sharedDir } from "./shared-db.ts";
 
+/** Which conversations `list` returns: by prospect match, or only ones a reply can be drafted for. */
+export interface ReplyListFilter {
+  matched?: boolean;
+  /** Only conversations that can be drafted, active since this ISO time. */
+  draftableSince?: string;
+}
+
 type Row = {
+  scope: string;
   data: string;
   archived_at: string | null;
   snoozed_until: string | null;
@@ -39,6 +47,8 @@ export class ReplyReviewStore {
       CREATE TABLE IF NOT EXISTS review_sends(id TEXT PRIMARY KEY, thread_key TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS review_carries(from_key TEXT PRIMARY KEY, to_key TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_review_threads_scope ON review_threads(scope);
+      CREATE INDEX IF NOT EXISTS idx_review_threads_matched ON review_threads(scope)
+        WHERE json_extract(data, '$.prospectId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_review_sends_thread_key ON review_sends(thread_key);
     `);
     this.learning = new ReplyLearningStore(this.db);
@@ -135,28 +145,48 @@ export class ReplyReviewStore {
     }
     return out;
   }
-  list(scope: string, now = Date.now()): ReplyThread[] {
+  list(scope: string, now = Date.now(), filter: ReplyListFilter = {}): ReplyThread[] {
+    const where = ["scope=?"];
+    const params = [scope];
+    if (filter.matched != null)
+      where.push(`json_extract(data, '$.prospectId') IS ${filter.matched ? "NOT " : ""}NULL`);
+    if (filter.draftableSince != null) {
+      // A date SQLite cannot read is kept: the caller checks each message itself.
+      where.push(
+        "json_extract(data, '$.canGenerate') AND ifnull(julianday(json_extract(data, '$.lastActivityAt')) >= julianday(?), 1)",
+      );
+      params.push(filter.draftableSince);
+    }
     const rows = this.db
-      .query<Row & { key: string }, [string]>("SELECT * FROM review_threads WHERE scope=?")
-      .all(scope);
+      .query<Row & { key: string }, string[]>(
+        `SELECT * FROM review_threads WHERE ${where.join(" AND ")}`,
+      )
+      .all(...params);
     if (rows.length === 0) return [];
     const sends = this.sentByKeys(rows.map((r) => r.key));
     return rows.map((row) => this.hydrate(row, sends.get(row.key) ?? [], now));
   }
-  private upsertInTransaction(scope: string, t: ReplyThread) {
-    const old = this.row(t.key);
+  /** What saving `t` over `old` writes, and whether it brings a hidden conversation back. */
+  private change(old: Row | null, scope: string, t: ReplyThread) {
     const inbound = t.messages.filter((m) => m.direction === "inbound" && m.human && !m.deleted);
-    const observed: string[] = old ? JSON.parse(old.observed) : [];
+    const observed: string[] = old?.through_at ? JSON.parse(old.observed) : [];
     const wake =
-      old?.through_at &&
+      !!old?.through_at &&
       inbound.some(
         (m) => Date.parse(m.at) >= Date.parse(old.through_at!) && !observed.includes(m.id),
       );
     const { drafts: _drafts, send: _send, ...snapshot } = t;
+    const data = JSON.stringify(snapshot);
+    return { data, wake, unchanged: !!old && !wake && old.scope === scope && old.data === data };
+  }
+  private upsertInTransaction(scope: string, t: ReplyThread) {
+    const old = this.row(t.key);
+    const { data, wake, unchanged } = this.change(old, scope, t);
+    if (unchanged) return;
     this.db
       .query(`INSERT INTO review_threads(key,scope,data,archived_at) VALUES(?,?,?,?)
         ON CONFLICT(key) DO UPDATE SET scope=excluded.scope,data=excluded.data`)
-      .run(t.key, scope, JSON.stringify(snapshot), t.archivedAt);
+      .run(t.key, scope, data, t.archivedAt);
     if (wake)
       this.db
         .query(
@@ -173,10 +203,14 @@ export class ReplyReviewStore {
       .immediate();
   }
   upsertMany(items: ReadonlyArray<{ scope: string; thread: ReplyThread }>) {
-    if (items.length === 0) return;
+    // Most conversations are the same as last time: only the rest take the write lock.
+    const changed = items.filter(
+      ({ scope, thread }) => !this.change(this.row(thread.key), scope, thread).unchanged,
+    );
+    if (changed.length === 0) return;
     this.db
       .transaction(() => {
-        for (const item of items) this.upsertInTransaction(item.scope, item.thread);
+        for (const item of changed) this.upsertInTransaction(item.scope, item.thread);
       })
       .immediate();
   }

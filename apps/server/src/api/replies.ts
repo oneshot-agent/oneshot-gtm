@@ -54,7 +54,13 @@ import {
   resumeLinkedInBackfills,
 } from "../linkedin-backfill.ts";
 import { refreshLinkedInInbox } from "../linkedin-sync.ts";
-import { collectReplies, threadContextVersion } from "./replies-view.ts";
+import {
+  collectReplies,
+  collectUnmatchedReplies,
+  refreshMailboxThread,
+  threadContextVersion,
+  withProspect,
+} from "./replies-view.ts";
 import { sendReplyRoute, archiveInboxConversationRoute } from "./inbox.ts";
 import { mailboxStateRoute } from "./mailboxes.ts";
 import { captureReplyAsk, draftAnswerMatches } from "./code-answers.ts";
@@ -117,7 +123,18 @@ function failure(req: Request, e: unknown) {
   );
 }
 
-const repliesInFlight = new Map<string, Promise<Awaited<ReturnType<typeof collectReplies>>>>();
+const repliesInFlight = new Map<string, Promise<unknown>>();
+
+/** Requests that arrive while the same list is being read share that read. */
+function sharedRead<T>(key: string, read: () => Promise<T>): Promise<T> {
+  const running = repliesInFlight.get(key) as Promise<T> | undefined;
+  if (running) return running;
+  const pending = read().finally(() => {
+    if (repliesInFlight.get(key) === pending) repliesInFlight.delete(key);
+  });
+  repliesInFlight.set(key, pending);
+  return pending;
+}
 
 function viewerCacheKey(viewer: LinkedInViewer): string {
   return viewer.onlyUser ? `u:${viewer.onlyUser}` : "owner";
@@ -129,15 +146,31 @@ export async function repliesRoute(req: Request) {
   );
   try {
     const viewer = linkedInViewer(req);
-    const key = viewerCacheKey(viewer);
-    let pending = repliesInFlight.get(key);
-    if (!pending) {
-      pending = collectReplies(req, viewer).finally(() => {
-        if (repliesInFlight.get(key) === pending) repliesInFlight.delete(key);
-      });
-      repliesInFlight.set(key, pending);
-    }
-    return jsonResponse(await pending, 200, req);
+    const replies = await sharedRead(viewerCacheKey(viewer), () => collectReplies(req, viewer));
+    return jsonResponse(replies, 200, req);
+  } catch (e) {
+    return failure(req, e);
+  }
+}
+
+/** Email with no matched prospect, as list rows: read only when the page's filter asks for it. */
+export async function unmatchedRepliesRoute(req: Request) {
+  try {
+    const replies = await sharedRead("unmatched", () => collectUnmatchedReplies(req));
+    return jsonResponse(replies, 200, req);
+  } catch (e) {
+    return failure(req, e);
+  }
+}
+
+/** One conversation in full, read again from its mailbox first. */
+export async function replyThreadRoute(req: Request) {
+  try {
+    const viewer = linkedInViewer(req);
+    const key = new URL(req.url).searchParams.get("key");
+    const t = thread(key, viewer);
+    if (t.mailboxThreadKey) await refreshMailboxThread(req, t.mailboxThreadKey);
+    return jsonResponse(withProspect(thread(key, viewer)), 200, req);
   } catch (e) {
     return failure(req, e);
   }
@@ -155,7 +188,7 @@ export async function replyStateRoute(req: Request) {
     )
       throw new Error("Invalid conversation state request");
     // Re-read durable inbound state before hiding; never trust the browser's snapshot alone.
-    await collectReplies(req);
+    await collectReplies(req, viewer, t.mailboxThreadKey ? [t.mailboxThreadKey] : []);
     t = thread(b.key, viewer);
     const action = b.action as ReplyStateRequest["action"];
     if (

@@ -37,6 +37,7 @@ import type {
 } from "@oneshot-gtm/shared-types";
 import type {
   RepliesResult,
+  UnmatchedRepliesResult,
   ReplyLearningStatus,
   ReplyLearningUpdate,
   ReplyDraftSet,
@@ -376,6 +377,9 @@ export const api = {
     return getJson<{ receipts: ReceiptView[] }>(`/receipts${qs ? `?${qs}` : ""}`);
   },
   replies: () => getJson<RepliesResult>("/replies"),
+  unmatchedReplies: () => getJson<UnmatchedRepliesResult>("/replies/unmatched"),
+  replyThread: (key: string) =>
+    getJson<ReplyThread>(`/replies/thread?key=${encodeURIComponent(key)}`),
   replyLearning: () => getJson<ReplyLearningStatus>("/replies/learning"),
   updateReplyLearning: (change: ReplyLearningUpdate) =>
     postJson<ReplyLearningStatus>("/replies/learning", change),

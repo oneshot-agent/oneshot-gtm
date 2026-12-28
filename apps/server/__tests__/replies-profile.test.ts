@@ -29,7 +29,7 @@ vi.mock("../src/api/inbox.ts", () => ({
 }));
 vi.mock("../src/linkedin-backfill.ts", () => ({ backfillStatus: () => null }));
 
-const { collectReplies } = await import("../src/api/replies-view.ts");
+const { collectReplies, collectUnmatchedReplies } = await import("../src/api/replies-view.ts");
 const read = () => collectReplies(new Request("http://localhost/api/replies"));
 
 beforeEach(() => {
@@ -138,7 +138,9 @@ describe("current matched contact details", () => {
   });
   it("keeps unmatched legacy email readable without a summary", async () => {
     mocks.stored.get("saved")!.prospectId = null;
-    expect((await read()).threads[0]).toMatchObject({ name: "Ada", matchedProspect: null });
+    const { threads } = await collectUnmatchedReplies(new Request("http://localhost/api/replies"));
+    expect(threads[0]).toMatchObject({ name: "Ada", prospectId: null });
+    expect((await read()).threads).toEqual([]);
     expect(mocks.prospect).not.toHaveBeenCalled();
   });
 });

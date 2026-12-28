@@ -7,7 +7,13 @@ import {
 } from "@oneshot-gtm/core";
 import type { ReplyThread } from "@oneshot-gtm/shared-types";
 import { draftReplyOptions, draftsCurrent, draftsReplaceable } from "./api/replies.ts";
-import { collectReplies, repliesCollectedAt, threadContextVersion } from "./api/replies-view.ts";
+import {
+  collectReplies,
+  repliesCollectedAt,
+  sharedThreadContext,
+  threadContextVersion,
+  type ThreadContextShared,
+} from "./api/replies-view.ts";
 
 /**
  * Generating can take over a minute, so conversations that newly need a reply
@@ -49,7 +55,11 @@ function lastInboundAt(t: ReplyThread): number {
  * while it has no generated set, so two workspaces never draft over each
  * other's.
  */
-export function predraftThread(key: string, workspace = currentWorkspaceName()): ReplyThread {
+export function predraftThread(
+  key: string,
+  workspace = currentWorkspaceName(),
+  shared?: ThreadContextShared,
+): ReplyThread {
   const t = getReplyReviewStore().get(key);
   if (!t) throw new Error("Conversation not found");
   if (t.channel === "email") {
@@ -66,7 +76,7 @@ export function predraftThread(key: string, workspace = currentWorkspaceName()):
     )
       throw new Error("Another workspace's conversation");
   }
-  return { ...t, contextVersion: threadContextVersion(t, workspace) };
+  return { ...t, contextVersion: threadContextVersion(t, workspace, shared) };
 }
 
 /** Still waiting on a reply the founder has not hidden or started sending. */
@@ -83,10 +93,15 @@ function waiting(t: ReplyThread, now: number): boolean {
 }
 
 /** The conversation, read again, when it still needs drafting now. */
-function predraftable(key: string, now: number, workspace: string): ReplyThread | null {
+function predraftable(
+  key: string,
+  now: number,
+  workspace: string,
+  shared?: ThreadContextShared,
+): ReplyThread | null {
   let t: ReplyThread;
   try {
-    t = predraftThread(key, workspace);
+    t = predraftThread(key, workspace, shared);
   } catch {
     return null;
   }
@@ -99,9 +114,13 @@ function predraftable(key: string, now: number, workspace: string): ReplyThread 
 export function predraftCandidates(now = Date.now()): ReplyThread[] {
   const workspace = currentWorkspaceName();
   const review = getReplyReviewStore();
-  return [...review.list(`email:${workspace}`), ...review.list("linkedin")]
-    .filter((t) => waiting(t, now))
-    .flatMap((stored) => predraftable(stored.key, now, workspace) ?? [])
+  const recent = { draftableSince: new Date(now - PREDRAFT_MAX_AGE_MS).toISOString() };
+  const stored = [`email:${workspace}`, "linkedin"]
+    .flatMap((scope) => review.list(scope, now, recent))
+    .filter((t) => waiting(t, now));
+  const shared = sharedThreadContext(stored, workspace);
+  return stored
+    .flatMap((t) => predraftable(t.key, now, workspace, shared) ?? [])
     .toSorted((a, b) => lastInboundAt(b) - lastInboundAt(a));
 }
 
@@ -125,10 +144,10 @@ export async function predraftReplies(
   running = true;
   const result: PredraftResult = { drafted: 0, unsaved: 0, busy: 0, failed: 0 };
   try {
-    // With the dashboard open, its minute poll keeps the store current.
+    // The dashboard's poll skips unmatched mailbox threads, so this reads them.
     if (Date.now() - repliesCollectedAt() > PREDRAFT_REFRESH_MS) {
       try {
-        await collectReplies(new Request("http://localhost/api/replies"), null);
+        await collectReplies(new Request("http://localhost/api/replies"), null, "new");
       } catch (e) {
         // What the store already holds can still be drafted.
         logEvent(

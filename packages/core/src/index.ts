@@ -60,6 +60,7 @@ export * from "./timezone.ts";
 export * from "./time.ts";
 export * from "./daily-spend.ts";
 export * from "./reply-review-store.ts";
+export type { MailboxThreadScope } from "./mailbox-store.ts";
 export * from "./reply-learning-store.ts";
 export * from "./icp-proposal-store.ts";
 export * from "./learning-store.ts";

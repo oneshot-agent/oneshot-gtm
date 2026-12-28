@@ -4,6 +4,7 @@ import {
   mailboxHealth,
   syncSmartleadMailboxes,
   verifyMailboxConnection,
+  type MailboxThreadScope,
 } from "@oneshot-gtm/core";
 import {
   saveMailboxConnection,
@@ -20,13 +21,15 @@ import { isAllowedOrigin } from "../members.ts";
 import { jsonResponse } from "../server.ts";
 import { autoReplyViewOf } from "./_auto-reply-view.ts";
 
-/** Build the workspace-local mailbox health and threaded inbox view. */
-export function mailboxInboxView(): Pick<InboxResult, "mailboxes" | "mailboxThreads"> {
+/** Build the workspace-local mailbox health and threaded inbox view of the threads in `scope`. */
+export function mailboxInboxView(
+  scope: MailboxThreadScope = "all",
+): Pick<InboxResult, "mailboxes" | "mailboxThreads"> {
   const health = mailboxHealth();
   const ledger = getLedger();
   const store = ledger.mailboxes;
   // Loaded once: each load parses every stored message.
-  const stored = store?.all() ?? [];
+  const stored = store?.inThreads(scope) ?? [];
   if (!health.length && !stored.length) return {};
   const identities = new Map(health.map((h) => [h.identityId, h.address]));
   const groups = new Map<string, typeof stored>();
@@ -193,7 +196,7 @@ export async function mailboxHistoryRoute(req: Request): Promise<Response> {
 export async function mailboxRefreshRoute(req: Request): Promise<Response> {
   if (!allowed(req)) return jsonResponse({ error: "forbidden origin" }, 403, req);
   await syncSmartleadMailboxes(true);
-  return jsonResponse(mailboxInboxView(), 200, req);
+  return jsonResponse(mailboxInboxView({}), 200, req);
 }
 
 /** Verify and save IMAP/SMTP settings for a workspace mailbox identity. */
