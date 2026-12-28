@@ -710,11 +710,9 @@ export interface OneShotConfig {
    */
   followUpOfferPlays?: string[];
   /**
-   * Never write a queue row's first email before its company's research has
-   * been read: the drain sends the row back to pending and Regenerate
-   * refuses, both as `company-unread` (`companyUnread` in find). Not for a row with
-   * no company to read, nor for a finder whose `productResearch` is off.
-   * Absent or false (the default): such a row drafts from what it has.
+   * Never write a queue row's first email before its company has been read
+   * (`companyUnread` in find). Not for a row with no company to read, nor
+   * for a finder whose `productResearch` is off. Default off.
    */
   requireCompanyResearch?: boolean;
   /**

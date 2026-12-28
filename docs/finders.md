@@ -169,9 +169,9 @@ X is sent by hand: the row gets a DM draft of at most 280 characters. Copy it, s
 
 ## Research
 
-Every qualified row is researched after the finder run, never behind a click. All of it counts toward the trigger's `maxCostUsd`. If the run spends its cap before it reaches a row, or ends before reading it, the drain reads that company just before it writes the email, unless the row already has an offer or the finder's `productResearch` is off. Prices are on the [pricing page](https://docs.oneshotagent.com/pricing).
+Every qualified row is researched after the finder run, never behind a click. Reads made during the run count toward the trigger's `maxCostUsd`. If the run spends its cap before it reaches a row, or ends before reading it, the drain reads that company just before it writes the email, unless the row already has an offer or the finder's `productResearch` is off. The drain's read has its own $1 cap per row and does not count toward `maxCostUsd`. Prices are on the [pricing page](https://docs.oneshotagent.com/pricing).
 
-Set `requireCompanyResearch: true` in the workspace's `config.json` to never write a first email about a company nobody has read. The drain then sends such a row back to pending as `company-unread`, and Regenerate says so instead of drafting. A row whose read is still running stays approved for the next drain.
+Set `requireCompanyResearch: true` in the workspace's `config.json` to never write a first email about a company nobody has read. The drain then sends such a row back to pending as `company-unread`, and Regenerate says so instead of drafting. So does a row that carries an offer but no research: Regenerate reads the company and writes the offer again. A row whose read is still running stays approved for the next drain.
 
 | Research      | What it adds                                                              | Turn off with                |
 | ------------- | ------------------------------------------------------------------------- | ---------------------------- |

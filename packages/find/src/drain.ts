@@ -65,7 +65,7 @@ import {
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import {
-  companyReadFailed,
+  companyReadPending,
   companyUnread,
   researchRefusedRows,
   resolveQueueTargetWithOffer,
@@ -329,10 +329,8 @@ export async function drainQueue(opts: DrainOpts): Promise<DrainOutcome> {
         defer(dispatchStopped);
         continue;
       }
-      // Nothing is written about a company nobody has read. One whose read came
-      // back empty goes to the founder; one not read yet waits for the next drain.
       const unread = !accepted && channelOf(row.channel) === "email" && companyUnread(row);
-      if (unread && !opts.dryRun && !companyReadFailed(row)) {
+      if (unread && !opts.dryRun && companyReadPending(row, researchTried.has(row.id))) {
         defer("their company is still being read");
         continue;
       }
@@ -721,22 +719,26 @@ function spendsRedraft(flags: readonly string[]): boolean {
   return flags.some((f) => f !== CONTACTED_ELSEWHERE_FLAG && f !== COMPANY_UNREAD_FLAG);
 }
 
-/** The row's own draft, if it has one, held because its company has not been read. */
+/** The row's own draft, if it has one, held because its company was never read. */
 function unreadDraft(row: QueueRow): DrainDraft {
+  // The title hold is why such a row was not read, and what the founder must settle.
+  const hold = titleCompanyHold(JSON.parse(row.payload_json))
+    ? TITLE_COMPANY_FLAG
+    : COMPANY_UNREAD_FLAG;
   let saved: Partial<DrainDraft> = {};
   try {
     saved = JSON.parse(row.last_draft_json ?? "{}") as DrainDraft;
   } catch {
-    /* unreadable: nothing to keep */
+    saved = {};
   }
   return {
     subject: saved.subject ?? "",
     body: saved.body ?? "",
-    flags: [COMPANY_UNREAD_FLAG],
+    flags: [hold],
     sent: false,
     receiptIds: [],
     needsReview: true,
-    hold: COMPANY_UNREAD_FLAG,
+    hold,
   };
 }
 

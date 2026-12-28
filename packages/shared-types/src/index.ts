@@ -1572,11 +1572,7 @@ export type FitReasonSource = "company-gate" | "person-gate" | "generated" | "no
  */
 export const TITLE_COMPANY_FLAG = "title-company-conflict";
 
-/**
- * The draft flag, and the drain's hold code, of a first email not written
- * because the company's research has not been read (`requireCompanyResearch`).
- * It blocks a send: regenerating reads the company and clears it.
- */
+/** Draft flag and hold code of a first email not written: nobody has read the company. */
 export const COMPANY_UNREAD_FLAG = "company-unread";
 
 /**

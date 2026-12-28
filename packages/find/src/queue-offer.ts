@@ -135,16 +135,11 @@ export function needsCompanyResearch(playName: string, payload: JsonRecord): boo
   return !(Number.isFinite(at) && Date.now() - at < RESEARCH_RETRY_AFTER_MS);
 }
 
-/** False when the finder the row came from has company research switched off. */
 function finderReadsCompanies(source: string | null | undefined): boolean {
   return triggerConfigForSource(source)?.["productResearch"] !== false;
 }
 
-/**
- * True when the workspace asks for the company's research before a first
- * email is written (`requireCompanyResearch`) and this row has none it can
- * use. Never for a row with no company to read, or a finder with research off.
- */
+/** True when `requireCompanyResearch` forbids writing this row's first email yet. */
 export function companyUnread(
   row: Pick<QueueRow, "play_name" | "payload_json" | "source">,
   cfg: { requireCompanyResearch?: unknown } = loadConfig(),
@@ -156,10 +151,14 @@ export function companyUnread(
   return status !== "complete" && status !== "partial" && finderReadsCompanies(row.source);
 }
 
-/** True when a read of the row's company came back empty in the last day: another would too. */
-export function companyReadFailed(row: Pick<QueueRow, "play_name" | "payload_json">): boolean {
+/** Whether a later drain could still find the row read: a read runs, or broke without an answer. */
+export function companyReadPending(
+  row: Pick<QueueRow, "id" | "play_name" | "payload_json">,
+  tried: boolean,
+): boolean {
+  if (readsRunning.has(row.id)) return true;
   const payload = parsePayload(row);
-  return !!payload && !!payload["productResearch"] && !needsCompanyResearch(row.play_name, payload);
+  return tried && !!payload && needsCompanyResearch(row.play_name, payload);
 }
 
 /** What one company read gave the row. */
@@ -399,7 +398,6 @@ export async function ensureQueueRowOffer<R extends OfferableRow>(
   try {
     if (!playMakesOffer(row.play_name)) {
       if (!opts.research || !finderReadsCompanies(row.source)) return row;
-      // No offer to write, but its first email is written from the company too.
       const read = await researchQueueRowCompany(row, stored, opts);
       if (!read.researched) return row;
       const live = read.written ? getLedger().getQueueRow(row.id)?.payload_json : undefined;

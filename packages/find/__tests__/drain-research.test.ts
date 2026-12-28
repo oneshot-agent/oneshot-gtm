@@ -150,6 +150,17 @@ describe("drain research", () => {
       expect(row(id).status).toBe("approved");
     });
 
+    it("hands back a row with an offer and one with a title conflict, never waiting on a read", async () => {
+      makesOffer = true;
+      const offered = approve({ offer: { offer: "x", steps: "a" } });
+      const title = approve({ title: "Controller at Cedar Craft" });
+      const out = await drain();
+      expect(read).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(out.held).toEqual({ "company-unread": 1, "title-company-conflict": 1 });
+      expect([row(offered).status, row(title).status]).toEqual(["pending", "pending"]);
+    });
+
     it("drafts a read company, and a row with none to read", async () => {
       approve({});
       approve({ company: undefined, email: "sam@gmail.com" });
