@@ -136,8 +136,11 @@ export function draftConfigKey(
     text(cfg.productOneLiner),
     productBriefText(cfg, ledger) ?? "",
     text(cfg.pilotOffer),
-    // Spread, so an install that sets none keeps every stored key.
-    ...(commitmentOf(cfg) ? [`commitment:${commitmentOf(cfg)}`] : []),
+    // Spread, so an install that sets none keeps every stored key. Only where
+    // the draft carries it (`commitmentRules`): on any stage of a play whose sequence offers.
+    ...(commitmentOf(cfg) && playMakesSequenceOffer(playName, cfg)
+      ? [`commitment:${commitmentOf(cfg)}`]
+      : []),
     offerExclusionsOf(cfg).join("\n"),
     // Spread, so an unset opening leaves every stored key as it was.
     ...(surface.channel === "email" && messageOpeningOf(cfg) !== "offer"
@@ -149,7 +152,7 @@ export function draftConfigKey(
       : []),
     // An audience's angles replace the finder's on its unsent rows.
     ...(angles ? [`angles:${angles}`] : []),
-    // First-touch keys never read `followUpOfferPlays`: turning it on stales no intro.
+    // This part never reads `followUpOfferPlays` for a first touch: without a commitment, turning it on stales no intro.
     (
       surface.stage === "follow_up"
         ? playMakesSequenceOffer(playName, cfg)

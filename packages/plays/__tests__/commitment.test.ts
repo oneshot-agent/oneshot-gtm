@@ -82,6 +82,19 @@ describe("commitment", () => {
     );
   });
 
+  it("stales an unsent first email when its play stops or starts carrying it", () => {
+    const key = (c: object) =>
+      draftConfigKey(
+        { ...cfg, followUpOfferPlays: [], ...c },
+        { surface, playName: "design-partner-loi" },
+        null,
+      );
+    const listed = { followUpOfferPlays: ["design-partner-loi"] };
+    expect(key({ commitment: PROMISE, ...listed })).not.toBe(key({ commitment: PROMISE }));
+    expect(key({ commitment: PROMISE })).toBe(key({}));
+    expect(key(listed)).toBe(key({}));
+  });
+
   it("stales drafts and offers when it changes, and changes no stored key while unset", () => {
     const key = (c: object) =>
       draftConfigKey({ ...cfg, ...c }, { surface, playName: "show-hn" }, null);
