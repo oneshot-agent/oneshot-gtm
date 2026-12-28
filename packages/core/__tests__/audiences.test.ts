@@ -58,6 +58,8 @@ describe("audiences in config", () => {
     [{ id: "a", who: "x", offerId: "gone" }, "no named offer gone"],
     [{ id: "a", who: "x", firm: { with: ["A"], without: ["B"] } }, "not both"],
     [{ id: "a", who: "x", firm: { with: ["A", "B", "C", "D", "E"] } }, "at most 4 job titles"],
+    [{ id: "a", who: "x", firm: { titles: ["A"] } }, "firm needs titles"],
+    [{ id: "a", who: "x", firm: { with: [] } }, "firm needs titles"],
     [{ id: "a", who: "x", share: 0 }, "share is a number above 0"],
     [{ id: "a", who: "x", share: "2" }, "share is a number above 0"],
     [{ id: "a", who: "x", angles: 3 }, "angles must be text"],
@@ -119,6 +121,18 @@ describe("audience angles", () => {
     expect(edge("finance")).toBe("For a finance lead: the chasing is the slow part.");
     expect(edge("no-finance")).toBe("The finder's angle");
     expect(edge()).toBe("The finder's angle");
+  });
+
+  it.each([
+    [{ yourEdge: "x", yourClaim: "" }, "yourEdge"],
+    [{ yourEdge: "", yourClaim: "x" }, "yourClaim"],
+    [{}, "yourEdge"],
+  ])("go where the draft reads them (%j)", (config, field) => {
+    saveConfig({ ...before, offers: cfg.offers, audiences: cfg.audiences });
+    const resolved = resolveTriggerOverlay({ audience: "finance" }, "find:list-page:x", () => ({
+      config_json: JSON.stringify(config),
+    }));
+    expect(resolved[field]).toBe("For a finance lead: the chasing is the slow part.");
   });
 });
 
@@ -227,5 +241,17 @@ describe("sharing out the day's first messages", () => {
     expect(ledger.prospectAudience(prospectId)).toBe("b");
     ledger.setQueueStatus({ id, status: "sent" });
     expect(ledger.prospectAudience(prospectId)).toBe("b");
+    // Another play's later row is another conversation, and a sent row rejected since still counts.
+    const other = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { audience: "a" },
+      dedupeKey: "other",
+      source: "test",
+    })!;
+    ledger.setQueueProspectId(other, prospectId);
+    ledger.setQueueStatus({ id, status: "rejected" });
+    expect(ledger.prospectAudience(prospectId)).toBe("b");
+    expect(ledger.prospectAudience(prospectId, "show-hn")).toBe("a");
+    expect(ledger.prospectAudience(prospectId, "job-change")).toBeNull();
   });
 });

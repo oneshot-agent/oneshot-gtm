@@ -128,7 +128,10 @@ export function resolveTriggerOverlay(
   const angles = audienceId
     ? audiencesOf(loadConfig()).find((a) => a.id === audienceId)?.angles
     : undefined;
-  if (angles) resolved[Object.hasOwn(resolved, "yourClaim") ? "yourClaim" : "yourEdge"] = angles;
+  // Written where the draft reads them: `yourEdge`, unless only `yourClaim` is filled in.
+  const filled = (key: string): boolean => String(resolved[key] ?? "").trim() !== "";
+  if (angles)
+    resolved[!filled("yourEdge") && filled("yourClaim") ? "yourClaim" : "yourEdge"] = angles;
   return resolved;
 }
 

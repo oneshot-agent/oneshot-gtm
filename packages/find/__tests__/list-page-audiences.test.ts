@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // and who is looked for. Paid steps are mocked.
 
 interface Row {
+  sent?: number;
   status: string;
   payload_json: string;
 }
@@ -25,6 +26,7 @@ vi.mock("@oneshot-gtm/core", async () => {
           .filter(([k]) => k === key || k.startsWith(`${key}@`))
           .map(([, row]) => ({
             status: row.status,
+            sent: row.sent ?? 0,
             audience: (JSON.parse(row.payload_json) as { audience?: string }).audience ?? null,
           })),
       enqueueTarget: (row: { payload: Record<string, unknown>; dedupeKey: string }) => {
@@ -32,6 +34,7 @@ vi.mock("@oneshot-gtm/core", async () => {
         rows.set(row.dedupeKey, { status: "pending", payload_json: JSON.stringify(row.payload) });
         return enqueued.length;
       },
+      inTransaction: <T>(fn: () => T): T => fn(),
       getProductResearchCache: (key: string) => cache.get(key) ?? null,
       setProductResearchCache: (key: string, value: string) => void cache.set(key, value),
     }),
@@ -125,9 +128,9 @@ describe("list-page audiences", () => {
     expect(
       enqueued.map((r) => [r.dedupeKey, r.payload["audience"], r.payload["audienceEvidence"]]),
     ).toEqual([
-      ["list-page:with.example@having", "having", "has a Senior Bookkeeper"],
+      ["list-page:with.example", "having", "has a Senior Bookkeeper"],
       [
-        "list-page:none.example@without",
+        "list-page:none.example",
         "without",
         "no Bookkeeper found (unconfirmed: the people search misses some)",
       ],
@@ -166,6 +169,9 @@ describe("list-page audiences", () => {
     const result = await run(["with.example", "none.example"], { maxCostUsd: 0.015 });
     expect(result.halted).toContain("max-cost cap");
     expect(searches.filter((s) => s.domain === "none.example")).toHaveLength(0);
+    // The check itself used the cap up: no contact search follows it.
+    expect(searches).toHaveLength(1);
+    expect(contacts).toHaveLength(0);
   });
 
   it("never finds a firm again that is queued or was contacted under another audience", async () => {
@@ -177,6 +183,13 @@ describe("list-page audiences", () => {
       });
       expect(await run(["with.example"])).toMatchObject({ enqueued: 0, droppedDuplicate: 1 });
     }
+    rows.clear();
+    rows.set("list-page:with.example", {
+      status: "rejected",
+      sent: 1,
+      payload_json: JSON.stringify({ audience: "without" }),
+    });
+    expect(await run(["with.example"])).toMatchObject({ enqueued: 0, droppedDuplicate: 1 });
     rows.clear();
     rows.set("list-page:with.example@since-removed", {
       status: "sent",
@@ -194,6 +207,7 @@ describe("list-page audiences", () => {
       payload_json: JSON.stringify({ audience: "without" }),
     });
     expect(await run(["with.example"])).toMatchObject({ enqueued: 1 });
+    expect(enqueued[0]!.dedupeKey).toBe("list-page:with.example@having");
     expect(await run(["with.example"])).toMatchObject({ enqueued: 0, droppedDuplicate: 1 });
   });
 

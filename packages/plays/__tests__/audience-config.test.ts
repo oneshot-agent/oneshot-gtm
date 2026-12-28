@@ -63,6 +63,14 @@ describe("drafts and offers under an audience", () => {
     }
   });
 
+  it("an audience's angle edit stales its own unsent drafts and no others", () => {
+    const [small, large] = audiences as [(typeof audiences)[0], (typeof audiences)[0]];
+    const edited = { ...cfg, audiences: [small, { ...large, angles: "A new angle" }] };
+    expect(queueRowDraftKey(row("large"), edited)).not.toBe(queueRowDraftKey(row("large"), cfg));
+    expect(queueRowDraftKey(row("small"), edited)).toBe(queueRowDraftKey(row("small"), cfg));
+    expect(queueRowDraftKey(row(), edited)).toBe(queueRowDraftKey(row(), cfg));
+  });
+
   it("reads a removed audience, and a payload that is not JSON, as none", () => {
     expect(queueRowDraftKey(row("gone"), cfg)).toBe(queueRowDraftKey(row(), cfg));
     expect(queueRowAudience({ payload_json: '{"audience' })).toBeNull();

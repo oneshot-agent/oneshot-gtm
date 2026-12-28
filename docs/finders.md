@@ -291,7 +291,7 @@ One list often holds two kinds of firm that need a different person and a differ
 ```
 
 - `who` is read wherever the ICP would be, for people in that audience only.
-- `firm` takes `with` or `without`, up to four titles. One people search at the company, one row, answers it. An audience with no `firm` rule takes every company that reaches it, so put it last.
+- `firm` takes `with` or `without`, up to four titles. One people search at the company, one row, answers it. An audience with no `firm` takes every company that reaches it, so put it last.
 - `without` means no one was found. The people search misses some, so the row says the firm is unconfirmed.
 - A company that meets no rule is skipped and left for 30 days. After a failed search it is tried again on the next run.
 - `jobTitles`, `angles` and `offerId` replace the finder's titles, its `yourEdge` and the workspace's list of named offers. Leave one out and the audience uses the workspace's.
