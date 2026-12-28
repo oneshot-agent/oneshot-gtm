@@ -79,9 +79,13 @@ export function predraftThread(
   return { ...t, contextVersion: threadContextVersion(t, workspace, shared) };
 }
 
-/** Still waiting on a reply the founder has not hidden or started sending. */
+/**
+ * Still waiting on a reply the founder has not hidden or started sending.
+ * Email linked to no prospect is left out: it is drafted when it is opened.
+ */
 function waiting(t: ReplyThread, now: number): boolean {
   return (
+    !(t.channel === "email" && t.prospectId == null) &&
     t.needsReply &&
     t.canGenerate &&
     !t.archivedAt &&
