@@ -34,7 +34,7 @@ function seed(key: string, over: Partial<ReplyThread> = {}, scope = "email:defau
     address: "ada@example.com",
     subject: "Question",
     workspace: "default",
-    prospectId: null,
+    prospectId: 1,
     messages: [{ id: `${key}:in`, direction: "inbound", body: "How?", at, human: true }],
     lastActivityAt: at,
     archivedAt: null,
@@ -150,6 +150,7 @@ describe("background reply drafts", () => {
       ],
     });
     seed("email:default:manual", { canGenerate: false });
+    seed("email:default:stranger", { prospectId: null });
     seed("email:other:foreign", { workspace: "other" }, "email:other");
     seed("email:default:sending", {
       send: {

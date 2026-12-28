@@ -16,6 +16,9 @@ import {
   replacedLinkedInChats,
   sameLinkedInMessageCopy,
   carryReplacedLinkedInAttendees,
+  logEvent,
+  syncSmartleadMailboxes,
+  withDeadline,
 } from "@oneshot-gtm/core";
 import type {
   LinkedInMessage,
@@ -33,6 +36,7 @@ import type {
 import { backfillStatus } from "../linkedin-backfill.ts";
 import { linkedInViewer } from "../members.ts";
 import * as inboxApi from "./inbox.ts";
+import { mailboxInboxView } from "./mailboxes.ts";
 
 import { emailThreads } from "@oneshot-gtm/shared-types";
 
@@ -515,9 +519,30 @@ async function collectEmail(req: Request, workspace: string, mailbox: string[] |
   return { inbox, incoming, prospects };
 }
 
-/** Save the current state of one mailbox thread. */
-export async function refreshMailboxThread(req: Request, threadKey: string): Promise<void> {
-  if (!demoMode()) await collectEmail(req, currentWorkspaceName(), [threadKey]);
+const THREAD_SYNC_TIMEOUT_MS = 15_000;
+
+/**
+ * Save the current state of one mailbox thread. Its mailbox is synced first:
+ * the page drafts from what this saves.
+ */
+export async function refreshMailboxThread(threadKey: string): Promise<void> {
+  if (demoMode()) return;
+  const identityId = getLedger().mailboxes.thread(threadKey).at(-1)?.identityId;
+  if (identityId) {
+    try {
+      const sync = syncSmartleadMailboxes(false, [identityId]);
+      await withDeadline(sync, THREAD_SYNC_TIMEOUT_MS, `mailbox '${identityId}'`);
+    } catch (e) {
+      const message_120 = ((e as Error).message ?? "").slice(0, 120);
+      logEvent("replies.thread_sync_failed", { message_120 }, "warn");
+    }
+  }
+  const workspace = currentWorkspaceName();
+  const { mailboxThreads } = mailboxInboxView({ only: threadKey });
+  saveThreads(
+    emailThreads({ replies: [], conversations: [], hasMore: false, mailboxThreads }, workspace),
+    workspace,
+  );
 }
 
 /**

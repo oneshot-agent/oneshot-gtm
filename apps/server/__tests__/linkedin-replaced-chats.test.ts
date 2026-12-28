@@ -6,6 +6,7 @@ import type { ReplyDraftSet, RepliesResult } from "@oneshot-gtm/shared-types";
 // lists each chat once, as the live connection's copy.
 
 vi.mock("../src/linkedin-client.ts", () => ({ callLinkedIn: vi.fn() }));
+vi.mock("../src/api/mailboxes.ts", () => ({ mailboxInboxView: () => ({}) }));
 vi.mock("../src/api/inbox.ts", () => ({
   listInboxRoute: async () => Response.json({ replies: [], conversations: [], hasMore: false }),
 }));
