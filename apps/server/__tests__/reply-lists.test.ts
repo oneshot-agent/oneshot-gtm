@@ -10,9 +10,11 @@ import type { MailboxMessage } from "../../../packages/core/src/mailbox-store.ts
 let ledger: Ledger;
 vi.mock("../src/linkedin-client.ts", () => ({ callLinkedIn: vi.fn() }));
 vi.mock("../src/linkedin-sync.ts", () => ({ refreshLinkedInInbox: async () => {} }));
+const sync = vi.fn(async (_force?: boolean, _only?: string[]) => {});
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
   getLedger: () => ledger,
+  syncSmartleadMailboxes: (force?: boolean, only?: string[]) => sync(force, only),
   currentWorkspaceName: () => "default",
   listInbox: async () => ({ emails: [], has_more: false }),
   listRepliesFrom: async () => [],
@@ -111,6 +113,18 @@ it("opens an unmatched thread in full, with mail that arrived since it was liste
   expect(t.messages.map((m) => m.body)).toEqual([LONG, "One more thing"]);
   expect(t.email?.fromEmail).toBe("later@example.org");
   expect((await open("email:default:mailbox:nowhere")).status).toBe(400);
+});
+
+it("syncs the opened thread's mailbox first, and shows stored mail when that fails", async () => {
+  const key = receive("stranger");
+  await unmatched();
+  sync.mockImplementationOnce(async () => {
+    receive("later", { threadKey: "mailbox:stranger", at: "2026-12-01T11:00:00.000Z" });
+  });
+  expect((await body<ReplyThread>(open(key))).messages).toHaveLength(2);
+  expect(sync).toHaveBeenLastCalledWith(false, [IDENTITY]);
+  sync.mockRejectedValueOnce(new Error("offline"));
+  expect((await body<ReplyThread>(open(key))).messages).toHaveLength(2);
 });
 
 it("reads and saves only the thread it opens", async () => {

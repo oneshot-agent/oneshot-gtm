@@ -16,6 +16,9 @@ import {
   replacedLinkedInChats,
   sameLinkedInMessageCopy,
   carryReplacedLinkedInAttendees,
+  logEvent,
+  syncSmartleadMailboxes,
+  withDeadline,
 } from "@oneshot-gtm/core";
 import type {
   LinkedInMessage,
@@ -516,9 +519,26 @@ async function collectEmail(req: Request, workspace: string, mailbox: string[] |
   return { inbox, incoming, prospects };
 }
 
-/** Save the current state of one mailbox thread, reading no other conversation. */
-export function refreshMailboxThread(threadKey: string): void {
+/** As long as the list waits for one mailbox. */
+const THREAD_SYNC_TIMEOUT_MS = 15_000;
+
+/**
+ * Save the current state of one mailbox thread, reading no other conversation.
+ * Its mailbox is synced first (at most once a minute): the page drafts from
+ * what this saves. When that fails, the stored mail is still shown.
+ */
+export async function refreshMailboxThread(threadKey: string): Promise<void> {
   if (demoMode()) return;
+  const identityId = getLedger().mailboxes.thread(threadKey).at(-1)?.identityId;
+  if (identityId) {
+    try {
+      const sync = syncSmartleadMailboxes(false, [identityId]);
+      await withDeadline(sync, THREAD_SYNC_TIMEOUT_MS, `mailbox '${identityId}'`);
+    } catch (e) {
+      const message_120 = ((e as Error).message ?? "").slice(0, 120);
+      logEvent("replies.thread_sync_failed", { message_120 }, "warn");
+    }
+  }
   const workspace = currentWorkspaceName();
   const { mailboxThreads } = mailboxInboxView({ only: threadKey });
   saveThreads(
