@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { refreshReplies } from "../src/lib/refreshReplies.ts";
+import { refreshReplies, retryReplies } from "../src/lib/refreshReplies.ts";
 
 // The Replies list is large and a sent request cannot be taken back, so
 // changes made close together must not each start another read of it.
@@ -64,4 +64,10 @@ it("reads at once when nothing is running, and again after a change made meanwhi
   await second;
   expect(shown()).toBe(2);
   expect(server).toMatchObject({ reads: 3, most: 1 });
+});
+
+it("does not try a read again that ran out of time", () => {
+  expect(retryReplies(0, new Error("503"))).toBe(true);
+  expect(retryReplies(3, new Error("503"))).toBe(false);
+  expect(retryReplies(0, new DOMException("timed out", "TimeoutError"))).toBe(false);
 });

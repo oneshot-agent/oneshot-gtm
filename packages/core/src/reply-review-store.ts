@@ -379,6 +379,8 @@ export class ReplyReviewStore {
       .transaction(() => {
         const t = this.get(key);
         if (t?.send?.id !== send.id) return;
+        // A slower check that began before the send was confirmed.
+        if (t.send.status === "sent" && send.status !== "sent") return;
         this.db
           .query("UPDATE review_threads SET send=? WHERE key=?")
           .run(JSON.stringify(send), key);

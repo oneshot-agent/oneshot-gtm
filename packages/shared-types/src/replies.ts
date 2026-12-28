@@ -159,6 +159,8 @@ export interface RepliesResult {
 /** Email from people no prospect is matched to, as summaries (`ReplyThread.summary`). */
 export interface UnmatchedRepliesResult {
   threads: ReplyThread[];
+  /** As on `RepliesResult`. */
+  refreshing?: boolean;
 }
 export interface ReplyStateRequest {
   key: string;

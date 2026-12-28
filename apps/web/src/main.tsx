@@ -4,6 +4,7 @@ import { RouterProvider, createRouter } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
+import { retryReplies } from "./lib/refreshReplies.ts";
 import { IS_DEMO, isDemoReadOnly } from "./api/demo.ts";
 import type { RouteTitle } from "./lib/documentTitle.ts";
 import { routeTree } from "./routeTree.gen.ts";
@@ -36,6 +37,7 @@ const queryClient = new QueryClient({
     },
   },
 });
+if (!IS_DEMO) queryClient.setQueryDefaults(["replies"], { retry: retryReplies });
 
 const router = createRouter({
   routeTree,

@@ -1,5 +1,9 @@
 import type { Query, QueryClient } from "@tanstack/react-query";
 
+/** A read that ran out of time is not tried again: the next one waits behind it. */
+export const retryReplies = (failures: number, error: Error): boolean =>
+  failures < 3 && error.name !== "TimeoutError";
+
 const waiting = new WeakMap<Query, Promise<void>>();
 
 /** Resolves once `query` has no fetch running. */

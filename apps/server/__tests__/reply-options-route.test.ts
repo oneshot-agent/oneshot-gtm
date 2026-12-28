@@ -545,15 +545,17 @@ describe("reply options API", () => {
         status: string;
       }>;
     // The same words sent before this send say nothing about it.
-    const before = copy("before", "2026-09-17T12:30:00Z");
+    const before = copy("before", new Date(Date.now() - 20_000).toISOString());
     review.upsert("test", { ...t, messages: [...t.messages, before] });
     expect(await check()).toMatchObject({ status: "pending" });
     const calls = sdk.mock.calls.length;
 
-    const at = new Date().toISOString();
+    const at = new Date(Date.now() + 1_000).toISOString();
     review.upsert("test", { ...t, messages: [...t.messages, before, copy("delivered", at)] });
     expect(await check()).toMatchObject({ status: "sent", sentAt: at });
     expect(sdk).toHaveBeenCalledTimes(calls);
+    // A slower check answers after it: the send stays confirmed.
+    review.updateSend(t.key, { ...review.get(t.key)!.send!, status: "pending" });
     const after = review.get(t.key)!;
     expect(after.send?.status).toBe("sent");
     expect(after.messages.map((m) => m.id)).toEqual(["in", "before", "delivered"]);

@@ -62,6 +62,10 @@ export const Route = createFileRoute("/inbox")({
 
 const EMPTY_THREADS: ReplyThread[] = [];
 
+/** Sooner while the server is reading the mailboxes behind its last answer. */
+const repliesInterval = (q: { state: { data?: { refreshing?: boolean } } }) =>
+  q.state.data?.refreshing ? 10_000 : 60_000;
+
 function InboxPage() {
   const navigate = useNavigate();
   const [view, setView] = useState<ReplyTab>("inbox");
@@ -78,7 +82,7 @@ function InboxPage() {
   const inbox = useQuery({
     queryKey: ["replies"],
     queryFn: api.replies,
-    refetchInterval: (q) => (q.state.data?.refreshing ? 10_000 : 60_000),
+    refetchInterval: repliesInterval,
   });
   useEffect(() => {
     if (!connect || !inbox.data) return;
@@ -95,7 +99,7 @@ function InboxPage() {
     queryKey: ["replies", "unmatched"],
     queryFn: api.unmatchedReplies,
     enabled: wantsUnmatched,
-    refetchInterval: 60_000,
+    refetchInterval: repliesInterval,
   });
   const threads = useMemo(
     () =>

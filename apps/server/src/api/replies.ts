@@ -585,18 +585,14 @@ function knownFailure(e: unknown) {
       [400, 401, 403, 404, 422, 429].includes(error.statusCode))
   );
 }
-/** Provider clocks run a little apart from this one. */
-const CLOCK_SLACK_MS = 60_000;
-
 /**
- * The conversation's own copy of an unconfirmed send. A send saved without its
- * start time counts only messages after the last one received.
+ * The conversation's own copy of an unconfirmed send: the same words, sent
+ * after it began. One saved without its start time counts from the last
+ * message received.
  */
 function deliveredMessage(t: ReplyThread, send: ReplySendState) {
   const lastInbound = t.messages.findLast((m) => m.direction === "inbound" && !m.deleted);
-  const since = send.startedAt
-    ? Date.parse(send.startedAt) - CLOCK_SLACK_MS
-    : Date.parse(lastInbound?.at ?? "");
+  const since = Date.parse(send.startedAt ?? lastInbound?.at ?? "");
   return t.messages.find(
     (m) =>
       m.direction === "outbound" &&

@@ -178,7 +178,8 @@ function readLiveInbox(ledger: ReturnType<typeof getLedger>): Promise<LiveInbox>
     // The reuse window starts when the result exists, not when the read began.
     state.readAt = Date.now();
     state.failed = failed;
-    state.quotaRefusals = overQuota ? state.quotaRefusals + 1 : 0;
+    if (overQuota) state.quotaRefusals++;
+    else if (!failed) state.quotaRefusals = 0;
     noteWrite();
   };
   promise.then(
@@ -232,6 +233,8 @@ async function liveInboxFor(
 
 /** Read the live window now, for a list asked for right after. Its failure shows on that list. */
 export async function refreshLiveInbox(): Promise<void> {
+  // One already running may have passed the newest mail by now.
+  await liveInbox.running?.catch(() => {});
   await readLiveInbox(getLedger()).catch(() => {});
 }
 

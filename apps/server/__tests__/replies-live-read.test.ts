@@ -151,11 +151,18 @@ it("reads less often while a provider refuses for quota, and returns to normal a
   expect(await readsAfter(31_000)).toBe(1);
   expect(await readsAfter(30_000)).toBe(2);
   expect(await readsAfter(61_000)).toBe(2);
+  // Failing for another reason says nothing about the quota.
+  listInbox.mockRejectedValueOnce(new Error("offline"));
   expect(await readsAfter(60_000)).toBe(3);
-  expect(await readsAfter(31_000)).toBe(4);
+  expect(await readsAfter(61_000)).toBe(3);
+  expect(await readsAfter(60_000)).toBe(4);
+  expect(await readsAfter(31_000)).toBe(5);
 });
 
-it("a manual refresh waits for fresh mail", async () => {
+it("a manual refresh waits for mail read after it was asked for", async () => {
+  await get();
+  later(60_000);
+  const earlier = held();
   await get();
   const slow = held();
   let done = false;
@@ -163,7 +170,8 @@ it("a manual refresh waits for fresh mail", async () => {
     done = true;
     return r;
   });
-  await get();
+  earlier.resolve(answered());
+  await vi.waitFor(() => expect(listInbox).toHaveBeenCalledTimes(3));
   expect(done).toBe(false);
   slow.resolve(answered(mail("fresh")));
   expect((await refresh).status).toBe(200);

@@ -488,7 +488,7 @@ export async function collectUnmatchedReplies(
   // A demo's default list already holds every conversation.
   if (demoMode()) return { threads: [] };
   const workspace = currentWorkspaceName();
-  const { incoming } = await collectEmail(req, workspace, "new", live);
+  const { inbox, incoming } = await collectEmail(req, workspace, "new", live);
   const matchedInboundIds = new Set(
     incoming
       .filter((t) => t.prospectId != null)
@@ -504,7 +504,7 @@ export async function collectUnmatchedReplies(
         !t.messages.some((m) => m.direction === "inbound" && matchedInboundIds.has(m.id)),
     );
   applyProspects(threads, workspace, new Map());
-  return { threads: newestFirst(threads).map(summarize) };
+  return { threads: newestFirst(threads).map(summarize), refreshing: inbox.refreshing };
 }
 
 /**
