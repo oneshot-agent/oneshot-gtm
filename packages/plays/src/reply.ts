@@ -449,7 +449,9 @@ export interface DraftInboxReplyResult {
 export async function draftInboxReply(input: DraftInboxReplyInput): Promise<DraftInboxReplyResult> {
   const cfg = configForAudience(
     loadConfig(),
-    input.matched?.prospectId ? getLedger().prospectAudience(input.matched.prospectId) : null,
+    input.matched?.prospectId
+      ? getLedger().prospectAudience(input.matched.prospectId, input.matched.playName)
+      : null,
   );
   const system = loadPrompt("reply-email") + signatureDirective();
 

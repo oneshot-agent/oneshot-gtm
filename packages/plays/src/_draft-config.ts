@@ -102,17 +102,23 @@ function text(value: unknown): string {
  * admission, credentials, portfolio, partners and cohort, the product
  * one-liner, brief (with approved code answers) and terms, the offer
  * exclusions, the named offers and approved terms (a first touch of an offer play only),
+ * the row's audience as those settings apply to it, and its angles (a first touch),
  * whether the play (on a follow-up, its sequence) makes an offer, the member offer for the
  * play that quotes it, the asks and their mode for the `influencer` play, the signature settings, and on LinkedIn the
  * workspace's writer and templates. Pure apart from the guidance and
  * code-answer reads (pass `ledger: null` to skip both).
  */
 export function draftConfigKey(
-  cfg: AppConfig,
-  input: { surface: DraftSurface; playName: string },
+  workspaceCfg: AppConfig,
+  input: { surface: DraftSurface; playName: string; audienceId?: string | null },
   ledger: Ledger | null = safeLedger(),
 ): string {
   const { surface, playName } = input;
+  const cfg = configForAudience(workspaceCfg, input.audienceId);
+  const angles =
+    surface.stage === "first_touch" && input.audienceId
+      ? audiencesOf(cfg).find((a) => a.id === input.audienceId)?.angles
+      : undefined;
   const card = text(cfg.founderVoice);
   const parts = [
     DRAFT_PROMPT_VERSION,
@@ -138,6 +144,8 @@ export function draftConfigKey(
     ...(surface.stage === "first_touch" && playMakesOffer(playName, cfg) && offerSetupHash(cfg)
       ? [`setup:${offerSetupHash(cfg)}`]
       : []),
+    // An audience's angles replace the finder's on its unsent rows.
+    ...(angles ? [`angles:${angles}`] : []),
     // First-touch keys never read `followUpOfferPlays`: turning it on stales no intro.
     (
       surface.stage === "follow_up"
@@ -183,7 +191,7 @@ export function draftConfigKeyer(
     const k = `${surface.channel}|${surface.stage}|${playName}|${audienceId ?? ""}`;
     let key = memo.get(k);
     if (key === undefined) {
-      key = draftConfigKey(configForAudience(cfg, audienceId), { surface, playName }, ledger);
+      key = draftConfigKey(cfg, { surface, playName, audienceId: audienceId ?? null }, ledger);
       memo.set(k, key);
     }
     return key;
@@ -306,6 +314,9 @@ export function queueRowDraftKey(
   row: { play_name: string; channel: string | null | undefined; payload_json: string },
   cfg: AppConfig = loadConfig(),
 ): string {
-  const own = configForAudience(cfg, queueRowAudience(row));
-  return queueDraftConfigKey(row.play_name, row.channel, own);
+  return draftConfigKey(cfg, {
+    surface: queueDraftSurface(row.channel),
+    playName: row.play_name,
+    audienceId: queueRowAudience(row),
+  });
 }

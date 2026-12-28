@@ -1,5 +1,6 @@
 import {
   abortRun,
+  audienceIdOf,
   cancelReasonOf,
   channelOf,
   getLedger,
@@ -419,6 +420,7 @@ export async function runPlay(req: Request, params: Record<string, string>): Pro
               drafted,
               dryRun: body.dryRun,
               indexToDedupeKey,
+              targets: body.targets,
               ...(configKeys ? { configKeys } : {}),
               ...(claimedRows.length > 0 ? { marker: claimedAt } : {}),
             });
@@ -872,6 +874,8 @@ export function persistDraftsToQueue(input: {
   drafted: DraftedView[];
   dryRun: boolean;
   indexToDedupeKey: ReadonlyMap<number, string>;
+  /** The targets as dispatched, by the index `indexToDedupeKey` uses. */
+  targets?: readonly unknown[];
   /**
    * The play's draft config keys per channel (`queueDraftConfigKeys`), read
    * before drafting started. Absent: unsent drafts carry no key, so they read stale.
@@ -893,6 +897,8 @@ export function persistDraftsToQueue(input: {
     // The target index is now stored in originalTargetIndex to map back safely
     const dedupeKey = input.indexToDedupeKey.get(draft.originalTargetIndex ?? i);
     if (!dedupeKey) continue;
+    // A target edited into another audience than its row's was not written for the row: no key.
+    const target = input.targets?.[draft.originalTargetIndex ?? i];
     try {
       const row = ledger.getQueueRowByDedupe(input.playName, dedupeKey);
       if (!row) continue;
@@ -917,7 +923,9 @@ export function persistDraftsToQueue(input: {
             ...(draft.askKey ? { askKey: draft.askKey } : {}),
             ...(draft.evidenceClause !== undefined ? { evidenceClause: draft.evidenceClause } : {}),
             // An unsent draft carries the config it was written under.
-            ...configKey(input.configKeys, draft.sent, input.playName, row),
+            ...(target === undefined || audienceIdOf(target) === queueRowAudience(row)
+              ? configKey(input.configKeys, draft.sent, input.playName, row)
+              : {}),
             // Replacing the draft must not reset the drain's one-redraft bound.
             ...(!draft.sent && heldByLiveDrain(current) ? { drainHeld: true } : {}),
           },

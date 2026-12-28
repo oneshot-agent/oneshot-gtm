@@ -56,7 +56,7 @@ Gmail replies go through the same claim. A reply sent without a request ID is ke
 
 With [audiences](./finders.md#more-than-one-kind-of-buyer) set, a drain takes the next approved row from the audience furthest below its `share` of the day's first messages, oldest first within it. `share` is a weight and defaults to 1: with weights of 1 and 2, the second gets two of every three.
 
-An audience with nothing approved leaves its places to the others. Rows in no audience count together as one group of weight 1. Follow-ups are not shared out: they go when they are due, and they use the same mailbox caps.
+An audience with nothing approved leaves its places to the others. Rows in no audience count together as one group of weight 1. A row a drain picked up but could not send still counts for up to 15 minutes, so the split is close rather than exact. Follow-ups are not shared out: they go when they are due, and they use the same mailbox caps.
 
 ## Replies
 

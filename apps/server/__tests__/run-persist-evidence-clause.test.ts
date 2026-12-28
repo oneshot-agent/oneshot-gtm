@@ -69,3 +69,31 @@ it("a run's email draft on a LinkedIn row carries no key, so it reads stale ther
   persist("email-on-linkedin");
   expect("configKey" in storedDraft("email-on-linkedin")).toBe(false);
 });
+
+it("a target edited into another audience than its row's leaves the draft without a key", () => {
+  const key = "audience";
+  getLedger().enqueueTarget({
+    playName: "luma-events",
+    payload: { name: "Dana Lee", email: "dana@acme.example", audience: "small" },
+    dedupeKey: key,
+    source: "test",
+    channel: "email",
+  });
+  const persistFor = (audience: string): unknown => {
+    persistDraftsToQueue({
+      playName: "luma-events",
+      drafted: [{ subject: "s", body: "b", flags: [], receiptIds: [], sent: false }],
+      dryRun: true,
+      indexToDedupeKey: new Map([[0, key]]),
+      targets: [{ name: "Dana Lee", audience }],
+      configKeys: new Map([
+        ["email", "k-none"],
+        ["email|small", "k-small"],
+        ["email|large", "k-large"],
+      ]),
+    });
+    return storedDraft(key)["configKey"];
+  };
+  expect(persistFor("small")).toBe("k-small");
+  expect(persistFor("large")).toBeUndefined();
+});

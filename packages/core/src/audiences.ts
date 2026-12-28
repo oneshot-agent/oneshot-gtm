@@ -41,7 +41,8 @@ function firmRuleOf(raw: unknown): AudienceFirmRule | undefined | string {
   if (having.length > 0 && lacking.length > 0) return "firm takes `with` or `without`, not both";
   if (having.length > 0) return { with: having };
   if (lacking.length > 0) return { without: lacking };
-  return undefined;
+  // Read as no rule, it would take every company.
+  return "firm needs titles in `with` or `without`";
 }
 
 function parseAudience(

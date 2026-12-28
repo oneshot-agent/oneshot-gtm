@@ -690,7 +690,8 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
   const rejectedAudiences = (dedupeKey: string): Set<string> | "taken" => {
     const seen = new Set<string>();
     for (const row of ledger.companyQueueRows(dedupeScope, dedupeKey)) {
-      if (audiences.length === 0 || row.status !== "rejected" || !row.audience) return "taken";
+      if (audiences.length === 0 || row.status !== "rejected" || row.sent || !row.audience)
+        return "taken";
       seen.add(row.audience);
     }
     return seen;
@@ -841,12 +842,17 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       }
       audience = routed.audience;
       audienceEvidence = routed.evidence;
-      // One row per company and audience (`companyQueueRows` reads them together).
-      dedupeKey = `${companyKey}@${audience.id}`;
       const rejected = rejectedAudiences(companyKey);
       if (rejected === "taken" || rejected.has(audience.id)) {
         result.droppedDuplicate++;
         continue;
+      }
+      // The company's own key until a rejected row holds it, so an older build
+      // still sees the company as worked (`companyQueueRows` reads them together).
+      if (rejected.size > 0) dedupeKey = `${companyKey}@${audience.id}`;
+      if (opts.maxCostUsd != null && result.costUsd >= opts.maxCostUsd) {
+        result.halted = `max-cost cap (${opts.maxCostUsd})`;
+        return result;
       }
     }
     const audienceFields = {
@@ -972,14 +978,24 @@ export async function runListPageFinder(opts: ListPageOpts): Promise<FinderResul
       launchUrl: `https://${domain}`,
       ...(source.url ? { sourceUrl: source.url } : {}),
     };
-    const id = enqueueScoredTarget(ledger, {
-      playName: route.playName,
-      payload,
-      dedupeKey,
-      source: rowSource,
-      notes: evidence.slice(0, 300),
-      channel: contact.channel,
-    });
+    const enqueue = (): number | null =>
+      enqueueScoredTarget(ledger, {
+        playName: route.playName,
+        payload,
+        dedupeKey,
+        source: rowSource,
+        notes: evidence.slice(0, 300),
+        channel: contact.channel,
+      });
+    // Read again with the write: another run may have put the company in an
+    // audience of its own while this one looked for the person.
+    const id =
+      dedupeKey === companyKey
+        ? enqueue()
+        : ledger.inTransaction(() => {
+            const now = rejectedAudiences(companyKey);
+            return now === "taken" || now.has(audience!.id) ? null : enqueue();
+          });
     if (id != null) result.enqueued++;
     else result.droppedDuplicate++;
   }

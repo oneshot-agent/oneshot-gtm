@@ -2776,8 +2776,8 @@ export class Ledger {
   }
 
   /** @see ledger-queue.ts#QueueStore.prospectAudience */
-  prospectAudience(prospectId: number): string | null {
-    return this.queue.prospectAudience(prospectId);
+  prospectAudience(prospectId: number, playName?: string | null): string | null {
+    return this.queue.prospectAudience(prospectId, playName);
   }
 
   /** @see ledger-queue.ts#QueueStore.unsentQueueRowFor */

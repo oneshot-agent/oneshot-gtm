@@ -1022,9 +1022,19 @@ export class QueueStore {
     );
   }
 
-  /** The audience a prospect was put in, from the queue row they came from; null for none. */
-  prospectAudience(prospectId: number): string | null {
-    const row = this.sentRowFor(prospectId) ?? this.unsentQueueRowFor(prospectId);
+  /**
+   * The audience a prospect was put in, from the queue row they came from: the
+   * latest one sent (rejected since or not), else the latest. With `playName`,
+   * that play's rows alone. Null for none.
+   */
+  prospectAudience(prospectId: number, playName?: string | null): string | null {
+    const row = this.db
+      .query(
+        `SELECT payload_json FROM target_queue
+          WHERE prospect_id = ?1 AND (?2 IS NULL OR play_name = ?2)
+          ORDER BY (status = 'sent' OR sent_at IS NOT NULL) DESC, id DESC LIMIT 1`,
+      )
+      .get(prospectId, playName ?? null) as { payload_json: string } | null;
     return audienceIdOf(row ? safeParseJsonRecord(row.payload_json) : null);
   }
 
@@ -1662,21 +1672,22 @@ export class QueueStore {
   /**
    * The rows of one company in these plays: under its own key, and under
    * `<key>@<audience>` for each audience it was worked in, also one that has
-   * since been renamed or removed.
+   * since been renamed or removed. `sent` stays true for one rejected after it went out.
    */
   companyQueueRows(
     playNames: readonly string[],
     dedupeKey: string,
-  ): Array<{ status: QueueStatus; audience: string | null }> {
+  ): Array<{ status: QueueStatus; audience: string | null; sent: number }> {
     return this.db
       .query(
-        `SELECT status, ${ROW_AUDIENCE} AS audience FROM target_queue
+        `SELECT status, ${ROW_AUDIENCE} AS audience, sent_at IS NOT NULL AS sent FROM target_queue
           WHERE play_name IN (SELECT value FROM json_each(?1))
             AND (dedupe_key = ?2 OR (dedupe_key > ?2 || '@' AND dedupe_key < ?2 || 'A'))`,
       )
       .all(JSON.stringify(playNames), dedupeKey) as Array<{
       status: QueueStatus;
       audience: string | null;
+      sent: number;
     }>;
   }
 
