@@ -539,6 +539,7 @@ export const api = {
         founderCohort: string | null;
         founderAdmission: string | null;
         pilotOffer?: string | null;
+        commitment?: string | null;
         productBrief: string | null;
         sourceRepo?: { url?: string; path?: string; ref?: string };
         codeAnswerDisclosure?: string;

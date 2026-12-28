@@ -15,6 +15,7 @@
 import {
   audienceIdOf,
   audiencesOf,
+  commitmentOf,
   configForAudience,
   founderGreetingOf,
   getLedger,
@@ -135,6 +136,8 @@ export function draftConfigKey(
     text(cfg.productOneLiner),
     productBriefText(cfg, ledger) ?? "",
     text(cfg.pilotOffer),
+    // Spread, so an install that sets none keeps every stored key.
+    ...(commitmentOf(cfg) ? [`commitment:${commitmentOf(cfg)}`] : []),
     offerExclusionsOf(cfg).join("\n"),
     // Spread, so an unset opening leaves every stored key as it was.
     ...(surface.channel === "email" && messageOpeningOf(cfg) !== "offer"

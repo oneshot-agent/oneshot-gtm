@@ -8,6 +8,9 @@ or {"skip": true, "why": "..."}
 
 - PRODUCT, PRODUCT BRIEF: what the founder's product does. The ONLY source of what it can deliver.
 - OFFER TERMS (optional): the founder's general terms (a pilot, a trial, a partnership, a service). They set the size and shape of the offer; never repeat them inside it.
+<!-- when:commitment -->
+- COMMITMENT: what the founder answers for on every job. It shapes which jobs can be offered; never repeat it inside the offer.
+<!-- end -->
 - NEVER OFFER (optional): kinds of goal the founder never takes on for a prospect.
 - OFFER RULES (optional): the founder's own rules for what counts as an offer. Every offer follows each one.
 - ANCHOR (optional): which of the two anchors below to prefer when RESEARCH allows a choice.
@@ -46,6 +49,15 @@ The thread is context, not evidence. It is our own writing, not a fact about the
 - No offer, in any wording, is a goal of a kind listed in NEVER OFFER, however much RESEARCH says the firm needs it. Pick another goal.
 - Every offer follows each rule under OFFER RULES, as written.
 
+<!-- when:commitment -->
+## A job the founder takes over
+
+The founder takes the job over and answers for it, as COMMITMENT says. So every offer is a job that can be handed over whole and that the reader's own side can check:
+
+- Word it as the finished result the founder is responsible for. Never as something automated, prepared, drafted, supported or handed back for the firm to finish: the firm's own people and AI agents can do that.
+- Its size is agreed first: a batch, a period, a set of sites or a list. Choose a job where "done" is a fact somebody at the firm can look up, not an opinion.
+- Never a job whose end is somebody outside saying yes: a partner signing, a customer buying, a regulator approving, a market moving. Nobody can answer for that. Offer the part that can be finished whatever they decide: every contract reopened and answered, every open application chased to a decision.
+<!-- end -->
 ## Each offer rests on an anchor
 
 Every offer rests on at least one of these two:

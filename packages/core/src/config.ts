@@ -199,6 +199,12 @@ export function messageOpeningOf(cfg: { messageOpening?: unknown }): MessageOpen
     : "offer";
 }
 
+/** The workspace's `commitment`, on one line; null when it makes none. */
+export function commitmentOf(cfg: { commitment?: unknown }): string | null {
+  const text = typeof cfg.commitment === "string" ? cfg.commitment.replace(/\s+/g, " ").trim() : "";
+  return text || null;
+}
+
 /** One of `LLM_REASONING_EFFORTS`; anything else is undefined, the default behaviour. */
 export function llmReasoningEffortOf(cfg: {
   llmReasoningEffort?: unknown;

@@ -13,6 +13,7 @@ export function SocialProofSection({ cfg, onDirtyChange }: SectionProps) {
       founderCohort: cfg.founderCohort ?? "",
       founderAdmission: cfg.founderAdmission ?? "",
       pilotOffer: cfg.pilotOffer ?? "",
+      commitment: cfg.commitment ?? "",
       mobileSignature: cfg.mobileSignature,
     }),
     [cfg],
@@ -92,6 +93,17 @@ export function SocialProofSection({ cfg, onDirtyChange }: SectionProps) {
             onChange={(e) => s.set("pilotOffer", e.target.value)}
             placeholder="e.g. a free month on one location, set up with you"
             rows={2}
+          />
+        </Field>
+        <Field
+          label="What you answer for"
+          hint="What you stand behind on every job, without an amount: who decides it is done, what happens when it isn't, what you cover. Messages then sell taking the job over, and promise exactly this. Write only what you will honour. Blank = no promise is made."
+        >
+          <Textarea
+            value={s.values.commitment}
+            onChange={(e) => s.set("commitment", e.target.value)}
+            placeholder="e.g. your team decides when a job is done; if it isn't done by the agreed date, you don't pay"
+            rows={3}
           />
         </Field>
         <Checkbox

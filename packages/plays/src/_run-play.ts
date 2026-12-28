@@ -1,4 +1,5 @@
 import type { DraftAngle } from "@oneshot-gtm/shared-types";
+import { commitmentRules } from "./_commitment.ts";
 import { icpFromTarget } from "./_email-first-touch.ts";
 import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
 import {
@@ -519,6 +520,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
           ...(bodySentenceCap !== undefined ? { maxBodySentences: bodySentenceCap } : {}),
           demoDay,
           offer: offer?.offer ?? null,
+          ...(def.ownFounderFacts ? {} : { commitment: commitmentRules(cfg, def.playName) }),
         });
 
         const flags = [

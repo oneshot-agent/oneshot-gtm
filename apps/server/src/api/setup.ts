@@ -776,6 +776,9 @@ export function mergeSetupConfig(
     ...(body.pilotOffer !== undefined || current.pilotOffer !== undefined
       ? { pilotOffer: mergeString(body.pilotOffer, current.pilotOffer ?? null) }
       : {}),
+    ...(body.commitment !== undefined || current.commitment !== undefined
+      ? { commitment: mergeString(body.commitment, current.commitment ?? null) }
+      : {}),
     productBrief: mergeString(body.productBrief, current.productBrief),
     // Optional field: absent on both sides stays absent, so a body that does
     // not touch it re-saves the config byte-identical.

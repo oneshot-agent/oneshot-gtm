@@ -118,6 +118,7 @@ import {
   type LinkedInPendingSend,
 } from "@oneshot-gtm/core";
 import { classifyReplyIntent, complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
+import { commitmentRules } from "./_commitment.ts";
 import { readAutoReply, stopLiveCadences } from "./_auto-reply.ts";
 import { callBriefText, callStepPayload } from "./_calls.ts";
 import {
@@ -4456,7 +4457,10 @@ export function buildFollowUpEmail(opts: {
   hardBanAllow?: (ctx: CadenceContext) => readonly string[];
 }): SequenceStep["builder"] {
   return async (ctx: CadenceContext) => {
-    const system = loadPrompt(opts.promptName, { humanizer: "followup" }) + signatureDirective();
+    const system =
+      loadPrompt(opts.promptName, { humanizer: "followup" }) +
+      signatureDirective() +
+      commitmentRules(ctx.cfg, opts.playName);
     // Optional first-name field: prompt rule lets the LLM occasionally open
     // with the greeting and the name. Absent when name is null / (unknown) / handle.
     const firstName = firstNameFrom(ctx.prospect.name);
@@ -5898,7 +5902,7 @@ async function buildLinkedInMessage(
   const input = lines.join("\n");
   stampLearningInput(learned, input);
   const drafted = await draftWithRepair({
-    system: loadPrompt("linkedin-message"),
+    system: loadPrompt("linkedin-message") + commitmentRules(ctx.cfg, playName),
     context: input,
     lint: (text) => [
       ...(which === "first"
