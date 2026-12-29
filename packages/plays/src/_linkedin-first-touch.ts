@@ -30,6 +30,9 @@ import {
   type LinkedInOperation,
   sliceText,
   queuePayloadIdentity,
+  resolveCountryFromPayload,
+  parseCountryEntry,
+  type CountrySource,
   titleCompanyHold,
   withoutTitleConflictNote,
 } from "@oneshot-gtm/core";
@@ -71,6 +74,25 @@ export interface LinkedInFirstTouchRow {
   playName: string;
   payload: Record<string, unknown>;
   notes: string | null;
+  country?: string | null;
+  countrySource?: CountrySource | null;
+}
+
+function linkedInRowCountry(row: LinkedInFirstTouchRow): {
+  country: string | null;
+  source: CountrySource | null;
+} {
+  const fromCol = parseCountryEntry(row.country);
+  if (fromCol) {
+    return {
+      country: fromCol,
+      source:
+        row.countrySource === "profile" || row.countrySource === "company"
+          ? row.countrySource
+          : "profile",
+    };
+  }
+  return resolveCountryFromPayload(row.payload);
 }
 
 export interface LinkedInNoteDraft {
@@ -426,6 +448,7 @@ function inviteVerdict(
 ): LinkedInGuardVerdict {
   const p = input.row.payload;
   const override = p["icpOverride"];
+  const geo = linkedInRowCountry(input.row);
   return canInviteOnLinkedInNow({
     ...(input.continuation ? { prospectId: input.continuation.prospectId } : {}),
     name: str(p, "name"),
@@ -435,6 +458,7 @@ function inviteVerdict(
     linkedinUrl: str(p, "linkedinUrl"),
     icpVerdict: str(p, "icpVerdict"),
     icpOverridden: typeof override === "object" && override !== null,
+    ...(geo.country ? { country: geo.country } : {}),
     ...(input.friend ? { friend: true } : {}),
     ...(opts.ownInviteClaim ? { ownInviteClaim: opts.ownInviteClaim } : {}),
     // Off a queue row it is this workspace's first touch.
@@ -762,6 +786,7 @@ async function settleInvite(
   slot.confirm();
   claim.confirm();
   const p = input.row.payload;
+  const geo = linkedInRowCountry(input.row);
   const prospectId =
     input.continuation?.prospectId ??
     ledger.upsertProspect({
@@ -772,6 +797,7 @@ async function settleInvite(
       linkedin_url: profile,
       source: input.row.playName,
       source_profile_url: str(p, "sourceProfileUrl") ?? profile,
+      ...(geo.country ? { country: geo.country, country_source: geo.source } : {}),
     });
   ledger.recordLinkedInInviteEvent({
     prospectId,
@@ -842,6 +868,7 @@ export function recordKnownConnection(input: {
   continuation?: { prospectId: number; stepIndex: number };
 }): KnownConnectionOutcome {
   const p = input.row.payload;
+  const geo = linkedInRowCountry(input.row);
   const profile = linkedInProfileOf(p);
   const target = normalizeLinkedInProfile(profile);
   const override = p["icpOverride"];
@@ -854,6 +881,7 @@ export function recordKnownConnection(input: {
     linkedinUrl: str(p, "linkedinUrl"),
     icpVerdict: str(p, "icpVerdict"),
     icpOverridden: typeof override === "object" && override !== null,
+    ...(geo.country ? { country: geo.country } : {}),
     ...(!input.continuation ? { firstTouch: true } : {}),
   });
   if (!verdict.ok) return { sent: false, flags: [guardFlag(verdict)], guard: verdict.reason };
@@ -892,6 +920,7 @@ export function recordKnownConnection(input: {
           linkedin_url: profile,
           source: input.row.playName,
           source_profile_url: str(p, "sourceProfileUrl") ?? profile,
+          ...(geo.country ? { country: geo.country, country_source: geo.source } : {}),
         });
       ledger.recordLinkedInInviteEvent({
         prospectId: id,

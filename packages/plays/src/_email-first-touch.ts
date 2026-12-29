@@ -1,6 +1,9 @@
 import {
   cadenceGoalId,
   extractBusinessAddress,
+  parseCountryEntry,
+  resolveCountryFromPayload,
+  type CountrySource,
   type Ledger,
   type QueueRow,
 } from "@oneshot-gtm/core";
@@ -20,7 +23,10 @@ export function icpFromTarget(target: unknown): Pick<SendDraftedOpts, "icp"> {
 }
 
 export function queueFirstTouchFields(
-  row: Pick<QueueRow, "play_name" | "source">,
+  row: Pick<QueueRow, "play_name" | "source"> & {
+    country?: string | null;
+    country_source?: CountrySource | null;
+  },
   payload: Record<string, unknown>,
   email: string,
   draft: Parameters<typeof reviewedIntroMetadata>[2],
@@ -28,6 +34,10 @@ export function queueFirstTouchFields(
 ): Pick<SendDraftedOpts, "prospectMeta" | "icp" | "metadata"> {
   const str = (key: string) => (typeof payload[key] === "string" ? payload[key] : null);
   const playFields = playProspectFields(row.play_name, payload);
+  const rowCountry = parseCountryEntry(row.country);
+  const geo = rowCountry
+    ? { country: rowCountry, source: row.country_source ?? ("profile" as CountrySource) }
+    : resolveCountryFromPayload(payload);
   return {
     prospectMeta: {
       businessAddress: extractBusinessAddress(payload),
@@ -40,6 +50,7 @@ export function queueFirstTouchFields(
       source: playFields.source ?? row.play_name,
       source_profile_url: str("sourceProfileUrl") ?? str("githubUrl") ?? str("twitterUrl"),
       title: str("title"),
+      ...(geo.country ? { country: geo.country, country_source: geo.source } : {}),
     },
     ...icpFromTarget(payload),
     metadata: reviewedIntroMetadata(

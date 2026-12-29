@@ -13,6 +13,7 @@ import {
   isFreemailDomain,
   isTransientToolError,
   logEvent,
+  type CountrySource,
   type OutreachChannel,
   type PersonResult,
   RESEARCH_DEADLINE_MS,
@@ -606,6 +607,9 @@ export type QualifiedContact =
       verdict: Exclude<PersonVerdict, "transient">;
       /** One-sentence reason from the classifier, for `icp_verdict_reason`. */
       verdictReason: string;
+      /** Canonical ISO-2 country code from profile/company enrichment, if known. */
+      country?: string | null;
+      countrySource?: CountrySource | null;
       costUsd: number;
     }
   | {
@@ -806,6 +810,9 @@ async function qualifyViaLinkedIn(
     title: gate.roleText ?? args.titleHint ?? null,
     verdict: gate.verdict === "transient" ? "unclear" : gate.verdict,
     verdictReason: gate.reason,
+    ...(gate.country
+      ? { country: gate.country, countrySource: gate.countrySource ?? "profile" }
+      : {}),
     costUsd,
   };
 }
@@ -930,6 +937,19 @@ async function qualifyViaEmail(
     return { ok: false, reason: gate.held ? "held" : "platform-error", costUsd };
   }
 
+  const country =
+    enr.countrySource === "profile"
+      ? enr.country
+      : gate.countrySource === "profile"
+        ? gate.country
+        : (enr.country ?? gate.country ?? null);
+  const countrySource: CountrySource | null =
+    enr.countrySource === "profile"
+      ? "profile"
+      : gate.countrySource === "profile"
+        ? "profile"
+        : (enr.countrySource ?? gate.countrySource ?? null);
+
   return {
     ok: true,
     channel: "email",
@@ -944,6 +964,7 @@ async function qualifyViaEmail(
     // settled pass or an unresolved unclear. Both worth persisting.
     verdict: gate.verdict === "transient" ? "unclear" : gate.verdict,
     verdictReason: gate.reason,
+    ...(country ? { country, countrySource } : {}),
     costUsd,
   };
 }
@@ -959,10 +980,19 @@ async function qualifyViaEmail(
 export function icpFields(contact: Extract<QualifiedContact, { ok: true }>): {
   icpVerdict?: string;
   icpVerdictReason?: string;
+  country?: string;
+  countrySource?: CountrySource;
 } {
-  if (!contact.verdict) return {};
+  const geo = contact.country
+    ? {
+        country: contact.country,
+        ...(contact.countrySource ? { countrySource: contact.countrySource } : {}),
+      }
+    : {};
+  if (!contact.verdict) return geo;
   return {
     icpVerdict: contact.verdict,
     ...(contact.verdictReason ? { icpVerdictReason: contact.verdictReason } : {}),
+    ...geo,
   };
 }

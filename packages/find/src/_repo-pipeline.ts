@@ -7,6 +7,7 @@ import {
   getLedger,
   logEvent,
   sliceText,
+  type CountrySource,
 } from "@oneshot-gtm/core";
 import { dossierFromProviderResult, personPayloadPatch } from "./_person-research.ts";
 import type { CompetitorSwitchTarget, StackConsolidationTarget } from "@oneshot-gtm/plays";
@@ -261,6 +262,10 @@ export async function processRepoCandidate(
     contact.linkedinUrl = contact.linkedinUrl ?? enr.linkedinUrl;
     contact.title = contact.title ?? enr.title;
     contact.summary = contact.summary ?? enr.summary;
+    if (enr.country && (!contact.country || enr.countrySource === "profile")) {
+      contact.country = enr.country;
+      contact.countrySource = enr.countrySource;
+    }
   }
 
   // Person-level ICP gate. GitHub exposes no role, so the decision rests on
@@ -343,10 +348,24 @@ export async function processRepoCandidate(
           : {};
       })()
     : {};
+  const repoCountry =
+    contact.countrySource === "profile"
+      ? contact.country
+      : gate.countrySource === "profile"
+        ? gate.country
+        : (contact.country ?? gate.country ?? null);
+  const repoCountrySource: CountrySource | null =
+    contact.countrySource === "profile"
+      ? "profile"
+      : gate.countrySource === "profile"
+        ? "profile"
+        : (contact.countrySource ?? gate.countrySource ?? null);
   const contactExtras = {
     ...(contact.linkedinUrl ? { linkedinUrl: contact.linkedinUrl } : {}),
     ...(contact.phone ? { phone: contact.phone } : {}),
     ...(gateTitle ? { title: gateTitle } : {}),
+    ...(repoCountry ? { country: repoCountry } : {}),
+    ...(repoCountry && repoCountrySource ? { countrySource: repoCountrySource } : {}),
     ...stashedResearch,
     // Durable re-enrichment key. When today's LinkedIn lookup misses, a later
     // backfill can work from the GitHub profile rather than a bare name.
@@ -433,6 +452,8 @@ interface ResolvedContact {
   research?: unknown;
   /** Free-text bio/headline from post-verify enrichment. Secondary gate evidence. */
   summary: string | null;
+  country?: string | null;
+  countrySource?: CountrySource | null;
   /**
    * True when Path B' already ran enrichProfile against `linkedinUrl`: lets
    * the ICP gate skip a duplicate fill-the-gap lookup.

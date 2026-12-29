@@ -1,4 +1,10 @@
-import { getLedger, logEvent, parallelMap } from "@oneshot-gtm/core";
+import {
+  countryFromLocation,
+  getLedger,
+  logEvent,
+  mergeCountry,
+  parallelMap,
+} from "@oneshot-gtm/core";
 import type { CompetitorSwitchTarget, RepoInterestTarget } from "@oneshot-gtm/plays";
 import { resolveVerifyEnrichQualify, icpFields } from "./_contact.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
@@ -297,11 +303,21 @@ export async function runGitHubStarsFinder(opts: GitHubStarsFinderOpts): Promise
       });
     }
 
+    const ghCountry = countryFromLocation(user.location);
+    const resolvedCountry = mergeCountry(
+      contact.country
+        ? { country: contact.country, source: contact.countrySource ?? "profile" }
+        : null,
+      ghCountry ? { country: ghCountry, source: "profile" } : null,
+    );
     const contactExtras = {
       ...(linkedinUrl ? { linkedinUrl } : {}),
       ...(enr.phone ? { phone: enr.phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
       ...icpFields(contact),
+      ...(resolvedCountry
+        ? { country: resolvedCountry.country, countrySource: resolvedCountry.source }
+        : {}),
       sourceProfileUrl: profileUrl,
       githubEvidence: evidence.text,
       ...(contact.emailSource ? { emailSource: contact.emailSource } : {}),

@@ -1,7 +1,14 @@
-import type { DraftAngle } from "@oneshot-gtm/shared-types";
+import { SKIPPED_COUNTRY_FLAG, type DraftAngle } from "@oneshot-gtm/shared-types";
 import { commitmentRules } from "./_commitment.ts";
 import { icpFromTarget } from "./_email-first-touch.ts";
-import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
+import {
+  countriesOf,
+  demoDayLine,
+  demoDayOf,
+  extractBusinessAddress,
+  isCountrySkipped,
+  resolveCountryFromPayload,
+} from "@oneshot-gtm/core";
 import {
   channelOf,
   deepResearch,
@@ -553,6 +560,8 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // brief to write one from and none written, the intro is held for the
         // founder to regenerate, as a follow-up is (`no-offer`).
         if (offerMissingHoldsSend(def.playName, offer, cfg)) flags.push(NO_OFFER_FLAG);
+        const targetGeo = resolveCountryFromPayload(target);
+        if (isCountrySkipped(targetGeo.country, countriesOf(cfg))) flags.push(SKIPPED_COUNTRY_FLAG);
 
         // Check cancellation before the send, which bills and contacts the prospect.
         throwIfCancelled(opts.signal, `${def.playName} send`);
@@ -566,6 +575,9 @@ export async function runEmailPlay<T, X = Record<string, never>>(
             businessAddress: extractBusinessAddress(target),
             businessAddressSource: (target as { businessAddressSource?: string })
               .businessAddressSource,
+            ...(targetGeo.country
+              ? { country: targetGeo.country, country_source: targetGeo.source }
+              : {}),
             // Read generically (mirrors the /queue route's prospectMeta): any
             // finder that stamps `title` on its target payload gets it
             // persisted without each play def naming the field.

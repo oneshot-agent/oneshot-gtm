@@ -1,10 +1,14 @@
 import { PendingPaidOperationError } from "./_pending-paid.ts";
 import { createHash } from "node:crypto";
 import {
+  countryFromLocation,
   getLedger,
   isSettlementAmbiguous,
   logEvent,
+  mergeCountry,
+  resolveCountryFromRecord,
   type CompanyResult,
+  type CountrySource,
   type LocalResult,
   type PeopleSearchInput,
   type PersonResult,
@@ -515,6 +519,10 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
     // never spread onto `target` below, which must keep matching its
     // pre-#705 shape (finding PRRT_kwDOSKzrBs6mB74J, issue #705 round 1).
     let routedIcp: Record<string, unknown> = {};
+    let rowCountry = resolveCountryFromRecord({
+      profileLocation: person.location,
+      companyCountry: person.company_address?.address_country,
+    });
 
     // Lane 1 only when email leads the run's channel order; otherwise the
     // shared spine walks the order, reusing the search's email if it gets there.
@@ -563,6 +571,12 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
         icpVerdict: gate.verdict,
         ...(gate.reason ? { icpVerdictReason: gate.reason } : {}),
       };
+      if (gate.country) {
+        rowCountry = mergeCountry(rowCountry, {
+          country: gate.country,
+          source: gate.countrySource ?? "profile",
+        });
+      }
     } else {
       // Lane 2: no email on the search result (or email isn't first): the normal
       // resolve → verify → enrich → qualify spine every other finder uses.
@@ -605,6 +619,12 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
       linkedinUrl = contact.linkedinUrl;
       finalTitle = contact.title ?? title;
       routedIcp = icpFields(contact);
+      if (contact.country) {
+        rowCountry = mergeCountry(rowCountry, {
+          country: contact.country,
+          source: contact.countrySource ?? "profile",
+        });
+      }
     }
 
     // Payload mirrors the (issue #462) free-pilot play's `FreePilotTarget`
@@ -642,6 +662,9 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
       fitReason: filter.reason,
       notes: filter.reason,
       channel,
+      ...(rowCountry.country
+        ? { country: rowCountry.country, countrySource: rowCountry.source as CountrySource | null }
+        : {}),
     });
     if (id != null) result.enqueued++;
     else result.droppedDuplicate++;
@@ -1396,6 +1419,13 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
     }
 
     const phone = contact.phone ?? c.phone ?? null;
+    const addrCountry = countryFromLocation(c.address);
+    const rowCountry = mergeCountry(
+      contact.country
+        ? { country: contact.country, source: contact.countrySource ?? "profile" }
+        : null,
+      addrCountry ? { country: addrCountry, source: "company" } : null,
+    );
     const groupFields = c.group ? { siteCount: c.group.siteCount, signal: c.group.signal } : {};
     const target = {
       name: contact.fullName ?? name,
@@ -1408,6 +1438,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       ...(contact.linkedinUrl ? { linkedinUrl: contact.linkedinUrl } : {}),
       ...(phone ? { phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
+      ...(rowCountry ? { country: rowCountry.country, countrySource: rowCountry.source } : {}),
       ...groupFields,
       ...nameSourceFields(nameSource),
     };
@@ -1427,6 +1458,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
               icp: icpFields(contact),
             }),
             companyDomain: domain,
+            ...(rowCountry
+              ? { country: rowCountry.country, countrySource: rowCountry.source }
+              : {}),
             ...groupFields,
             ...nameSourceFields(nameSource),
           }
@@ -1436,6 +1470,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       fitReason: filter.reason,
       notes: filter.reason,
       channel: contact.channel,
+      ...(rowCountry ? { country: rowCountry.country, countrySource: rowCountry.source } : {}),
     });
     if (id != null) result.enqueued++;
     else result.droppedDuplicate++;
