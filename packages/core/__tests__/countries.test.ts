@@ -45,6 +45,13 @@ describe("country parsing and free-text location extraction", () => {
     expect(parseCountryEntry("United Kingdom")).toBe("GB");
     expect(parseCountryEntry("Germany")).toBe("DE");
     expect(parseCountryEntry("Türkiye")).toBe("TR");
+    expect(parseCountryEntry("Vanuatu")).toBe("VU");
+    expect(parseCountryEntry("Zimbabwe")).toBe("ZW");
+    expect(parseCountryEntry("NH")).toBeNull();
+    expect(parseCountryEntry("RH")).toBeNull();
+    expect(parseCountryEntry("DY")).toBeNull();
+    expect(parseCountryEntry("HV")).toBeNull();
+    expect(parseCountryEntry("VD")).toBeNull();
     expect(parseCountryEntry("unknown")).toBeNull();
     expect(parseCountryEntry("Not A Country")).toBeNull();
     expect(countryDisplayName("US")).toBe("United States");
@@ -75,6 +82,42 @@ describe("country parsing and free-text location extraction", () => {
     expect(countryFromLocation("Newark, New Jersey")).toBeNull();
     expect(countryFromLocation("Sydney, New South Wales")).toBeNull();
     expect(countryFromLocation("Vancouver, British Columbia")).toBeNull();
+
+    // US cities/states that share names with foreign countries never resolve to those countries.
+    expect(countryFromLocation("Atlanta, Georgia")).toBeNull();
+    expect(countryFromLocation("Savannah, Georgia")).toBeNull();
+    expect(countryFromLocation("123 Peachtree St, Atlanta, Georgia 30301")).toBeNull();
+    expect(countryFromLocation("Lebanon, New Hampshire")).toBeNull();
+    expect(countryFromLocation("Holland, Michigan")).toBeNull();
+    expect(countryFromLocation("Panama City, Florida")).toBeNull();
+    expect(countryFromLocation("123 Main St, Holland, MI")).toBeNull();
+    expect(countryFromLocation("123 Main St, Holland, MI 49423")).toBeNull();
+    expect(countryFromLocation("Panama City Florida")).toBeNull();
+    // Genuine country matches still resolve.
+    expect(countryFromLocation("Tbilisi, Georgia")).toBe("GE");
+    expect(countryFromLocation("Georgia")).toBe("GE");
+    expect(countryFromLocation("Atlanta, Georgia, United States")).toBe("US");
+    expect(countryFromLocation("Amsterdam, Holland")).toBe("NL");
+    expect(countryFromLocation("Beirut, Lebanon")).toBe("LB");
+    expect(countryFromLocation("Panama City, Panama")).toBe("PA");
+  });
+
+  it("resolves top-level address_country from CSV import payloads", () => {
+    expect(
+      resolveCountryFromPayload({
+        name: "Hans",
+        email: "hans@acme.example",
+        address_country: "Germany",
+      }),
+    ).toEqual({ country: "DE", source: "company" });
+    expect(
+      resolveCountryFromPayload({
+        name: "Alex",
+        email: "alex@acme.example",
+        location: "Atlanta, Georgia",
+        companyLocation: "Atlanta, Georgia, United States",
+      }),
+    ).toEqual({ country: "US", source: "company" });
   });
 
   it("never guesses a country from a name, language, or email domain ending", () => {

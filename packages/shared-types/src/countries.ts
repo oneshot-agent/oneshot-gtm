@@ -19,18 +19,23 @@ const EXCLUDED_REGION_CODES = new Set([
   "CS",
   "DD",
   "DG",
+  "DY",
   "EA",
   "EU",
   "EZ",
   "FX",
+  "HV",
   "IC",
+  "NH",
   "NT",
   "QO",
+  "RH",
   "SU",
   "TA",
   "TP",
   "UK",
   "UN",
+  "VD",
   "XA",
   "XB",
   "YD",
@@ -134,6 +139,190 @@ const SUBNATIONAL_EXCLUSIONS: ReadonlyArray<RegExp> = [
   /\bsouth\s+jordan\b/gi,
   /\bbritish\s+columbia\b/gi,
 ];
+
+const US_STATE_NAMES = new Set([
+  "alabama",
+  "alaska",
+  "arizona",
+  "arkansas",
+  "california",
+  "colorado",
+  "connecticut",
+  "delaware",
+  "district of columbia",
+  "florida",
+  "hawaii",
+  "idaho",
+  "illinois",
+  "indiana",
+  "iowa",
+  "kansas",
+  "kentucky",
+  "louisiana",
+  "maine",
+  "maryland",
+  "massachusetts",
+  "michigan",
+  "minnesota",
+  "mississippi",
+  "missouri",
+  "montana",
+  "nebraska",
+  "nevada",
+  "new hampshire",
+  "new jersey",
+  "new mexico",
+  "new york",
+  "north carolina",
+  "north dakota",
+  "ohio",
+  "oklahoma",
+  "oregon",
+  "pennsylvania",
+  "rhode island",
+  "south carolina",
+  "south dakota",
+  "tennessee",
+  "texas",
+  "utah",
+  "vermont",
+  "virginia",
+  "washington",
+  "west virginia",
+  "wisconsin",
+  "wyoming",
+]);
+
+const US_STATE_CODES = new Set([
+  "AL",
+  "AK",
+  "AZ",
+  "AR",
+  "CA",
+  "CO",
+  "CT",
+  "DE",
+  "DC",
+  "FL",
+  "GA",
+  "HI",
+  "ID",
+  "IL",
+  "IN",
+  "IA",
+  "KS",
+  "KY",
+  "LA",
+  "ME",
+  "MD",
+  "MA",
+  "MI",
+  "MN",
+  "MS",
+  "MO",
+  "MT",
+  "NE",
+  "NV",
+  "NH",
+  "NJ",
+  "NM",
+  "NY",
+  "NC",
+  "ND",
+  "OH",
+  "OK",
+  "OR",
+  "PA",
+  "RI",
+  "SC",
+  "SD",
+  "TN",
+  "TX",
+  "UT",
+  "VT",
+  "VA",
+  "WA",
+  "WV",
+  "WI",
+  "WY",
+]);
+
+const CANADIAN_PROVINCE_NAMES = new Set([
+  "alberta",
+  "british columbia",
+  "manitoba",
+  "new brunswick",
+  "newfoundland and labrador",
+  "northwest territories",
+  "nova scotia",
+  "nunavut",
+  "ontario",
+  "prince edward island",
+  "quebec",
+  "saskatchewan",
+  "yukon",
+]);
+
+const GEORGIAN_CITIES = new Set([
+  "tbilisi",
+  "batumi",
+  "kutaisi",
+  "rustavi",
+  "gori",
+  "zugdidi",
+  "poti",
+  "telavi",
+  "kobuleti",
+  "khashuri",
+  "samtredia",
+  "senaki",
+  "zestafoni",
+  "marneuli",
+  "akhaltsikhe",
+  "ozurgeti",
+  "kaspi",
+  "chiatura",
+  "tsqaltubo",
+  "sagarejo",
+  "gardabani",
+  "borjomi",
+  "mtskheta",
+  "gudauri",
+  "bakuriani",
+  "stepantsminda",
+  "sighnaghi",
+  "mestia",
+  "sukhumi",
+]);
+
+const NON_GEO_TRAILING = new Set(["remote", "hybrid", "on-site", "onsite"]);
+
+function cleanSegment(seg: string): string {
+  return seg.replace(/^[^a-zA-Z0-9\p{L}]+|[^a-zA-Z0-9\p{L}.]+$/gu, "").trim();
+}
+
+function isUsOrCanadianSubnationalSegment(cleaned: string): boolean {
+  const withoutZip = cleaned.replace(/\s+\d{5}(?:-\d{4})?$/, "").trim();
+  if (!withoutZip) return false;
+  if (US_STATE_CODES.has(withoutZip)) return true;
+  const folded = foldKey(withoutZip);
+  if (US_STATE_NAMES.has(folded) || CANADIAN_PROVINCE_NAMES.has(folded)) return true;
+  // "Georgia 30301" carries a US ZIP code, so it is the US state, not GE.
+  if (folded === "georgia" && withoutZip !== cleaned) return true;
+  return false;
+}
+
+function endsWithUsStatePhrase(foldedSeg: string, rawSeg: string): boolean {
+  if (/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(rawSeg)) {
+    const code = rawSeg.match(/\b([A-Z]{2})\s+\d{5}(?:-\d{4})?$/)?.[1];
+    if (code && US_STATE_CODES.has(code)) return true;
+  }
+  const lower = foldKey(foldedSeg);
+  for (const state of US_STATE_NAMES) {
+    if (lower === state || lower.endsWith(` ${state}`)) return true;
+  }
+  return false;
+}
 
 const UNAMBIGUOUS_FREE_TEXT_ABBREVS = new Map<string, string>([
   ["usa", "US"],
@@ -283,12 +472,26 @@ export function countryFromLocation(raw: unknown): string | null {
     .filter((s) => s.length > 0);
 
   // Check rightmost segments first: addresses list City, State/Region, Country.
+  // Stop if the rightmost geographic segment is a US state / Canadian province
+  // (or "Georgia" with no Georgian city), so US city/street segments such as
+  // "Holland, Michigan", "Lebanon, New Hampshire", "Panama City, Florida",
+  // "123 Main St, Holland, MI", or "Atlanta, Georgia" are never misread as
+  // foreign countries.
+  let checkedRightmostGeo = false;
   for (let i = segments.length - 1; i >= 0; i--) {
-    const seg = segments[i]!;
-    const cleaned = seg.replace(/^[^a-zA-Z0-9\p{L}]+|[^a-zA-Z0-9\p{L}.]+$/gu, "").trim();
+    const cleaned = cleanSegment(segments[i]!);
     if (!cleaned) continue;
     const folded = foldKey(cleaned);
     if (!folded) continue;
+    if (!checkedRightmostGeo) {
+      if (/^\d{5}(?:-\d{4})?$/.test(cleaned) || NON_GEO_TRAILING.has(folded)) {
+        continue;
+      }
+      checkedRightmostGeo = true;
+      if (segments.length >= 2 && isUsOrCanadianSubnationalSegment(cleaned)) {
+        return null;
+      }
+    }
     if (folded === "us" && /^[a-z]+$/.test(cleaned) && segments.length === 1) {
       // Lowercase standalone "us" in free text could be the English pronoun.
       continue;
@@ -298,9 +501,12 @@ export function countryFromLocation(raw: unknown): string | null {
     if (folded === "us") return "US";
     const exact = byName.get(folded);
     if (exact) {
-      // Guard "Atlanta, Georgia" (two-segment US state with no country) only if
-      // another segment didn't already resolve; whole segment "Georgia" on its own
-      // or "Tbilisi, Georgia" still resolves to GE.
+      if (folded === "georgia" && segments.length >= 2) {
+        const hasGeorgianCity = segments
+          .slice(0, i)
+          .some((s) => GEORGIAN_CITIES.has(foldKey(cleanSegment(s))));
+        if (!hasGeorgianCity) return null;
+      }
       return exact;
     }
   }
@@ -316,6 +522,7 @@ export function countryFromLocation(raw: unknown): string | null {
       .replace(/\s+/g, " ")
       .trim();
     if (!foldedSeg) continue;
+    if (endsWithUsStatePhrase(foldedSeg, seg.trim())) return null;
     for (const { code, rx } of freeTextPatterns) {
       if (rx.test(foldedSeg)) return code;
     }
@@ -404,6 +611,8 @@ export function resolveCountryFromPayload(payload: unknown): ResolvedCountry {
   }
   const fromCompany =
     parseCountryEntry(p["companyCountry"]) ??
+    parseCountryEntry(p["address_country"]) ??
+    countryFromLocation(p["address_country"]) ??
     parseCountryEntry(researchCompany?.["country"]) ??
     countryFromLocation(researchCompany?.["location"]) ??
     countryFromLocation(p["companyLocation"]) ??
