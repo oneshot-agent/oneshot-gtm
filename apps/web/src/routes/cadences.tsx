@@ -24,6 +24,7 @@ import {
   type CadenceStopReason,
   DEAL_OUTCOMES,
   type OutcomeRequest,
+  parseCountryEntry,
   prioritizeCountrySlots,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
@@ -216,10 +217,16 @@ function CadencesPage() {
     refetchInterval: 15_000,
   });
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setupStatus });
-  const firstCountries = useMemo(
-    () => setup.data?.cfg.countries?.first ?? [],
-    [setup.data?.cfg.countries?.first],
-  );
+  const firstCountries = useMemo(() => {
+    const raw: unknown = setup.data?.cfg.countries?.first;
+    const entries = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
+    const codes: string[] = [];
+    for (const entry of entries) {
+      const code = parseCountryEntry(entry);
+      if (code && !codes.includes(code)) codes.push(code);
+    }
+    return codes;
+  }, [setup.data?.cfg.countries?.first]);
   const cadenceNavigate = Route.useNavigate();
   const navigate = useNavigate();
   const clearSinceRun = (): void => {

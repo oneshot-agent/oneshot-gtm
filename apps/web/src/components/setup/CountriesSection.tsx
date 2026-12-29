@@ -5,9 +5,16 @@ import { SectionShell } from "./SectionShell.tsx";
 import { useConfigSection } from "./useConfigSection.ts";
 import type { SectionProps } from "./types.ts";
 
-function formatCountryList(codes: readonly string[] | undefined): string {
-  if (!codes || codes.length === 0) return "";
-  return codes.map((c) => countryDisplayName(c)).join(", ");
+function formatCountryList(codes: unknown): string {
+  const list = typeof codes === "string" ? [codes] : Array.isArray(codes) ? codes : [];
+  const names: string[] = [];
+  for (const item of list) {
+    const code = parseCountryEntry(item);
+    if (!code) continue;
+    const label = countryDisplayName(code);
+    if (!names.includes(label)) names.push(label);
+  }
+  return names.join(", ");
 }
 
 function splitCountryText(raw: string): string[] {
@@ -59,7 +66,9 @@ export function CountriesSection({ cfg, onDirtyChange }: SectionProps) {
         const skipSet = new Set(skip.codes);
         const overlap = first.codes.find((c) => skipSet.has(c));
         if (overlap) {
-          errors.skip = `${countryDisplayName(overlap)} cannot be in both lists`;
+          const msg = `${countryDisplayName(overlap)} cannot be in both lists`;
+          errors.first = msg;
+          errors.skip = msg;
         }
       }
       return errors;

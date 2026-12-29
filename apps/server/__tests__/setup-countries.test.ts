@@ -77,6 +77,26 @@ describe("setup countries validation and persistence", () => {
     expect(publicCfg(next).countries).toEqual({ first: ["US", "GB"], skip: ["DE"] });
   });
 
+  it("normalizes hand-edited country names and lone strings in publicCfg and mergeSetupConfig", () => {
+    const handEdited = {
+      ...BASE_CFG,
+      countries: {
+        first: ["United States"],
+        skip: "India",
+      },
+    } as unknown as OneShotConfig;
+    expect(publicCfg(handEdited).countries).toEqual({ first: ["US"], skip: ["IN"] });
+
+    // Editing first to add India must detect overlap against hand-edited lone-string skip.
+    expect(() =>
+      mergeSetupConfig(
+        handEdited,
+        { countries: { first: ["US", "IN"] } },
+        BASE_CFG.emailIdentities,
+      ),
+    ).toThrow(SetupValidationError);
+  });
+
   it("rejects unknown country names and overlap between first and skip", () => {
     expect(() =>
       mergeSetupConfig(BASE_CFG, { countries: { first: ["Atlantis"] } }, BASE_CFG.emailIdentities),

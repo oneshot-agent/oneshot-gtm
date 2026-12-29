@@ -14,6 +14,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { aiFingerprint, invalidateOnboardingAI } from "./onboarding.ts";
 import {
+  countriesOf,
   defaultSendViaForSmartlead,
   deleteGmailToken,
   hasCalendarScope,
@@ -86,9 +87,15 @@ import { jsonResponse } from "../server.ts";
 
 /** Keep clientId local: strip it from responses so browser updates cannot clobber it. */
 export function publicCfg(cfg: OneShotConfig): Omit<OneShotConfig, "clientId"> {
-  const { clientId: _omit, ...rest } = cfg;
+  const { clientId: _omit, countries: rawCountries, ...rest } = cfg;
   void _omit;
-  return rest;
+  if (rawCountries === undefined) return rest;
+  const normalized = countriesOf(cfg);
+  const countries = {
+    ...(normalized.first.length > 0 ? { first: normalized.first } : {}),
+    ...(normalized.skip.length > 0 ? { skip: normalized.skip } : {}),
+  };
+  return Object.keys(countries).length > 0 ? { ...rest, countries } : rest;
 }
 
 function identityViews(cfg: OneShotConfig): SenderIdentityView[] {
@@ -1712,8 +1719,17 @@ export function mergeCountries(
   if (typeof incoming !== "object" || Array.isArray(incoming)) {
     throw new SetupValidationError("countries must be an object with first and/or skip lists");
   }
-  const first = mergeCountryList("countries.first", incoming.first, current?.first);
-  const skip = mergeCountryList("countries.skip", incoming.skip, current?.skip);
+  const normalizedCurrent = countriesOf({ countries: current });
+  const first = mergeCountryList(
+    "countries.first",
+    incoming.first,
+    normalizedCurrent.first.length > 0 ? normalizedCurrent.first : undefined,
+  );
+  const skip = mergeCountryList(
+    "countries.skip",
+    incoming.skip,
+    normalizedCurrent.skip.length > 0 ? normalizedCurrent.skip : undefined,
+  );
   if (first && skip) {
     const skipSet = new Set(skip);
     const overlap = first.find((code) => skipSet.has(code));
