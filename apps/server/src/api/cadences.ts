@@ -1,6 +1,7 @@
 import {
   canonicalLinkedInProfileKey,
   CONTACT_TOUCH_WINDOW_MS,
+  countriesOf,
   currentWorkspaceName,
   getLedger,
   isDraining,
@@ -42,6 +43,7 @@ import {
   employerRefusal,
   titleConflictNote,
 } from "@oneshot-gtm/plays";
+import { countryRank } from "@oneshot-gtm/shared-types";
 import type {
   CadenceHeldElsewhere,
   CadenceCounts,
@@ -226,6 +228,7 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     businessAddress = getLedger().getMailAddress(`prospect:${row.prospect_id}`);
     page.mailAddressByProspect.set(row.prospect_id, businessAddress);
   }
+  const { first } = countriesOf(page.cfg ?? {});
   let heldElsewhere: CadenceHeldElsewhere | null = null;
   if (row.status === "active" && row.prospect_email) {
     const emailKey = row.prospect_email.trim().toLowerCase();
@@ -264,6 +267,14 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     nextStepId: mailDraft ? null : (next?.stepId ?? null),
     nextStepLabel: next?.label ?? null,
     nextStepIsBreakup: next?.isBreakup ?? false,
+    ...(first.length > 0 && row.status === "active" && next?.stepId === "linkedin:invite"
+      ? {
+          inviteCountryRank: countryRank(
+            getLedger().savedCountry({ prospectId: row.prospect_id }),
+            first,
+          ),
+        }
+      : {}),
     linkedinWaitingSince,
     linkedinInviteExpiresOn: inviteExpiresOn(linkedinWaitingSince, page.inviteTimeoutDays),
     followupCount,

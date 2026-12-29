@@ -1,6 +1,8 @@
 import { currentMember } from "../members.ts";
 import { saveServerConfig } from "./_config-save.ts";
 import {
+  countryCode,
+  countryName,
   isCallScriptStyle,
   isCallTechnique,
   LINKEDIN_TEMPLATE_FIELDS,
@@ -12,6 +14,7 @@ import {
 } from "@oneshot-gtm/shared-types";
 import { aiFingerprint, invalidateOnboardingAI } from "./onboarding.ts";
 import {
+  countriesOf,
   defaultSendViaForSmartlead,
   deleteGmailToken,
   hasCalendarScope,
@@ -86,7 +89,7 @@ import { jsonResponse } from "../server.ts";
 export function publicCfg(cfg: OneShotConfig): Omit<OneShotConfig, "clientId"> {
   const { clientId: _omit, ...rest } = cfg;
   void _omit;
-  return rest;
+  return cfg.countries ? { ...rest, countries: countriesOf(cfg) } : rest;
 }
 
 function identityViews(cfg: OneShotConfig): SenderIdentityView[] {
@@ -705,6 +708,7 @@ export function mergeSetupConfig(
     followUpOfferPlays: _followUpOfferPlays,
     linkedin: _linkedin,
     calls: _calls,
+    countries: _countries,
     llmBaseUrl: _llmBaseUrl,
     llmFallback: _llmFallback,
     llmReasoningEffort: _reasoningEffort,
@@ -717,6 +721,7 @@ export function mergeSetupConfig(
   );
   const linkedin = mergeLinkedIn(body.linkedin, current.linkedin);
   const calls = mergeCalls(body.calls, current.calls);
+  const countries = mergeCountries(body.countries, current);
   const offerExclusions = mergeOfferExclusions(body.offerExclusions, current.offerExclusions);
   const offerRules = mergeOfferRules(body.offerRules, current.offerRules);
   const offers = mergeNamedOffers(body.offers, current.offers);
@@ -752,6 +757,7 @@ export function mergeSetupConfig(
     ...(followUpOfferPlays ? { followUpOfferPlays } : {}),
     ...(linkedin ? { linkedin } : {}),
     ...(calls ? { calls } : {}),
+    ...(countries ? { countries } : {}),
     walletMode,
     llmProvider,
     llmModel: body.llmModel ?? current.llmModel,
@@ -1666,6 +1672,35 @@ function mergeTimeZone(incoming: string | null | undefined, current: string | nu
     );
   }
   return zone;
+}
+
+/** Names or codes in, ISO codes stored. An entry that is no country, or on both lists, is refused. */
+function mergeCountries(
+  incoming: SetupRequest["countries"],
+  current: OneShotConfig,
+): OneShotConfig["countries"] {
+  if (incoming === undefined) return current.countries;
+  const list = (field: "first" | "skip"): string[] => {
+    const value: unknown = incoming === null ? null : incoming[field];
+    if (value === undefined) return countriesOf(current)[field];
+    if (value !== null && !Array.isArray(value))
+      throw new SetupValidationError(`countries.${field} must be a list of countries`);
+    const codes = (value ?? []).map((entry: unknown) => {
+      const code = countryCode(entry);
+      if (!code)
+        throw new SetupValidationError(
+          `countries.${field}: '${String(entry)}' is not a country name or two-letter code`,
+        );
+      return code;
+    });
+    return [...new Set<string>(codes)];
+  };
+  const first = list("first");
+  const skip = list("skip");
+  const both = first.find((code) => skip.includes(code));
+  if (both)
+    throw new SetupValidationError(`${countryName(both)} is on both country lists; pick one`);
+  return first.length + skip.length > 0 ? { first, skip } : undefined;
 }
 
 export function invalidateDomainViews(): void {

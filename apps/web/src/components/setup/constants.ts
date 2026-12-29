@@ -88,6 +88,7 @@ export const SECTIONS = [
   { id: "profile", eyebrow: "01 · Founder profile", label: "Founder profile" },
   { id: "icp", eyebrow: "02 · Ideal customer profile", label: "ICP" },
   { id: "audiences", eyebrow: "02.5 · Audiences", label: "Audiences" },
+  { id: "countries", eyebrow: "02.6 · Countries", label: "Countries" },
   { id: "proof", eyebrow: "03 · Social proof", label: "Social proof" },
   { id: "brief", eyebrow: "04 · Product brief", label: "Product brief" },
   { id: "voice", eyebrow: "04.5 · Voice", label: "Voice" },
