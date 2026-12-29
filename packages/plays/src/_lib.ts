@@ -2030,8 +2030,12 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     opts.flags.push(TITLE_COMPANY_FLAG);
   }
   // Nor does a redraft change their saved country: record it so a live drain holds immediately.
+  const skipConfigured = Array.isArray(cfg.countries?.skip)
+    ? cfg.countries.skip.length > 0
+    : Boolean(cfg.countries?.skip);
   if (
     !opts.dryRun &&
+    skipConfigured &&
     opts.flags.length > 0 &&
     !opts.flags.some((f) => f.split(":")[0] === SKIPPED_COUNTRY_FLAG)
   ) {
