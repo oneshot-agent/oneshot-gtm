@@ -1,11 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Ledger as LedgerType, OneShotConfig } from "@oneshot-gtm/core";
+import type { CadencesResult } from "@oneshot-gtm/shared-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let ledger: LedgerType;
 let home: string;
+let priorConfig: string | null;
 
 vi.mock("@oneshot-gtm/core", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core")),
@@ -14,17 +16,25 @@ vi.mock("@oneshot-gtm/core", async () => ({
 }));
 vi.mock("../src/telemetry.ts", () => ({ reportServerExecution: () => {} }));
 
-const { Ledger, loadConfig, saveConfig } = await import("@oneshot-gtm/core");
+const { _resetConfigCacheForTests, configDir, Ledger, loadConfig, saveConfig } =
+  await import("@oneshot-gtm/core");
+const { listCadences } = await import("../src/api/cadences.ts");
 const { mergeSetupConfig, publicCfg, SetupValidationError } = await import("../src/api/setup.ts");
 const { sendDraftRoute, toView } = await import("../src/api/queue.ts");
-const { queueDraftConfigKey } = await import("@oneshot-gtm/plays");
+const { enrollInCadence, queueDraftConfigKey } = await import("@oneshot-gtm/plays");
+
+const configPath = () => join(configDir(), "config.json");
 
 beforeEach(() => {
+  priorConfig = existsSync(configPath()) ? readFileSync(configPath(), "utf8") : null;
   home = mkdtempSync(join(tmpdir(), "oneshot-setup-countries-"));
   ledger = new Ledger(join(home, "ledger.sqlite"));
 });
 afterEach(() => {
   ledger.close();
+  if (priorConfig === null) rmSync(configPath(), { force: true });
+  else writeFileSync(configPath(), priorConfig);
+  _resetConfigCacheForTests();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -44,6 +54,9 @@ describe("the two country lists", () => {
   });
 
   it.each([
+    ["Germany", "must be an object"],
+    [["US"], "must be an object"],
+    [42, "must be an object"],
     [{ first: ["Atlantis"] }, "Atlantis"],
     [{ skip: "Germany" }, "must be a list"],
     [{ first: ["DE"], skip: ["Germany"] }, "both country lists"],
@@ -112,5 +125,72 @@ describe("a queue row", () => {
     expect(JSON.parse(row.last_draft_json!).flags).toEqual([
       "skipped-country: United States is on this workspace's list of skipped countries",
     ]);
+  });
+});
+
+describe("listCadences country order", () => {
+  it("orders active LinkedIn invites by countries.first and keeps direct-mail overrides in place", async () => {
+    saveConfig({
+      ...loadConfig(),
+      linkedinContinuation: true,
+      countries: { first: ["US"] },
+    });
+    const playName = "repo-interest";
+    const addDue = (slug: string, country: string | null, day: number) => {
+      const prospectId = ledger.upsertProspect({
+        name: slug,
+        email: `${slug}@acme.example`,
+        company: "Acme",
+        linkedin_url: `https://www.linkedin.com/in/${slug}-test`,
+      });
+      if (country) ledger.saveCountry({ prospectId }, { country, source: "profile" });
+      ledger.recordSequenceEvent({
+        prospectId,
+        playName,
+        stepIndex: 0,
+        channel: "email",
+        status: "sent",
+        metadata: { subject: "Intro", body: "Body." },
+      });
+      enrollInCadence({ prospectId, playName });
+      ledger.advanceCadence({
+        prospectId,
+        playName,
+        newStep: 1,
+        nextDueAt: `2000-01-0${day}T00:00:00.000Z`,
+      });
+      return prospectId;
+    };
+
+    const fr = addDue("fr-invite", "FR", 1);
+    const mail = addDue("mail-override", "FR", 2);
+    const us = addDue("us-invite", "US", 3);
+    const mailCadence = ledger.getCadence(mail, playName)!;
+    ledger.saveDirectMail({
+      id: "dm-1",
+      prospectId: mail,
+      playName,
+      enrollment: mailCadence.enrolled_at,
+      stepIndex: 2,
+      kind: "letter",
+      status: "draft",
+      body: "Hello by mail",
+      to: {
+        name: "mail-override",
+        addressLine1: "1 Main St",
+        city: "Austin",
+        state: "TX",
+        zip: "78701",
+      },
+      createdAt: "2000-01-02T00:00:00.000Z",
+      updatedAt: "2000-01-02T00:00:00.000Z",
+    } as never);
+
+    const res = listCadences(new Request("http://localhost/api/cadences"));
+    const body = (await res.json()) as CadencesResult;
+    expect(body.cadences.map((c) => c.prospectId)).toEqual([us, mail, fr]);
+    const mailView = body.cadences.find((c) => c.prospectId === mail)!;
+    expect(mailView.nextStepChannel).toBe("direct_mail");
+    expect(mailView.inviteCountryRank).toBeUndefined();
   });
 });

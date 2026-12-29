@@ -1680,6 +1680,8 @@ function mergeCountries(
   current: OneShotConfig,
 ): OneShotConfig["countries"] {
   if (incoming === undefined) return current.countries;
+  if (incoming !== null && (typeof incoming !== "object" || Array.isArray(incoming)))
+    throw new SetupValidationError("countries must be an object with first and skip lists");
   const list = (field: "first" | "skip"): string[] => {
     const value: unknown = incoming === null ? null : incoming[field];
     if (value === undefined) return countriesOf(current)[field];

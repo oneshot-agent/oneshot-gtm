@@ -439,7 +439,15 @@ export function toView(
     status: row.status,
     country:
       row.country ??
-      (row.prospect_id == null ? null : getLedger().savedCountry({ queueId: row.id })),
+      (row.prospect_id == null
+        ? null
+        : (() => {
+            try {
+              return getLedger().savedCountry({ prospectId: row.prospect_id });
+            } catch {
+              return null;
+            }
+          })()),
     foundAt: sqliteToIso(row.found_at),
     reviewedAt: row.reviewed_at,
     sentAt: row.sent_at,

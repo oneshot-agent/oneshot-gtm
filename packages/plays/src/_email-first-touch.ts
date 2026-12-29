@@ -69,7 +69,10 @@ export function firstTouchContext(
 
 export function recordEmailFirstTouch(
   ledger: Ledger,
-  opts: Pick<SendDraftedOpts, "playName" | "queueId" | "draft" | "prospectMeta" | "icp" | "metadata">,
+  opts: Pick<
+    SendDraftedOpts,
+    "playName" | "queueId" | "draft" | "prospectMeta" | "icp" | "metadata"
+  >,
   receiptId: number,
   submittedAt?: string | null,
 ): number {

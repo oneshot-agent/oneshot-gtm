@@ -116,5 +116,9 @@ describe("heldSummary", () => {
     expect(humanizeFlag("live-elsewhere: in a live sequence in workspace 'beta' (show-hn)")).toBe(
       "in a live sequence in workspace 'beta' (show-hn)",
     );
+    expect(humanizeFlag("skipped-country")).toBe("skipped country");
+    expect(
+      humanizeFlag("skipped-country: Germany is on this workspace's list of skipped countries"),
+    ).toBe("Germany is on this workspace's list of skipped countries");
   });
 });

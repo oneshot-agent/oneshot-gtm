@@ -261,6 +261,7 @@ describe("a first email", () => {
         id: liRow,
         playName: "show-hn",
         payload: { ...personAt("omar"), linkedinUrl: "https://www.linkedin.com/in/omar-moreau" },
+        notes: null,
       },
       note: "Hi",
       sender: {

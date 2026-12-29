@@ -43,7 +43,7 @@ import {
   employerRefusal,
   titleConflictNote,
 } from "@oneshot-gtm/plays";
-import { countryRank } from "@oneshot-gtm/shared-types";
+import { countryRank, requestsByRank } from "@oneshot-gtm/shared-types";
 import type {
   CadenceHeldElsewhere,
   CadenceCounts,
@@ -267,7 +267,10 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     nextStepId: mailDraft ? null : (next?.stepId ?? null),
     nextStepLabel: next?.label ?? null,
     nextStepIsBreakup: next?.isBreakup ?? false,
-    ...(first.length > 0 && row.status === "active" && next?.stepId === "linkedin:invite"
+    ...(first.length > 0 &&
+    row.status === "active" &&
+    !mailDraft &&
+    next?.stepId === "linkedin:invite"
       ? {
           inviteCountryRank: countryRank(
             getLedger().savedCountry({ prospectId: row.prospect_id }),
@@ -521,7 +524,7 @@ export function listCadences(req: Request): Response {
     // Scope the tiles to the run too, so they describe the same filtered view.
     countRows = countRows.filter(inRun);
   }
-  const cadences = viewsForRows(rows);
+  const cadences = requestsByRank(viewsForRows(rows), (c) => c.inviteCountryRank);
   // A row waiting on its invite's acceptance is not overdue: nothing can be
   // sent until the person accepts. Nor is one whose mailbox is paused. The
   // listed rows already know; any other (none unless a filter hid it) is

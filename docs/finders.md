@@ -180,7 +180,7 @@ Two lists per workspace, under **Setup → Countries** or in `config.json`. Both
 
 A person's country is saved when their [research](#research) finishes: the location on their own profile, else their company's. A finder row that states a country, such as a CSV with a `Country` column, saves it when the row is added. A new row in a skipped country is removed again when its research finishes; a row you added yourself stays, and is held at Send. When the person changes company, a country that came from the company is unknown until the next research.
 
-Only a country field, or the last comma-separated part of a location, is read, as a whole name or code: `Austin, Texas` is the United States and `Houston` is unknown. So is a last part that is both a US state and a country, such as `Georgia` or `CA`. Nothing is guessed from a name, a language or an email domain. **Unknown** is shown on the queue row, is never skipped, and goes last. Rows from before this setting are unknown until they are researched again.
+Only a country field, or the last comma-separated part of a location, is read, as a whole name or code: `Austin, Texas` is the United States and `Houston` is unknown. So is a last part that is both a US state and a country, such as `Georgia` or `CA`. Nothing is guessed from a name, a language or an email domain. **Unknown** is shown on the queue row, is never skipped, and goes last for LinkedIn requests when `countries.first` is set (with both lists empty, ordering is unchanged). Rows from before this setting are unknown until they are researched again.
 
 `local-business`'s `locations` is separate: it chooses what to search for, this setting decides who is reached.
 

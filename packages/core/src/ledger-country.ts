@@ -38,9 +38,10 @@ export function countryOfFoundRow(payload: unknown): CountryRead | null {
 }
 
 function queueRowOf(db: Database, queueId: number) {
-  return db
-    .query("SELECT country, prospect_id FROM target_queue WHERE id = ?")
-    .get(queueId) as { country: string | null; prospect_id: number | null } | null;
+  return db.query("SELECT country, prospect_id FROM target_queue WHERE id = ?").get(queueId) as {
+    country: string | null;
+    prospect_id: number | null;
+  } | null;
 }
 
 /**
@@ -52,11 +53,13 @@ export function saveCountry(db: Database, who: CountryOf, read: CountryRead): vo
   const keepProfile = "(?2 = 'profile' OR country_source IS NOT 'profile')";
   const save = db.transaction(() => {
     const prospectId =
-      who.prospectId ?? (who.queueId != null ? queueRowOf(db, who.queueId)?.prospect_id : null) ?? null;
+      who.prospectId ??
+      (who.queueId != null ? queueRowOf(db, who.queueId)?.prospect_id : null) ??
+      null;
     if (read.source === "company" && prospectId != null) {
-      const p = db
-        .query("SELECT country_source FROM prospects WHERE id = ?")
-        .get(prospectId) as { country_source: string | null } | null;
+      const p = db.query("SELECT country_source FROM prospects WHERE id = ?").get(prospectId) as {
+        country_source: string | null;
+      } | null;
       if (p?.country_source === "profile") return;
     }
     db.query(

@@ -16,6 +16,26 @@ function problem(text: string): string | null {
   return unknown.length > 0 ? `Not a country: ${unknown.join(", ")}` : null;
 }
 
+function validateCountries(v: { first: string; skip: string }): {
+  first: string | null;
+  skip: string | null;
+} {
+  let first = problem(v.first);
+  let skip = problem(v.skip);
+  if (!first && !skip) {
+    const firstCodes = new Set(entries(v.first).flatMap((e) => countryCode(e) ?? []));
+    const both = entries(v.skip)
+      .flatMap((e) => countryCode(e) ?? [])
+      .find((code) => firstCodes.has(code));
+    if (both) {
+      const msg = `${countryName(both)} is on both lists; pick one`;
+      first = msg;
+      skip = msg;
+    }
+  }
+  return { first, skip };
+}
+
 const show = (codes: string[] | undefined): string => (codes ?? []).map(countryName).join(", ");
 
 export function CountriesSection({ cfg, onDirtyChange }: SectionProps) {
@@ -32,7 +52,8 @@ export function CountriesSection({ cfg, onDirtyChange }: SectionProps) {
         ...(sent.skip !== undefined ? { skip: entries(sent.skip) } : {}),
       },
     }),
-    validate: (v) => ({ first: problem(v.first), skip: problem(v.skip) }),
+    validate: validateCountries,
+    alsoInvalidate: [["cadences"]],
     onDirtyChange,
   });
 

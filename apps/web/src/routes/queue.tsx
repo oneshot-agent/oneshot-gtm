@@ -356,7 +356,12 @@ function RowSizeLabel({ size, signal }: { size: CompanySize; signal: string | nu
   const named = signal != null && /\blocations?\b/i.test(signal);
   const text = companySizeLabel(named ? (size.staff ? { staff: size.staff } : {}) : size);
   if (!text) return null;
-  return <span className="font-mono text-[10.5px] text-ink-faint"> · {text}</span>;
+  return (
+    <span className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-ink-faint">
+      {" "}
+      · {text}
+    </span>
+  );
 }
 
 interface EditingState {
@@ -1494,6 +1499,7 @@ export function QueueRow({
             ]
           : []),
         ...researchRows.filter((r) => r.key !== "listed as" && r.key !== "formerly"),
+        { key: "country", value: countryName(row.country) },
         ...(eventTitle
           ? [{ key: "event", value: eventRole ? `${eventTitle} · ${eventRole}` : eventTitle }]
           : []),
@@ -1550,18 +1556,23 @@ export function QueueRow({
         <IdentityCell
           identity={{ name, email, title, company, linkedinUrl, phone }}
           line2={
-            <>
+            <div className="flex min-w-0 items-baseline">
               {signalLabel ? (
-                <SignalLabel tone={eventPassed ? "blocked" : "muted"}>{signalLabel}</SignalLabel>
+                <SignalLabel className="min-w-0" tone={eventPassed ? "blocked" : "muted"}>
+                  {signalLabel}
+                </SignalLabel>
               ) : (
-                <span className="text-ink-faint">no signal on this row</span>
+                <span className="truncate text-ink-faint">no signal on this row</span>
               )}
               <RowSizeLabel size={size} signal={signalLabel} />
-              <span className="font-mono text-[10.5px] text-ink-faint" title="Country">
+              <span
+                className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-ink-faint"
+                title="Country"
+              >
                 {" "}
                 · {countryName(row.country)}
               </span>
-            </>
+            </div>
           }
         />
         <td className="whitespace-nowrap py-[10px] pr-6 leading-4 text-ink-cream-2">
