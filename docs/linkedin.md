@@ -89,8 +89,15 @@ Before any invite leaves, the row is checked. A refused row is never sent and ne
 | `already-invited`         | any workspace invited this profile, or is sending to it now |
 | `already-touched`         | the profile is on the suppression list                      |
 | `already-in-conversation` | the inbox holds a one-to-one conversation with them         |
+| `skipped-country`         | their saved country is on the workspace's skip list         |
 | `guard-unavailable`       | the guard could not read its data, so it refused            |
 | `linkedin-invite-refused` | LinkedIn refused the invite and nothing went out            |
+
+### Countries
+
+`countries.first` (**Setup → Countries**) puts people in those countries first when connection requests go out, oldest first within them. Other countries follow, and people whose country is unknown go last. It orders the queue's LinkedIn rows, the requests that are due on Cadences and `linkedin continue-cadences`; emails and messages keep their order. With [audience shares](./finders.md#more-than-one-kind-of-buyer) set, the order applies within each audience.
+
+`countries.skip` refuses the request. In an email cadence that carries on to LinkedIn, the emails continue, the request is skipped and the cadence completes; taking the country off the list later does not reopen it. [Finders](./finders.md#countries) covers how a country is saved.
 
 ### Before you turn on LinkedIn steps
 
@@ -154,7 +161,7 @@ Someone a recent profile read shows as a connection gets no request: the invite 
 
 Each step is a draft you review on Cadences. The invite passes the same guard and quota. If the guard refuses, the preview shows the refusal, the step is skipped and the cadence completes. A cadence already running keeps the steps it started with.
 
-**Batch preview.** When the selection holds more connection requests than this workspace has invites left today, only that many are drafted, the longest due first. The rest are held back with the reason; messages are never held. Without a share, the account's remaining caps it when a recent read of it is known.
+**Batch preview.** When the selection holds more connection requests than this workspace has invites left today, only that many are drafted, the longest due first (after `countries.first`, when set). The rest are held back with the reason; messages are never held. Without a share, the account's remaining caps it when a recent read of it is known.
 
 **Invite expiry.** Off by default. `config linkedin-invite-expiry <days>` completes a cadence whose connection request has been due and unsent for longer than that, with reason `invite_expired`, instead of sending it late. `off` turns it off. It runs with the 30-minute check and calls nothing.
 
