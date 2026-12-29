@@ -29,21 +29,18 @@ export function readCountry(place: {
 export function countryOfFoundRow(payload: unknown): CountryRead | null {
   const row = (payload ?? {}) as Record<string, unknown>;
   const research = row["personResearch"] as { location?: unknown } | null | undefined;
-  return readCountry({
-    country: row["country"],
-    location: row["location"] ?? research?.location,
-    companyCountry: row["address_country"],
-  });
+  const own =
+    countryCode(row["country"]) ??
+    countryOfLocation(row["location"]) ??
+    countryOfLocation(research?.location);
+  if (own) return { country: own, source: "profile" };
+  return readCountry({ companyCountry: row["address_country"] });
 }
 
-function rowOf(db: Database, who: CountryOf) {
-  const [where, id] =
-    who.queueId != null ? ["id = ?", who.queueId] : ["prospect_id = ?", who.prospectId ?? null];
+function queueRowOf(db: Database, queueId: number) {
   return db
-    .query(
-      `SELECT country, prospect_id FROM target_queue WHERE ${where} ORDER BY country IS NULL, id DESC LIMIT 1`,
-    )
-    .get(id) as { country: string | null; prospect_id: number | null } | null;
+    .query("SELECT country, prospect_id FROM target_queue WHERE id = ?")
+    .get(queueId) as { country: string | null; prospect_id: number | null } | null;
 }
 
 /**
@@ -51,10 +48,17 @@ function rowOf(db: Database, who: CountryOf) {
  * country never replaces one from the person's profile, in whatever order the two arrive.
  */
 export function saveCountry(db: Database, who: CountryOf, read: CountryRead): void {
-  const prospectId = who.prospectId ?? rowOf(db, who)?.prospect_id ?? null;
   const set = "SET country = ?1, country_source = ?2";
   const keepProfile = "(?2 = 'profile' OR country_source IS NOT 'profile')";
   const save = db.transaction(() => {
+    const prospectId =
+      who.prospectId ?? (who.queueId != null ? queueRowOf(db, who.queueId)?.prospect_id : null) ?? null;
+    if (read.source === "company" && prospectId != null) {
+      const p = db
+        .query("SELECT country_source FROM prospects WHERE id = ?")
+        .get(prospectId) as { country_source: string | null } | null;
+      if (p?.country_source === "profile") return;
+    }
     db.query(
       `UPDATE target_queue ${set} WHERE (id = ?3 OR prospect_id = ?4) AND ${keepProfile}`,
     ).run(read.country, read.source, who.queueId ?? null, prospectId);
@@ -69,9 +73,12 @@ export function saveCountry(db: Database, who: CountryOf, read: CountryRead): vo
 
 /** The only reader: the queue row's saved country, and the prospect's when the row has none. */
 export function savedCountry(db: Database, who: CountryOf): string | null {
-  const row = rowOf(db, who);
-  if (row?.country) return row.country;
-  const prospectId = who.prospectId ?? row?.prospect_id;
+  let prospectId = who.prospectId ?? null;
+  if (who.queueId != null) {
+    const row = queueRowOf(db, who.queueId);
+    if (row?.country) return row.country;
+    prospectId ??= row?.prospect_id ?? null;
+  }
   if (prospectId == null) return null;
   const prospect = db.query("SELECT country FROM prospects WHERE id = ?").get(prospectId);
   return (prospect as { country: string | null } | null)?.country ?? null;

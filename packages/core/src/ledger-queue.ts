@@ -1710,8 +1710,17 @@ export class QueueStore {
    * Up to `limit` claimable ids, oldest first. With `countries.first` set, the LinkedIn rows among
    * them go by country and then age; every other row keeps its place.
    */
-  private claimableIds(where: string, args: string[], limit: number): number[] {
-    const { first } = currentCountries();
+  private claimableIds(
+    where: string,
+    args: string[],
+    limit: number,
+    first: readonly string[],
+  ): number[] {
+    const rankLinkedIn =
+      first.length > 0 &&
+      this.db
+        .query(`SELECT 1 FROM target_queue WHERE ${where} AND channel = 'linkedin' LIMIT 1`)
+        .get(...args) != null;
     const rows = this.db
       .query(
         `SELECT id, channel,
@@ -1719,14 +1728,16 @@ export class QueueStore {
            FROM target_queue
           WHERE ${where} ORDER BY found_at ASC, id ASC LIMIT ?`,
       )
-      .all(...args, first.length > 0 ? -1 : limit) as Array<{
+      .all(...args, rankLinkedIn ? -1 : limit) as Array<{
       id: number;
       channel: string;
       country: string | null;
     }>;
-    const ranked = requestsByRank(rows, (r) =>
-      first.length > 0 && r.channel === "linkedin" ? countryRank(r.country, first) : undefined,
-    );
+    const ranked = rankLinkedIn
+      ? requestsByRank(rows, (r) =>
+          r.channel === "linkedin" ? countryRank(r.country, first) : undefined,
+        )
+      : rows;
     return ranked.slice(0, limit).map((r) => r.id);
   }
 
@@ -1742,6 +1753,7 @@ export class QueueStore {
     cutoff: string,
     limit: number,
     shares: readonly AudienceShare[],
+    first: readonly string[],
   ): number[] {
     const listed = JSON.stringify(shares.map((s) => s.audience));
     const group = `CASE WHEN ${ROW_AUDIENCE} IN (SELECT value FROM json_each(?)) THEN ${ROW_AUDIENCE} ELSE '' END`;
@@ -1767,6 +1779,7 @@ export class QueueStore {
         `${CLAIMABLE} AND ${group} = ?`,
         [playName, cutoff, listed, audience],
         limit,
+        first,
       ),
     }));
     const picked: number[] = [];
@@ -1796,11 +1809,12 @@ export class QueueStore {
     const claimedAt = new Date().toISOString();
     const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
+    const { first } = currentCountries();
     const txn = this.db.transaction((): QueueRow[] => {
       const shares = opts.shares;
       const ids = shares?.length
-        ? this.approvedByShare(opts.playName, cutoff, limit, shares)
-        : this.claimableIds(CLAIMABLE, [opts.playName, cutoff], limit);
+        ? this.approvedByShare(opts.playName, cutoff, limit, shares, first)
+        : this.claimableIds(CLAIMABLE, [opts.playName, cutoff], limit, first);
       if (ids.length === 0) return [];
       const rows = ids.map(
         (id) => this.db.query("SELECT * FROM target_queue WHERE id = ?").get(id) as QueueRow,
@@ -2330,7 +2344,7 @@ export class QueueStore {
             AND json_valid(payload_json)`,
       )
       .run(...values, id, cutoff).changes;
-    if (changed === 1) return "written";
+    if (changed > 0) return "written";
     const row = this.db.query(`SELECT status FROM target_queue WHERE id = ?`).get(id) as {
       status: string;
     } | null;
@@ -2553,7 +2567,7 @@ export class QueueStore {
           ...(whole ? [input.expectPayloadJson!] : []),
           ...guards.flatMap((g) => [g.path, g.value]),
         );
-      if (r.changes !== 1) return false;
+      if (r.changes === 0) return false;
       if (stale) {
         // A copy with no version yet (stored before versioning) goes into history first.
         const key = this.queueVersionKey(input.id);

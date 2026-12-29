@@ -1601,13 +1601,17 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         addColumnIfMissing(db, table, "country", "TEXT");
         addColumnIfMissing(db, table, "country_source", "TEXT");
       }
-      // Triggers, so no payload or prospect writer can leave a former company's country behind.
+      // Triggers keep country consistent across company changes and prospect links.
       const forget = "SET country = NULL, country_source = NULL WHERE country_source = 'company'";
+      const carry = `UPDATE prospects
+            SET country = NEW.country, country_source = NEW.country_source
+          WHERE id = NEW.prospect_id
+            AND (NEW.country_source = 'profile' OR country_source IS NOT 'profile')`;
       db.exec(`
         CREATE TRIGGER IF NOT EXISTS queue_company_country AFTER UPDATE OF payload_json ON target_queue
         WHEN ${companyLeft(payloadCompany("OLD"), payloadCompany("NEW"))}
         BEGIN
-          UPDATE target_queue ${forget} AND id = NEW.id;
+          UPDATE target_queue ${forget} AND (id = NEW.id OR (NEW.prospect_id IS NOT NULL AND prospect_id = NEW.prospect_id));
           UPDATE prospects ${forget} AND id = NEW.prospect_id;
         END;
         CREATE TRIGGER IF NOT EXISTS prospect_company_country AFTER UPDATE OF company ON prospects
@@ -1615,6 +1619,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
         BEGIN
           UPDATE prospects ${forget} AND id = NEW.id;
           UPDATE target_queue ${forget} AND prospect_id = NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_link_country AFTER UPDATE OF prospect_id ON target_queue
+        WHEN NEW.prospect_id IS NOT NULL AND NEW.country IS NOT NULL
+        BEGIN
+          ${carry};
+        END;
+        CREATE TRIGGER IF NOT EXISTS queue_insert_link_country AFTER INSERT ON target_queue
+        WHEN NEW.prospect_id IS NOT NULL AND NEW.country IS NOT NULL
+        BEGIN
+          ${carry};
         END;
       `);
     },
@@ -1627,7 +1641,8 @@ function payloadCompany(row: "OLD" | "NEW"): string {
 
 /** True when a known company is replaced or removed; naming one that was missing is no change. */
 function companyLeft(old: string, now: string): string {
-  const [before, after] = [old, now].map((sql) => `nullif(lower(trim(${sql})), '')`);
+  const ws = "char(32, 9, 10, 11, 12, 13)";
+  const [before, after] = [old, now].map((sql) => `nullif(lower(trim(${sql}, ${ws})), '')`);
   // IS NOT, because `<>` against NULL is NULL and the trigger would not run.
   return `${before} IS NOT NULL AND ${before} IS NOT ${after}`;
 }

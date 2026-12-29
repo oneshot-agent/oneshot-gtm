@@ -1,10 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { countryCode, countryOfLocation } from "@oneshot-gtm/shared-types";
+import { countryCode, countryName, countryOfLocation } from "@oneshot-gtm/shared-types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { configDir, countriesOf, currentCountries } from "../src/config.ts";
+import {
+  _resetConfigCacheForTests,
+  configDir,
+  countriesOf,
+  currentCountries,
+  saveConfig,
+} from "../src/config.ts";
 import { ProspectStore } from "../src/ledger-prospects.ts";
 import { Ledger } from "../src/ledger.ts";
 import { canInviteOnLinkedIn } from "../src/linkedin-guard.ts";
@@ -12,6 +18,7 @@ import { SharedDb } from "../src/shared-db.ts";
 
 let home: string;
 let ledger: Ledger;
+let priorConfig: string | null;
 const config = () => join(configDir(), "config.json");
 
 function countries(lists: { first?: string[]; skip?: string[] }): void {
@@ -20,14 +27,18 @@ function countries(lists: { first?: string[]; skip?: string[] }): void {
 }
 
 beforeEach(() => {
+  priorConfig = existsSync(config()) ? readFileSync(config(), "utf8") : null;
   home = mkdtempSync(join(tmpdir(), "oneshot-countries-"));
   rmSync(config(), { force: true });
+  _resetConfigCacheForTests();
   ledger = new Ledger(join(home, "ledger.sqlite"));
 });
 
 afterEach(() => {
   ledger.close();
-  rmSync(config(), { force: true });
+  if (priorConfig === null) rmSync(config(), { force: true });
+  else writeFileSync(config(), priorConfig);
+  _resetConfigCacheForTests();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -52,8 +63,11 @@ describe("reading a location", () => {
     ["Washington, D.C.", "US"],
     ["Germany", "DE"],
     ["London, England, U.K.", "GB"],
+    ["Austin, U.S.", "US"],
     ["Istanbul, Türkiye", "TR"],
-    // Both a state and a country.
+    // Dotted non-country abbreviations and both-state-and-country names.
+    ["Acme, A.I.", null],
+    ["Team, I.T.", null],
     ["Atlanta, Georgia", null],
     ["San Francisco, CA", null],
     ["Berlin, Germany, DE", null],
@@ -74,6 +88,8 @@ describe("reading a location", () => {
 
   it("reads an explicit field as a name or a code, and drops what is no country from the config", () => {
     expect(["Germany", "de", "Georgia", "CA"].map(countryCode)).toEqual(["DE", "DE", "GE", "CA"]);
+    expect(countryName("DE")).toBe("Germany");
+    expect(countryName("not-a-region")).toBe("not-a-region");
     expect(countriesOf({ countries: { first: ["usa", "DE", "Mars"], skip: "Germany" } })).toEqual({
       first: ["US"],
       skip: ["DE"],
@@ -81,13 +97,17 @@ describe("reading a location", () => {
     expect(countriesOf({})).toEqual({ first: [], skip: [] });
   });
 
-  it("keeps the last lists while the config file is half saved", () => {
+  it("keeps the last lists while the config file is half saved, including right after saveConfig", () => {
     countries({ skip: ["DE"] });
     expect(currentCountries().skip).toEqual(["DE"]);
     writeFileSync(config(), '{"countries": {"ski');
     expect(currentCountries().skip).toEqual(["DE"]);
     rmSync(config());
     expect(currentCountries().skip).toEqual([]);
+
+    saveConfig({ countries: { skip: ["FR"], first: ["US"] } } as never);
+    writeFileSync(config(), '{"countries": {"ski');
+    expect(currentCountries()).toEqual({ first: ["US"], skip: ["FR"] });
   });
 });
 
@@ -145,6 +165,83 @@ describe("the saved country", () => {
     expect(ledger.savedCountry({ prospectId })).toBeNull();
   });
 
+  it("clears sibling linked queue rows on a company change and still reports patchLiveQueuePayload true", () => {
+    const p = ledger.upsertProspect({ email: "sib@acme.test", company: "Acme" });
+    const q1 = add("sib1")!;
+    const q2 = add("sib2")!;
+    ledger.setQueueProspectId(q1, p);
+    ledger.setQueueProspectId(q2, p);
+    ledger.saveCountry({ queueId: q1 }, { country: "DE", source: "company" });
+    expect(saved(q1)).toEqual(["DE", "company"]);
+    expect(saved(q2)).toEqual(["DE", "company"]);
+    expect(ledger.patchLiveQueuePayload({ id: q1, patch: { company: "Globex" } })).toBe(true);
+    expect(saved(q1)).toEqual([null, null]);
+    expect(saved(q2)).toEqual([null, null]);
+    expect(ledger.savedCountry({ prospectId: p })).toBeNull();
+    expect(ledger.savedCountry({ queueId: q2, prospectId: p })).toBeNull();
+  });
+
+  it("carries a queue row's country to the prospect on link, X send, and call link, and keeps profile over company", () => {
+    const q1 = add("carry1")!;
+    ledger.saveCountry({ queueId: q1 }, { country: "DE", source: "profile" });
+    const p1 = ledger.upsertProspect({ email: "carry@acme.test", company: "Acme" });
+    ledger.setQueueProspectId(q1, p1);
+    expect(ledger.getProspectById(p1)).toMatchObject({ country: "DE", country_source: "profile" });
+
+    // Second row with no own country inherits DE for reads, skip gates, and LinkedIn ranking.
+    const q2 = add("carry2", { channel: "linkedin", initialStatus: "approved" })!;
+    ledger.setQueueProspectId(q2, p1);
+    expect(ledger.savedCountry({ queueId: q2 })).toBe("DE");
+    expect(ledger.savedCountry({ queueId: q2, prospectId: p1 })).toBe("DE");
+    countries({ skip: ["DE"] });
+    expect(ledger.skippedCountry({ queueId: q2, prospectId: p1 })).toBe("DE");
+
+    const fr = add("carry-fr", { channel: "linkedin", initialStatus: "approved" })!;
+    ledger.saveCountry({ queueId: fr }, { country: "FR", source: "profile" });
+    countries({ first: ["DE"] });
+    expect(
+      ledger.dequeueApproved({ playName: "show-hn", limit: 2 }).map((r) => r.dedupe_key),
+    ).toEqual(["carry2", "carry-fr"]);
+
+    // Company write on prospect must not overwrite profile on prospect OR null sibling row q2.
+    ledger.saveCountry({ prospectId: p1 }, { country: "US", source: "company" });
+    expect(ledger.getProspectById(p1)).toMatchObject({ country: "DE", country_source: "profile" });
+    expect(saved(q2)).toEqual([null, null]);
+    expect(ledger.savedCountry({ queueId: q2, prospectId: p1 })).toBe("DE");
+
+    // Linking a newer company-sourced row never shadows a profile-sourced prospect.
+    const q3 = add("carry3")!;
+    ledger.saveCountry({ queueId: q3 }, { country: "US", source: "company" });
+    ledger.setQueueProspectId(q3, p1);
+    expect(ledger.getProspectById(p1)).toMatchObject({ country: "DE", country_source: "profile" });
+    expect(ledger.savedCountry({ prospectId: p1 })).toBe("DE");
+
+    // X-channel manual send carries country onto the created prospect.
+    const qx = add("carry-x", { channel: "x", initialStatus: "approved" })!;
+    ledger.saveCountry({ queueId: qx }, { country: "DE", source: "profile" });
+    ledger.setQueueDraft({
+      id: qx,
+      draft: { subject: "", body: "hi", flags: [], sent: false, receiptIds: [], dryRun: false },
+    });
+    const { prospectId: px } = ledger.recordManualQueueSend({
+      id: qx,
+      profileUrl: "https://x.com/carry",
+      name: "Ada Low",
+      draftJson: ledger.getQueueRow(qx)!.last_draft_json!,
+      metadata: {},
+    });
+    expect(ledger.getProspectById(px)).toMatchObject({ country: "DE", country_source: "profile" });
+
+    // First-call prospect link carries country onto the created prospect.
+    const qc = add("carry-call", { channel: "call", initialStatus: "approved" })!;
+    ledger.saveCountry({ queueId: qc }, { country: "GB", source: "company" });
+    const pc = ledger.linkFirstCallProspect({
+      id: qc,
+      prospect: { email: "call@acme.test", name: "Ada Low", company: "Acme" },
+    })!;
+    expect(ledger.getProspectById(pc)).toMatchObject({ country: "GB", country_source: "company" });
+  });
+
   describe("when a known company is removed", () => {
     type Who = { queueId: number; prospectId: number };
     const setCompany = ({ prospectId }: Who, company: string | null) => {
@@ -164,6 +261,7 @@ describe("the saved country", () => {
       ["the payload replaced with ''", (who) => replace(who, { company: "" })],
       ["the payload patched with null", (who) => patch(who, null)],
       ["the payload patched with ''", (who) => patch(who, "")],
+      ["the payload patched with tab/newline", (who) => patch(who, "\t\n")],
       ["the prospect set to null", (who) => setCompany(who, null)],
       ["the prospect set to ''", (who) => setCompany(who, "")],
     ])("forgets its country on the row and prospect, and keeps the person's: %s", (_, remove) => {
@@ -198,6 +296,7 @@ describe("the saved country", () => {
     const db = new Database(path);
     db.exec(`
       DROP TRIGGER queue_company_country; DROP TRIGGER prospect_company_country;
+      DROP TRIGGER queue_link_country; DROP TRIGGER queue_insert_link_country;
       ALTER TABLE target_queue DROP COLUMN country; ALTER TABLE target_queue DROP COLUMN country_source;
       ALTER TABLE prospects DROP COLUMN country; ALTER TABLE prospects DROP COLUMN country_source;
       PRAGMA user_version = 73;
@@ -222,6 +321,13 @@ describe("a finder's row", () => {
     ]);
     const researched = { personResearch: { location: "Paris, France" }, address_country: "US" };
     expect(saved(add("fr", { found: true, payload: researched }))).toEqual(["FR", "profile"]);
+    expect(
+      saved(add("fr2", { found: true, payload: { location: "Houston", ...researched } })),
+    ).toEqual(["FR", "profile"]);
+    expect(saved(add("fr3", { found: true, payload: { location: "", ...researched } }))).toEqual([
+      "FR",
+      "profile",
+    ]);
     expect(saved(add("none", { found: true, payload: { email: "a@b.de" } }))).toEqual([null, null]);
 
     expect(add("de", { found: true, payload: { address_country: "Germany" } })).toBeNull();

@@ -1610,7 +1610,7 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     {
       "name": "prospect_company_country",
       "sql": "CREATE TRIGGER prospect_company_country AFTER UPDATE OF company ON prospects
-        WHEN nullif(lower(trim(OLD.company)), '') IS NOT NULL AND nullif(lower(trim(OLD.company)), '') IS NOT nullif(lower(trim(NEW.company)), '')
+        WHEN nullif(lower(trim(OLD.company, char(32, 9, 10, 11, 12, 13))), '') IS NOT NULL AND nullif(lower(trim(OLD.company, char(32, 9, 10, 11, 12, 13))), '') IS NOT nullif(lower(trim(NEW.company, char(32, 9, 10, 11, 12, 13))), '')
         BEGIN
           UPDATE prospects SET country = NULL, country_source = NULL WHERE country_source = 'company' AND id = NEW.id;
           UPDATE target_queue SET country = NULL, country_source = NULL WHERE country_source = 'company' AND prospect_id = NEW.id;
@@ -1696,10 +1696,23 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
     {
       "name": "queue_company_country",
       "sql": "CREATE TRIGGER queue_company_country AFTER UPDATE OF payload_json ON target_queue
-        WHEN nullif(lower(trim(CASE WHEN json_valid(OLD.payload_json) THEN json_extract(OLD.payload_json, '$.company') END)), '') IS NOT NULL AND nullif(lower(trim(CASE WHEN json_valid(OLD.payload_json) THEN json_extract(OLD.payload_json, '$.company') END)), '') IS NOT nullif(lower(trim(CASE WHEN json_valid(NEW.payload_json) THEN json_extract(NEW.payload_json, '$.company') END)), '')
+        WHEN nullif(lower(trim(CASE WHEN json_valid(OLD.payload_json) THEN json_extract(OLD.payload_json, '$.company') END, char(32, 9, 10, 11, 12, 13))), '') IS NOT NULL AND nullif(lower(trim(CASE WHEN json_valid(OLD.payload_json) THEN json_extract(OLD.payload_json, '$.company') END, char(32, 9, 10, 11, 12, 13))), '') IS NOT nullif(lower(trim(CASE WHEN json_valid(NEW.payload_json) THEN json_extract(NEW.payload_json, '$.company') END, char(32, 9, 10, 11, 12, 13))), '')
         BEGIN
-          UPDATE target_queue SET country = NULL, country_source = NULL WHERE country_source = 'company' AND id = NEW.id;
+          UPDATE target_queue SET country = NULL, country_source = NULL WHERE country_source = 'company' AND (id = NEW.id OR (NEW.prospect_id IS NOT NULL AND prospect_id = NEW.prospect_id));
           UPDATE prospects SET country = NULL, country_source = NULL WHERE country_source = 'company' AND id = NEW.prospect_id;
+        END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_insert_link_country",
+      "sql": "CREATE TRIGGER queue_insert_link_country AFTER INSERT ON target_queue
+        WHEN NEW.prospect_id IS NOT NULL AND NEW.country IS NOT NULL
+        BEGIN
+          UPDATE prospects
+            SET country = NEW.country, country_source = NEW.country_source
+          WHERE id = NEW.prospect_id
+            AND (NEW.country_source = 'profile' OR country_source IS NOT 'profile');
         END",
       "tbl_name": "target_queue",
       "type": "trigger",
@@ -1774,6 +1787,19 @@ exports[`Ledger schema migration > fresh-install schema (tables, columns, indexe
           approved_revision = CASE WHEN OLD.status != 'approved' AND NEW.status = 'approved'
             THEN NEW.approved_revision END WHERE id = OLD.id;
     END",
+      "tbl_name": "target_queue",
+      "type": "trigger",
+    },
+    {
+      "name": "queue_link_country",
+      "sql": "CREATE TRIGGER queue_link_country AFTER UPDATE OF prospect_id ON target_queue
+        WHEN NEW.prospect_id IS NOT NULL AND NEW.country IS NOT NULL
+        BEGIN
+          UPDATE prospects
+            SET country = NEW.country, country_source = NEW.country_source
+          WHERE id = NEW.prospect_id
+            AND (NEW.country_source = 'profile' OR country_source IS NOT 'profile');
+        END",
       "tbl_name": "target_queue",
       "type": "trigger",
     },

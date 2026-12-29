@@ -23,6 +23,7 @@ const CODES = new Set(
 
 /** Common spellings `Intl.DisplayNames` does not use, folded as `fold` does. */
 const ALIASES: Record<string, string> = {
+  us: "US",
   usa: "US",
   "united states of america": "US",
   uk: "GB",
@@ -77,9 +78,13 @@ const fold = (text: string): string =>
 
 let namesMemo: Map<string, string> | null = null;
 
+let regionNames: Intl.DisplayNames | null = null;
+const displayNames = (): Intl.DisplayNames =>
+  (regionNames ??= new Intl.DisplayNames(["en"], { type: "region" }));
+
 function names(): Map<string, string> {
   if (namesMemo) return namesMemo;
-  const display = new Intl.DisplayNames(["en"], { type: "region" });
+  const display = displayNames();
   namesMemo = new Map(Object.entries(ALIASES));
   for (const code of CODES) namesMemo.set(fold(display.of(code) ?? code), code);
   return namesMemo;
@@ -88,9 +93,12 @@ function names(): Map<string, string> {
 /** The ISO code of an explicit country value: a whole English name or a two-letter code. */
 export function countryCode(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const key = fold(value);
-  const code = key.toUpperCase();
-  return CODES.has(code) ? code : (names().get(key) ?? null);
+  const trimmed = value.trim();
+  if (/^[A-Za-z]{2}$/.test(trimmed)) {
+    const code = trimmed.toUpperCase();
+    if (CODES.has(code)) return code;
+  }
+  return names().get(fold(trimmed)) ?? null;
 }
 
 /**
@@ -111,7 +119,11 @@ export function countryOfLocation(value: unknown): string | null {
 /** The country's English name, or "unknown". */
 export function countryName(code: string | null | undefined): string {
   if (!code) return "unknown";
-  return new Intl.DisplayNames(["en"], { type: "region" }).of(code) ?? code;
+  try {
+    return displayNames().of(code) ?? code;
+  } catch {
+    return code;
+  }
 }
 
 /** What a refused first touch says, with the saved country the check used. */

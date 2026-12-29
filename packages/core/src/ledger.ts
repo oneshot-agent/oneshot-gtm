@@ -2637,9 +2637,11 @@ export class Ledger {
     if (read && currentCountries().skip.includes(read.country)) return null;
     // Only a row that would start with the email: a call that reaches nobody falls back to it.
     const call = (input.channel ?? "email") === "email" && this.startsOnCall(input.payload);
-    const id = this.queue.enqueueTarget(call ? { ...input, channel: "call" } : input);
-    if (id !== null && read) this.saveCountry({ queueId: id }, read);
-    return id;
+    return this.db.transaction(() => {
+      const id = this.queue.enqueueTarget(call ? { ...input, channel: "call" } : input);
+      if (id !== null && read) this.saveCountry({ queueId: id }, read);
+      return id;
+    })();
   }
 
   /** @see ledger-country.ts#saveCountry */
