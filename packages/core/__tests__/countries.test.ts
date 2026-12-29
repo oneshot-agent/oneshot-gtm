@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -226,6 +227,15 @@ describe("ledger country persistence, skip and LinkedIn ordering", () => {
       },
     });
     expect(skipped).toBeNull();
+    // Skipped person leaves a dedupe auto-reject row so finders do not re-research them on every run.
+    expect(ledger.isQueueDuplicate("show-hn", "k-de")).toBe(true);
+    const rejectedRows = ledger.listQueue({ playName: "show-hn", status: "rejected" });
+    expect(rejectedRows).toHaveLength(1);
+    expect(rejectedRows[0]?.dedupe_key).toBe("k-de");
+    expect(rejectedRows[0]?.decision).toBe("auto_reject");
+    expect(rejectedRows[0]?.country).toBe("DE");
+    expect(rejectedRows[0]?.notes).toContain("auto: country");
+    expect(ledger.listQueue({ playName: "show-hn", status: "pending" })).toHaveLength(0);
 
     const unknownId = ledger.enqueueTarget({
       playName: "show-hn",
@@ -388,6 +398,162 @@ describe("ledger country persistence, skip and LinkedIn ordering", () => {
     expect(ledger.getProspectById(pid)?.country).toBe("GB");
     expect(ledger.getProspectById(pid)?.country_source).toBe("profile");
   });
+
+  it("keeps country columns consistent when updateQueuePayload replaces a payload", () => {
+    const id = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "k-replace",
+      source: "find:show-hn",
+      payload: { name: "Klaus", email: "klaus@acme.example", location: "Berlin, Germany" },
+    })!;
+    expect(ledger.getQueueRow(id)?.country).toBe("DE");
+    expect(ledger.getQueueRow(id)?.country_source).toBe("profile");
+
+    ledger.updateQueuePayload({
+      id,
+      payload: {
+        name: "Alex",
+        email: "alex@acme.example",
+        companyLocation: "Austin, Texas, United States",
+      },
+    });
+    expect(ledger.getQueueRow(id)?.country).toBe("US");
+    expect(ledger.getQueueRow(id)?.country_source).toBe("company");
+
+    ledger.updateQueuePayload({
+      id,
+      payload: { name: "Sam", email: "sam@acme.example" },
+    });
+    expect(ledger.getQueueRow(id)?.country).toBeNull();
+    expect(ledger.getQueueRow(id)?.country_source).toBeNull();
+  });
+
+  it("backfills pre-migration target_queue and prospects country columns and ranks them by countries.first", () => {
+    const legacyPath = join(home, "legacy-v73.sqlite");
+    const seeded = new Ledger(legacyPath);
+    const qUnknown = seeded.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "leg-unknown",
+      source: "find:show-hn",
+      channel: "linkedin",
+      payload: { name: "No Geo" },
+    })!;
+    const qFr = seeded.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "leg-fr",
+      source: "find:show-hn",
+      channel: "linkedin",
+      payload: { name: "Claire", location: "Paris, France" },
+    })!;
+    const qUs = seeded.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "leg-us",
+      source: "find:show-hn",
+      channel: "linkedin",
+      payload: { name: "Alex", companyLocation: "Austin, Texas, United States" },
+    })!;
+    seeded.setQueueStatus({ id: qUnknown, status: "approved" });
+    seeded.setQueueStatus({ id: qFr, status: "approved" });
+    seeded.setQueueStatus({ id: qUs, status: "approved" });
+    const pid = seeded.upsertProspect({
+      name: "Anna",
+      email: "anna@acme.example",
+      dossier_json: JSON.stringify({ person: { location: "Berlin, Germany" } }),
+    });
+    seeded.close();
+
+    // Simulate a pre-migration-74 database by clearing country columns and rolling user_version back to 73.
+    const raw = new Database(legacyPath);
+    raw.exec("UPDATE target_queue SET country = NULL, country_source = NULL");
+    raw.exec("UPDATE prospects SET country = NULL, country_source = NULL");
+    raw.exec("PRAGMA user_version = 73");
+    raw.close();
+
+    writeWorkspaceConfig({ countries: { first: ["US"] } });
+    const upgraded = new Ledger(legacyPath);
+    try {
+      expect(upgraded.getQueueRow(qFr)?.country).toBe("FR");
+      expect(upgraded.getQueueRow(qFr)?.country_source).toBe("profile");
+      expect(upgraded.getQueueRow(qUs)?.country).toBe("US");
+      expect(upgraded.getQueueRow(qUs)?.country_source).toBe("company");
+      expect(upgraded.getProspectById(pid)?.country).toBe("DE");
+      expect(upgraded.getProspectById(pid)?.country_source).toBe("profile");
+
+      const dequeued = upgraded.dequeueApproved({ playName: "show-hn", limit: 10 });
+      expect(dequeued.map((r) => r.id)).toEqual([qUs, qFr, qUnknown]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it("includes skipped-country email (pass verdict) and unflagged LinkedIn rows in the held filter SQL", () => {
+    const liDe = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "held-li-de",
+      source: "find:show-hn",
+      channel: "linkedin",
+      payload: { name: "Klaus", linkedinUrl: "https://www.linkedin.com/in/klaus-held" },
+      country: "DE",
+      countrySource: "profile",
+    })!;
+    const emailDe = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "held-email-de",
+      source: "find:show-hn",
+      channel: "email",
+      payload: { name: "Anna", email: "anna@acme.example", icpVerdict: "pass" },
+      country: "DE",
+      countrySource: "profile",
+    })!;
+    const emailUs = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "clean-email-us",
+      source: "find:show-hn",
+      channel: "email",
+      payload: { name: "Alex", email: "alex@acme.example", icpVerdict: "pass" },
+      country: "US",
+      countrySource: "profile",
+    })!;
+
+    writeWorkspaceConfig({ countries: { skip: ["DE"] } });
+    const held = ledger.listQueue({ show: { show: "held", noOfferPlays: [] } });
+    const heldIds = held.map((r) => r.id);
+    expect(heldIds).toContain(liDe);
+    expect(heldIds).toContain(emailDe);
+    expect(heldIds).not.toContain(emailUs);
+  });
+
+  it("does not starve non-first LinkedIn rows behind newer email rows in a mixed-channel play", () => {
+    const addRow = (key: string, channel: "email" | "linkedin", country: string | null) => {
+      const id = ledger.enqueueTarget({
+        playName: "mixed-play",
+        dedupeKey: key,
+        source: "find:mixed",
+        channel,
+        payload:
+          channel === "email"
+            ? { name: key, email: `${key}@acme.example` }
+            : { name: key, linkedinUrl: `https://www.linkedin.com/in/${key}` },
+        ...(country ? { country, countrySource: "profile" as const } : {}),
+      })!;
+      ledger.setQueueStatus({ id, status: "approved" });
+      return id;
+    };
+
+    const liFr = addRow("1-li-fr", "linkedin", "FR");
+    const email1 = addRow("2-email", "email", "US");
+    const email2 = addRow("3-email", "email", "US");
+    const email3 = addRow("4-email", "email", "US");
+    const liUs = addRow("5-li-us", "linkedin", "US");
+
+    writeWorkspaceConfig({ countries: { first: ["US"] } });
+    const batch = ledger.dequeueApproved({ playName: "mixed-play", limit: 3 });
+    // Slot 0 was LinkedIn (filled by US LinkedIn), slots 1-2 stay the oldest emails.
+    expect(batch.map((r) => r.id)).toEqual([liUs, email1, email2]);
+    // Next drain still claims the older FR LinkedIn row ahead of the newer remaining email.
+    const rest = ledger.dequeueApproved({ playName: "mixed-play", limit: 3 });
+    expect(rest.map((r) => r.id)).toEqual([liFr, email3]);
+  });
 });
 
 describe("LinkedIn invite guard — country skip", () => {
@@ -425,6 +591,51 @@ describe("LinkedIn invite guard — country skip", () => {
 
       // Non-skipped country is allowed.
       expect(canInviteOnLinkedIn({ ...base, country: "US" }, stores)).toEqual({ ok: true });
+
+      // Profile country takes precedence over company country in both directions.
+      const pidDeProfile = ledger.upsertProspect({
+        name: "Klaus Profile",
+        email: "klaus-prof@acme.example",
+        linkedin_url: "https://www.linkedin.com/in/klaus-prof",
+        country: "DE",
+        country_source: "profile",
+      });
+      const deProfileVsUsCo = canInviteOnLinkedIn(
+        {
+          prospectId: pidDeProfile,
+          name: "Klaus Profile",
+          company: "Acme US",
+          email: "klaus-prof@acme.example",
+          linkedinUrl: "https://www.linkedin.com/in/klaus-prof",
+          country: "US",
+          countrySource: "company",
+        },
+        stores,
+      );
+      expect(deProfileVsUsCo.ok).toBe(false);
+      if (!deProfileVsUsCo.ok) expect(deProfileVsUsCo.reason).toBe("skipped-country");
+
+      const pidUsProfile = ledger.upsertProspect({
+        name: "Alex Profile",
+        email: "alex-prof@acme.example",
+        linkedin_url: "https://www.linkedin.com/in/alex-prof",
+        country: "US",
+        country_source: "profile",
+      });
+      expect(
+        canInviteOnLinkedIn(
+          {
+            prospectId: pidUsProfile,
+            name: "Alex Profile",
+            company: "Acme DE",
+            email: "alex-prof@acme.example",
+            linkedinUrl: "https://www.linkedin.com/in/alex-prof",
+            country: "DE",
+            countrySource: "company",
+          },
+          stores,
+        ),
+      ).toEqual({ ok: true });
     } finally {
       inboxStore.close();
       shared.close();

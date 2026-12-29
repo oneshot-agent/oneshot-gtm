@@ -15,6 +15,7 @@ import {
   loadConfig,
   logEvent,
   mentionsStaleDemoDay,
+  mergeCountry,
   messageOpeningOf,
   parseCountryEntry,
   receiptUrlForId,
@@ -2069,8 +2070,14 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     // Prefer the fresh finder verdict over the stored audit verdict.
     // As in the cadence gate, only `reject` blocks; `unclear` and NULL fail open.
     const stored = existing ? ledger.getProspectById(existing.id) : null;
-    const country =
-      parseCountryEntry(opts.prospectMeta.country) ?? parseCountryEntry(stored?.country);
+    const storedCode = parseCountryEntry(stored?.country);
+    const incomingCode = parseCountryEntry(opts.prospectMeta.country);
+    const country = mergeCountry(
+      storedCode ? { country: storedCode, source: stored?.country_source ?? "profile" } : null,
+      incomingCode
+        ? { country: incomingCode, source: opts.prospectMeta.country_source ?? "profile" }
+        : null,
+    ).country;
     if (isCountrySkipped(country, countriesOf(cfg))) {
       opts.flags.push(SKIPPED_COUNTRY_FLAG);
       logEvent("play.skipped_country", { play: opts.playName, to: opts.to, country }, "info");

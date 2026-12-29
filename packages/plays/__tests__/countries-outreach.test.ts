@@ -163,6 +163,62 @@ describe("first email skip vs running sequence continuation", () => {
     expect(followUp.receiptIds.length).toBeGreaterThan(0);
     expect(sentEmails.some((e) => e.to === "anna@acme.example")).toBe(true);
   });
+
+  it("lets a person's profile country beat a company country in sendDraftedEmail skip gate", async () => {
+    countriesCfg = { skip: ["DE"] };
+
+    // Stored profile country DE beats incoming company country US -> blocked.
+    ledger.upsertProspect({
+      name: "Klaus Profile",
+      email: "klaus-prof@acme.example",
+      company: "US Corp",
+      country: "DE",
+      country_source: "profile",
+    });
+    const flagsBlocked: string[] = [];
+    const blocked = await sendDraftedEmail({
+      playName: "show-hn",
+      to: "klaus-prof@acme.example",
+      draft: { subject: "Quick note", body: "Hello Klaus." },
+      flags: flagsBlocked,
+      prospectMeta: {
+        name: "Klaus Profile",
+        email: "klaus-prof@acme.example",
+        company: "US Corp",
+        country: "US",
+        country_source: "company",
+      },
+      dryRun: false,
+    });
+    expect(blocked.sent).toBe(false);
+    expect(flagsBlocked).toContain(SKIPPED_COUNTRY_FLAG);
+
+    // Stored profile country US beats incoming company country DE -> allowed.
+    ledger.upsertProspect({
+      name: "Alex Profile",
+      email: "alex-prof@acme.example",
+      company: "DE Corp",
+      country: "US",
+      country_source: "profile",
+    });
+    const flagsAllowed: string[] = [];
+    const allowed = await sendDraftedEmail({
+      playName: "show-hn",
+      to: "alex-prof@acme.example",
+      draft: { subject: "Quick note", body: "Hello Alex." },
+      flags: flagsAllowed,
+      prospectMeta: {
+        name: "Alex Profile",
+        email: "alex-prof@acme.example",
+        company: "DE Corp",
+        country: "DE",
+        country_source: "company",
+      },
+      dryRun: false,
+    });
+    expect(allowed.sent).toBe(true);
+    expect(flagsAllowed).not.toContain(SKIPPED_COUNTRY_FLAG);
+  });
 });
 
 describe("LinkedIn continuation batch priority — countries.first", () => {

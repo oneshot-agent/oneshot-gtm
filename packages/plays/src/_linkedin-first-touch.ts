@@ -458,7 +458,9 @@ function inviteVerdict(
     linkedinUrl: str(p, "linkedinUrl"),
     icpVerdict: str(p, "icpVerdict"),
     icpOverridden: typeof override === "object" && override !== null,
-    ...(geo.country ? { country: geo.country } : {}),
+    ...(geo.country
+      ? { country: geo.country, ...(geo.source ? { countrySource: geo.source } : {}) }
+      : {}),
     ...(input.friend ? { friend: true } : {}),
     ...(opts.ownInviteClaim ? { ownInviteClaim: opts.ownInviteClaim } : {}),
     // Off a queue row it is this workspace's first touch.
@@ -881,7 +883,9 @@ export function recordKnownConnection(input: {
     linkedinUrl: str(p, "linkedinUrl"),
     icpVerdict: str(p, "icpVerdict"),
     icpOverridden: typeof override === "object" && override !== null,
-    ...(geo.country ? { country: geo.country } : {}),
+    ...(geo.country
+      ? { country: geo.country, ...(geo.source ? { countrySource: geo.source } : {}) }
+      : {}),
     ...(!input.continuation ? { firstTouch: true } : {}),
   });
   if (!verdict.ok) return { sent: false, flags: [guardFlag(verdict)], guard: verdict.reason };

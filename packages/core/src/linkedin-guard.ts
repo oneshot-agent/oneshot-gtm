@@ -1,7 +1,9 @@
 import {
   describeSkippedCountry,
+  mergeCountry,
   parseCountryEntry,
   SKIPPED_COUNTRY_FLAG,
+  type CountrySource,
 } from "@oneshot-gtm/shared-types";
 import { demoMode } from "./demo.ts";
 import { currentCountries, currentDoNotContact } from "./config.ts";
@@ -71,6 +73,7 @@ export interface LinkedInInviteProspect {
   icpOverridden?: boolean;
   /** Canonical ISO-2 country code for the person, or null when unknown. */
   country?: string | null;
+  countrySource?: CountrySource | null;
   /**
    * A warm connect to someone who replied to an email (#791): their email
    * reply is the qualification, so the `replied` refusal for an email reply
@@ -145,6 +148,7 @@ export interface LinkedInGuardFacts {
   cadenceStopped: boolean;
   icpVerdict: string | null;
   country?: string | null;
+  countrySource?: CountrySource | null;
 }
 
 export interface NormalizedLinkedInProfile {
@@ -283,6 +287,7 @@ export function canInviteOnLinkedIn(
   // 3-5. Ledger facts, for a prospect we already know.
   let storedReject = false;
   let storedCountry: string | null = null;
+  let storedCountrySource: CountrySource | null = null;
   try {
     let prospectId = prospect.prospectId ?? null;
     if (prospectId == null) {
@@ -322,16 +327,22 @@ export function canInviteOnLinkedIn(
       }
       storedReject = facts.icpVerdict === "reject";
       storedCountry = facts.country ?? null;
+      storedCountrySource = facts.countrySource ?? null;
     }
   } catch (err) {
     return refuse("guard-unavailable", `could not check the ledger: ${(err as Error).message}`);
   }
 
-  // Country skip: unknown (null) is never skipped.
+  // Country skip: unknown (null) is never skipped; profile country beats company country.
   if (!prospect.friend) {
     const skipped = currentCountries().skip;
     if (skipped.length > 0) {
-      const country = parseCountryEntry(prospect.country) ?? parseCountryEntry(storedCountry);
+      const storedCode = parseCountryEntry(storedCountry);
+      const rowCode = parseCountryEntry(prospect.country);
+      const country = mergeCountry(
+        storedCode ? { country: storedCode, source: storedCountrySource ?? "profile" } : null,
+        rowCode ? { country: rowCode, source: prospect.countrySource ?? "profile" } : null,
+      ).country;
       if (country && skipped.includes(country)) {
         return refuse(SKIPPED_COUNTRY_FLAG, describeSkippedCountry(country));
       }
