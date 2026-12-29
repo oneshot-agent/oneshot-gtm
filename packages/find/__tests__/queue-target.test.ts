@@ -194,17 +194,3 @@ describe("a stored offer", () => {
     expect(t).not.toHaveProperty("offerCandidates");
   });
 });
-
-describe("saved queue-row country propagation", () => {
-  it("carries a column-only country onto the resolved drain target", () => {
-    getTrigger.mockReturnValue(null);
-    const t = resolveQueueTarget({
-      source: "find:local-business",
-      payload_json: JSON.stringify({ email: "klaus@acme.example", name: "Klaus" }),
-      country: "DE",
-      country_source: "profile",
-    }) as Record<string, unknown>;
-    expect(t["country"]).toBe("DE");
-    expect(t["countrySource"]).toBe("profile");
-  });
-});

@@ -1,14 +1,12 @@
 import {
   canonicalLinkedInProfileKey,
   CONTACT_TOUCH_WINDOW_MS,
-  countriesOf,
   currentWorkspaceName,
   getLedger,
   isDraining,
   linkedInInviteTimeoutDays,
   loadConfig,
   logEvent,
-  prioritizeCountrySlots,
   recentTouchElsewhere,
   senderHoldChecker,
   selectedLinkedInConversationIndex,
@@ -251,8 +249,6 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
       row.prospect_linkedin_url && canonicalLinkedInProfileKey(row.prospect_linkedin_url)
         ? row.prospect_linkedin_url.trim()
         : null,
-    prospectCountry: row.prospect_country ?? null,
-    prospectCountrySource: row.prospect_country_source ?? null,
     playName: row.play_name,
     status: row.status as CadenceStatus,
     currentStep: row.current_step,
@@ -514,12 +510,7 @@ export function listCadences(req: Request): Response {
     // Scope the tiles to the run too, so they describe the same filtered view.
     countRows = countRows.filter(inRun);
   }
-  const first = countriesOf(loadConfig()).first;
-  const cadences = prioritizeCountrySlots(viewsForRows(rows), first, {
-    isPrioritized: (v) => v.status === "active" && v.nextStepId === "linkedin:invite",
-    countryOf: (v) => v.prospectCountry,
-    dueAtOf: (v) => v.nextDueAt,
-  });
+  const cadences = viewsForRows(rows);
   // A row waiting on its invite's acceptance is not overdue: nothing can be
   // sent until the person accepts. Nor is one whose mailbox is paused. The
   // listed rows already know; any other (none unless a filter hid it) is

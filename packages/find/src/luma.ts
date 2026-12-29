@@ -3,13 +3,10 @@ import {
   formatLocalEventTime,
   getLedger,
   logEvent,
-  mergeCountry,
   parallelMap,
-  resolveCountryFromRecord,
   resolveEventZone,
   webRead,
   webSearch,
-  type ResolvedCountry,
 } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import type { LumaEventsTarget } from "@oneshot-gtm/plays";
@@ -926,7 +923,6 @@ async function resolveAndEnqueueLumaAttendee(
     let resolvedCompany: string | null = null;
     let surfacedEmail: string | null = null;
     let profileTitle: string | null = null;
-    let profileGeo: ResolvedCountry = { country: null, source: null };
 
     if (resolvedLinkedinUrl) {
       try {
@@ -956,10 +952,6 @@ async function resolveAndEnqueueLumaAttendee(
         // The paid cache files this result under the surfaced email too, so
         // the later by-email enrich of the same person is free.
         surfacedEmail = profile?.best_work_email ?? profile?.email ?? null;
-        profileGeo = resolveCountryFromRecord({
-          profileLocation: profile?.location,
-          companyCountry: profile?.company_address?.address_country,
-        });
       } catch (err) {
         // A held profile lookup skips this attendee for now (see `_held.ts`):
         // kept for retry like an outage, since the event ages out of discovery.
@@ -1081,20 +1073,6 @@ async function resolveAndEnqueueLumaAttendee(
       ...(phone ? { phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
       ...icpFields(contact),
-      ...(() => {
-        const attendeeGeo = mergeCountry(
-          profileGeo,
-          contact.country
-            ? { country: contact.country, source: contact.countrySource ?? "profile" }
-            : null,
-        );
-        return attendeeGeo.country
-          ? {
-              country: attendeeGeo.country,
-              ...(attendeeGeo.source ? { countrySource: attendeeGeo.source } : {}),
-            }
-          : {};
-      })(),
       ...(work.attendee.profileUrl ? { sourceProfileUrl: work.attendee.profileUrl } : {}),
     };
     // Synchronous cap re-check right before enqueue: no await between here and

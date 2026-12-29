@@ -14,7 +14,6 @@
  *     MAILBOX, not the person.
  */
 
-import type { CountrySource } from "@oneshot-gtm/shared-types";
 import { sliceText } from "./text-slice.ts";
 
 /** Fields that actually say something about a person. */
@@ -249,7 +248,6 @@ export interface PersonResearchCompany {
   domain?: string;
   industry?: string;
   location?: string;
-  country?: string;
   size?: string;
   employeeCount?: number;
   founded?: string | number;
@@ -278,8 +276,6 @@ export interface PersonResearchDossier {
   organizations: PersonResearchOrganization[];
   bio?: string;
   location?: string;
-  country?: string;
-  countrySource?: CountrySource;
   /** `best_work_email`: informational; the stored address is never swapped. */
   workEmail?: string;
   /**
@@ -411,8 +407,6 @@ export function personRecordFromResearch(r: PersonResearchDossier): Record<strin
     ...(currentRole ? { currentRole } : {}),
     ...(r.bio ? { summary: r.bio } : {}),
     ...(r.location ? { location: r.location } : {}),
-    ...(r.country ? { country: r.country } : {}),
-    ...(r.countrySource ? { countrySource: r.countrySource } : {}),
     organizations: r.organizations.map((o) => ({
       name: o.name,
       ...(o.title ? { title: o.title } : {}),

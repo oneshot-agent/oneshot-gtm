@@ -41,9 +41,6 @@ import {
   listInbox,
   loadConfig,
   logEvent,
-  countriesOf,
-  countrySortRank,
-  prioritizeCountrySlots,
   describeDoNotContact,
   doNotContactMatch,
   doNotContactOf,
@@ -3640,12 +3637,6 @@ export interface BatchSendResult {
   error?: string;
 }
 
-function inviteDueMs(d: string | null): number {
-  if (!d) return Number.POSITIVE_INFINITY;
-  const ms = Date.parse(d);
-  return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
-}
-
 /**
  * The connection-request rows of a batch that today's invites can't cover,
  * keyed `prospect|play`, with the reason. What is left is the workspace's
@@ -3657,19 +3648,14 @@ function inviteDueMs(d: string | null): number {
 function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   const out = new Map<string, string>();
   const ledger = getLedger();
-  const first = countriesOf(loadConfig()).first;
-  const invites: Array<{ key: string; dueAt: string | null; country: string | null }> = [];
+  const invites: Array<{ key: string; dueAt: string | null }> = [];
   for (const item of items) {
     const cadence = ledger.getCadence(item.prospectId, item.playName);
     if (!cadence || cadence.status !== "active") continue;
     const next = nextStepInfo(item.playName, cadence.current_step, item.prospectId);
     if (next?.stepId !== CONTINUATION_INVITE_ID) continue;
     if (knownConnection(cadence.prospect_linkedin_url)) continue;
-    invites.push({
-      key: `${item.prospectId}|${item.playName}`,
-      dueAt: cadence.next_due_at,
-      country: cadence.prospect_country ?? null,
-    });
+    invites.push({ key: `${item.prospectId}|${item.playName}`, dueAt: cadence.next_due_at });
   }
   if (invites.length === 0) return out;
   const account = linkedInOutreachAccount();
@@ -3678,16 +3664,12 @@ function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   const reason =
     left === 0
       ? "held back: no LinkedIn invites left today; preview it tomorrow"
-      : first.length > 0
-        ? `held back: only ${left} LinkedIn invite${left === 1 ? "" : "s"} left today, given to priority countries and the longest due`
-        : `held back: only ${left} LinkedIn invite${left === 1 ? "" : "s"} left today, given to the longest due`;
+      : `held back: only ${left} LinkedIn invite${left === 1 ? "" : "s"} left today, given to the longest due`;
   const byDue = invites.toSorted((a, b) => {
-    const rankDiff = countrySortRank(a.country, first) - countrySortRank(b.country, first);
-    if (rankDiff !== 0) return rankDiff;
-    const aMs = inviteDueMs(a.dueAt);
-    const bMs = inviteDueMs(b.dueAt);
-    if (aMs !== bMs) return aMs < bMs ? -1 : 1;
-    return 0;
+    if (a.dueAt === b.dueAt) return 0;
+    if (a.dueAt === null) return 1;
+    if (b.dueAt === null) return -1;
+    return Date.parse(a.dueAt) - Date.parse(b.dueAt);
   });
   for (const { key } of byDue.slice(left)) out.set(key, reason);
   return out;
@@ -3766,40 +3748,8 @@ export async function sendCadenceStepBatch(
   onItemSettled?: (item: BatchItem, result: BatchSendResult) => void,
   linkedIn?: LinkedInCaller,
 ): Promise<BatchSendResult[]> {
-  const first = countriesOf(loadConfig()).first;
-  let ordered = items;
-  if (first.length > 0 && items.length > 1) {
-    const ledger = getLedger();
-    const meta = items.map((item) => {
-      try {
-        const cad = ledger.getCadence(item.prospectId, item.playName);
-        const next =
-          cad && cad.status === "active"
-            ? nextStepInfo(item.playName, cad.current_step, item.prospectId)
-            : null;
-        return {
-          item,
-          isInvite: next?.stepId === CONTINUATION_INVITE_ID,
-          country: cad?.prospect_country ?? null,
-          dueAt: cad?.next_due_at ?? null,
-        };
-      } catch {
-        return {
-          item,
-          isInvite: false,
-          country: null,
-          dueAt: null,
-        };
-      }
-    });
-    ordered = prioritizeCountrySlots(meta, first, {
-      isPrioritized: (m) => m.isInvite,
-      countryOf: (m) => m.country,
-      dueAtOf: (m) => m.dueAt,
-    }).map((m) => m.item);
-  }
   const out: BatchSendResult[] = [];
-  for (const item of ordered) {
+  for (const item of items) {
     let result: BatchSendResult;
     try {
       const r = await sendCadenceStep({ ...item, ...(linkedIn ? { linkedIn } : {}) });
@@ -5369,14 +5319,7 @@ export function cadenceInviteRowFor(
 function continuationInviteRow(
   prospect: ProspectRecord,
   playName: string,
-): {
-  id: number;
-  playName: string;
-  payload: Record<string, unknown>;
-  notes: string | null;
-  country?: string | null;
-  countrySource?: "profile" | "company" | null;
-} {
+): { id: number; playName: string; payload: Record<string, unknown>; notes: string | null } {
   const queued = getLedger().cadenceQueueRow(prospect.id, playName);
   const { offer, offerCandidates } = sequenceOfferRecord({ prospectId: prospect.id, playName });
   const payload: Record<string, unknown> = { ...queued?.payload };
@@ -5386,8 +5329,6 @@ function continuationInviteRow(
     id: 0,
     playName,
     notes: null,
-    country: prospect.country ?? null,
-    countrySource: prospect.country_source ?? null,
     payload: {
       ...payload,
       ...(offer ? { offer } : {}),
@@ -5426,7 +5367,6 @@ function continuationInviteVerdict(prospectId: number, playName?: string): Linke
     email: prospect.email,
     linkedinUrl: prospect.linkedin_url,
     icpVerdict: prospect.icp_verdict,
-    ...(prospect.country ? { country: prospect.country } : {}),
   });
 }
 
@@ -5465,18 +5405,10 @@ export function continueCadencesOntoLinkedIn(
     result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
   };
   let ended = 0;
-  const first = countriesOf(loadConfig()).first;
   const cadences = ledger
     .listAllCadences()
     .filter((c) => c.channel === "email" && CONTINUABLE_STATUSES.has(c.status))
-    .toSorted((a, b) => {
-      if (first.length === 0) return b.enrolled_at.localeCompare(a.enrolled_at);
-      const rankDiff =
-        countrySortRank(a.prospect_country, first) - countrySortRank(b.prospect_country, first);
-      if (rankDiff !== 0) return rankDiff;
-      const enrolledDiff = a.enrolled_at.localeCompare(b.enrolled_at);
-      return enrolledDiff !== 0 ? enrolledDiff : a.prospect_id - b.prospect_id;
-    });
+    .toSorted((a, b) => b.enrolled_at.localeCompare(a.enrolled_at));
   for (const c of cadences) {
     if (c.sending_started_at) {
       skip("sending");

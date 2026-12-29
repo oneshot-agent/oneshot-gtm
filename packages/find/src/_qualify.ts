@@ -5,9 +5,7 @@ import {
   getLedger,
   isTransientToolError,
   logEvent,
-  resolveCountryFromRecord,
   withDeadline,
-  type CountrySource,
 } from "@oneshot-gtm/core";
 import { isCircuitOpen, recordResolutionOutcome } from "./_breaker.ts";
 import { assertHoldsAllowSpend, skippedHeld } from "./_held.ts";
@@ -41,8 +39,6 @@ export interface QualifyOutcome {
   roleText: string | null;
   costUsd: number;
   receiptId: number | null;
-  country?: string | null;
-  countrySource?: CountrySource | null;
   /** On a `defer`: the fill-the-gap lookup is held, so the caller skips this candidate. */
   held?: boolean;
 }
@@ -144,8 +140,6 @@ export async function qualifyPostEnrich(input: {
   }
 
   let boughtTitle: string | null = null;
-  let boughtCountry: string | null = null;
-  let boughtCountrySource: CountrySource | null = null;
   let costUsd = 0;
   let receiptId: number | null = null;
   input.assertActive?.();
@@ -164,12 +158,6 @@ export async function qualifyPostEnrich(input: {
     input.onCost?.(costUsd);
     receiptId = enriched.receiptId;
     boughtTitle = readTitle(enriched.result.profile);
-    const geo = resolveCountryFromRecord({
-      profileLocation: enriched.result.profile?.location,
-      companyCountry: enriched.result.profile?.company_address?.address_country,
-    });
-    boughtCountry = geo.country;
-    boughtCountrySource = geo.source;
     recordResolutionOutcome(false);
   } catch (err) {
     if (input.propagatePaymentHolds) rethrowPendingPaid(err, "enrichProfile", live);
@@ -189,19 +177,20 @@ export async function qualifyPostEnrich(input: {
     return outcome("transient", "fill-the-gap enrichment failed", freeRole, 0, null);
   }
 
-  const withGeo = (res: QualifyOutcome): QualifyOutcome =>
-    boughtCountry ? { ...res, country: boughtCountry, countrySource: boughtCountrySource } : res;
-
   if (!boughtTitle) {
-    return withGeo(
-      outcome("unclear", "fill-the-gap enrichment returned no title", freeRole, costUsd, receiptId),
+    return outcome(
+      "unclear",
+      "fill-the-gap enrichment returned no title",
+      freeRole,
+      costUsd,
+      receiptId,
     );
   }
 
   input.assertActive?.();
   const stageC = await qualifyPerson({ icp, person: { ...input.person, roleText: boughtTitle } });
   if (stageC.verdict === "transient") {
-    return withGeo(outcome("transient", stageC.reason, boughtTitle, costUsd, receiptId));
+    return outcome("transient", stageC.reason, boughtTitle, costUsd, receiptId);
   }
   if (stageC.verdict === "unclear") {
     // A bought title that still doesn't settle it is a coin-flip: proceed and
@@ -210,11 +199,15 @@ export async function qualifyPostEnrich(input: {
       reason_120: stageC.reason.slice(0, 120),
       role_120: (boughtTitle ?? "").slice(0, 120),
     });
-    return withGeo(
-      outcome("unclear", `unclear-after-enrich: ${stageC.reason}`, boughtTitle, costUsd, receiptId),
+    return outcome(
+      "unclear",
+      `unclear-after-enrich: ${stageC.reason}`,
+      boughtTitle,
+      costUsd,
+      receiptId,
     );
   }
-  return withGeo(outcome(stageC.verdict, stageC.reason, boughtTitle, costUsd, receiptId));
+  return outcome(stageC.verdict, stageC.reason, boughtTitle, costUsd, receiptId);
 }
 
 function firstNonEmpty(...vals: Array<string | null | undefined>): string | undefined {

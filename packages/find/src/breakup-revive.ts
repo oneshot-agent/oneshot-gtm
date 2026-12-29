@@ -1,4 +1,4 @@
-import { getLedger, isCountrySkipped } from "@oneshot-gtm/core";
+import { getLedger } from "@oneshot-gtm/core";
 import type { BreakupReviveTarget } from "@oneshot-gtm/plays";
 import { isDuplicate } from "./_dedupe.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
@@ -62,10 +62,6 @@ export function runBreakupReviveFinder(opts: BreakupReviveFinderOpts): FinderRes
       ? Math.floor((Date.now() - new Date(p.last_event_at).getTime()) / (24 * 3600 * 1000))
       : 0;
 
-    const stored = ledger.getProspectById(p.id);
-    const country = stored?.country ?? null;
-    const countrySource = stored?.country_source ?? null;
-
     const target: BreakupReviveTarget = {
       name: p.name,
       email: p.email,
@@ -74,19 +70,17 @@ export function runBreakupReviveFinder(opts: BreakupReviveFinderOpts): FinderRes
       lastEventAt: p.last_event_at,
       linkedinUrl: p.linkedin_url ?? null,
       phone: p.phone ?? null,
-      ...(country ? { country, ...(countrySource ? { countrySource } : {}) } : {}),
     };
 
     if (opts.dryRun) {
-      if (isCountrySkipped(country)) result.droppedDuplicate++;
-      else result.enqueued++;
+      result.enqueued++;
       continue;
     }
 
     // This finder is synchronous by design (no spend), so it can't generate a
     // sentence; a prospect who was emailed before carries the person gate's
     // reason on their row, and the backfill covers anyone who doesn't (#592).
-    const storedReason = stored?.icp_verdict_reason ?? null;
+    const storedReason = ledger.getProspectById(p.id)?.icp_verdict_reason ?? null;
     const id = enqueueScoredTarget(ledger, {
       playName: PLAY_NAME,
       payload: target,
@@ -95,7 +89,6 @@ export function runBreakupReviveFinder(opts: BreakupReviveFinderOpts): FinderRes
       fitReason: storedReason,
       fitReasonSource: "person-gate",
       notes: `${daysCold}d cold${p.company ? ` — ${p.company}` : ""}`,
-      ...(country ? { country, ...(countrySource ? { countrySource } : {}) } : {}),
     });
     if (id != null) {
       // Link the queue row to the prospect right away so the /queue page

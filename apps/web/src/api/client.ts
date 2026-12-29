@@ -533,7 +533,6 @@ export const api = {
         sendingDomain: string | null;
         emailProvider: "oneshot" | "gmail";
         icpOneLiner: string | null;
-        countries?: { first?: string[]; skip?: string[] };
         founderCredentials: string | null;
         productPortfolio: string | null;
         partners: string | null;

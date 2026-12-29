@@ -25,13 +25,10 @@ import {
 } from "@oneshot-gtm/core";
 import {
   audiencesOf,
-  countriesOf,
   currentNoOfferPlays,
   currentWorkspaceName,
   describeLiveCadence,
-  describeSkippedCountry,
   getLedger,
-  isCountrySkipped,
   isDraining,
   LIVE_ELSEWHERE_FLAG,
   liveCadenceElsewhere,
@@ -39,11 +36,8 @@ import {
   logEvent,
   isRecentlyContacted,
   isSendDeferred,
-  parseCountryEntry,
   parseProspectPriority,
-  resolveCountryFromPayload,
   sqliteToIso,
-  type CountrySource,
   type DraftDiscardReason,
   type QueueListFilters,
   type ProspectRecord,
@@ -154,7 +148,6 @@ import {
   isSizeBucket,
   payloadMatchesMetrics,
   type ProspectMetricFilter,
-  SKIPPED_COUNTRY_FLAG,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { jsonResponse } from "../server.ts";
@@ -419,19 +412,6 @@ export function toView(
     }
   }
   const offerSkip = offerSkipView(row, payload);
-  const colCountry = parseCountryEntry(row.country);
-  const geo = colCountry
-    ? {
-        country: colCountry,
-        source: (row.country_source === "profile" || row.country_source === "company"
-          ? row.country_source
-          : "profile") as CountrySource,
-      }
-    : resolveCountryFromPayload(payload);
-  const skippedCountryHold =
-    geo.country && isCountrySkipped(geo.country, countriesOf(loadConfig()))
-      ? ({ code: "skipped-country", reason: describeSkippedCountry(geo.country) } as const)
-      : null;
   return {
     id: row.id,
     revision: row.revision ?? 0,
@@ -445,20 +425,17 @@ export function toView(
       row.status === "sent" || lastDraft?.sent
         ? null
         : channelOf(row.channel) === "email"
-          ? (skippedCountryHold ??
-            emailFitHold(payload) ??
+          ? (emailFitHold(payload) ??
             emailMismatchSendHold(payload) ??
             titleConflictSendHold(payload) ??
             weakOfferSendHold(row.play_name, payload))
           : channelOf(row.channel) === "linkedin"
-            ? (skippedCountryHold ?? titleConflictSendHold(payload))
+            ? titleConflictSendHold(payload)
             : null,
     offerReady: offerReady(row.play_name, payload),
     dedupeKey: row.dedupe_key,
     source: row.source,
     status: row.status,
-    country: geo.country,
-    countrySource: geo.source,
     foundAt: sqliteToIso(row.found_at),
     reviewedAt: row.reviewed_at,
     sentAt: row.sent_at,
@@ -1733,7 +1710,6 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
         source: body.source,
         ...(thread ? { channel: thread.platform } : {}),
         notes,
-        allowSkippedCountry: true,
       });
       if (id != null) record(id);
       return id;
@@ -2689,8 +2665,6 @@ async function regenerateDraftInner(
       playName: row.play_name,
       payload: target && typeof target === "object" ? (target as Record<string, unknown>) : {},
       notes: row.notes,
-      ...(row.country ? { country: row.country } : {}),
-      ...(row.country_source ? { countrySource: row.country_source } : {}),
     };
     // Already connected, from a recent profile read: no note to write.
     const connection =
@@ -3156,14 +3130,7 @@ export async function sendDraftRoute(
         sendClaim,
         () =>
           sendLinkedInInvite({
-            row: {
-              id,
-              playName: row.play_name,
-              payload,
-              notes: row.notes,
-              ...(row.country ? { country: row.country } : {}),
-              ...(row.country_source ? { countrySource: row.country_source } : {}),
-            },
+            row: { id, playName: row.play_name, payload, notes: row.notes },
             note: body,
             sender: {
               accountId: account.accountId,
@@ -3338,31 +3305,6 @@ export async function sendDraftRoute(
         ),
       );
     }
-    if (sendFlags.includes(SKIPPED_COUNTRY_FLAG)) {
-      const colCountry = parseCountryEntry(row.country);
-      const country = colCountry ?? resolveCountryFromPayload(payload).country;
-      holdRefusedDraft(ledger, {
-        id,
-        claimedAt,
-        parsed,
-        subject,
-        body,
-        flags: [...flags.filter((f) => f !== SKIPPED_COUNTRY_FLAG), SKIPPED_COUNTRY_FLAG],
-      });
-      release();
-      return done(
-        "ok",
-        jsonResponse(
-          {
-            error: `Send held: ${country ? describeSkippedCountry(country) : "this person's country is on the workspace's skip list"}.`,
-            held: true,
-            reason: SKIPPED_COUNTRY_FLAG,
-          },
-          409,
-          req,
-        ),
-      );
-    }
     if (sendFlags.includes("off-icp")) {
       const hold = emailFitHold(payload);
       release();
@@ -3495,14 +3437,7 @@ async function sendKnownConnectionRow(
 ): Promise<Response> {
   const ledger = getLedger();
   const { id, row, parsed, claimedAt } = input;
-  const firstTouch = {
-    id,
-    playName: row.play_name,
-    payload: input.payload,
-    notes: row.notes,
-    ...(row.country ? { country: row.country } : {}),
-    ...(row.country_source ? { countrySource: row.country_source } : {}),
-  };
+  const firstTouch = { id, playName: row.play_name, payload: input.payload, notes: row.notes };
   try {
     if (!input.connection) {
       // Read before the note is drafted: a setup saved meanwhile leaves it stale.

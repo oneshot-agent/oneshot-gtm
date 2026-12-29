@@ -141,17 +141,3 @@ export * from "./payment-reconciliation.ts";
 export * from "./payment-reconcile.ts";
 export * from "./domain-setup.ts";
 export * from "./wallet-floor.ts";
-export {
-  countryDisplayName,
-  countryFromLocation,
-  countrySortRank,
-  describeSkippedCountry,
-  mergeCountry,
-  parseCountryEntry,
-  prioritizeCountrySlots,
-  resolveCountryFromPayload,
-  resolveCountryFromRecord,
-  type CountriesConfig,
-  type CountrySource,
-  type ResolvedCountry,
-} from "@oneshot-gtm/shared-types";

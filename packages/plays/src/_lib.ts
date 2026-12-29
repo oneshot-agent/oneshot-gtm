@@ -1,5 +1,4 @@
 import {
-  countriesOf,
   draftLearningContext,
   type DraftLearningInput,
   type DemoDay,
@@ -9,15 +8,12 @@ import {
   founderGreetingOf,
   getLedger,
   isCachedPaidFailure,
-  isCountrySkipped,
   LIVE_ELSEWHERE_FLAG,
   liveCadenceElsewhere,
   loadConfig,
   logEvent,
   mentionsStaleDemoDay,
-  mergeCountry,
   messageOpeningOf,
-  parseCountryEntry,
   receiptUrlForId,
   sendEmail,
   senderHoldOf,
@@ -29,7 +25,7 @@ import {
   outboundSendKey,
   productNameOf,
 } from "@oneshot-gtm/core";
-import { SKIPPED_COUNTRY_FLAG, TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
+import { TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
 import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
@@ -1863,7 +1859,6 @@ export function isRedraftProofFlag(flag: string): boolean {
     OFF_ICP_FLAG,
     FORMER_EMPLOYER_EMAIL_FLAG,
     LIVE_ELSEWHERE_FLAG,
-    SKIPPED_COUNTRY_FLAG,
     EMAIL_MISMATCH_FLAG,
     TITLE_COMPANY_FLAG,
     WEAK_OFFER_FLAG,
@@ -1915,8 +1910,6 @@ export interface SendDraftedOpts {
     source_profile_url?: string | null;
     /** Job title at contact time, from the person-level ICP gate. */
     title?: string | null;
-    country?: string | null;
-    country_source?: "profile" | "company" | null;
     /** Research the play assembled for this person while drafting. Persisted so
      *  the reply drafter's free Tier-1 read (_reply-research.ts) has something
      *  to use: before this it was always empty and every reply draft paid for
@@ -2070,19 +2063,6 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     // Prefer the fresh finder verdict over the stored audit verdict.
     // As in the cadence gate, only `reject` blocks; `unclear` and NULL fail open.
     const stored = existing ? ledger.getProspectById(existing.id) : null;
-    const storedCode = parseCountryEntry(stored?.country);
-    const incomingCode = parseCountryEntry(opts.prospectMeta.country);
-    const country = mergeCountry(
-      storedCode ? { country: storedCode, source: stored?.country_source ?? "profile" } : null,
-      incomingCode
-        ? { country: incomingCode, source: opts.prospectMeta.country_source ?? "profile" }
-        : null,
-    ).country;
-    if (isCountrySkipped(country, countriesOf(cfg))) {
-      opts.flags.push(SKIPPED_COUNTRY_FLAG);
-      logEvent("play.skipped_country", { play: opts.playName, to: opts.to, country }, "info");
-      return { receiptIds: [], sent: false };
-    }
     const icpVerdict = opts.icp?.verdict ?? stored?.icp_verdict ?? null;
     if (icpVerdict === "reject") {
       const why = opts.icp?.reason ?? stored?.icp_verdict_reason ?? "role does not fit";

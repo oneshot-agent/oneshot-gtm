@@ -1,17 +1,8 @@
-import {
-  describeSkippedCountry,
-  isDecisionReason,
-  mergeCountry,
-  parseCountryEntry,
-  resolveCountryFromPayload,
-  type CountrySource,
-  type DecisionReason,
-} from "@oneshot-gtm/shared-types";
+import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { currentCountries, isCountrySkipped } from "./config.ts";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -65,8 +56,6 @@ export interface DequeueOpts {
   leaseSeconds?: number;
   /** Share the rows out by audience. Absent or empty: the oldest first. */
   shares?: readonly AudienceShare[];
-  /** Countries whose LinkedIn rows go first; omitted reads workspace config. */
-  firstCountries?: readonly string[];
 }
 
 /** The audience a row's payload names; NULL for none, or a payload that is not JSON. */
@@ -214,8 +203,6 @@ const QUEUE_COLUMNS: ReadonlySet<string> = new Set<keyof QueueRow>([
   "decided_by_member",
   "sent_by_member",
   "decision_reason",
-  "country",
-  "country_source",
 ]);
 
 /**
@@ -337,20 +324,11 @@ function showWhere(filter: QueueShowFilter): { sql: string; args: string[] } {
     case "held": {
       const email = channelWhere("email");
       const linkedin = channelWhere("linkedin");
-      const skipped = currentCountries().skip;
-      const skippedCountrySql =
-        skipped.length > 0
-          ? ` OR ((${email.sql} OR ${linkedin.sql}) AND country IN (${skipped.map(() => "?").join(",")}))`
-          : "";
       return {
         sql: `((${HAS_DRAFT_SQL} AND ${DRAFT_FLAGGED_SQL})
           OR (status <> 'sent' AND ${DRAFT_UNSENT_SQL} AND ((${email.sql} AND ${MAY_HOLD_SEND_SQL})
-            OR (${linkedin.sql} AND ${TITLE_NAMES_EMPLOYER_SQL})${skippedCountrySql})))`,
-        args: [
-          ...email.args,
-          ...linkedin.args,
-          ...(skipped.length > 0 ? [...email.args, ...linkedin.args, ...skipped] : []),
-        ],
+            OR (${linkedin.sql} AND ${TITLE_NAMES_EMPLOYER_SQL}))))`,
+        args: [...email.args, ...linkedin.args],
       };
     }
   }
@@ -698,56 +676,28 @@ export class QueueStore {
     priority?: ProspectPriority | null;
     /** Outreach channel of the first touch; defaults to email, and is ignored where the payload decides it (`rowChannelFor`). */
     channel?: OutreachChannel;
-    /** Optional explicit ISO-2 country and source; otherwise resolved from payload. */
-    country?: string | null;
-    countrySource?: CountrySource | null;
-    /** Skip the workspace country-skip filter (used for deliberate cross-workspace moves). */
-    allowSkippedCountry?: boolean;
   }): number | null {
     try {
-      const fromInput = parseCountryEntry(input.country);
-      const resolvedCountry = fromInput
-        ? {
-            country: fromInput,
-            source:
-              input.countrySource === "profile" || input.countrySource === "company"
-                ? input.countrySource
-                : ("profile" as CountrySource),
-          }
-        : resolveCountryFromPayload(input.payload);
-      // A person in a skipped country is recorded as an auto-drop so its dedupe
-      // key keeps finders from researching and classifying them again, while
-      // returning null so callers do not count them as queued for review.
-      const skippedCountry =
-        !input.allowSkippedCountry &&
-        (input.initialStatus ?? "pending") !== "rejected" &&
-        isCountrySkipped(resolvedCountry.country)
-          ? resolvedCountry.country
-          : null;
       // A company on the workspace's do-not-contact list is recorded as an
       // auto-drop, never queued for review: the row stays visible and its
       // dedupe key keeps finders from finding it again.
       const blocked =
-        skippedCountry || (input.initialStatus ?? "pending") === "rejected"
+        (input.initialStatus ?? "pending") === "rejected"
           ? null
           : doNotContactMatch(queuePayloadIdentity(input.payload));
-      const status = skippedCountry || blocked ? "rejected" : (input.initialStatus ?? "pending");
-      const notes = skippedCountry
-        ? [`auto: country — ${describeSkippedCountry(skippedCountry)}`, input.notes]
+      const status = blocked ? "rejected" : (input.initialStatus ?? "pending");
+      const notes = blocked
+        ? [`auto: do-not-contact — ${describeDoNotContact(blocked)}`, input.notes]
             .filter(Boolean)
             .join("\n")
-        : blocked
-          ? [`auto: do-not-contact — ${describeDoNotContact(blocked)}`, input.notes]
-              .filter(Boolean)
-              .join("\n")
-          : status === "rejected"
-            ? (input.notes ?? null)
-            : // Queued all the same: the hold itself is read from the payload at every send.
-              withTitleConflictNote(input.notes, titleCompanyHold(input.payload));
+        : status === "rejected"
+          ? (input.notes ?? null)
+          : // Queued all the same: the hold itself is read from the payload at every send.
+            withTitleConflictNote(input.notes, titleCompanyHold(input.payload));
       const reviewedAt = status === "pending" ? null : new Date().toISOString();
       const insert = this.db.prepare(
-        `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel, country, country_source, revision)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_REVISION})`,
+        `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel, revision)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_REVISION})`,
       );
       const result = this.revising(() =>
         insert.run(
@@ -775,45 +725,15 @@ export class QueueStore {
           status === "rejected" ? reviewedAt : null,
           status === "rejected" ? "machine" : null,
           rowChannelFor(input.playName, input.payload) ?? input.channel ?? "email",
-          resolvedCountry.country,
-          resolvedCountry.source,
         ),
       );
-      return skippedCountry ? null : Number(result.lastInsertRowid);
+      return Number(result.lastInsertRowid);
     } catch (err) {
       // Unique constraint violation = already queued; return null to signal dedupe.
       const msg = (err as Error).message ?? "";
       if (msg.includes("UNIQUE constraint failed")) return null;
       throw err;
     }
-  }
-
-  setQueueCountry(
-    id: number,
-    country: string | null,
-    source: CountrySource | null,
-    opts: { companyChanged?: boolean } = {},
-  ): boolean {
-    const code = parseCountryEntry(country);
-    const resolvedSource: CountrySource | null =
-      code && (source === "profile" || source === "company") ? source : code ? "profile" : null;
-    const apply = (): boolean => {
-      const row = this.db
-        .query("SELECT country, country_source FROM target_queue WHERE id = ?")
-        .get(id) as { country: string | null; country_source: CountrySource | null } | null;
-      if (!row) return false;
-      const next = mergeCountry(
-        { country: row.country, source: row.country_source },
-        { country: code, source: resolvedSource },
-        opts,
-      );
-      if (next.country === row.country && next.source === row.country_source) return false;
-      this.db
-        .prepare("UPDATE target_queue SET country = ?, country_source = ? WHERE id = ?")
-        .run(next.country, next.source, id);
-      return true;
-    };
-    return this.db.inTransaction ? apply() : this.db.transaction(apply).immediate();
   }
 
   /** The payloads of every queue row for this prospect, by link or by address. */
@@ -1785,40 +1705,11 @@ export class QueueStore {
    * no listed audience are one group of weight 1. A group with no rows left
    * leaves its places to the others.
    */
-  private dequeueWithLinkedInPriority(
-    whereSql: string,
-    whereArgs: unknown[],
-    limit: number,
-    first: readonly string[],
-  ): QueueRow[] {
-    const fifo = this.db
-      .query(`SELECT * FROM target_queue WHERE ${whereSql} ORDER BY found_at ASC, id ASC LIMIT ?`)
-      .all(...(whereArgs as never[]), limit) as QueueRow[];
-    if (first.length === 0 || fifo.length === 0) return fifo;
-    const liSlots: number[] = [];
-    for (let i = 0; i < fifo.length; i++) {
-      if (channelOf(fifo[i]!.channel) === "linkedin") liSlots.push(i);
-    }
-    if (liSlots.length === 0) return fifo;
-    const rankSql = `CASE WHEN country IN (${first.map(() => "?").join(",")}) THEN 0 WHEN country IS NOT NULL AND country != '' THEN 1 ELSE 2 END ASC`;
-    const prioritizedLi = this.db
-      .query(
-        `SELECT * FROM target_queue WHERE ${whereSql} AND channel = 'linkedin' ORDER BY ${rankSql}, found_at ASC, id ASC LIMIT ?`,
-      )
-      .all(...(whereArgs as never[]), ...first, liSlots.length) as QueueRow[];
-    const out = [...fifo];
-    for (let i = 0; i < liSlots.length && i < prioritizedLi.length; i++) {
-      out[liSlots[i]!] = prioritizedLi[i]!;
-    }
-    return out;
-  }
-
   private approvedByShare(
     playName: string,
     cutoff: string,
     limit: number,
     shares: readonly AudienceShare[],
-    firstCountries: readonly string[],
   ): QueueRow[] {
     const listed = JSON.stringify(shares.map((s) => s.audience));
     const group = `CASE WHEN ${ROW_AUDIENCE} IN (SELECT value FROM json_each(?)) THEN ${ROW_AUDIENCE} ELSE '' END`;
@@ -1840,11 +1731,14 @@ export class QueueStore {
     const groups = [...shares, { audience: "", share: 1 }].map(({ audience, share }) => ({
       share,
       used: used.get(audience) ?? 0,
-      ids: this.dequeueWithLinkedInPriority(
-        `${CLAIMABLE} AND ${group} = ?`,
-        [playName, cutoff, listed, audience],
-        limit,
-        firstCountries,
+      ids: (
+        this.db
+          .query(
+            `SELECT id FROM target_queue
+              WHERE ${CLAIMABLE} AND ${group} = ?
+              ORDER BY found_at ASC, id ASC LIMIT ?`,
+          )
+          .all(playName, cutoff, listed, audience, limit) as Array<{ id: number }>
       ).map((r) => r.id),
     }));
     const picked: number[] = [];
@@ -1876,12 +1770,16 @@ export class QueueStore {
     const claimedAt = new Date().toISOString();
     const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
-    const first = opts.firstCountries ?? currentCountries().first;
     const txn = this.db.transaction((): QueueRow[] => {
       const shares = opts.shares;
       const rows = shares?.length
-        ? this.approvedByShare(opts.playName, cutoff, limit, shares, first)
-        : this.dequeueWithLinkedInPriority(CLAIMABLE, [opts.playName, cutoff], limit, first);
+        ? this.approvedByShare(opts.playName, cutoff, limit, shares)
+        : (this.db
+            .query(
+              `SELECT * FROM target_queue
+               WHERE ${CLAIMABLE} ORDER BY found_at ASC, id ASC LIMIT ?`,
+            )
+            .all(opts.playName, cutoff, limit) as QueueRow[]);
       if (rows.length === 0) return [];
       const ids = rows.map((r) => r.id);
       const placeholders = ids.map(() => "?").join(",");
@@ -2337,13 +2235,12 @@ export class QueueStore {
           return "busy";
         }
         if (input.clearDraft) this.clearQueueDraft(input.id);
-        const resolvedCountry = resolveCountryFromPayload(input.payload);
         this.stepRevision();
         this.db
           .prepare(
-            `UPDATE target_queue SET payload_json = ?, country = ?, country_source = ?, revision = ${NEXT_REVISION}${withdraw ? ", status = 'pending', reviewed_at = NULL" : ""} WHERE id = ?`,
+            `UPDATE target_queue SET payload_json = ?, revision = ${NEXT_REVISION}${withdraw ? ", status = 'pending', reviewed_at = NULL" : ""} WHERE id = ?`,
           )
-          .run(json, resolvedCountry.country, resolvedCountry.source, input.id);
+          .run(json, input.id);
         return "written";
       })
       .immediate();

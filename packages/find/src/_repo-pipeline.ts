@@ -6,10 +6,7 @@ import {
   enrichProfile,
   getLedger,
   logEvent,
-  mergeCountry,
-  resolveCountryFromRecord,
   sliceText,
-  type CountrySource,
 } from "@oneshot-gtm/core";
 import { dossierFromProviderResult, personPayloadPatch } from "./_person-research.ts";
 import type { CompetitorSwitchTarget, StackConsolidationTarget } from "@oneshot-gtm/plays";
@@ -264,10 +261,6 @@ export async function processRepoCandidate(
     contact.linkedinUrl = contact.linkedinUrl ?? enr.linkedinUrl;
     contact.title = contact.title ?? enr.title;
     contact.summary = contact.summary ?? enr.summary;
-    if (enr.country && (!contact.country || enr.countrySource === "profile")) {
-      contact.country = enr.country;
-      contact.countrySource = enr.countrySource;
-    }
   }
 
   // Person-level ICP gate. GitHub exposes no role, so the decision rests on
@@ -322,18 +315,6 @@ export async function processRepoCandidate(
   const name = extract.authorFullName ?? contact.fullName ?? extract.githubHandle ?? "there";
   const company = extract.companyName ?? extract.githubHandle ?? companyFallback;
   const gateTitle = gate.roleText ?? contact.title;
-  const repoCountry =
-    contact.countrySource === "profile"
-      ? contact.country
-      : gate.countrySource === "profile"
-        ? gate.country
-        : (contact.country ?? gate.country ?? null);
-  const repoCountrySource: CountrySource | null =
-    contact.countrySource === "profile"
-      ? "profile"
-      : gate.countrySource === "profile"
-        ? "profile"
-        : (contact.countrySource ?? gate.countrySource ?? null);
   // Path C research, when it ran, rides on the row as `personResearch` so the
   // post-finder step skips it (cache key = the owner's profile URL).
   const stashedResearch = contact.research
@@ -356,32 +337,17 @@ export async function processRepoCandidate(
                   : {}),
                 ...(extract.companyName ? { company: extract.companyName } : {}),
                 ...(gateTitle ? { title: gateTitle } : {}),
-                ...(repoCountry ? { country: repoCountry } : {}),
-                ...(repoCountry && repoCountrySource ? { countrySource: repoCountrySource } : {}),
               },
               dossier,
             )
           : {};
       })()
     : {};
-  const stashedCountry =
-    typeof (stashedResearch as { country?: unknown }).country === "string"
-      ? (stashedResearch as { country: string }).country
-      : null;
-  const stashedCountrySource =
-    (stashedResearch as { countrySource?: CountrySource | null }).countrySource ?? null;
-  const finalGeo = mergeCountry(
-    repoCountry ? { country: repoCountry, source: repoCountrySource ?? "profile" } : null,
-    stashedCountry ? { country: stashedCountry, source: stashedCountrySource ?? "profile" } : null,
-    { companyChanged: (stashedResearch as { company?: unknown }).company !== undefined },
-  );
   const contactExtras = {
     ...(contact.linkedinUrl ? { linkedinUrl: contact.linkedinUrl } : {}),
     ...(contact.phone ? { phone: contact.phone } : {}),
     ...(gateTitle ? { title: gateTitle } : {}),
     ...stashedResearch,
-    ...(finalGeo.country ? { country: finalGeo.country } : {}),
-    ...(finalGeo.country && finalGeo.source ? { countrySource: finalGeo.source } : {}),
     // Durable re-enrichment key. When today's LinkedIn lookup misses, a later
     // backfill can work from the GitHub profile rather than a bare name.
     ...(extract.githubHandle
@@ -467,8 +433,6 @@ interface ResolvedContact {
   research?: unknown;
   /** Free-text bio/headline from post-verify enrichment. Secondary gate evidence. */
   summary: string | null;
-  country?: string | null;
-  countrySource?: CountrySource | null;
   /**
    * True when Path B' already ran enrichProfile against `linkedinUrl`: lets
    * the ICP gate skip a duplicate fill-the-gap lookup.
@@ -574,10 +538,6 @@ export async function resolveContact(args: {
       const profile = enriched.result.profile;
       // Captured once and reused on every return path.
       const enrichedPhone = extractFirstPhone(profile);
-      const profileGeo = resolveCountryFromRecord({
-        profileLocation: profile?.location,
-        companyCountry: profile?.company_address?.address_country,
-      });
       // The paid cache files this linkedin-keyed enrich under the email it
       // surfaced, so the later by-email enrichVerifiedContact is a cache hit.
       // 1) enrichProfile gave us a direct email. Use it.
@@ -591,9 +551,6 @@ export async function resolveContact(args: {
           domain: profile.company_domain ?? extractDomain,
           linkedinUrl: discoveredLinkedinUrl,
           phone: enrichedPhone,
-          ...(profileGeo.country
-            ? { country: profileGeo.country, countrySource: profileGeo.source }
-            : {}),
         };
         if (await accept(candidate)) return candidate;
       }
@@ -615,9 +572,6 @@ export async function resolveContact(args: {
             domain: profile.company_domain,
             linkedinUrl: discoveredLinkedinUrl,
             phone: enrichedPhone,
-            ...(profileGeo.country
-              ? { country: profileGeo.country, countrySource: profileGeo.source }
-              : {}),
           };
           if (await accept(candidate)) return candidate;
         }

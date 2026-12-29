@@ -27,8 +27,6 @@ interface FakeRow {
   prospect_id: number | null;
   notes: string | null;
   last_draft_json: string | null;
-  country?: string | null;
-  country_source?: "profile" | "company" | null;
 }
 
 let row: FakeRow;
@@ -206,17 +204,5 @@ describe("send-draft for a known connection", () => {
     expect((drafts[0]!["draft"] as { flags: string[] }).flags[0]).toMatch(/^not-a-person:/);
     expect(drafts[0]!["draft"]).toMatchObject({ editedBy: "editor@example.com" });
     expect(statusCalls).toEqual([{ id: 1, status: "pending", decidedBy: "human" }]);
-  });
-
-  it("passes column-only country/countrySource through sendKnownConnectionRow so skipped countries are refused", async () => {
-    saveConfig({ ...loadConfig(), countries: { skip: ["DE"] } });
-    profileRead("FIRST_DEGREE");
-    row.country = "DE";
-    row.country_source = "profile";
-    const res = await sendDraftRoute(post(), { id: "1" });
-    expect(res.status).toBe(409);
-    expect(recorded).toEqual([]);
-    expect(enrolled).toEqual([]);
-    expect((drafts[0]!["draft"] as { flags: string[] }).flags[0]).toMatch(/^skipped-country:/);
   });
 });

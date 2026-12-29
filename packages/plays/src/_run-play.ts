@@ -1,16 +1,7 @@
-import { SKIPPED_COUNTRY_FLAG, type DraftAngle } from "@oneshot-gtm/shared-types";
+import type { DraftAngle } from "@oneshot-gtm/shared-types";
 import { commitmentRules } from "./_commitment.ts";
 import { icpFromTarget } from "./_email-first-touch.ts";
-import {
-  countriesOf,
-  demoDayLine,
-  demoDayOf,
-  extractBusinessAddress,
-  isCountrySkipped,
-  mergeCountry,
-  parseCountryEntry,
-  resolveCountryFromPayload,
-} from "@oneshot-gtm/core";
+import { demoDayLine, demoDayOf, extractBusinessAddress } from "@oneshot-gtm/core";
 import {
   channelOf,
   deepResearch,
@@ -562,22 +553,6 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // brief to write one from and none written, the intro is held for the
         // founder to regenerate, as a follow-up is (`no-offer`).
         if (offerMissingHoldsSend(def.playName, offer, cfg)) flags.push(NO_OFFER_FLAG);
-        let targetGeo = resolveCountryFromPayload(target);
-        if (opts.queueId != null) {
-          try {
-            const savedRow = getLedger().getQueueRow?.(opts.queueId);
-            const colCountry = parseCountryEntry(savedRow?.country);
-            if (colCountry) {
-              targetGeo = mergeCountry(targetGeo, {
-                country: colCountry,
-                source: savedRow?.country_source === "company" ? "company" : "profile",
-              });
-            }
-          } catch {
-            // test doubles without getQueueRow fall back to payload country
-          }
-        }
-        if (isCountrySkipped(targetGeo.country, countriesOf(cfg))) flags.push(SKIPPED_COUNTRY_FLAG);
 
         // Check cancellation before the send, which bills and contacts the prospect.
         throwIfCancelled(opts.signal, `${def.playName} send`);
@@ -591,9 +566,6 @@ export async function runEmailPlay<T, X = Record<string, never>>(
             businessAddress: extractBusinessAddress(target),
             businessAddressSource: (target as { businessAddressSource?: string })
               .businessAddressSource,
-            ...(targetGeo.country
-              ? { country: targetGeo.country, country_source: targetGeo.source }
-              : {}),
             // Read generically (mirrors the /queue route's prospectMeta): any
             // finder that stamps `title` on its target payload gets it
             // persisted without each play def naming the field.

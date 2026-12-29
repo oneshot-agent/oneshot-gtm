@@ -62,7 +62,6 @@ import {
   COMPANY_UNREAD_FLAG,
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
-  SKIPPED_COUNTRY_FLAG,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import {
@@ -99,7 +98,6 @@ type DrainDraft = DraftedRow & {
     | typeof EMAIL_MISMATCH_FLAG
     | typeof TITLE_COMPANY_FLAG
     | typeof LIVE_ELSEWHERE_FLAG
-    | typeof SKIPPED_COUNTRY_FLAG
     | typeof COMPANY_UNREAD_FLAG
     | typeof FLAGGED_HOLD;
 };
@@ -695,7 +693,6 @@ async function dispatchOneTarget(
         WEAK_OFFER_FLAG,
         NO_OFFER_FLAG,
         LIVE_ELSEWHERE_FLAG,
-        SKIPPED_COUNTRY_FLAG,
       ] as const
     ).find((f) => drafted.flags.includes(f));
     if (hold) return { ...drafted, needsReview: true, hold };
@@ -883,8 +880,6 @@ async function dispatchLinkedIn(
     playName: row.play_name,
     payload: target && typeof target === "object" ? (target as Record<string, unknown>) : {},
     notes: row.notes,
-    ...(row.country ? { country: row.country } : {}),
-    ...(row.country_source ? { countrySource: row.country_source } : {}),
   };
   const connection = knownConnection(linkedInProfileOf(linkedInRow.payload));
   if (connection) {

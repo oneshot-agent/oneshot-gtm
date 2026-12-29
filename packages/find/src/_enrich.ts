@@ -4,9 +4,7 @@ import {
   enrichProfile,
   isCachedPaidFailure,
   logEvent,
-  resolveCountryFromRecord,
   withDeadline,
-  type CountrySource,
 } from "@oneshot-gtm/core";
 import { assertHoldsAllowSpend, skippedHeld } from "./_held.ts";
 import { extractFirstPhone, isLinkedInProfileUrl } from "./_linkedin.ts";
@@ -21,9 +19,6 @@ export interface EnrichedContact {
   title: string | null;
   /** Free-text bio/headline from the same profile. Secondary role evidence. */
   summary: string | null;
-  /** Canonical ISO-2 country resolved from profile location, else company address. */
-  country?: string | null;
-  countrySource?: CountrySource | null;
   costUsd: number;
   receiptId: number | null;
   /** The lookup is held: the caller skips this candidate. */
@@ -114,16 +109,11 @@ export async function enrichVerifiedContact(
     const profile = enriched.result.profile;
     const linkedinRaw = profile?.linkedin_url ?? null;
     const role = readRole(profile);
-    const geo = resolveCountryFromRecord({
-      profileLocation: profile?.location,
-      companyCountry: profile?.company_address?.address_country,
-    });
     return {
       phone: extractFirstPhone(profile),
       linkedinUrl: isLinkedInProfileUrl(linkedinRaw) ? linkedinRaw : null,
       title: role.title,
       summary: role.summary,
-      ...(geo.country ? { country: geo.country, countrySource: geo.source } : {}),
       // A cache hit costs nothing and carries no receipt of its own; the
       // original receipt is on file from whichever finder paid for it.
       costUsd: enriched.result.cost ?? 0,

@@ -1,9 +1,4 @@
-import {
-  deepResearchPerson,
-  getLedger,
-  loadConfig,
-  resolveCountryFromRecord,
-} from "@oneshot-gtm/core";
+import { deepResearchPerson, getLedger, loadConfig } from "@oneshot-gtm/core";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { type ProfileIntroTarget, runProfileIntro } from "./profile-intro.ts";
 import { generateFitReason } from "./_fit-reason.ts";
@@ -219,17 +214,6 @@ export async function runProspectResearch(queueId: number): Promise<void> {
         : payload.platform === "github"
           ? { githubUrl: payload.url }
           : { linkedinUrl: payload.url };
-    const companyAddr =
-      enrichment["company_address"] &&
-      typeof enrichment["company_address"] === "object" &&
-      !Array.isArray(enrichment["company_address"])
-        ? (enrichment["company_address"] as Record<string, unknown>)
-        : null;
-    const resolvedGeo = resolveCountryFromRecord({
-      profileLocation: enrichment["location"],
-      companyCountry: companyAddr?.["address_country"] ?? companyAddr?.["country"],
-      companyLocation: enrichment["company_location"],
-    });
     const target: ProfileIntroTarget = {
       name:
         str(extracted.name) ??
@@ -240,12 +224,6 @@ export async function runProspectResearch(queueId: number): Promise<void> {
       company: str(extracted.company),
       angle: str(extracted.angle),
       dossier,
-      ...(resolvedGeo.country
-        ? {
-            country: resolvedGeo.country,
-            ...(resolvedGeo.source ? { countrySource: resolvedGeo.source } : {}),
-          }
-        : {}),
       ...urlField,
     };
 

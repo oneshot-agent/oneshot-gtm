@@ -10,27 +10,17 @@
 import {
   boundPersonResearch,
   canonicalLinkedInProfileKey,
-  countriesOf,
-  countryFromLocation,
-  describeSkippedCountry,
   getLedger,
   hasDossierSignal,
-  isCountrySkipped,
   isFreemailDomain,
   isPersonResearchDossier,
-  loadConfig,
   logEvent,
-  mergeCountry,
   mergePersonResearchDossier,
   parallelMap,
-  parseCountryEntry,
   readPersonHalf,
   renderCompanyFacts,
   renderCurrentRole,
   renderFormerRoles,
-  resolveCountryFromPayload,
-  resolveCountryFromRecord,
-  type CountrySource,
   type PersonResearchCompany,
   type PersonResearchDossier,
   type PersonResearchOrganization,
@@ -591,14 +581,6 @@ function companyFromRecord(record: JsonRecord): PersonResearchCompany | null {
   if (industry) c.industry = industry;
   const location = str(record, "location");
   if (location) c.location = location;
-  const businessAddress = isRecord(record["business_address"])
-    ? (record["business_address"] as JsonRecord)
-    : null;
-  const companyCountry =
-    parseCountryEntry(businessAddress?.["address_country"]) ??
-    parseCountryEntry(record["country"]) ??
-    countryFromLocation(location);
-  if (companyCountry) c.country = companyCountry;
   const size = str(record, "size");
   if (size) c.size = size;
   if (typeof record["employee_count"] === "number") c.employeeCount = record["employee_count"];
@@ -890,28 +872,6 @@ export async function researchPerson(input: ResearchPersonInput): Promise<{
     }
   }
 
-  const enrichmentCompanyAddress = isRecord(enrichment["company_address"])
-    ? (enrichment["company_address"] as JsonRecord)
-    : null;
-  const providerCompanyName =
-    str(enrichment, "company", "company_name") ?? providerOrgs.find((o) => o.current)?.name ?? null;
-  const addressMatchesCurrent =
-    !current ||
-    (providerCompanyName !== null &&
-      normalizeCompany(providerCompanyName) === normalizeCompany(current.name));
-  const profileCountry =
-    countryFromLocation(live?.profile?.location) ??
-    countryFromLocation(str(enrichment, "location"));
-  const resolvedGeo = resolveCountryFromRecord({
-    profileCountry,
-    companyCountry:
-      company?.country ??
-      (addressMatchesCurrent
-        ? parseCountryEntry(enrichmentCompanyAddress?.["address_country"])
-        : null),
-    companyLocation: company?.location,
-  });
-
   const dossier: PersonResearchDossier = boundPersonResearch({
     version: 1,
     // A current role read off the live page is the record a draft needs,
@@ -936,8 +896,6 @@ export async function researchPerson(input: ResearchPersonInput): Promise<{
     organizations,
     ...(bio ? { bio: sliceText(bio.replace(/\s+/g, " "), 600) } : {}),
     ...(location ? { location } : {}),
-    ...(resolvedGeo.country ? { country: resolvedGeo.country } : {}),
-    ...(resolvedGeo.country && resolvedGeo.source ? { countrySource: resolvedGeo.source } : {}),
     ...(workEmail ? { workEmail } : {}),
     ...(linkedinUrl ? { linkedinUrl } : {}),
     ...(company ? { company } : {}),
@@ -975,13 +933,6 @@ export function dossierFromProviderResult(
   const enrichment = isRecord(inner["enrichment"]) ? (inner["enrichment"] as JsonRecord) : {};
   const bio = str(enrichment, "bio", "summary", "headline") ?? undefined;
   const location = str(enrichment, "location") ?? undefined;
-  const enrichmentCompanyAddress = isRecord(enrichment["company_address"])
-    ? (enrichment["company_address"] as JsonRecord)
-    : null;
-  const resolvedGeo = resolveCountryFromRecord({
-    profileLocation: location,
-    companyCountry: parseCountryEntry(enrichmentCompanyAddress?.["address_country"]),
-  });
   const workEmail = str(enrichment, "best_work_email", "email")?.toLowerCase() ?? undefined;
   const linkedinUrl = providerLinkedInUrl(result, seed) ?? undefined;
   if (!current && organizations.length === 0 && !bio) return null;
@@ -1007,8 +958,6 @@ export function dossierFromProviderResult(
     organizations,
     ...(bio ? { bio: sliceText(bio.replace(/\s+/g, " "), 600) } : {}),
     ...(location ? { location } : {}),
-    ...(resolvedGeo.country ? { country: resolvedGeo.country } : {}),
-    ...(resolvedGeo.country && resolvedGeo.source ? { countrySource: resolvedGeo.source } : {}),
     ...(workEmail ? { workEmail } : {}),
     ...(linkedinUrl ? { linkedinUrl } : {}),
     costUsd: opts.billed ? opts.costUsd : 0,
@@ -1049,9 +998,6 @@ export interface PersonPayloadPatch extends JsonRecord {
   productResearch?: null;
   /** Filled from research only when the row had none; never replaces a finder's URL. */
   linkedinUrl?: string;
-  /** Canonical ISO-2 country resolved from profile first, else company. */
-  country?: string | null;
-  countrySource?: CountrySource | null;
   /**
    * The work email lands at none of the companies research says this person
    * works at now (`emailMismatchOf`); null clears one from an earlier read.
@@ -1110,17 +1056,6 @@ export function emailMismatchOf(
   return { emailDomain, companies: current.map((o) => o.name).slice(0, 5) };
 }
 
-function dossierCountry(dossier: PersonResearchDossier) {
-  return resolveCountryFromRecord({
-    profileCountry: dossier.countrySource === "profile" ? dossier.country : undefined,
-    profileLocation: dossier.location,
-    companyCountry:
-      dossier.company?.country ??
-      (dossier.countrySource === "company" ? dossier.country : undefined),
-    companyLocation: dossier.company?.location,
-  });
-}
-
 /**
  * Pure: the patch that puts research on a row. Overrides `title` / `company`
  * only when the research says something different, keeping the finder's
@@ -1153,16 +1088,10 @@ export function personPayloadPatch(
     companyMatchesDomain(existingCompany, emailDomain) &&
     !dossier.organizations.some((o) => !o.current && companyMatchesDomain(o.name, emailDomain));
   if (keepRow) {
-    patch.personResearch = { ...dossier, companyCountryIgnored: true } as PersonResearchDossier;
     const formerRoles = renderFormerRoles(dossier);
     if (formerRoles) patch.formerRoles = formerRoles;
     if (dossier.linkedinUrl && !str(payload, "linkedinUrl")) {
       patch.linkedinUrl = dossier.linkedinUrl;
-    }
-    const geo = dossierCountry(dossier);
-    if (geo.country && geo.source === "profile") {
-      patch.country = geo.country;
-      patch.countrySource = geo.source;
     }
     return patch;
   }
@@ -1197,19 +1126,6 @@ export function personPayloadPatch(
   const formerRoles = renderFormerRoles(dossier);
   if (formerRoles) patch.formerRoles = formerRoles;
   if (dossier.linkedinUrl && !str(payload, "linkedinUrl")) patch.linkedinUrl = dossier.linkedinUrl;
-  const existingGeo = resolveCountryFromPayload(payload);
-  const mergedGeo = mergeCountry(existingGeo, dossierCountry(dossier), {
-    companyChanged: patch.company !== undefined,
-  });
-  if (patch.company !== undefined) {
-    if (payload["companyLocation"] !== undefined) patch.companyLocation = null;
-    if (payload["companyCountry"] !== undefined) patch.companyCountry = null;
-    if (payload["businessAddress"] !== undefined) patch.businessAddress = null;
-  }
-  if (mergedGeo.country !== existingGeo.country || mergedGeo.source !== existingGeo.source) {
-    patch.country = mergedGeo.country;
-    patch.countrySource = mergedGeo.source;
-  }
   return patch;
 }
 
@@ -1307,16 +1223,6 @@ export function researchMergePatch(dossier: PersonResearchDossier): JsonRecord {
     currentRole: dossier.currentRole ?? null,
     company: dossier.company ?? null,
     linkedinUrl: dossier.linkedinUrl ?? null,
-    ...(dossier.status !== "unavailable"
-      ? {
-          country: dossier.country ?? null,
-          countrySource: dossier.countrySource ?? null,
-          companyCountryIgnored: (dossier as { companyCountryIgnored?: boolean })
-            .companyCountryIgnored
-            ? true
-            : null,
-        }
-      : {}),
   };
 }
 
@@ -1373,54 +1279,13 @@ export async function applyPersonResearch(
   }
   const ok = ledger.patchLiveQueuePayload({
     id: row.id,
-    patch: { ...patch, personResearch: researchMergePatch(patch.personResearch) },
+    patch: { ...patch, personResearch: researchMergePatch(dossier) },
   });
   if (!ok) {
     logEvent("person_research.row_not_live", { queue_id: row.id, play: row.play_name });
     return { outcome: "skipped", verdict, patch };
   }
   const merged = { ...payload, ...patch };
-  const keptRowCompany =
-    (patch.personResearch as { companyCountryIgnored?: boolean }).companyCountryIgnored === true;
-  const rowColCode = parseCountryEntry((row as { country?: string | null }).country);
-  const rowColSource = (row as { country_source?: CountrySource | null }).country_source;
-  const beforeGeo = rowColCode
-    ? mergeCountry(resolveCountryFromPayload(payload), {
-        country: rowColCode,
-        source: rowColSource === "company" ? "company" : "profile",
-      })
-    : resolveCountryFromPayload(payload);
-  const rawDossierGeo = dossierCountry(dossier);
-  const incomingGeo =
-    patch.country !== undefined
-      ? { country: patch.country, source: patch.countrySource ?? null }
-      : keptRowCompany
-        ? rawDossierGeo.source === "profile"
-          ? rawDossierGeo
-          : { country: null, source: null }
-        : rawDossierGeo;
-  const companyChanged = patch.company !== undefined;
-  const nextGeo = mergeCountry(beforeGeo, incomingGeo, { companyChanged });
-  if (incomingGeo.country || patch.country !== undefined || companyChanged) {
-    try {
-      ledger.setQueueCountry(row.id, incomingGeo.country, incomingGeo.source, {
-        companyChanged,
-      });
-    } catch {
-      // test doubles without setQueueCountry still keep payload.country
-    }
-  }
-  const retainedCountry = (() => {
-    try {
-      const freshRow = (
-        ledger as { getQueueRow?: (id: number) => { country?: string | null } | null }
-      ).getQueueRow?.(row.id);
-      if (freshRow) return parseCountryEntry(freshRow.country);
-    } catch {
-      // test doubles without getQueueRow use merged nextGeo
-    }
-    return nextGeo.country;
-  })();
   try {
     ledger.setQueuePriority(row.id, safeScorePriority(row.play_name, merged));
   } catch {
@@ -1434,20 +1299,9 @@ export async function applyPersonResearch(
     if (opts.result) opts.result.costUsd += researched.costUsd;
     ledger.patchLiveQueuePayload({ id: row.id, patch: { productResearch: researched.dossier } });
   }
-  const isStillPending = (): boolean => {
-    try {
-      const freshRow = (
-        ledger as { getQueueRow?: (id: number) => { status?: string } | null }
-      ).getQueueRow?.(row.id);
-      if (freshRow) return freshRow.status === "pending";
-    } catch {
-      // test doubles without getQueueRow fall back to initial row.status
-    }
-    return row.status === "pending";
-  };
   if (verdict === "reject") {
     const note = `auto: role — ${(reason ?? "does not fit the ICP").slice(0, 280)}`;
-    if (isStillPending()) {
+    if (row.status === "pending") {
       ledger.setQueueStatus({ id: row.id, status: "rejected", notes: note });
       return { outcome: "rejected", verdict, patch };
     }
@@ -1457,10 +1311,6 @@ export async function applyPersonResearch(
         .filter(Boolean)
         .join(" — "),
     });
-  } else if (isStillPending() && isCountrySkipped(retainedCountry, countriesOf(loadConfig()))) {
-    const note = `auto: country — ${describeSkippedCountry(retainedCountry!)}`;
-    ledger.setQueueStatus({ id: row.id, status: "rejected", notes: note });
-    return { outcome: "rejected", verdict, patch };
   }
   return { outcome: "patched", verdict, patch };
 }
@@ -1670,16 +1520,6 @@ export async function applyPersonResearchToProspect(
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.company !== undefined ? { company: patch.company } : {}),
     });
-  }
-  const prospectGeo = dossierCountry(dossier);
-  if (prospectGeo.country || patch.company !== undefined) {
-    try {
-      ledger.setProspectCountry(prospect.id, prospectGeo.country, prospectGeo.source, {
-        companyChanged: patch.company !== undefined,
-      });
-    } catch {
-      // test doubles without setProspectCountry still keep the dossier
-    }
   }
   let verdict: PersonVerdict | null = null;
   if (opts.rejudge) {
