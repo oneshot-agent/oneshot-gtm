@@ -514,6 +514,10 @@ describe("the work email decides between current roles", () => {
     };
     expect(emailMismatchOf(row, at(true))).toBeNull();
     expect(emailMismatchOf(row, at(false))).toMatchObject({ companies: ["Acme"] });
+    const listing = { ...row, company: "Harbor View Dental - Austin" };
+    expect(emailMismatchOf(listing, at(false))).toMatchObject({ companies: ["Acme"] });
+    // Having left a business with a similar name says nothing about this one.
+    expect(emailMismatchOf({ ...row, company: "Harbor View Dental Labs" }, at(false))).toBeNull();
     // A namesake's address elsewhere is still held.
     expect(emailMismatchOf({ ...row, email: "jo@college.example" }, at(true))).toMatchObject({
       emailDomain: "college.example",

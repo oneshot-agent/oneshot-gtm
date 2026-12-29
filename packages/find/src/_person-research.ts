@@ -1043,11 +1043,12 @@ export function emailMismatchOf(
   if (current.some((o) => companyMatchesDomain(o.name, emailDomain))) return null;
   if (sameDomain(dossier.company?.domain, emailDomain)) return null;
   if (companyMatchesDomain(str(payload, "company"), emailDomain)) return null;
-  const company = normalizeCompany(str(payload, "company"));
+  // A listing adds its location to the name: "Harbor View Dental - Austin".
+  const business = (name: string | null) =>
+    normalizeCompany(name?.split(/ [-–—|] |[,(]/)[0] ?? null);
+  const company = business(str(payload, "company"));
   const at = (current: boolean) =>
-    dossier.organizations.some(
-      (o) => o.current === current && normalizeCompany(o.name) === company,
-    );
+    dossier.organizations.some((o) => o.current === current && business(o.name) === company);
   const left = at(false) && !at(true);
   if (!left && sameDomain(str(payload, "companyDomain"), emailDomain)) return null;
   if (dossier.organizations.some((o) => !o.current && companyMatchesDomain(o.name, emailDomain))) {
