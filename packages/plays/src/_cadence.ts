@@ -3684,10 +3684,7 @@ function invitesByCountry<T>(items: readonly T[], cadenceOf: (item: T) => BatchI
     ) {
       return undefined;
     }
-    const rank = countryRank(
-      ledger.savedCountry({ queueId: cadence.queue_id, prospectId }),
-      first,
-    );
+    const rank = countryRank(ledger.savedCountry({ queueId: cadence.queue_id, prospectId }), first);
     // Country above due date in one number: due times are about 2e12 ms.
     return rank * 1e14 + inviteDueMs(cadence.next_due_at);
   });

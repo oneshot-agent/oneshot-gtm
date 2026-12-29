@@ -16,8 +16,14 @@ vi.mock("@oneshot-gtm/core", async () => ({
 }));
 vi.mock("../src/telemetry.ts", () => ({ reportServerExecution: () => {} }));
 
-const { _resetConfigCacheForTests, configDir, KNOWN_CONNECTION_VIA, Ledger, loadConfig, saveConfig } =
-  await import("@oneshot-gtm/core");
+const {
+  _resetConfigCacheForTests,
+  configDir,
+  KNOWN_CONNECTION_VIA,
+  Ledger,
+  loadConfig,
+  saveConfig,
+} = await import("@oneshot-gtm/core");
 const { listCadences } = await import("../src/api/cadences.ts");
 const { mergeSetupConfig, publicCfg, SetupValidationError } = await import("../src/api/setup.ts");
 const { sendDraftRoute, toView } = await import("../src/api/queue.ts");

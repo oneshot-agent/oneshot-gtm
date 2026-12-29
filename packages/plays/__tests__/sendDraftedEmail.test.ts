@@ -504,7 +504,9 @@ describe("sendDraftedEmail skip event redaction", () => {
     countriesConfig = undefined;
 
     logEventMock.mockReset();
-    await sendDraftedEmail(baseOpts({ to: email, icp: { verdict: "reject", reason: "wrong role" } }));
+    await sendDraftedEmail(
+      baseOpts({ to: email, icp: { verdict: "reject", reason: "wrong role" } }),
+    );
     expectRedacted("play.skipped_off_icp");
 
     logEventMock.mockReset();
