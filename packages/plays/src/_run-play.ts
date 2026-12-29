@@ -559,6 +559,7 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         const sendInput: Parameters<typeof sendDraftedEmail>[0] = {
           playName: def.playName,
           to: def.toEmail(target),
+          queueId: opts.queueIds?.[index] ?? opts.queueId ?? null,
           draft,
           flags,
           prospectMeta: {

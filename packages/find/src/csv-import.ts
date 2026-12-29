@@ -240,6 +240,7 @@ export async function importCsv(input: {
       dedupeKey,
       source: "find:csv-import",
       notes: "CSV import: ICP classification in progress",
+      found: true,
       initialStatus: "expired", // abuse expired as a transient state before classification to prevent approveAllPending from picking it up
     });
     if (id == null) {

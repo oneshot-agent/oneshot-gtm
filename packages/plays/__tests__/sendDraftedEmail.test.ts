@@ -37,6 +37,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       upsertProspect: upsertProspectMock,
       recordSequenceEvent: recordSequenceEventMock,
       hasSentSequenceEvent: () => false,
+      skippedCountry: () => null,
       findProspectByEmail: findProspectByEmailMock,
       // sendDraftedEmail reads the stored ICP verdict before a first touch.
       getProspectById: getProspectByIdMock,

@@ -17,6 +17,7 @@ import {
   logEvent,
   mergePersonResearchDossier,
   parallelMap,
+  readCountry,
   readPersonHalf,
   renderCompanyFacts,
   renderCurrentRole,
@@ -824,7 +825,10 @@ export async function researchPerson(input: ResearchPersonInput): Promise<{
       : undefined;
   if (providerFailed && liveOrgs.length === 0 && !bio) {
     return {
-      dossier: unavailable(seed, "person research failed"),
+      dossier: {
+        ...unavailable(seed, "person research failed"),
+        ...(location ? { location } : {}),
+      },
       costUsd,
       cached: false,
       ...(live?.skipped ? { liveSkipped: live.skipped } : {}),
@@ -835,7 +839,10 @@ export async function researchPerson(input: ResearchPersonInput): Promise<{
       // A live read that was skipped is the reason on record: the page may
       // well hold the history the provider lacks, and a skip for the session
       // or a cap is not the person's own failure (researchFailedOnItsOwn).
-      dossier: unavailable(seed, liveWarning ?? NO_HISTORY_WARNING),
+      dossier: {
+        ...unavailable(seed, liveWarning ?? NO_HISTORY_WARNING),
+        ...(location ? { location } : {}),
+      },
       costUsd,
       cached: !billed,
       ...(live?.skipped ? { liveSkipped: live.skipped } : {}),
@@ -1227,6 +1234,24 @@ export function researchMergePatch(dossier: PersonResearchDossier): JsonRecord {
 }
 
 /**
+ * Save where research puts the person: their profile's location, else their company's, unless the
+ * row stayed at another company than the one research looked up.
+ */
+function saveResearchedCountry(
+  ledger: LedgerLike,
+  who: { queueId: number } | { prospectId: number },
+  dossier: PersonResearchDossier,
+  company: string | null,
+): void {
+  const looked = normalizeCompany(dossier.currentRole?.company) === normalizeCompany(company);
+  const read = readCountry({
+    location: dossier.location,
+    companyLocation: looked ? dossier.company?.location : null,
+  });
+  if (read) ledger.saveCountry(who, read);
+}
+
+/**
  * Write research onto a live queue row. Guarded: `patchLiveQueuePayload`
  * refuses sent and mid-send rows. A pending row the re-judge rejects is
  * rejected as the finder would have (`auto: role — …`, machine); an approved
@@ -1253,6 +1278,7 @@ export async function applyPersonResearch(
       patch: { personResearch: researchMergePatch(dossier) },
     });
     if (ok) {
+      saveResearchedCountry(ledger, { queueId: row.id }, dossier, null);
       ledger.setQueueNotes({
         id: row.id,
         notes: [row.notes, `person research unavailable: ${dossier.warning ?? "unknown"}`]
@@ -1286,6 +1312,8 @@ export async function applyPersonResearch(
     return { outcome: "skipped", verdict, patch };
   }
   const merged = { ...payload, ...patch };
+  // After the patch: a changed company has just cleared the former one's country.
+  saveResearchedCountry(ledger, { queueId: row.id }, dossier, str(merged, "company"));
   try {
     ledger.setQueuePriority(row.id, safeScorePriority(row.play_name, merged));
   } catch {
@@ -1405,6 +1433,9 @@ export async function researchNewQueueRowPeople(input: {
         remainingUsd: Math.max(0, remainingUsd - researched.costUsd),
         result: input.result,
       });
+      // Research is where most countries become known: a skipped person leaves the queue again.
+      if (ledger.skippedCountry({ queueId: row.id }) && ledger.removePendingQueueTarget(row.id))
+        input.result.enqueued--;
       logEvent("person_research.row_done", {
         queue_id: row.id,
         play: row.play_name,
@@ -1485,8 +1516,10 @@ export async function applyPersonResearchToProspect(
   verdict: PersonVerdict | null;
   roleChanged: boolean;
 }> {
-  if (dossier.status === "unavailable")
+  if (dossier.status === "unavailable") {
+    saveResearchedCountry(ledger, { prospectId: prospect.id }, dossier, null);
     return { outcome: "unavailable", verdict: null, roleChanged: false };
+  }
   // Research takes minutes; re-read the row so the role and verdict decisions
   // are made against what is stored now, not the snapshot the backlog took.
   const fresh = ledger.getProspectById(prospect.id);
@@ -1521,6 +1554,12 @@ export async function applyPersonResearchToProspect(
       ...(patch.company !== undefined ? { company: patch.company } : {}),
     });
   }
+  saveResearchedCountry(
+    ledger,
+    { prospectId: prospect.id },
+    dossier,
+    patch.company ?? current.company,
+  );
   let verdict: PersonVerdict | null = null;
   if (opts.rejudge) {
     const judged = await rejudgePerson({

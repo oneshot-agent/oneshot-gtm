@@ -427,7 +427,9 @@ function inviteVerdict(
   const p = input.row.payload;
   const override = p["icpOverride"];
   return canInviteOnLinkedInNow({
-    ...(input.continuation ? { prospectId: input.continuation.prospectId } : {}),
+    ...(input.continuation
+      ? { prospectId: input.continuation.prospectId }
+      : { queueId: input.row.id }),
     name: str(p, "name"),
     company: str(p, "company"),
     email: str(p, "email", "founderEmail"),
@@ -846,7 +848,9 @@ export function recordKnownConnection(input: {
   const target = normalizeLinkedInProfile(profile);
   const override = p["icpOverride"];
   const verdict = canInviteOnLinkedInNow({
-    ...(input.continuation ? { prospectId: input.continuation.prospectId } : {}),
+    ...(input.continuation
+      ? { prospectId: input.continuation.prospectId }
+      : { queueId: input.row.id }),
     name: str(p, "name"),
     company: str(p, "company"),
     email: str(p, "email", "founderEmail"),

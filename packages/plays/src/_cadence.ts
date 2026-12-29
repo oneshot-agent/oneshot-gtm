@@ -16,8 +16,10 @@ import {
   MISSING_CREDENTIALS_PREFIX,
   isCallConversation,
   isCallTechnique,
+  countryRank,
   isFounderOrCeoTitle,
   replyIntentMeta,
+  requestsByRank,
   templatePlaceholders,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
@@ -41,6 +43,7 @@ import {
   listInbox,
   loadConfig,
   logEvent,
+  countriesOf,
   describeDoNotContact,
   doNotContactMatch,
   doNotContactOf,
@@ -1790,7 +1793,10 @@ export async function advanceCadence(
   // Concurrency 3 is safe: `due` rows are distinct (prospect, play) pairs, so
   // no shared-write contention. Results are collected in input order.
   const nowIso = new Date().toISOString();
-  const due = ledger.listActiveCadences({ dueByIso: nowIso });
+  const due = invitesByCountry(ledger.listActiveCadences({ dueByIso: nowIso }), (c) => ({
+    prospectId: c.prospect_id,
+    playName: c.play_name,
+  }));
 
   // Capacity gate BEFORE drafting: when every sender identity is at its daily
   // cap, an email step would burn an LLM draft and then fail the send anyway.
@@ -3638,40 +3644,62 @@ export interface BatchSendResult {
 }
 
 /**
+ * With `countries.first` set, the connection requests among these cadences go by country and then
+ * longest due, in the places requests hold. Everything else keeps its place.
+ */
+function invitesByCountry<T>(items: readonly T[], cadenceOf: (item: T) => BatchItem): T[] {
+  const { first } = countriesOf(loadConfig());
+  if (first.length === 0) return [...items];
+  const ledger = getLedger();
+  return requestsByRank(items, (item) => {
+    const { prospectId, playName } = cadenceOf(item);
+    const cadence = ledger.getCadence(prospectId, playName);
+    if (cadence?.status !== "active") return undefined;
+    const next = nextStepInfo(playName, cadence.current_step, prospectId);
+    if (next?.stepId !== CONTINUATION_INVITE_ID) return undefined;
+    const rank = countryRank(ledger.savedCountry({ prospectId }), first);
+    // Country above due date in one number: due times are about 2e12 ms.
+    return rank * 1e14 + (cadence.next_due_at ? Date.parse(cadence.next_due_at) : 9e13);
+  });
+}
+
+/**
  * The connection-request rows of a batch that today's invites can't cover,
  * keyed `prospect|play`, with the reason. What is left is the workspace's
  * share minus what it used today, lowered to the account's remaining when a
  * recent read is cached (`invitesLeftToday`); unknown (no share, no read)
- * caps nothing. The oldest due keep the invites. A known connection's request
- * step sends no invite, so it never counts. Messages are never held.
+ * caps nothing. The oldest due keep the invites, after those in `countries.first`.
+ * A known connection's request step sends no invite, so it never counts. Messages are never held.
  */
 function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   const out = new Map<string, string>();
   const ledger = getLedger();
-  const invites: Array<{ key: string; dueAt: string | null }> = [];
+  const invites: Array<{ item: BatchItem; key: string; dueAt: string | null }> = [];
   for (const item of items) {
     const cadence = ledger.getCadence(item.prospectId, item.playName);
     if (!cadence || cadence.status !== "active") continue;
     const next = nextStepInfo(item.playName, cadence.current_step, item.prospectId);
     if (next?.stepId !== CONTINUATION_INVITE_ID) continue;
     if (knownConnection(cadence.prospect_linkedin_url)) continue;
-    invites.push({ key: `${item.prospectId}|${item.playName}`, dueAt: cadence.next_due_at });
+    invites.push({ item, key: `${item.prospectId}|${item.playName}`, dueAt: cadence.next_due_at });
   }
   if (invites.length === 0) return out;
   const account = linkedInOutreachAccount();
   const left = account ? invitesLeftToday(account.accountId) : null;
   if (left === null || invites.length <= left) return out;
+  const first = countriesOf(loadConfig()).first.length > 0;
   const reason =
     left === 0
       ? "held back: no LinkedIn invites left today; preview it tomorrow"
-      : `held back: only ${left} LinkedIn invite${left === 1 ? "" : "s"} left today, given to the longest due`;
+      : `held back: only ${left} LinkedIn invite${left === 1 ? "" : "s"} left today, given to ${first ? "your first countries, then " : ""}the longest due`;
   const byDue = invites.toSorted((a, b) => {
     if (a.dueAt === b.dueAt) return 0;
     if (a.dueAt === null) return 1;
     if (b.dueAt === null) return -1;
     return Date.parse(a.dueAt) - Date.parse(b.dueAt);
   });
-  for (const { key } of byDue.slice(left)) out.set(key, reason);
+  const ordered = invitesByCountry(byDue, (invite) => invite.item);
+  for (const { key } of ordered.slice(left)) out.set(key, reason);
   return out;
 }
 
@@ -3749,7 +3777,7 @@ export async function sendCadenceStepBatch(
   linkedIn?: LinkedInCaller,
 ): Promise<BatchSendResult[]> {
   const out: BatchSendResult[] = [];
-  for (const item of items) {
+  for (const item of invitesByCountry(items, (i) => i)) {
     let result: BatchSendResult;
     try {
       const r = await sendCadenceStep({ ...item, ...(linkedIn ? { linkedIn } : {}) });
@@ -5405,10 +5433,17 @@ export function continueCadencesOntoLinkedIn(
     result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
   };
   let ended = 0;
+  const { first } = countriesOf(loadConfig());
   const cadences = ledger
     .listAllCadences()
     .filter((c) => c.channel === "email" && CONTINUABLE_STATUSES.has(c.status))
-    .toSorted((a, b) => b.enrolled_at.localeCompare(a.enrolled_at));
+    .toSorted((a, b) => {
+      // The reopened ones are spread over days in this order, so it is the order requests go out in.
+      if (first.length === 0) return b.enrolled_at.localeCompare(a.enrolled_at);
+      const rank = (c: typeof a) =>
+        countryRank(ledger.savedCountry({ prospectId: c.prospect_id }), first);
+      return rank(a) - rank(b) || a.enrolled_at.localeCompare(b.enrolled_at);
+    });
   for (const c of cadences) {
     if (c.sending_started_at) {
       skip("sending");

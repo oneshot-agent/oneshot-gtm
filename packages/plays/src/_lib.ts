@@ -25,7 +25,11 @@ import {
   outboundSendKey,
   productNameOf,
 } from "@oneshot-gtm/core";
-import { TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
+import {
+  describeSkippedCountry,
+  SKIPPED_COUNTRY_FLAG,
+  TITLE_COMPANY_FLAG,
+} from "@oneshot-gtm/shared-types";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
 import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
@@ -1893,6 +1897,8 @@ export function emailMismatchHold(payload: unknown): boolean {
 export interface SendDraftedOpts {
   playName: string;
   to: string;
+  /** The queue row this first touch is for, when there is one: its saved country is checked. */
+  queueId?: number | null;
   draft: DraftedEmail;
   flags: string[];
   prospectMeta: {
@@ -2059,6 +2065,12 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
         );
         return { receiptIds: [], sent: false };
       }
+    }
+    const country = ledger.skippedCountry({ queueId: opts.queueId, prospectId: existing?.id });
+    if (country) {
+      opts.flags.push(`${SKIPPED_COUNTRY_FLAG}: ${describeSkippedCountry(country)}`);
+      logEvent("play.skipped_country", { play: opts.playName, to: opts.to, country }, "info");
+      return { receiptIds: [], sent: false };
     }
     // Prefer the fresh finder verdict over the stored audit verdict.
     // As in the cadence gate, only `reject` blocks; `unclear` and NULL fail open.

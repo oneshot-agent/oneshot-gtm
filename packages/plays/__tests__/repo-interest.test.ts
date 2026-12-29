@@ -32,6 +32,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       // After a real send the prospect exists, so the enroll lookup resolves:
       // repo-interest is 2-touch and must enroll a cadence here. [] prior events
       // means no step-0 yet, so sendDraftedEmail's dedup lets the send proceed.
+      skippedCountry: () => null,
       findProspectByEmail: () => ({ id: 1 }),
       // sendDraftedEmail reads the stored ICP verdict before a first touch.
       getProspectById: () => null,

@@ -62,6 +62,8 @@ export function runBreakupReviveFinder(opts: BreakupReviveFinderOpts): FinderRes
       ? Math.floor((Date.now() - new Date(p.last_event_at).getTime()) / (24 * 3600 * 1000))
       : 0;
 
+    if (ledger.skippedCountry({ prospectId: p.id })) continue;
+
     const target: BreakupReviveTarget = {
       name: p.name,
       email: p.email,

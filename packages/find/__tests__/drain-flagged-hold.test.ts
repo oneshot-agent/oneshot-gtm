@@ -72,6 +72,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("puts a row the send held for a skipped country back to pending", async () => {
+  const id = approve();
+  const flag = "skipped-country: Germany is on this workspace's list of skipped countries";
+  runMock.mockResolvedValue(drafted([flag]));
+  expect(await drainNextLease()).toMatchObject({ sent: 0, held: { "skipped-country": 1 } });
+  expect(getLedger().getQueueRow(id)?.status).toBe("pending");
+});
+
 it("settles later acceptances but stops dispatching after an uncertain send", async () => {
   const first = approve();
   const next = approve();

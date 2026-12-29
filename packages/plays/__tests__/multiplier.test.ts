@@ -55,6 +55,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       },
       recordSequenceEvent: () => 1,
       hasSentSequenceEvent: () => false,
+      skippedCountry: () => null,
       findProspectByEmail: () => null,
       getProspectById: () => null,
       getCachedEnrichment: () => null,

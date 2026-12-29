@@ -93,6 +93,7 @@ vi.mock("@oneshot-gtm/core", async () => {
       setQueueStatus: (input: Record<string, unknown>) => statuses.push(input),
       setQueuePriority: (id: number, priority: unknown) => priorities.push({ id, priority }),
       getProspectById: () => null,
+      skippedCountry: () => null,
       listPendingQueueAfterId: () => pendingRows,
       mergeProspectDossierHalf: (id: number, half: string, value: unknown, slice?: number) =>
         prospectWrites.push({ kind: "dossier", id, half, value, slice }),
