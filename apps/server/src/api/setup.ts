@@ -1,10 +1,12 @@
 import { currentMember } from "../members.ts";
 import { saveServerConfig } from "./_config-save.ts";
 import {
+  countryDisplayName,
   isCallScriptStyle,
   isCallTechnique,
   LINKEDIN_TEMPLATE_FIELDS,
   normalizeWebsite,
+  parseCountryEntry,
   renderLinkedInTemplate,
   templateProblems,
   type CallTechnique,
@@ -705,6 +707,7 @@ export function mergeSetupConfig(
     followUpOfferPlays: _followUpOfferPlays,
     linkedin: _linkedin,
     calls: _calls,
+    countries: _countries,
     llmBaseUrl: _llmBaseUrl,
     llmFallback: _llmFallback,
     llmReasoningEffort: _reasoningEffort,
@@ -717,6 +720,7 @@ export function mergeSetupConfig(
   );
   const linkedin = mergeLinkedIn(body.linkedin, current.linkedin);
   const calls = mergeCalls(body.calls, current.calls);
+  const countries = mergeCountries(body.countries, current.countries);
   const offerExclusions = mergeOfferExclusions(body.offerExclusions, current.offerExclusions);
   const offerRules = mergeOfferRules(body.offerRules, current.offerRules);
   const offers = mergeNamedOffers(body.offers, current.offers);
@@ -752,6 +756,7 @@ export function mergeSetupConfig(
     ...(followUpOfferPlays ? { followUpOfferPlays } : {}),
     ...(linkedin ? { linkedin } : {}),
     ...(calls ? { calls } : {}),
+    ...(countries ? { countries } : {}),
     walletMode,
     llmProvider,
     llmModel: body.llmModel ?? current.llmModel,
@@ -1666,6 +1671,63 @@ function mergeTimeZone(incoming: string | null | undefined, current: string | nu
     );
   }
   return zone;
+}
+
+const MAX_COUNTRY_LIST = 250;
+
+function mergeCountryList(
+  field: "countries.first" | "countries.skip",
+  incoming: unknown,
+  current: string[] | undefined,
+): string[] | undefined {
+  if (incoming === undefined) return current;
+  if (incoming === null) return undefined;
+  if (!Array.isArray(incoming) || incoming.some((e) => typeof e !== "string")) {
+    throw new SetupValidationError(`${field} must be a list of country names or ISO codes`);
+  }
+  const out: string[] = [];
+  for (const raw of incoming) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const code = parseCountryEntry(trimmed);
+    if (!code) {
+      throw new SetupValidationError(
+        `${field}: unrecognized country "${trimmed}" — use a country name or 2-letter ISO code`,
+      );
+    }
+    if (!out.includes(code)) out.push(code);
+  }
+  if (out.length > MAX_COUNTRY_LIST) {
+    throw new SetupValidationError(`${field} holds at most ${MAX_COUNTRY_LIST} entries`);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function mergeCountries(
+  incoming: SetupRequest["countries"],
+  current: OneShotConfig["countries"],
+): OneShotConfig["countries"] {
+  if (incoming === undefined) return current;
+  if (incoming === null) return undefined;
+  if (typeof incoming !== "object" || Array.isArray(incoming)) {
+    throw new SetupValidationError("countries must be an object with first and/or skip lists");
+  }
+  const first = mergeCountryList("countries.first", incoming.first, current?.first);
+  const skip = mergeCountryList("countries.skip", incoming.skip, current?.skip);
+  if (first && skip) {
+    const skipSet = new Set(skip);
+    const overlap = first.find((code) => skipSet.has(code));
+    if (overlap) {
+      throw new SetupValidationError(
+        `${countryDisplayName(overlap)} cannot be in both countries.first and countries.skip`,
+      );
+    }
+  }
+  const next = {
+    ...(first ? { first } : {}),
+    ...(skip ? { skip } : {}),
+  };
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 export function invalidateDomainViews(): void {

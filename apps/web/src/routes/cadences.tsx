@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import {
   type CadenceCounts,
   type CadenceStopReason,
+  countrySortRank,
   DEAL_OUTCOMES,
   type OutcomeRequest,
   TITLE_COMPANY_FLAG,
@@ -214,6 +215,11 @@ function CadencesPage() {
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
+  const setup = useQuery({ queryKey: ["setup"], queryFn: api.setupStatus });
+  const firstCountries = useMemo(
+    () => setup.data?.cfg.countries?.first ?? [],
+    [setup.data?.cfg.countries?.first],
+  );
   const cadenceNavigate = Route.useNavigate();
   const navigate = useNavigate();
   const clearSinceRun = (): void => {
@@ -636,12 +642,18 @@ function CadencesPage() {
   const activeByDue = useMemo(
     () =>
       selectableActive.toSorted((a, b) => {
+        if (firstCountries.length > 0) {
+          const rankDiff =
+            countrySortRank(a.prospectCountry, firstCountries) -
+            countrySortRank(b.prospectCountry, firstCountries);
+          if (rankDiff !== 0) return rankDiff;
+        }
         if (a.nextDueAt === b.nextDueAt) return 0;
         if (a.nextDueAt === null) return 1;
         if (b.nextDueAt === null) return -1;
         return a.nextDueAt < b.nextDueAt ? -1 : 1;
       }),
-    [selectableActive],
+    [selectableActive, firstCountries],
   );
   const selectNextN = (n: number): void =>
     setSelected(new Set(activeByDue.slice(0, n).map(rowKey)));

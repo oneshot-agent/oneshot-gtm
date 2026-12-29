@@ -41,10 +41,12 @@ import { toast } from "sonner";
 import {
   blockingFlags,
   CADENCE_REVIEW_FLAG,
+  countryDisplayName,
   LIVE_ELSEWHERE_FLAG,
   isCallConversation,
   isQueueImportInProgress,
   isRunnablePlay,
+  type CountrySource,
   type PackApplyResult,
   type DecisionReason,
   type QueueRowView,
@@ -356,6 +358,25 @@ function RowSizeLabel({ size, signal }: { size: CompanySize; signal: string | nu
   const text = companySizeLabel(named ? (size.staff ? { staff: size.staff } : {}) : size);
   if (!text) return null;
   return <span className="font-mono text-[10.5px] text-ink-faint"> · {text}</span>;
+}
+
+function RowCountryLabel({
+  country,
+  source,
+}: {
+  country?: string | null;
+  source?: CountrySource | null;
+}) {
+  const label = countryDisplayName(country);
+  const title = country
+    ? `Country: ${label}${source ? ` (from ${source})` : ""}`
+    : "Country: unknown";
+  return (
+    <span className="font-mono text-[10.5px] text-ink-faint" title={title}>
+      {" "}
+      · {label}
+    </span>
+  );
 }
 
 interface EditingState {
@@ -1493,6 +1514,12 @@ export function QueueRow({
             ]
           : []),
         ...researchRows.filter((r) => r.key !== "listed as" && r.key !== "formerly"),
+        {
+          key: "country",
+          value: row.country
+            ? `${countryDisplayName(row.country)}${row.countrySource ? ` (${row.countrySource})` : ""}`
+            : "unknown",
+        },
         ...(eventTitle
           ? [{ key: "event", value: eventRole ? `${eventTitle} · ${eventRole}` : eventTitle }]
           : []),
@@ -1556,6 +1583,7 @@ export function QueueRow({
                 <span className="text-ink-faint">no signal on this row</span>
               )}
               <RowSizeLabel size={size} signal={signalLabel} />
+              <RowCountryLabel country={row.country} source={row.countrySource} />
             </>
           }
         />
@@ -1576,7 +1604,9 @@ export function QueueRow({
                     ? "held · email mismatch"
                     : row.sendHold.code === "title-company-conflict"
                       ? "held · check employer"
-                      : "held · fit review"}
+                      : row.sendHold.code === "skipped-country"
+                        ? "held · skipped country"
+                        : "held · fit review"}
               </Badge>
             )}
             <DeliveryBadge delivery={row.delivery} />
@@ -2312,20 +2342,25 @@ export function DraftSection({
   const weakOffer = sendHold?.code === "weak-offer";
   const emailMismatch = sendHold?.code === "email-mismatch";
   const titleConflict = sendHold?.code === "title-company-conflict";
+  const skippedCountry = sendHold?.code === "skipped-country";
   const holdLabel = weakOffer
     ? "Held · weak offer"
     : emailMismatch
       ? "Held · email mismatch"
       : titleConflict
         ? "Held · check employer"
-        : "Held · fit review";
+        : skippedCountry
+          ? "Held · skipped country"
+          : "Held · fit review";
   const holdTitle = weakOffer
     ? `${holdLabel}: ${flagAdvice("weak-offer")}; regenerating will not clear this hold`
     : emailMismatch
       ? "Fix the address or the company, or send to this address anyway, before sending; regenerating will not clear this hold"
       : titleConflict
         ? "Confirm they work there, or reject the row; regenerating will not clear this hold"
-        : "Review this person’s fit before sending; regenerating will not clear this hold";
+        : skippedCountry
+          ? "This person's country is on the workspace's skip list; change Countries on Setup to send"
+          : "Review this person’s fit before sending; regenerating will not clear this hold";
   // The held line's flags and advice. The weak-offer, email-mismatch and title holds
   // say their own piece in `SendHoldNote`, so their flags are not repeated here.
   const holdOptions: HeldOptions = {
@@ -2341,7 +2376,8 @@ export function DraftSection({
           (f) =>
             !(weakOffer && f === "weak-offer") &&
             !(emailMismatch && f === "email-mismatch") &&
-            !(titleConflict && f === "title-company-conflict"),
+            !(titleConflict && f === "title-company-conflict") &&
+            !(skippedCountry && f.split(":")[0] === "skipped-country"),
         )
       : [];
   const draftHeld = heldSummary(lineFlags, holdOptions);

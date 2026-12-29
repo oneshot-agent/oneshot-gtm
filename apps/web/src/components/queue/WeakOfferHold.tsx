@@ -29,5 +29,12 @@ export function SendHoldNote({ hold, rowId }: { hold: SendHold; rowId?: number }
   if (hold.code === "weak-offer") return <WeakOfferHold />;
   if (hold.code === "email-mismatch") return <EmailMismatchHold hold={hold} rowId={rowId} />;
   if (hold.code === "title-company-conflict") return <TitleCompanyHold hold={hold} rowId={rowId} />;
+  if (hold.code === "skipped-country") {
+    return (
+      <div role="note" className="text-[12px] leading-5 text-[color:var(--ink-blocked-2)]">
+        Held · skipped country · {hold.reason}
+      </div>
+    );
+  }
   return <FitHold hold={hold} />;
 }

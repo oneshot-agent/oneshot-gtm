@@ -25,10 +25,13 @@ import {
 } from "@oneshot-gtm/core";
 import {
   audiencesOf,
+  countriesOf,
   currentNoOfferPlays,
   currentWorkspaceName,
   describeLiveCadence,
+  describeSkippedCountry,
   getLedger,
+  isCountrySkipped,
   isDraining,
   LIVE_ELSEWHERE_FLAG,
   liveCadenceElsewhere,
@@ -36,8 +39,11 @@ import {
   logEvent,
   isRecentlyContacted,
   isSendDeferred,
+  parseCountryEntry,
   parseProspectPriority,
+  resolveCountryFromPayload,
   sqliteToIso,
+  type CountrySource,
   type DraftDiscardReason,
   type QueueListFilters,
   type ProspectRecord,
@@ -148,6 +154,7 @@ import {
   isSizeBucket,
   payloadMatchesMetrics,
   type ProspectMetricFilter,
+  SKIPPED_COUNTRY_FLAG,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { jsonResponse } from "../server.ts";
@@ -412,6 +419,19 @@ export function toView(
     }
   }
   const offerSkip = offerSkipView(row, payload);
+  const colCountry = parseCountryEntry(row.country);
+  const geo = colCountry
+    ? {
+        country: colCountry,
+        source: (row.country_source === "profile" || row.country_source === "company"
+          ? row.country_source
+          : "profile") as CountrySource,
+      }
+    : resolveCountryFromPayload(payload);
+  const skippedCountryHold =
+    geo.country && isCountrySkipped(geo.country, countriesOf(loadConfig()))
+      ? ({ code: "skipped-country", reason: describeSkippedCountry(geo.country) } as const)
+      : null;
   return {
     id: row.id,
     revision: row.revision ?? 0,
@@ -425,17 +445,20 @@ export function toView(
       row.status === "sent" || lastDraft?.sent
         ? null
         : channelOf(row.channel) === "email"
-          ? (emailFitHold(payload) ??
+          ? (skippedCountryHold ??
+            emailFitHold(payload) ??
             emailMismatchSendHold(payload) ??
             titleConflictSendHold(payload) ??
             weakOfferSendHold(row.play_name, payload))
           : channelOf(row.channel) === "linkedin"
-            ? titleConflictSendHold(payload)
+            ? (skippedCountryHold ?? titleConflictSendHold(payload))
             : null,
     offerReady: offerReady(row.play_name, payload),
     dedupeKey: row.dedupe_key,
     source: row.source,
     status: row.status,
+    country: geo.country,
+    countrySource: geo.source,
     foundAt: sqliteToIso(row.found_at),
     reviewedAt: row.reviewed_at,
     sentAt: row.sent_at,
@@ -1710,6 +1733,7 @@ async function importRow(req: Request, reported: boolean): Promise<Response> {
         source: body.source,
         ...(thread ? { channel: thread.platform } : {}),
         notes,
+        allowSkippedCountry: true,
       });
       if (id != null) record(id);
       return id;
@@ -3130,7 +3154,14 @@ export async function sendDraftRoute(
         sendClaim,
         () =>
           sendLinkedInInvite({
-            row: { id, playName: row.play_name, payload, notes: row.notes },
+            row: {
+              id,
+              playName: row.play_name,
+              payload,
+              notes: row.notes,
+              ...(row.country ? { country: row.country } : {}),
+              ...(row.country_source ? { countrySource: row.country_source } : {}),
+            },
             note: body,
             sender: {
               accountId: account.accountId,
@@ -3299,6 +3330,31 @@ export async function sendDraftRoute(
             error: `Send held: this person is ${live ? describeLiveCadence(live) : "in a live sequence in another workspace"}. It can go once that sequence has ended.`,
             held: true,
             reason: LIVE_ELSEWHERE_FLAG,
+          },
+          409,
+          req,
+        ),
+      );
+    }
+    if (sendFlags.includes(SKIPPED_COUNTRY_FLAG)) {
+      const colCountry = parseCountryEntry(row.country);
+      const country = colCountry ?? resolveCountryFromPayload(payload).country;
+      holdRefusedDraft(ledger, {
+        id,
+        claimedAt,
+        parsed,
+        subject,
+        body,
+        flags: [...flags.filter((f) => f !== SKIPPED_COUNTRY_FLAG), SKIPPED_COUNTRY_FLAG],
+      });
+      release();
+      return done(
+        "ok",
+        jsonResponse(
+          {
+            error: `Send held: ${country ? describeSkippedCountry(country) : "this person's country is on the workspace's skip list"}.`,
+            held: true,
+            reason: SKIPPED_COUNTRY_FLAG,
           },
           409,
           req,

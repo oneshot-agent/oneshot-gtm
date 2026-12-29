@@ -33,6 +33,7 @@ const NAMED: Record<string, string> = {
   "stale-event": "the event has passed",
   "contacted-elsewhere": "another workspace emailed them this week",
   "live-elsewhere": "in a live sequence in another workspace",
+  "skipped-country": "country is on this workspace's skip list",
   ungrounded: "research found nothing on them; the draft leans on the company name",
   "email-at-former-employer": "their address is at a company they have left",
   "email-mismatch": "the address matches none of their current companies",
