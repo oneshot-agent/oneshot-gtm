@@ -227,4 +227,33 @@ describe("the X channel", () => {
     const out = await resolveVerifyEnrichQualify({ ...base, channels: ["x", "email"] });
     expect(out).toMatchObject({ ok: true, channel: "email" });
   });
+
+  it("carries gate country and countrySource onto X-channel contacts", async () => {
+    find.mockResolvedValue({
+      result: { status: "completed", found: false, cost: 0 },
+      receiptId: 1,
+    });
+    gate.mockResolvedValueOnce({
+      action: "keep",
+      verdict: "pass",
+      reason: "founder",
+      roleText: "Founder",
+      country: "DE",
+      countrySource: "profile",
+      costUsd: 0.01,
+      receiptId: 2,
+    });
+    const out = await resolveVerifyEnrichQualify({
+      ...base,
+      channels: ["email", "x"],
+      xHandleHint: "https://x.com/dana_lee",
+    });
+    expect(out).toMatchObject({
+      ok: true,
+      channel: "x",
+      xHandle: "dana_lee",
+      country: "DE",
+      countrySource: "profile",
+    });
+  });
 });

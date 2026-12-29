@@ -1403,4 +1403,50 @@ describe("luma-events X channel", () => {
       twitterUrl: "https://x.com/xena_dev",
     });
   });
+
+  it("preserves location from the paid enrichProfile result on the LinkedIn channel", async () => {
+    const { withFinderChannels } = await import("../src/_channels-context.ts");
+    discoveredEvents = [
+      { slug: "de-evt-1", name: "SF AI Builders", startAtIso: futureIso(3), city: "San Francisco" },
+    ];
+    eventDetails = {
+      eventTitle: "SF AI Builders",
+      eventDateIso: futureIso(3),
+      eventCity: "San Francisco",
+      attendees: [
+        {
+          name: "Klaus Host",
+          profileUrl: null,
+          websiteUrl: null,
+          linkedinUrl: "https://www.linkedin.com/in/klaus-de",
+          twitterUrl: null,
+          bio: null,
+          role: "Host",
+        },
+        {
+          name: "Gabe Guest",
+          profileUrl: null,
+          websiteUrl: null,
+          linkedinUrl: null,
+          twitterUrl: null,
+          bio: null,
+          role: "Guest",
+        },
+      ],
+    };
+    enrichByLinkedinUrl["https://www.linkedin.com/in/klaus-de"] = {
+      title: "Founder & CEO",
+      company: "Acme GmbH",
+      company_domain: "acme-gmbh.example",
+      location: "Berlin, Germany",
+    } as Record<string, unknown>;
+    findEmailReturn = { found: false, email: null };
+
+    await withFinderChannels(["email", "linkedin"], () => runLumaFinder(baseConfig));
+
+    const klaus = enqueued.find((r) => r.payload["name"] === "Klaus Host");
+    expect(klaus).toMatchObject({ channel: "linkedin" });
+    expect(klaus!.payload["country"]).toBe("DE");
+    expect(klaus!.payload["countrySource"]).toBe("profile");
+  });
 });

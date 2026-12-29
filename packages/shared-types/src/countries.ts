@@ -606,15 +606,16 @@ export function resolveCountryFromPayload(payload: unknown): ResolvedCountry {
   if (explicitCountry && explicitSource === "company") {
     return { country: explicitCountry, source: "company" };
   }
-  if (researchCountry && researchSource === "company") {
+  const ignoreResearchCompany = research?.["companyCountryIgnored"] === true;
+  if (!ignoreResearchCompany && researchCountry && researchSource === "company") {
     return { country: researchCountry, source: "company" };
   }
   const fromCompany =
     parseCountryEntry(p["companyCountry"]) ??
     parseCountryEntry(p["address_country"]) ??
     countryFromLocation(p["address_country"]) ??
-    parseCountryEntry(researchCompany?.["country"]) ??
-    countryFromLocation(researchCompany?.["location"]) ??
+    (!ignoreResearchCompany ? parseCountryEntry(researchCompany?.["country"]) : null) ??
+    (!ignoreResearchCompany ? countryFromLocation(researchCompany?.["location"]) : null) ??
     countryFromLocation(p["companyLocation"]) ??
     readAddressCountry(p["businessAddress"]) ??
     readAddressCountry(p["companyAddress"]) ??

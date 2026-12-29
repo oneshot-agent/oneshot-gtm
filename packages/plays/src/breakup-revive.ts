@@ -4,6 +4,7 @@ import {
   isSendDeferred,
   loadConfig,
   throwIfCancelled,
+  type CountrySource,
 } from "@oneshot-gtm/core";
 import {
   draftEmailFromPrompt,
@@ -27,6 +28,8 @@ export interface BreakupReviveTarget {
   lastEventAt: string | null;
   linkedinUrl?: string | null;
   phone?: string | null;
+  country?: string | null;
+  countrySource?: CountrySource | null;
 }
 
 export interface BreakupReviveOptions {
@@ -136,6 +139,12 @@ export async function runBreakupRevive(
           linkedin_url: t.linkedinUrl ?? null,
           phone: t.phone ?? null,
           source: "breakup-revive",
+          ...(t.country
+            ? {
+                country: t.country,
+                ...(t.countrySource ? { country_source: t.countrySource } : {}),
+              }
+            : {}),
         },
         metadata: { daysCold: t.daysCold, lastEventAt: t.lastEventAt },
         dryRun: opts.dryRun,

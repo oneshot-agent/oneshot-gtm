@@ -305,17 +305,17 @@ export async function runGitHubStarsFinder(opts: GitHubStarsFinderOpts): Promise
 
     const ghCountry = countryFromLocation(user.location);
     const resolvedCountry = mergeCountry(
+      ghCountry ? { country: ghCountry, source: "profile" } : null,
       contact.country
         ? { country: contact.country, source: contact.countrySource ?? "profile" }
         : null,
-      ghCountry ? { country: ghCountry, source: "profile" } : null,
     );
     const contactExtras = {
       ...(linkedinUrl ? { linkedinUrl } : {}),
       ...(enr.phone ? { phone: enr.phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
       ...icpFields(contact),
-      ...(resolvedCountry
+      ...(resolvedCountry.country
         ? { country: resolvedCountry.country, countrySource: resolvedCountry.source }
         : {}),
       sourceProfileUrl: profileUrl,

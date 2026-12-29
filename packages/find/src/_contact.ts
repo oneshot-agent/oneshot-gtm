@@ -856,6 +856,9 @@ async function qualifyViaX(
     title: gate.roleText ?? args.titleHint ?? null,
     verdict: gate.verdict === "transient" ? "unclear" : gate.verdict,
     verdictReason: gate.reason,
+    ...(gate.country
+      ? { country: gate.country, countrySource: gate.countrySource ?? "profile" }
+      : {}),
     costUsd: gate.costUsd,
   };
 }

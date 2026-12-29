@@ -81,6 +81,9 @@ interface DeepResearchEnrichment {
   firstname?: string;
   lastname?: string;
   displayname?: string;
+  location?: string;
+  company_address?: { address_country?: string };
+  organizations?: Array<{ name?: string; title?: string; is_current?: boolean }>;
   fullphone?: Array<{ fullphone: string; type?: string }>;
 }
 let nextDeepResearch: DeepResearchEnrichment | null = null;
@@ -93,9 +96,12 @@ const deepResearchInputs: Array<{
 interface MockProfile {
   email?: string;
   full_name?: string;
+  title?: string;
   company?: string;
   company_domain?: string;
   linkedin_url?: string;
+  location?: string;
+  company_address?: { address_country?: string };
   phone?: string;
   fullphone?: Array<{ fullphone: string }>;
 }
@@ -192,7 +198,11 @@ vi.mock("@oneshot-gtm/intel", async () => {
       // Pipeline only calls complete() for ICP now: README+LLM extract is gone.
       calls.llmIcp++;
       return {
-        content: JSON.stringify({ match: icpMatchResult, reason: icpReason }),
+        content: JSON.stringify({
+          match: icpMatchResult,
+          verdict: icpMatchResult ? "pass" : "reject",
+          reason: icpReason,
+        }),
         provider: "test",
         model: "test",
       };
@@ -788,5 +798,66 @@ describe("profile README final fallback", () => {
     icpMatchResult = false;
     await runGitHubTopicsFinder(baseOpts);
     expect(readme).not.toHaveBeenCalled();
+  });
+});
+
+describe("repo pipeline — country preservation and precedence", () => {
+  it("preserves Path B' enrichProfile location when phone, linkedinUrl and title skip later enrichment", async () => {
+    nextSearchHits = [makeRepo("https://github.com/ada/agent")];
+    defaultGhUser = {
+      login: "ada",
+      name: "Ada Lovelace",
+      email: null,
+      blogDomain: null,
+      company: null,
+    };
+    nextWebSearchUrls = ["https://www.linkedin.com/in/ada-de"];
+    nextEnrichProfile = {
+      email: "ada@acme.dev",
+      full_name: "Ada Lovelace",
+      title: "Founder & CEO",
+      company: "Acme",
+      company_domain: "acme.dev",
+      phone: "+49123456789",
+      location: "Berlin, Germany",
+    };
+
+    const out = await runGitHubTopicsFinder({ ...baseOpts, useDeepResearch: false });
+    expect(out.enqueued).toBe(1);
+    expect(calls.enqueued[0]?.payload).toMatchObject({
+      country: "DE",
+      countrySource: "profile",
+    });
+  });
+
+  it("does not let stashedResearch company country overwrite profile-sourced country from enrichment", async () => {
+    nextSearchHits = [makeRepo("https://github.com/ada/agent")];
+    defaultGhUser = {
+      login: "ada",
+      name: "Ada Lovelace",
+      email: null,
+      blogDomain: null,
+      company: "Acme Agents",
+    };
+    nextFindEmailResult = { found: false };
+    nextDeepResearch = {
+      best_work_email: "ada@acme.dev",
+      displayname: "Ada Lovelace",
+      company_address: { address_country: "United States" },
+      organizations: [{ name: "Acme Agents", title: "Founder", is_current: true }],
+    };
+    nextEnrichProfile = {
+      email: "ada@acme.dev",
+      full_name: "Ada Lovelace",
+      title: "Founder",
+      location: "Berlin, Germany",
+    };
+
+    const out = await runGitHubTopicsFinder({ ...baseOpts, useDeepResearch: true });
+    expect(out.enqueued).toBe(1);
+    expect(calls.enqueued[0]?.payload).toMatchObject({
+      country: "DE",
+      countrySource: "profile",
+    });
   });
 });
