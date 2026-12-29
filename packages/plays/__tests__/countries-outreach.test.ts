@@ -50,6 +50,8 @@ const { runEmailPlay } = await import("../src/_run-play.ts");
 const { PLAYS } = await import("../src/registry.ts");
 const { recordKnownConnection, sendLinkedInInvite } =
   await import("../src/_linkedin-first-touch.ts");
+const { voidKnownConnection } = await import("../src/_linkedin-connection.ts");
+const { liveLinkedInInvite } = await import("../src/_linkedin-invites.ts");
 const {
   advanceCadence,
   continueCadencesOntoLinkedIn,
@@ -380,6 +382,58 @@ describe("LinkedIn requests on Cadences", () => {
     expect(await kept()).toEqual([items[0]!.prospectId, items[1]!.prospectId]);
     countries({ first: ["US"] });
     expect(await kept()).toEqual([items[2]!.prospectId, items[3]!.prospectId]);
+  });
+
+  it("ranks voided-connection replacement requests with continuation invites by countries.first", async () => {
+    const clairePayload = {
+      ...personAt("claire"),
+      linkedinUrl: "https://www.linkedin.com/in/claire-moreau",
+    };
+    const claireRow = ledger.enqueueTarget({
+      playName,
+      payload: clairePayload,
+      dedupeKey: "claire-voided",
+      source: "find:repo-interest",
+      channel: "linkedin",
+    })!;
+    ledger.saveCountry({ queueId: claireRow }, { country: "FR", source: "profile" });
+    const rec = recordKnownConnection({
+      row: { id: claireRow, playName, payload: clairePayload, notes: null },
+      connection: { readAt: "2026-12-01" },
+      sender: { accountId: "acct-1" },
+      workspace: "default",
+    });
+    expect(rec.sent).toBe(true);
+    if (!rec.sent) throw new Error("expected known connection to record");
+    const frVoidedId = rec.prospectId;
+    voidKnownConnection({
+      prospectId: frVoidedId,
+      playName,
+      invite: liveLinkedInInvite(frVoidedId, playName)!,
+      linkedinUrl: clairePayload.linkedinUrl,
+    });
+    ledger.advanceCadence({
+      prospectId: frVoidedId,
+      playName,
+      newStep: 0,
+      nextDueAt: "2000-01-01T00:00:00.000Z",
+    });
+    const frReplacement = { prospectId: frVoidedId, playName };
+    const usContinuation = due("alex", "US", 2);
+
+    countries({ first: ["US"] });
+    invitesLeft = 1;
+    const held = await previewCadenceStepBatch([frReplacement, usContinuation]);
+    expect(held.find((r) => r.prospectId === usContinuation.prospectId)?.ok).toBe(true);
+    expect(held.find((r) => r.prospectId === frReplacement.prospectId)).toMatchObject({
+      ok: false,
+      heldBack: true,
+    });
+
+    invitesLeft = null;
+    await previewCadenceStepBatch([frReplacement, usContinuation]);
+    await sendCadenceStepBatch([frReplacement, usContinuation], undefined, linkedIn);
+    expect(invites).toEqual(["alex", "claire"]);
   });
 
   it("run in that order when they are due", async () => {

@@ -3648,6 +3648,18 @@ function inviteDueMs(dueAt: string | null): number {
   return Number.isFinite(parsed) ? parsed : 9e13;
 }
 
+function isVoidedConnectionReplacement(
+  prospectId: number,
+  playName: string,
+  next: ReturnType<typeof nextStepInfo>,
+): boolean {
+  return (
+    next?.channel === "linkedin" &&
+    next.stepId !== CONTINUATION_INVITE_ID &&
+    connectionVoided(liveLinkedInInvite(prospectId, playName))
+  );
+}
+
 /**
  * With `countries.first` set, the connection requests among these cadences go by country and then
  * longest due, in the places requests hold. Everything else keeps its place.
@@ -3666,7 +3678,12 @@ function invitesByCountry<T>(items: readonly T[], cadenceOf: (item: T) => BatchI
     } catch {
       return undefined;
     }
-    if (next?.stepId !== CONTINUATION_INVITE_ID) return undefined;
+    if (
+      next?.stepId !== CONTINUATION_INVITE_ID &&
+      !isVoidedConnectionReplacement(prospectId, playName, next)
+    ) {
+      return undefined;
+    }
     const rank = countryRank(ledger.savedCountry({ prospectId }), first);
     // Country above due date in one number: due times are about 2e12 ms.
     return rank * 1e14 + inviteDueMs(cadence.next_due_at);
@@ -3694,8 +3711,9 @@ function invitesHeldBack(items: BatchItem[]): Map<string, string> {
     } catch {
       continue;
     }
-    if (next?.stepId !== CONTINUATION_INVITE_ID) continue;
-    if (knownConnection(cadence.prospect_linkedin_url)) continue;
+    const replacement = isVoidedConnectionReplacement(item.prospectId, item.playName, next);
+    if (next?.stepId !== CONTINUATION_INVITE_ID && !replacement) continue;
+    if (!replacement && knownConnection(cadence.prospect_linkedin_url)) continue;
     invites.push({ item, key: `${item.prospectId}|${item.playName}`, dueAt: cadence.next_due_at });
   }
   if (invites.length === 0) return out;

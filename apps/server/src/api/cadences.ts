@@ -22,9 +22,11 @@ import {
   cadenceHold,
   cadenceSenderHold,
   cadenceSequence,
+  connectionVoided,
   draftConfigKeyer,
   getPriorStepsBulk,
   linkedInWaitingSince,
+  liveLinkedInInvite,
   nextStepInfo,
   playFollowupCount,
   previewCadenceStep,
@@ -270,7 +272,9 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     ...(first.length > 0 &&
     row.status === "active" &&
     !mailDraft &&
-    next?.stepId === "linkedin:invite"
+    (next?.stepId === "linkedin:invite" ||
+      (next?.channel === "linkedin" &&
+        connectionVoided(liveLinkedInInvite(row.prospect_id, row.play_name))))
       ? {
           inviteCountryRank: countryRank(
             getLedger().savedCountry({ prospectId: row.prospect_id }),

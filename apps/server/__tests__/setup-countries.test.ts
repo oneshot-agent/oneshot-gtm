@@ -16,7 +16,7 @@ vi.mock("@oneshot-gtm/core", async () => ({
 }));
 vi.mock("../src/telemetry.ts", () => ({ reportServerExecution: () => {} }));
 
-const { _resetConfigCacheForTests, configDir, Ledger, loadConfig, saveConfig } =
+const { _resetConfigCacheForTests, configDir, KNOWN_CONNECTION_VIA, Ledger, loadConfig, saveConfig } =
   await import("@oneshot-gtm/core");
 const { listCadences } = await import("../src/api/cadences.ts");
 const { mergeSetupConfig, publicCfg, SetupValidationError } = await import("../src/api/setup.ts");
@@ -192,5 +192,71 @@ describe("listCadences country order", () => {
     const mailView = body.cadences.find((c) => c.prospectId === mail)!;
     expect(mailView.nextStepChannel).toBe("direct_mail");
     expect(mailView.inviteCountryRank).toBeUndefined();
+  });
+
+  it("ranks voided-connection replacement steps alongside continuation invites", async () => {
+    saveConfig({
+      ...loadConfig(),
+      linkedinContinuation: true,
+      countries: { first: ["US"] },
+    });
+    const playName = "repo-interest";
+    const frReplacement = ledger.upsertProspect({
+      name: "fr-replacement",
+      email: "fr-replacement@acme.example",
+      company: "Acme",
+      linkedin_url: "https://www.linkedin.com/in/fr-replacement",
+    });
+    ledger.saveCountry({ prospectId: frReplacement }, { country: "FR", source: "profile" });
+    ledger.recordLinkedInInviteEvent({
+      prospectId: frReplacement,
+      playName,
+      stepIndex: 0,
+      status: "sent",
+      metadata: { via: KNOWN_CONNECTION_VIA, inviteStatus: "already_connected" },
+    });
+    ledger.recordLinkedInInviteEvent({
+      prospectId: frReplacement,
+      playName,
+      stepIndex: 0,
+      status: "withdrawn",
+      metadata: { reason: "not-connected" },
+    });
+    enrollInCadence({ prospectId: frReplacement, playName, channel: "linkedin" });
+    ledger.advanceCadence({
+      prospectId: frReplacement,
+      playName,
+      newStep: 0,
+      nextDueAt: "2000-01-01T00:00:00.000Z",
+    });
+
+    const usInvite = ledger.upsertProspect({
+      name: "us-invite",
+      email: "us-invite@acme.example",
+      company: "Acme",
+      linkedin_url: "https://www.linkedin.com/in/us-invite",
+    });
+    ledger.saveCountry({ prospectId: usInvite }, { country: "US", source: "profile" });
+    ledger.recordSequenceEvent({
+      prospectId: usInvite,
+      playName,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "Intro", body: "Body." },
+    });
+    enrollInCadence({ prospectId: usInvite, playName });
+    ledger.advanceCadence({
+      prospectId: usInvite,
+      playName,
+      newStep: 1,
+      nextDueAt: "2000-01-02T00:00:00.000Z",
+    });
+
+    const res = listCadences(new Request("http://localhost/api/cadences"));
+    const body = (await res.json()) as CadencesResult;
+    expect(body.cadences.map((c) => c.prospectId)).toEqual([usInvite, frReplacement]);
+    expect(body.cadences.find((c) => c.prospectId === frReplacement)?.inviteCountryRank).toBe(1);
+    expect(body.cadences.find((c) => c.prospectId === usInvite)?.inviteCountryRank).toBe(0);
   });
 });
