@@ -3684,7 +3684,10 @@ function invitesByCountry<T>(items: readonly T[], cadenceOf: (item: T) => BatchI
     ) {
       return undefined;
     }
-    const rank = countryRank(ledger.savedCountry({ prospectId }), first);
+    const rank = countryRank(
+      ledger.savedCountry({ queueId: cadence.queue_id, prospectId }),
+      first,
+    );
     // Country above due date in one number: due times are about 2e12 ms.
     return rank * 1e14 + inviteDueMs(cadence.next_due_at);
   });
@@ -5474,7 +5477,7 @@ export function continueCadencesOntoLinkedIn(
       // The reopened ones are spread over days in this order, so it is the order requests go out in.
       if (first.length === 0) return b.enrolled_at.localeCompare(a.enrolled_at);
       const rank = (c: typeof a) =>
-        countryRank(ledger.savedCountry({ prospectId: c.prospect_id }), first);
+        countryRank(ledger.savedCountry({ queueId: c.queue_id, prospectId: c.prospect_id }), first);
       return rank(a) - rank(b) || a.enrolled_at.localeCompare(b.enrolled_at);
     });
   for (const c of cadences) {

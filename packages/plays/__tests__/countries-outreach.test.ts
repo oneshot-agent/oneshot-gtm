@@ -515,4 +515,76 @@ describe("LinkedIn requests on Cadences", () => {
     countries({ skip: ["US"] });
     expect(order()).toEqual(["claire", "dana"]);
   });
+
+  it("prefers the cadence's linked queue row country over the prospect's country when ranking", async () => {
+    const rowCountryProspect = prospect("morgan", "FR");
+    const queueId = ledger.enqueueTarget({
+      playName,
+      payload: personAt("morgan"),
+      dedupeKey: "morgan-row-country",
+      source: "find:repo-interest",
+    })!;
+    // Company-sourced US on the row stays US even after linking to a profile-sourced FR prospect.
+    ledger.saveCountry({ queueId }, { country: "US", source: "company" });
+    ledger.setQueueProspectId(queueId, rowCountryProspect);
+    sentIntro(rowCountryProspect, playName);
+    enrollInCadence({ prospectId: rowCountryProspect, playName, queueId });
+    ledger.advanceCadence({
+      prospectId: rowCountryProspect,
+      playName,
+      newStep: 1,
+      nextDueAt: "2000-01-02T00:00:00.000Z",
+    });
+
+    const frEarlier = due("claire", "FR", 1);
+    countries({ first: ["US"] });
+    const batch = [frEarlier, { prospectId: rowCountryProspect, playName }];
+    await previewCadenceStepBatch(batch);
+    await sendCadenceStepBatch(batch, undefined, linkedIn);
+    expect(invites).toEqual(["morgan", "claire"]);
+
+    // continueCadencesOntoLinkedIn applies the same queue-row precedence.
+    const plan = [{ id: "base:1", dayOffset: 4, channel: "email" as const, label: "follow-up" }];
+    const pRow = prospect("alex", "FR");
+    const qRow = ledger.enqueueTarget({
+      playName: "post-funding",
+      payload: personAt("alex"),
+      dedupeKey: "alex-row-country",
+      source: "find:post-funding",
+    })!;
+    ledger.saveCountry({ queueId: qRow }, { country: "US", source: "company" });
+    ledger.setQueueProspectId(qRow, pRow);
+    sentIntro(pRow, "post-funding");
+    ledger.enrollCadence({
+      prospectId: pRow,
+      playName: "post-funding",
+      nextDueAt: "2026-09-10 00:00:00",
+      queueId: qRow,
+    });
+    const pOther = prospect("dana", "FR");
+    sentIntro(pOther, "post-funding");
+    ledger.enrollCadence({
+      prospectId: pOther,
+      playName: "post-funding",
+      nextDueAt: "2026-09-10 00:00:00",
+    });
+    const { db } = ledger as unknown as {
+      db: { query: (sql: string) => { run: (...args: unknown[]) => void } };
+    };
+    db.query("UPDATE cadence_state SET enrolled_at = ? WHERE prospect_id = ?").run(
+      "2026-09-01 00:00:00",
+      pOther,
+    );
+    db.query("UPDATE cadence_state SET enrolled_at = ? WHERE prospect_id = ?").run(
+      "2026-09-02 00:00:00",
+      pRow,
+    );
+    ledger.saveCadencePlan(pOther, "post-funding", "2026-09-01 00:00:00", plan);
+    ledger.saveCadencePlan(pRow, "post-funding", "2026-09-02 00:00:00", plan);
+    ledger.setCadenceStatus({ prospectId: pOther, playName: "post-funding", status: "completed" });
+    ledger.setCadenceStatus({ prospectId: pRow, playName: "post-funding", status: "completed" });
+
+    const extended = continueCadencesOntoLinkedIn({ perDay: 1 }).extended.map((e) => e.prospectId);
+    expect(extended).toEqual([pRow, pOther]);
+  });
 });

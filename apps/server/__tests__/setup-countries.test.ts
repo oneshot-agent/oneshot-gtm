@@ -259,4 +259,74 @@ describe("listCadences country order", () => {
     expect(body.cadences.find((c) => c.prospectId === frReplacement)?.inviteCountryRank).toBe(1);
     expect(body.cadences.find((c) => c.prospectId === usInvite)?.inviteCountryRank).toBe(0);
   });
+
+  it("ranks a cadence by its linked queue row country ahead of the prospect's country", async () => {
+    saveConfig({
+      ...loadConfig(),
+      linkedinContinuation: true,
+      countries: { first: ["US"] },
+    });
+    const playName = "repo-interest";
+    const rowCountryProspect = ledger.upsertProspect({
+      name: "row-country",
+      email: "row-country@acme.example",
+      company: "Acme",
+      linkedin_url: "https://www.linkedin.com/in/row-country",
+    });
+    ledger.saveCountry({ prospectId: rowCountryProspect }, { country: "FR", source: "profile" });
+    const queueId = ledger.enqueueTarget({
+      playName,
+      payload: { email: "row-country@acme.example", name: "row-country", company: "Acme" },
+      dedupeKey: "row-country",
+      source: "find:repo-interest",
+    })!;
+    ledger.saveCountry({ queueId }, { country: "US", source: "company" });
+    ledger.setQueueProspectId(queueId, rowCountryProspect);
+    ledger.recordSequenceEvent({
+      prospectId: rowCountryProspect,
+      playName,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "Intro", body: "Body." },
+    });
+    enrollInCadence({ prospectId: rowCountryProspect, playName, queueId });
+    ledger.advanceCadence({
+      prospectId: rowCountryProspect,
+      playName,
+      newStep: 1,
+      nextDueAt: "2000-01-02T00:00:00.000Z",
+    });
+
+    const frEarlier = ledger.upsertProspect({
+      name: "fr-earlier",
+      email: "fr-earlier@acme.example",
+      company: "Acme",
+      linkedin_url: "https://www.linkedin.com/in/fr-earlier",
+    });
+    ledger.saveCountry({ prospectId: frEarlier }, { country: "FR", source: "profile" });
+    ledger.recordSequenceEvent({
+      prospectId: frEarlier,
+      playName,
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      metadata: { subject: "Intro", body: "Body." },
+    });
+    enrollInCadence({ prospectId: frEarlier, playName });
+    ledger.advanceCadence({
+      prospectId: frEarlier,
+      playName,
+      newStep: 1,
+      nextDueAt: "2000-01-01T00:00:00.000Z",
+    });
+
+    const res = listCadences(new Request("http://localhost/api/cadences"));
+    const body = (await res.json()) as CadencesResult;
+    expect(body.cadences.map((c) => c.prospectId)).toEqual([rowCountryProspect, frEarlier]);
+    expect(body.cadences.find((c) => c.prospectId === rowCountryProspect)?.inviteCountryRank).toBe(
+      0,
+    );
+    expect(body.cadences.find((c) => c.prospectId === frEarlier)?.inviteCountryRank).toBe(1);
+  });
 });

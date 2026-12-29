@@ -277,7 +277,7 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
         connectionVoided(liveLinkedInInvite(row.prospect_id, row.play_name))))
       ? {
           inviteCountryRank: countryRank(
-            getLedger().savedCountry({ prospectId: row.prospect_id }),
+            getLedger().savedCountry({ queueId: row.queue_id, prospectId: row.prospect_id }),
             first,
           ),
         }
