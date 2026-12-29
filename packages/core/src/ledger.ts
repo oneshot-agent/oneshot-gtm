@@ -855,14 +855,12 @@ export class Ledger {
     cadSetCadenceHoldReason(this.db, input);
   }
 
-  listActiveCadences(
-    opts: { dueByIso?: string; firstCountries?: readonly string[] } = {},
-  ): CadenceWithProspect[] {
+  listActiveCadences(opts: { dueByIso?: string } = {}): CadenceWithProspect[] {
     return cadListActiveCadences(this.db, opts);
   }
 
-  listAllCadences(opts: { firstCountries?: readonly string[] } = {}): CadenceWithProspect[] {
-    return cadListAllCadences(this.db, opts);
+  listAllCadences(): CadenceWithProspect[] {
+    return cadListAllCadences(this.db);
   }
 
   /** @see ledger-cadence.ts#getCadence */

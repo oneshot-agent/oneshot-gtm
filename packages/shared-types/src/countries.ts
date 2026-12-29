@@ -467,6 +467,49 @@ export function countrySortRank(
   return first.includes(code) ? 0 : 1;
 }
 
+/**
+ * Reorder only the prioritized slots (e.g. LinkedIn connection requests) by
+ * country rank, then oldest due timestamp, then original index — leaving every
+ * non-prioritized item in its exact original slot.
+ */
+export function prioritizeCountrySlots<T>(
+  items: readonly T[],
+  first: readonly string[],
+  opts: {
+    isPrioritized: (item: T) => boolean;
+    countryOf: (item: T) => string | null | undefined;
+    dueAtOf: (item: T) => string | null | undefined;
+  },
+): T[] {
+  if (first.length === 0 || items.length <= 1) return [...items];
+  const slotIndices: number[] = [];
+  const entries: Array<{ item: T; idx: number; rank: number; dueMs: number }> = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx]!;
+    if (!opts.isPrioritized(item)) continue;
+    const rawDue = opts.dueAtOf(item);
+    const parsedDue = rawDue ? Date.parse(rawDue) : Number.NaN;
+    slotIndices.push(idx);
+    entries.push({
+      item,
+      idx,
+      rank: countrySortRank(opts.countryOf(item), first),
+      dueMs: Number.isFinite(parsedDue) ? parsedDue : Number.POSITIVE_INFINITY,
+    });
+  }
+  if (entries.length <= 1) return [...items];
+  entries.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.dueMs !== b.dueMs) return a.dueMs < b.dueMs ? -1 : 1;
+    return a.idx - b.idx;
+  });
+  const out = [...items];
+  for (let i = 0; i < slotIndices.length; i++) {
+    out[slotIndices[i]!] = entries[i]!.item;
+  }
+  return out;
+}
+
 export function describeSkippedCountry(code: string): string {
   return `${countryDisplayName(code)} is on the workspace's skipped countries list`;
 }

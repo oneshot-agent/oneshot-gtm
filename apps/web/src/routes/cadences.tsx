@@ -22,9 +22,9 @@ import { toast } from "sonner";
 import {
   type CadenceCounts,
   type CadenceStopReason,
-  countrySortRank,
   DEAL_OUTCOMES,
   type OutcomeRequest,
+  prioritizeCountrySlots,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { api, ApiError, type EmployerConfirmation } from "../api/client.ts";
@@ -639,22 +639,19 @@ function CadencesPage() {
   // (server: ORDER BY next_due_at ASC NULLS LAST), but re-sort a copy so the
   // ordering is correct even in the "All" view where rows are status-grouped.
   // Nulls (no schedule) sort last. Replaces the current selection.
-  const activeByDue = useMemo(
-    () =>
-      selectableActive.toSorted((a, b) => {
-        if (firstCountries.length > 0) {
-          const rankDiff =
-            countrySortRank(a.prospectCountry, firstCountries) -
-            countrySortRank(b.prospectCountry, firstCountries);
-          if (rankDiff !== 0) return rankDiff;
-        }
-        if (a.nextDueAt === b.nextDueAt) return 0;
-        if (a.nextDueAt === null) return 1;
-        if (b.nextDueAt === null) return -1;
-        return a.nextDueAt < b.nextDueAt ? -1 : 1;
-      }),
-    [selectableActive, firstCountries],
-  );
+  const activeByDue = useMemo(() => {
+    const byDue = selectableActive.toSorted((a, b) => {
+      if (a.nextDueAt === b.nextDueAt) return 0;
+      if (a.nextDueAt === null) return 1;
+      if (b.nextDueAt === null) return -1;
+      return a.nextDueAt < b.nextDueAt ? -1 : 1;
+    });
+    return prioritizeCountrySlots(byDue, firstCountries, {
+      isPrioritized: (c) => c.status === "active" && c.nextStepId === "linkedin:invite",
+      countryOf: (c) => c.prospectCountry,
+      dueAtOf: (c) => c.nextDueAt,
+    });
+  }, [selectableActive, firstCountries]);
   const selectNextN = (n: number): void =>
     setSelected(new Set(activeByDue.slice(0, n).map(rowKey)));
 

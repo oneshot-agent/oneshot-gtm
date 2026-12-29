@@ -5,7 +5,6 @@ import {
   type CadenceEndReason,
   type CountrySource,
 } from "@oneshot-gtm/shared-types";
-import { currentCountries } from "./config.ts";
 import { contactAllowedClause } from "./contact-optout.ts";
 import {
   draftVersionAngle,
@@ -603,17 +602,9 @@ export function setCadenceHoldReason(
   ).run(input.reason, input.prospectId, input.playName);
 }
 
-function countryOrderClause(first: readonly string[]): { sql: string; args: string[] } {
-  if (first.length === 0) return { sql: "", args: [] };
-  return {
-    sql: `CASE WHEN p.country IN (${first.map(() => "?").join(",")}) THEN 0 WHEN p.country IS NOT NULL AND p.country != '' THEN 1 ELSE 2 END ASC, `,
-    args: [...first],
-  };
-}
-
 export function listActiveCadences(
   db: Database,
-  opts: { dueByIso?: string; firstCountries?: readonly string[] } = {},
+  opts: { dueByIso?: string } = {},
 ): CadenceWithProspect[] {
   const where: string[] = ["c.status = 'active'"];
   const args: unknown[] = [];
@@ -621,8 +612,6 @@ export function listActiveCadences(
     where.push("(c.next_due_at IS NULL OR c.next_due_at <= ?)");
     args.push(opts.dueByIso);
   }
-  const order = countryOrderClause(opts.firstCountries ?? currentCountries().first);
-  args.push(...order.args);
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,
            p.title AS prospect_title, p.linkedin_url AS prospect_linkedin_url,
@@ -640,16 +629,12 @@ export function listActiveCadences(
     FROM cadence_state c
     JOIN prospects p ON p.id = c.prospect_id
     WHERE ${where.join(" AND ")}
-    ORDER BY ${order.sql}c.next_due_at ASC NULLS LAST
+    ORDER BY c.next_due_at ASC NULLS LAST
   `;
   return db.query(sql).all(...(args as never[])) as never;
 }
 
-export function listAllCadences(
-  db: Database,
-  opts: { firstCountries?: readonly string[] } = {},
-): CadenceWithProspect[] {
-  const order = countryOrderClause(opts.firstCountries ?? currentCountries().first);
+export function listAllCadences(db: Database): CadenceWithProspect[] {
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,
            p.title AS prospect_title, p.linkedin_url AS prospect_linkedin_url,
@@ -664,9 +649,9 @@ export function listAllCadences(
             ) ORDER BY at DESC LIMIT 1) AS replied_at
     FROM cadence_state c
     JOIN prospects p ON p.id = c.prospect_id
-    ORDER BY c.status ASC, ${order.sql}c.next_due_at ASC NULLS LAST
+    ORDER BY c.status ASC, c.next_due_at ASC NULLS LAST
   `;
-  return db.query(sql).all(...(order.args as never[])) as never;
+  return db.query(sql).all() as never;
 }
 
 /**

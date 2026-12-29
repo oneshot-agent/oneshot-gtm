@@ -43,6 +43,7 @@ import {
   logEvent,
   countriesOf,
   countrySortRank,
+  prioritizeCountrySlots,
   describeDoNotContact,
   doNotContactMatch,
   doNotContactOf,
@@ -3639,6 +3640,12 @@ export interface BatchSendResult {
   error?: string;
 }
 
+function inviteDueMs(d: string | null): number {
+  if (!d) return Number.POSITIVE_INFINITY;
+  const ms = Date.parse(d);
+  return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+}
+
 /**
  * The connection-request rows of a batch that today's invites can't cover,
  * keyed `prospect|play`, with the reason. What is left is the workspace's
@@ -3677,10 +3684,10 @@ function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   const byDue = invites.toSorted((a, b) => {
     const rankDiff = countrySortRank(a.country, first) - countrySortRank(b.country, first);
     if (rankDiff !== 0) return rankDiff;
-    if (a.dueAt === b.dueAt) return 0;
-    if (a.dueAt === null) return 1;
-    if (b.dueAt === null) return -1;
-    return Date.parse(a.dueAt) - Date.parse(b.dueAt);
+    const aMs = inviteDueMs(a.dueAt);
+    const bMs = inviteDueMs(b.dueAt);
+    if (aMs !== bMs) return aMs < bMs ? -1 : 1;
+    return 0;
   });
   for (const { key } of byDue.slice(left)) out.set(key, reason);
   return out;
@@ -3763,32 +3770,24 @@ export async function sendCadenceStepBatch(
   let ordered = items;
   if (first.length > 0 && items.length > 1) {
     const ledger = getLedger();
-    const meta = items.map((item, idx) => {
+    const meta = items.map((item) => {
       const cad = ledger.getCadence(item.prospectId, item.playName);
       const next =
         cad && cad.status === "active"
           ? nextStepInfo(item.playName, cad.current_step, item.prospectId)
           : null;
-      const isInvite = next?.stepId === CONTINUATION_INVITE_ID;
       return {
         item,
-        idx,
-        isInvite,
-        rank: isInvite ? countrySortRank(cad?.prospect_country ?? null, first) : 0,
-        dueMs: cad?.next_due_at ? Date.parse(cad.next_due_at) : Number.POSITIVE_INFINITY,
+        isInvite: next?.stepId === CONTINUATION_INVITE_ID,
+        country: cad?.prospect_country ?? null,
+        dueAt: cad?.next_due_at ?? null,
       };
     });
-    if (meta.some((m) => m.isInvite)) {
-      ordered = meta
-        .toSorted((a, b) => {
-          if (a.isInvite && b.isInvite) {
-            if (a.rank !== b.rank) return a.rank - b.rank;
-            if (a.dueMs !== b.dueMs) return a.dueMs - b.dueMs;
-          }
-          return a.idx - b.idx;
-        })
-        .map((m) => m.item);
-    }
+    ordered = prioritizeCountrySlots(meta, first, {
+      isPrioritized: (m) => m.isInvite,
+      countryOf: (m) => m.country,
+      dueAtOf: (m) => m.dueAt,
+    }).map((m) => m.item);
   }
   const out: BatchSendResult[] = [];
   for (const item of ordered) {
@@ -5462,9 +5461,12 @@ export function continueCadencesOntoLinkedIn(
     .listAllCadences()
     .filter((c) => c.channel === "email" && CONTINUABLE_STATUSES.has(c.status))
     .toSorted((a, b) => {
+      if (first.length === 0) return b.enrolled_at.localeCompare(a.enrolled_at);
       const rankDiff =
         countrySortRank(a.prospect_country, first) - countrySortRank(b.prospect_country, first);
-      return rankDiff !== 0 ? rankDiff : b.enrolled_at.localeCompare(a.enrolled_at);
+      if (rankDiff !== 0) return rankDiff;
+      const enrolledDiff = a.enrolled_at.localeCompare(b.enrolled_at);
+      return enrolledDiff !== 0 ? enrolledDiff : a.prospect_id - b.prospect_id;
     });
   for (const c of cadences) {
     if (c.sending_started_at) {

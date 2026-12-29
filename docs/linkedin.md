@@ -97,7 +97,7 @@ Before any invite leaves, the row is checked. A refused row is never sent and ne
 
 Set `countries.first` and `countries.skip` on **Setup → Countries** or in `config.json` (both empty by default, leaving invite order and eligibility unchanged):
 
-- **Put first (`countries.first`).** Because only a few LinkedIn connection requests go out each day, people in these countries are sent and ordered first (oldest first within them), then people in other known countries (oldest first), and people whose country is `unknown` last. This applies to LinkedIn first-touch drains, cadence lists, batch previews and batch sends.
+- **Put first (`countries.first`).** Because only a few LinkedIn connection requests go out each day, people in these countries are sent and ordered first (oldest first within them), then people in other known countries (oldest first), and people whose country is `unknown` last. This applies to LinkedIn first-touch drains, LinkedIn connection requests on Cadences (list, batch preview and batch send) and `linkedin continue-cadences`; running email follow-ups keep their normal due-date order.
 - **Skip (`countries.skip`).** The invite guard refuses connection requests to people in skipped countries (`skipped-country`). Unknown is never skipped, and sequences already running continue.
 
 ### Before you turn on LinkedIn steps

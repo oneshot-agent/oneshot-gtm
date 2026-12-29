@@ -59,6 +59,7 @@ await import("../src/post-funding.ts");
 await import("../src/repo-interest.ts");
 const { sendDraftedEmail } = await import("../src/_lib.ts");
 const {
+  continueCadencesOntoLinkedIn,
   enrollInCadence,
   previewCadenceStep,
   previewCadenceStepBatch,
@@ -294,6 +295,211 @@ describe("LinkedIn continuation batch priority — countries.first", () => {
     expect(sentInvites).toEqual([
       "https://www.linkedin.com/in/taylor-brooks",
       "https://www.linkedin.com/in/jordan-blake",
+    ]);
+  });
+
+  it("orders interleaved LinkedIn invites transitively while keeping non-invite positions fixed", async () => {
+    getSharedDb();
+    getLinkedInInboxStore();
+
+    function seedEmailFollowUp(
+      name: string,
+      slug: string,
+      country: string | null,
+      dueAt: string,
+    ): { prospectId: number; playName: string } {
+      const pid = ledger.upsertProspect({
+        name,
+        email: `${slug}@acme.example`,
+        company: "Acme",
+        country,
+        country_source: country ? "profile" : null,
+      });
+      ledger.recordSequenceEvent({
+        prospectId: pid,
+        playName: "post-funding",
+        stepIndex: 0,
+        channel: "email",
+        status: "sent",
+        receiptId: pid * 10,
+        metadata: { subject: "Intro", body: "Intro body." },
+      });
+      ledger.enrollCadence({
+        prospectId: pid,
+        playName: "post-funding",
+        nextDueAt: dueAt,
+      });
+      ledger.setCadenceOffer({
+        prospectId: pid,
+        playName: "post-funding",
+        offer: { offer: "automate vendor renewals end to end", steps: "" },
+        candidates: [],
+        origin: "intro",
+      });
+      return { prospectId: pid, playName: "post-funding" };
+    }
+
+    const unknownInvite = seedContinuationInvite(
+      "Dana Unknown",
+      "dana-unknown",
+      null,
+      "2000-01-01T00:00:00.000Z",
+    );
+    const emailFr = seedEmailFollowUp(
+      "Lucie Martin",
+      "lucie-martin",
+      "FR",
+      "2000-01-02T00:00:00.000Z",
+    );
+    const usNewInvite = seedContinuationInvite(
+      "Morgan New",
+      "morgan-new",
+      "US",
+      "2000-01-04T00:00:00.000Z",
+    );
+    const emailDe = seedEmailFollowUp("Hans Bauer", "hans-bauer", "DE", "2000-01-01T12:00:00.000Z");
+    const usOldInvite = seedContinuationInvite(
+      "Alex Old",
+      "alex-old",
+      "US",
+      "2000-01-03T00:00:00.000Z",
+    );
+
+    countriesCfg = { first: ["US"] };
+    const items = [unknownInvite, emailFr, usNewInvite, emailDe, usOldInvite];
+
+    await previewCadenceStepBatch(items);
+    const settledOrder: number[] = [];
+    const results = await sendCadenceStepBatch(
+      items,
+      (item) => {
+        settledOrder.push(item.prospectId);
+      },
+      async (_workspace, op) => {
+        const o = op as { kind?: string; profile?: string };
+        if (o.kind === "account") {
+          return { limits: { invites: { limit: 25, remaining: 20, resets_at: null } } };
+        }
+        if (o.kind === "invite") {
+          sentInvites.push(String(o.profile ?? ""));
+          return { invitation_id: `inv-${sentInvites.length}`, status: "sent" };
+        }
+        throw new Error(`unexpected op: ${String(o.kind)}`);
+      },
+    );
+
+    expect(results.every((r) => r.ok)).toBe(true);
+    // Invite slots (0, 2, 4) are filled oldest-first by priority country; email slots (1, 3) do not move.
+    expect(settledOrder).toEqual([
+      usOldInvite.prospectId,
+      emailFr.prospectId,
+      usNewInvite.prospectId,
+      emailDe.prospectId,
+      unknownInvite.prospectId,
+    ]);
+    expect(sentInvites).toEqual([
+      "https://www.linkedin.com/in/alex-old",
+      "https://www.linkedin.com/in/morgan-new",
+      "https://www.linkedin.com/in/dana-unknown",
+    ]);
+  });
+});
+
+describe("continueCadencesOntoLinkedIn — country priority and empty default", () => {
+  function seedCompletedEmailCadence(
+    name: string,
+    slug: string,
+    country: string | null,
+    enrolledAt: string,
+  ): number {
+    const pid = ledger.upsertProspect({
+      name,
+      email: `${slug}@acme.example`,
+      company: "Acme",
+      linkedin_url: `https://www.linkedin.com/in/${slug}`,
+      country,
+      country_source: country ? "profile" : null,
+    });
+    ledger.recordSequenceEvent({
+      prospectId: pid,
+      playName: "repo-interest",
+      stepIndex: 0,
+      channel: "email",
+      status: "sent",
+      receiptId: pid * 10,
+      metadata: { subject: "Intro", body: "Intro body." },
+    });
+    // Enroll without LinkedIn continuation steps so continueCadencesOntoLinkedIn picks it up.
+    ledger.enrollCadence({
+      prospectId: pid,
+      playName: "repo-interest",
+      nextDueAt: enrolledAt,
+    });
+    ledger.saveCadencePlan(
+      pid,
+      "repo-interest",
+      ledger.getCadence(pid, "repo-interest")!.enrolled_at,
+      [{ id: "base:1", dayOffset: 4, channel: "email", label: "follow-up" }],
+    );
+    ledger.setCadenceStatus({ prospectId: pid, playName: "repo-interest", status: "completed" });
+    const raw = ledger as unknown as {
+      db: {
+        prepare: (sql: string) => { run: (...args: unknown[]) => void };
+      };
+    };
+    raw.db
+      .prepare("UPDATE cadence_state SET enrolled_at = ? WHERE prospect_id = ? AND play_name = ?")
+      .run(enrolledAt, pid, "repo-interest");
+    raw.db
+      .prepare("UPDATE cadence_plans SET enrollment = ? WHERE prospect_id = ? AND play_name = ?")
+      .run(enrolledAt, pid, "repo-interest");
+    return pid;
+  }
+
+  it("keeps newest-first order when no first countries are set, and uses oldest-first within tiers when first is set", () => {
+    getSharedDb();
+    getLinkedInInboxStore();
+
+    const pUnknown = seedCompletedEmailCadence(
+      "Dana Stone",
+      "dana-cont",
+      null,
+      "2026-09-01 00:00:00",
+    );
+    const pFr = seedCompletedEmailCadence(
+      "Claire Moreau",
+      "claire-cont",
+      "FR",
+      "2026-09-02 00:00:00",
+    );
+    const pUsOld = seedCompletedEmailCadence(
+      "Alex Carter",
+      "alex-cont",
+      "US",
+      "2026-09-03 00:00:00",
+    );
+    const pUsNew = seedCompletedEmailCadence(
+      "Morgan Reed",
+      "morgan-cont",
+      "US",
+      "2026-09-04 00:00:00",
+    );
+    const now = new Date("2026-10-16T09:00:00Z");
+
+    // Empty countries config: preserves pre-existing newest-first order (enrolled_at DESC).
+    countriesCfg = undefined;
+    const plain = continueCadencesOntoLinkedIn({ write: false, now, perDay: 1 });
+    expect(plain.extended.map((e) => e.prospectId)).toEqual([pUsNew, pUsOld, pFr, pUnknown]);
+
+    // With countries.first set: priority countries oldest-first, other known oldest-first, unknown last.
+    countriesCfg = { first: ["US"] };
+    const prioritized = continueCadencesOntoLinkedIn({ write: false, now, perDay: 1 });
+    expect(prioritized.extended.map((e) => e.prospectId)).toEqual([pUsOld, pUsNew, pFr, pUnknown]);
+    expect(prioritized.extended.map((e) => e.dueAt)).toEqual([
+      "2026-10-16T09:00:00.000Z",
+      "2026-10-17T09:00:00.000Z",
+      "2026-10-18T09:00:00.000Z",
+      "2026-10-19T09:00:00.000Z",
     ]);
   });
 });

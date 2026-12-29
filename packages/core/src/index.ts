@@ -148,6 +148,7 @@ export {
   describeSkippedCountry,
   mergeCountry,
   parseCountryEntry,
+  prioritizeCountrySlots,
   resolveCountryFromPayload,
   resolveCountryFromRecord,
   type CountriesConfig,

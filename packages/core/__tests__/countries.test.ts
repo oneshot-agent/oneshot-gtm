@@ -8,6 +8,7 @@ import {
   countrySortRank,
   mergeCountry,
   parseCountryEntry,
+  prioritizeCountrySlots,
   resolveCountryFromPayload,
   resolveCountryFromRecord,
 } from "@oneshot-gtm/shared-types";
@@ -126,6 +127,34 @@ describe("countries config and sort rank", () => {
     expect(countrySortRank("US", ["US", "GB"])).toBe(0);
     expect(countrySortRank("DE", ["US", "GB"])).toBe(1);
     expect(countrySortRank(null, ["US", "GB"])).toBe(2);
+  });
+
+  it("prioritizeCountrySlots orders interleaved prioritized slots transitively and keeps other slots fixed", () => {
+    const items = [
+      { id: "inv-unknown", isInvite: true, country: null, dueAt: "2000-01-01T00:00:00.000Z" },
+      { id: "email-fr", isInvite: false, country: "FR", dueAt: "2000-01-02T00:00:00.000Z" },
+      { id: "inv-us-new", isInvite: true, country: "US", dueAt: "2000-01-04T00:00:00.000Z" },
+      { id: "email-de", isInvite: false, country: "DE", dueAt: "2000-01-01T12:00:00.000Z" },
+      { id: "inv-us-null", isInvite: true, country: "US", dueAt: null },
+      { id: "inv-us-old", isInvite: true, country: "US", dueAt: "2000-01-03T00:00:00.000Z" },
+    ];
+    const opts = {
+      isPrioritized: (x: (typeof items)[number]) => x.isInvite,
+      countryOf: (x: (typeof items)[number]) => x.country,
+      dueAtOf: (x: (typeof items)[number]) => x.dueAt,
+    };
+
+    expect(prioritizeCountrySlots(items, [], opts).map((x) => x.id)).toEqual(
+      items.map((x) => x.id),
+    );
+    expect(prioritizeCountrySlots(items, ["US"], opts).map((x) => x.id)).toEqual([
+      "inv-us-old",
+      "email-fr",
+      "inv-us-new",
+      "email-de",
+      "inv-us-null",
+      "inv-unknown",
+    ]);
   });
 });
 
@@ -253,7 +282,7 @@ describe("ledger country persistence, skip and LinkedIn ordering", () => {
     expect(prioritized.map((r) => r.id)).toEqual([pUsOld, pGb, pUsNew, pFr, pUnknown]);
   });
 
-  it("orders active cadences by first countries (oldest first), other known, then unknown last — unchanged when unset", () => {
+  it("keeps listActiveCadences and listAllCadences due-date order unchanged when first countries are set, while returning prospect country", () => {
     const enroll = (email: string, country: string | null, dueAt: string) => {
       const pid = ledger.upsertProspect({
         name: email,
@@ -278,13 +307,21 @@ describe("ledger country persistence, skip and LinkedIn ordering", () => {
       pUsNew,
     ]);
 
-    // With first: ["US"]: US oldest-first, then DE, then unknown last.
+    // Configuring countries.first does not reorder running non-request cadences globally.
     writeWorkspaceConfig({ countries: { first: ["US"] } });
-    expect(ledger.listActiveCadences().map((c) => c.prospect_id)).toEqual([
+    const active = ledger.listActiveCadences();
+    expect(active.map((c) => c.prospect_id)).toEqual([pUnknown, pDe, pUsOld, pUsNew]);
+    expect(active.map((c) => [c.prospect_country, c.prospect_country_source])).toEqual([
+      [null, null],
+      ["DE", "profile"],
+      ["US", "profile"],
+      ["US", "profile"],
+    ]);
+    expect(ledger.listAllCadences().map((c) => c.prospect_id)).toEqual([
+      pUnknown,
+      pDe,
       pUsOld,
       pUsNew,
-      pDe,
-      pUnknown,
     ]);
   });
 
