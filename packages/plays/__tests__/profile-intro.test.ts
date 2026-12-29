@@ -378,4 +378,25 @@ describe("cross-workspace hold on the drafted intro", () => {
       delete process.env["ONESHOT_GTM_WORKSPACE"];
     }
   });
+
+  it("saves enrichment.location as country/countrySource on the researched queue row", async () => {
+    resetRow({ url: "https://www.linkedin.com/in/klaus-de", platform: "linkedin" });
+    state.enrichment = {
+      full_name: "Klaus Weber",
+      best_work_email: "klaus@acme.example",
+      location: "Berlin, Germany",
+    };
+    state.extract = {
+      name: "Klaus Weber",
+      company: "Acme",
+      angle: "berlin hook",
+      email: "klaus@acme.example",
+    };
+
+    await runProspectResearch(7);
+
+    const saved = JSON.parse(state.row.payload_json) as Record<string, unknown>;
+    expect(saved["country"]).toBe("DE");
+    expect(saved["countrySource"]).toBe("profile");
+  });
 });

@@ -1,8 +1,12 @@
 import { playMakesOffer } from "@oneshot-gtm/plays";
 import {
   getLedger,
+  mergeCountry,
   overlayOfferAngles,
+  parseCountryEntry,
+  resolveCountryFromPayload,
   resolveTriggerOverlay,
+  type CountrySource,
   type QueueRow,
 } from "@oneshot-gtm/core";
 
@@ -16,14 +20,32 @@ import {
  * it from before is dropped from the target, angles and all.
  */
 export function resolveQueueTarget(
-  row: Pick<QueueRow, "payload_json" | "source"> & { play_name?: string },
+  row: Pick<QueueRow, "payload_json" | "source"> & {
+    play_name?: string;
+    country?: string | null;
+    country_source?: CountrySource | null;
+  },
   opts: { offerAngles?: boolean } = {},
 ): unknown {
   const target: unknown = JSON.parse(row.payload_json);
   if (!target || typeof target !== "object" || Array.isArray(target)) return target;
-  const resolved = resolveTriggerOverlay(target as Record<string, unknown>, row.source, (name) =>
+  let resolved = resolveTriggerOverlay(target as Record<string, unknown>, row.source, (name) =>
     getLedger().getTrigger(name),
   );
+  const colCountry = parseCountryEntry(row.country);
+  if (colCountry) {
+    const merged = mergeCountry(resolveCountryFromPayload(resolved), {
+      country: colCountry,
+      source: row.country_source === "company" ? "company" : "profile",
+    });
+    if (merged.country) {
+      resolved = {
+        ...resolved,
+        country: merged.country,
+        ...(merged.source ? { countrySource: merged.source } : {}),
+      };
+    }
+  }
   if (row.play_name !== undefined && !playMakesOffer(row.play_name)) {
     const { offer: _offer, offerCandidates: _candidates, ...rest } = resolved;
     return rest;

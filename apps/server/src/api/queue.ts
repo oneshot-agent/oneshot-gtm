@@ -2689,6 +2689,8 @@ async function regenerateDraftInner(
       playName: row.play_name,
       payload: target && typeof target === "object" ? (target as Record<string, unknown>) : {},
       notes: row.notes,
+      ...(row.country ? { country: row.country } : {}),
+      ...(row.country_source ? { countrySource: row.country_source } : {}),
     };
     // Already connected, from a recent profile read: no note to write.
     const connection =
@@ -3493,7 +3495,14 @@ async function sendKnownConnectionRow(
 ): Promise<Response> {
   const ledger = getLedger();
   const { id, row, parsed, claimedAt } = input;
-  const firstTouch = { id, playName: row.play_name, payload: input.payload, notes: row.notes };
+  const firstTouch = {
+    id,
+    playName: row.play_name,
+    payload: input.payload,
+    notes: row.notes,
+    ...(row.country ? { country: row.country } : {}),
+    ...(row.country_source ? { countrySource: row.country_source } : {}),
+  };
   try {
     if (!input.connection) {
       // Read before the note is drafted: a setup saved meanwhile leaves it stale.

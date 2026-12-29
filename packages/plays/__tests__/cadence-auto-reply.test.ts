@@ -191,6 +191,54 @@ describe("a 'left the company' auto-reply", () => {
     expect(ledger.getCadence(prospectId, PLAY)?.status).toBe("bounced");
     expect(ledger.isEmailPendingInQueue("sam.okafor@halyard.example")).toBe(false);
   });
+
+  it("strips the referrer's person-level country and personResearch when queueing a successor", async () => {
+    const prospectId = ledger.upsertProspect({
+      name: "Dana Reyes",
+      email: EMAIL,
+      company: "Halyard",
+      source: PLAY,
+    });
+    const queueId = ledger.enqueueTarget({
+      playName: PLAY,
+      payload: {
+        name: "Dana Reyes",
+        email: EMAIL,
+        company: "Halyard",
+        signal: "raised a seed round",
+        country: "DE",
+        countrySource: "profile",
+        location: "Berlin, Germany",
+        personResearch: { version: 1, status: "complete", country: "DE", countrySource: "profile" },
+      },
+      dedupeKey: `email:${EMAIL}`,
+      source: "find:test",
+    });
+    ledger.enrollCadence({
+      prospectId,
+      playName: PLAY,
+      nextDueAt: "2026-11-06T09:00:00.000Z",
+      queueId,
+    });
+    inboxEmails = [
+      auto(
+        "m1",
+        "Automatic reply",
+        "I no longer work for Halyard. Please contact Aino Lehto (aino.lehto@halyard.example).",
+      ),
+    ];
+
+    await pollInboxReplies();
+
+    const row = ledger.getQueueRowByDedupe(PLAY, "email:aino.lehto@halyard.example")!;
+    expect(row.status).toBe("pending");
+    expect(row.country).toBeNull();
+    const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+    expect(payload["country"]).toBeUndefined();
+    expect(payload["countrySource"]).toBeUndefined();
+    expect(payload["personResearch"]).toBeUndefined();
+    expect(payload["location"]).toBeUndefined();
+  });
 });
 
 describe("an out-of-office auto-reply", () => {

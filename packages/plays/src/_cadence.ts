@@ -3771,17 +3771,26 @@ export async function sendCadenceStepBatch(
   if (first.length > 0 && items.length > 1) {
     const ledger = getLedger();
     const meta = items.map((item) => {
-      const cad = ledger.getCadence(item.prospectId, item.playName);
-      const next =
-        cad && cad.status === "active"
-          ? nextStepInfo(item.playName, cad.current_step, item.prospectId)
-          : null;
-      return {
-        item,
-        isInvite: next?.stepId === CONTINUATION_INVITE_ID,
-        country: cad?.prospect_country ?? null,
-        dueAt: cad?.next_due_at ?? null,
-      };
+      try {
+        const cad = ledger.getCadence(item.prospectId, item.playName);
+        const next =
+          cad && cad.status === "active"
+            ? nextStepInfo(item.playName, cad.current_step, item.prospectId)
+            : null;
+        return {
+          item,
+          isInvite: next?.stepId === CONTINUATION_INVITE_ID,
+          country: cad?.prospect_country ?? null,
+          dueAt: cad?.next_due_at ?? null,
+        };
+      } catch {
+        return {
+          item,
+          isInvite: false,
+          country: null,
+          dueAt: null,
+        };
+      }
     });
     ordered = prioritizeCountrySlots(meta, first, {
       isPrioritized: (m) => m.isInvite,

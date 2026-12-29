@@ -206,6 +206,11 @@ export async function commandFindDrain(opts: {
     note(
       `held for a live sequence in another workspace: ${elsewhere} row(s) back to pending. Send them once that sequence has ended (workspace overlaps lists them).`,
     );
+  const skippedCountry = result.held?.["skipped-country"] ?? 0;
+  if (skippedCountry > 0)
+    note(
+      `held for a skipped country: ${skippedCountry} row(s) back to pending. Update countries.skip on /setup or reject them on /queue.`,
+    );
   const flagged = result.held?.["flagged"] ?? 0;
   if (flagged > 0)
     note(

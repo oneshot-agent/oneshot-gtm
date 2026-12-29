@@ -7,6 +7,8 @@ import {
   demoDayOf,
   extractBusinessAddress,
   isCountrySkipped,
+  mergeCountry,
+  parseCountryEntry,
   resolveCountryFromPayload,
 } from "@oneshot-gtm/core";
 import {
@@ -560,7 +562,21 @@ export async function runEmailPlay<T, X = Record<string, never>>(
         // brief to write one from and none written, the intro is held for the
         // founder to regenerate, as a follow-up is (`no-offer`).
         if (offerMissingHoldsSend(def.playName, offer, cfg)) flags.push(NO_OFFER_FLAG);
-        const targetGeo = resolveCountryFromPayload(target);
+        let targetGeo = resolveCountryFromPayload(target);
+        if (opts.queueId != null) {
+          try {
+            const savedRow = getLedger().getQueueRow?.(opts.queueId);
+            const colCountry = parseCountryEntry(savedRow?.country);
+            if (colCountry) {
+              targetGeo = mergeCountry(targetGeo, {
+                country: colCountry,
+                source: savedRow?.country_source === "company" ? "company" : "profile",
+              });
+            }
+          } catch {
+            // test doubles without getQueueRow fall back to payload country
+          }
+        }
         if (isCountrySkipped(targetGeo.country, countriesOf(cfg))) flags.push(SKIPPED_COUNTRY_FLAG);
 
         // Check cancellation before the send, which bills and contacts the prospect.

@@ -3,9 +3,11 @@ import {
   autoReplyHoldUntil,
   emailDomainOf,
   getLedger,
+  isCountrySkipped,
   isDeliveryNotice,
   loadConfig,
   logEvent,
+  resolveCountryFromPayload,
   type AutoReplyReason,
   type AutoReplySuccessor,
   type OneShotConfig,
@@ -82,6 +84,11 @@ const PERSON_KEYS = [
   "fitReason",
   "personIcp",
   "icpVerdict",
+  "country",
+  "countrySource",
+  "personResearch",
+  "location",
+  "personLocation",
 ];
 
 /** Whether a mailbox message is a bounce notice the bounce poll reads instead. */
@@ -209,6 +216,7 @@ function queueSuccessor(
       email: prospect?.email ?? row.fromEmail,
     },
   };
+  const countrySkipped = isCountrySkipped(resolveCountryFromPayload(payload).country);
   const id = ledger.enqueueTarget({
     playName,
     payload,
@@ -216,7 +224,9 @@ function queueSuccessor(
     source: SUCCESSOR_QUEUE_SOURCE,
     notes: `Named as the contact in ${referrer}'s "no longer here" auto-reply`,
   });
-  return id == null ? { queueId: null, skip: "already queued" } : { queueId: id, skip: null };
+  return id == null
+    ? { queueId: null, skip: countrySkipped ? "skipped country" : "already queued" }
+    : { queueId: id, skip: null };
 }
 
 /**

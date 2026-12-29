@@ -459,6 +459,92 @@ describe("LinkedIn continuation batch priority — countries.first", () => {
       "https://www.linkedin.com/in/dana-unknown",
     ]);
   });
+
+  it("blocks a first email via runEmailPlay when the queue row's saved column country is skipped even if absent from payload", async () => {
+    const { runEmailPlay } = await import("../src/_run-play.ts");
+    // Enqueue before DE is skipped, with country only in the column (not payload_json).
+    const qid = ledger.enqueueTarget({
+      playName: "free-pilot",
+      dedupeKey: "col-only-de",
+      source: "find:local-business",
+      payload: {
+        name: "Klaus Weber",
+        email: "klaus-col@acme.example",
+        company: "Acme",
+      },
+      country: "DE",
+      countrySource: "profile",
+    })!;
+    countriesCfg = { skip: ["DE"] };
+
+    const out = await runEmailPlay(
+      {
+        playName: "free-pilot",
+        promptName: "free-pilot-email",
+        maxBodyWords: 150,
+        enrollCadence: false,
+        toEmail: (t: { email: string }) => t.email,
+        prepare: async () => ({ dossier: "facts", receiptIds: [] }),
+        buildInputBlock: (t: { name: string }) => `PROSPECT: ${t.name}`,
+        prospectMeta: (t: { name: string; email: string; company: string }) => ({
+          name: t.name,
+          email: t.email,
+          company: t.company,
+          source: "free-pilot",
+        }),
+      },
+      {
+        dryRun: false,
+        queueId: qid,
+        targets: [
+          {
+            name: "Klaus Weber",
+            email: "klaus-col@acme.example",
+            company: "Acme",
+          },
+        ],
+      },
+    );
+    expect(out.drafted[0]?.sent).toBe(false);
+    expect(out.drafted[0]?.flags).toContain(SKIPPED_COUNTRY_FLAG);
+    expect(sentEmails).toHaveLength(0);
+  });
+
+  it("leaves an unclassifiable cadence item unprioritized instead of throwing in sendCadenceStepBatch", async () => {
+    getSharedDb();
+    getLinkedInInboxStore();
+    const us = seedContinuationInvite("Alex Safe", "alex-safe", "US", "2000-01-01T00:00:00.000Z");
+    const badPid = ledger.upsertProspect({
+      name: "Unknown Play",
+      email: "bad@acme.example",
+      company: "Acme",
+    });
+    ledger.enrollCadence({
+      prospectId: badPid,
+      playName: "not-a-registered-play",
+      nextDueAt: "2000-01-01T00:00:00.000Z",
+    });
+    countriesCfg = { first: ["US"] };
+    await previewCadenceStepBatch([us]);
+
+    const results = await sendCadenceStepBatch(
+      [{ prospectId: badPid, playName: "not-a-registered-play" }, us],
+      undefined,
+      async (_workspace, op) => {
+        const o = op as { kind?: string; profile?: string };
+        if (o.kind === "account") {
+          return { limits: { invites: { limit: 25, remaining: 20, resets_at: null } } };
+        }
+        if (o.kind === "invite") {
+          sentInvites.push(String(o.profile ?? ""));
+          return { invitation_id: `inv-${sentInvites.length}`, status: "sent" };
+        }
+        throw new Error(`unexpected op: ${String(o.kind)}`);
+      },
+    );
+    expect(results).toHaveLength(2);
+    expect(results.find((r) => r.prospectId === us.prospectId)?.ok).toBe(true);
+  });
 });
 
 describe("continueCadencesOntoLinkedIn — country priority and empty default", () => {

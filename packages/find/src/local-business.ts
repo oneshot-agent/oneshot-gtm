@@ -640,22 +640,33 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
       ...(phone ? { phone } : {}),
       ...(linkedinUrl ? { sourceProfileUrl: linkedinUrl } : {}),
       ...(finalTitle ? { title: finalTitle } : {}),
+      ...(rowCountry.country
+        ? { country: rowCountry.country, countrySource: rowCountry.source as CountrySource | null }
+        : {}),
     };
 
     const id = enqueueScoredTarget(ledger, {
       playName: route ? route.playName : PLAY_NAME,
       payload: route
-        ? buildDesignPartnerLoiPayload({
-            name: fullName,
-            email,
-            company,
-            buyerType: route.buyerType,
-            yourEdge,
-            title: finalTitle,
-            linkedinUrl,
-            phone,
-            icp: routedIcp,
-          })
+        ? {
+            ...buildDesignPartnerLoiPayload({
+              name: fullName,
+              email,
+              company,
+              buyerType: route.buyerType,
+              yourEdge,
+              title: finalTitle,
+              linkedinUrl,
+              phone,
+              icp: routedIcp,
+            }),
+            ...(rowCountry.country
+              ? {
+                  country: rowCountry.country,
+                  countrySource: rowCountry.source as CountrySource | null,
+                }
+              : {}),
+          }
         : target,
       dedupeKey,
       source: SOURCE,
@@ -1438,7 +1449,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       ...(contact.linkedinUrl ? { linkedinUrl: contact.linkedinUrl } : {}),
       ...(phone ? { phone } : {}),
       ...(contact.title ? { title: contact.title } : {}),
-      ...(rowCountry ? { country: rowCountry.country, countrySource: rowCountry.source } : {}),
+      ...(rowCountry.country
+        ? { country: rowCountry.country, countrySource: rowCountry.source }
+        : {}),
       ...groupFields,
       ...nameSourceFields(nameSource),
     };
@@ -1458,7 +1471,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
               icp: icpFields(contact),
             }),
             companyDomain: domain,
-            ...(rowCountry
+            ...(rowCountry.country
               ? { country: rowCountry.country, countrySource: rowCountry.source }
               : {}),
             ...groupFields,
@@ -1470,7 +1483,9 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       fitReason: filter.reason,
       notes: filter.reason,
       channel: contact.channel,
-      ...(rowCountry ? { country: rowCountry.country, countrySource: rowCountry.source } : {}),
+      ...(rowCountry.country
+        ? { country: rowCountry.country, countrySource: rowCountry.source }
+        : {}),
     });
     if (id != null) result.enqueued++;
     else result.droppedDuplicate++;

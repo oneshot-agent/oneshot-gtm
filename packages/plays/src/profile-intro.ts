@@ -1,3 +1,4 @@
+import { type CountrySource } from "@oneshot-gtm/shared-types";
 import { type EmailPlayDef, type Prepared, runEmailPlay, standardEnrich } from "./_run-play.ts";
 import { buildFollowUpEmail, registerSequence } from "./_cadence.ts";
 
@@ -21,6 +22,8 @@ export interface ProfileIntroTarget {
   dossier?: string;
   /** The single hook the draft should lead with, chosen against the ICP. */
   angle?: string | null;
+  country?: string | null;
+  countrySource?: CountrySource | null;
 }
 
 export interface ProfileIntroRunOptions {
