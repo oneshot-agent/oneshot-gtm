@@ -549,6 +549,7 @@ describe("local engine — minSites", () => {
     expect(row.dedupeKey).toBe("free-pilot:local:desertair.example");
     expect(row.payload).toMatchObject({
       company: "Desert Air",
+      companyDomain: "desertair.example",
       siteCount: 2,
       signal: "2 locations (Phoenix, AZ; Tucson, AZ)",
       city: "Phoenix, AZ",

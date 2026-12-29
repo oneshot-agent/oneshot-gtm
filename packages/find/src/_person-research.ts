@@ -1028,7 +1028,7 @@ function sameDomain(a: string | null | undefined, b: string): boolean {
  * (no mismatch) when the email is a free mailbox, research names no current
  * role, a current company matches the domain by name or by the employer's
  * own domain from enrichment, the row's company is at the domain (a stale
- * profile: the row keeps it), or the domain is a company they left (the
+ * profile: the row keeps it) and they have not left it, or the domain is a company they left (the
  * `email-at-former-employer` flag covers that).
  */
 export function emailMismatchOf(
@@ -1043,7 +1043,13 @@ export function emailMismatchOf(
   if (current.some((o) => companyMatchesDomain(o.name, emailDomain))) return null;
   if (sameDomain(dossier.company?.domain, emailDomain)) return null;
   if (companyMatchesDomain(str(payload, "company"), emailDomain)) return null;
-  if (sameDomain(str(payload, "companyDomain"), emailDomain)) return null;
+  const company = normalizeCompany(str(payload, "company"));
+  const at = (current: boolean) =>
+    dossier.organizations.some(
+      (o) => o.current === current && normalizeCompany(o.name) === company,
+    );
+  const left = at(false) && !at(true);
+  if (!left && sameDomain(str(payload, "companyDomain"), emailDomain)) return null;
   if (dossier.organizations.some((o) => !o.current && companyMatchesDomain(o.name, emailDomain))) {
     return null;
   }

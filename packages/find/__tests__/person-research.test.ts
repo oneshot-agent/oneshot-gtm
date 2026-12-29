@@ -499,6 +499,27 @@ describe("the work email decides between current roles", () => {
     ).toBeNull();
   });
 
+  it("reads a company's own short domain as theirs, until they leave the company", () => {
+    const at = (current: boolean) => ({
+      ...staleProfileDossier,
+      organizations: [
+        { name: "Harbor View Dental Group", startDate: "2020", current },
+        ...(current ? [] : [{ name: "Acme", startDate: "2026", current: true }]),
+      ],
+    });
+    const row = {
+      email: "jo@hvdg.example",
+      company: "Harbor View Dental Group",
+      companyDomain: "hvdg.example",
+    };
+    expect(emailMismatchOf(row, at(true))).toBeNull();
+    expect(emailMismatchOf(row, at(false))).toMatchObject({ companies: ["Acme"] });
+    // A namesake's address elsewhere is still held.
+    expect(emailMismatchOf({ ...row, email: "jo@college.example" }, at(true))).toMatchObject({
+      emailDomain: "college.example",
+    });
+  });
+
   it("clears a mismatch an earlier read left when the new read matches", () => {
     const patch = personPayloadPatch(
       {
