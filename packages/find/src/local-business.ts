@@ -1426,10 +1426,11 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
               phone,
               icp: icpFields(contact),
             }),
+            companyDomain: domain,
             ...groupFields,
             ...nameSourceFields(nameSource),
           }
-        : target,
+        : { ...target, companyDomain: domain },
       dedupeKey,
       source: SOURCE,
       fitReason: filter.reason,

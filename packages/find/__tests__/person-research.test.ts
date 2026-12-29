@@ -499,6 +499,41 @@ describe("the work email decides between current roles", () => {
     ).toBeNull();
   });
 
+  it("reads a company's own short domain as theirs, until they leave the company", () => {
+    const at = (current: boolean) => ({
+      ...staleProfileDossier,
+      organizations: [
+        { name: "Harbor View Dental Group", startDate: "2020", current },
+        ...(current ? [] : [{ name: "Acme", startDate: "2026", current: true }]),
+      ],
+    });
+    const row = {
+      email: "jo@hvdg.example",
+      company: "Harbor View Dental Group",
+      companyDomain: "hvdg.example",
+    };
+    expect(emailMismatchOf(row, at(true))).toBeNull();
+    expect(emailMismatchOf(row, at(false))).toMatchObject({ companies: ["Acme"] });
+    const listing = { ...row, company: "Harbor View Dental - Austin" };
+    expect(emailMismatchOf(listing, at(false))).toMatchObject({ companies: ["Acme"] });
+    // Having left a business with a similar name says nothing about this one.
+    expect(emailMismatchOf({ ...row, company: "Harbor View Dental Labs" }, at(false))).toBeNull();
+    // A comma is part of a name: two firms can share its first word.
+    const partners = {
+      ...staleProfileDossier,
+      organizations: [
+        { name: "Baker, Smith & Associates", startDate: "2020", current: false },
+        { name: "Baker, Jones & Partners", startDate: "2026", current: true },
+      ],
+    };
+    const firm = { email: "jo@bsa.example", company: "Baker, Smith & Associates" };
+    expect(emailMismatchOf({ ...firm, companyDomain: "bsa.example" }, partners)).not.toBeNull();
+    // A namesake's address elsewhere is still held.
+    expect(emailMismatchOf({ ...row, email: "jo@college.example" }, at(true))).toMatchObject({
+      emailDomain: "college.example",
+    });
+  });
+
   it("clears a mismatch an earlier read left when the new read matches", () => {
     const patch = personPayloadPatch(
       {
