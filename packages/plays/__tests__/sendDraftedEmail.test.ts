@@ -9,6 +9,9 @@ const listSequenceEventsForProspectPlayMock =
 const prospectHasFirstTouchMock = vi.fn<(pid: number) => boolean>();
 const getProspectByIdMock = vi.fn<(pid: number) => Record<string, unknown> | null>();
 const setProspectIcpVerdictMock = vi.fn();
+const skippedCountryMock = vi.fn<() => string | null>(() => null);
+const logEventMock = vi.fn<(kind: string, ctx?: Record<string, unknown>, level?: string) => void>();
+let countriesConfig: { skip?: string[] } | undefined;
 
 vi.mock("@oneshot-gtm/core", async () => {
   const actual = await vi.importActual<typeof import("@oneshot-gtm/core")>("@oneshot-gtm/core");
@@ -31,13 +34,16 @@ vi.mock("@oneshot-gtm/core", async () => {
       partners: null,
       mobileSignature: false,
       clientId: null,
+      ...(countriesConfig ? { countries: countriesConfig } : {}),
     }),
+    logEvent: (kind: string, ctx?: Record<string, unknown>, level?: string) =>
+      logEventMock(kind, ctx, level),
     sendEmail: (...args: unknown[]) => sendEmailMock(...args),
     getLedger: () => ({
       upsertProspect: upsertProspectMock,
       recordSequenceEvent: recordSequenceEventMock,
       hasSentSequenceEvent: () => false,
-      skippedCountry: () => null,
+      skippedCountry: () => skippedCountryMock(),
       findProspectByEmail: findProspectByEmailMock,
       // sendDraftedEmail reads the stored ICP verdict before a first touch.
       getProspectById: getProspectByIdMock,
@@ -81,6 +87,9 @@ beforeEach(() => {
   prospectHasFirstTouchMock.mockReset().mockReturnValue(false);
   getProspectByIdMock.mockReset().mockReturnValue(null);
   setProspectIcpVerdictMock.mockReset();
+  skippedCountryMock.mockReset().mockReturnValue(null);
+  logEventMock.mockReset();
+  countriesConfig = undefined;
 });
 
 afterEach(() => {
@@ -467,5 +476,69 @@ describe("sendDraftedEmail title-company-conflict hold", () => {
     const linted = baseOpts({ titleConflict: true, flags: ["em-dash"] });
     await sendDraftedEmail(linted);
     expect(linted.flags).toEqual(["em-dash", "title-company-conflict"]);
+  });
+});
+
+describe("sendDraftedEmail skip event redaction", () => {
+  it("logs only to_domain (never the full recipient address) for play.skipped_* events", async () => {
+    const email = "private.person@acme.dev";
+    const expectRedacted = (kind: string) => {
+      const call = logEventMock.mock.calls.find(([k]) => k === kind);
+      expect(call, kind).toBeDefined();
+      const ctx = call?.[1] ?? {};
+      expect(ctx["to_domain"], kind).toBe("acme.dev");
+      expect(ctx, kind).not.toHaveProperty("to");
+      expect(JSON.stringify(ctx), kind).not.toContain("private.person");
+    };
+
+    countriesConfig = { skip: ["DE"] };
+    skippedCountryMock.mockReturnValue("DE");
+    await sendDraftedEmail(baseOpts({ to: email, flags: ["em-dash"] }));
+    expectRedacted("play.skipped_country");
+
+    logEventMock.mockReset();
+    await sendDraftedEmail(baseOpts({ to: email }));
+    expectRedacted("play.skipped_country");
+
+    skippedCountryMock.mockReturnValue(null);
+    countriesConfig = undefined;
+
+    logEventMock.mockReset();
+    await sendDraftedEmail(baseOpts({ to: email, icp: { verdict: "reject", reason: "wrong role" } }));
+    expectRedacted("play.skipped_off_icp");
+
+    logEventMock.mockReset();
+    await sendDraftedEmail(baseOpts({ to: email, emailMismatch: true }));
+    expectRedacted("play.skipped_email_mismatch");
+
+    logEventMock.mockReset();
+    await sendDraftedEmail(baseOpts({ to: email, titleConflict: true }));
+    expectRedacted("play.skipped_title_conflict");
+
+    logEventMock.mockReset();
+    await sendDraftedEmail(baseOpts({ to: email, weakOffer: true }));
+    expectRedacted("play.skipped_weak_offer");
+
+    logEventMock.mockReset();
+    const shared = getSharedDb();
+    shared.syncCadencePresence(
+      "other-ws",
+      [
+        {
+          prospectId: 5,
+          playName: "show-hn",
+          email,
+          linkedinUrl: null,
+          status: "active",
+        },
+      ],
+      "all",
+    );
+    try {
+      await sendDraftedEmail(baseOpts({ to: email }));
+      expectRedacted("play.skipped_live_elsewhere");
+    } finally {
+      shared.syncCadencePresence("other-ws", [], "all");
+    }
   });
 });

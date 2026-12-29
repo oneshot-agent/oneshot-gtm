@@ -2029,6 +2029,8 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
   ) {
     opts.flags.push(TITLE_COMPANY_FLAG);
   }
+  const toDomain = typeof opts.to === "string" ? emailDomain(opts.to) : undefined;
+  const toCtx = toDomain ? { to_domain: toDomain } : {};
   // Nor does a redraft change their saved country: record it so a live drain holds immediately.
   const skipConfigured = Array.isArray(cfg.countries?.skip)
     ? cfg.countries.skip.length > 0
@@ -2043,7 +2045,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     const country = ledger.skippedCountry({ queueId: opts.queueId, prospectId: existing?.id });
     if (country) {
       opts.flags.push(`${SKIPPED_COUNTRY_FLAG}: ${describeSkippedCountry(country)}`);
-      logEvent("play.skipped_country", { play: opts.playName, to: opts.to, country }, "info");
+      logEvent("play.skipped_country", { play: opts.playName, ...toCtx, country }, "info");
     }
   }
   if (!opts.dryRun && opts.flags.length === 0) {
@@ -2077,7 +2079,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
         opts.flags.push(LIVE_ELSEWHERE_FLAG);
         logEvent(
           "play.skipped_live_elsewhere",
-          { play: opts.playName, to: opts.to, workspace: live.workspace },
+          { play: opts.playName, ...toCtx, workspace: live.workspace },
           "info",
         );
         return { receiptIds: [], sent: false };
@@ -2086,7 +2088,7 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
     const country = ledger.skippedCountry({ queueId: opts.queueId, prospectId: existing?.id });
     if (country) {
       opts.flags.push(`${SKIPPED_COUNTRY_FLAG}: ${describeSkippedCountry(country)}`);
-      logEvent("play.skipped_country", { play: opts.playName, to: opts.to, country }, "info");
+      logEvent("play.skipped_country", { play: opts.playName, ...toCtx, country }, "info");
       return { receiptIds: [], sent: false };
     }
     // Prefer the fresh finder verdict over the stored audit verdict.
@@ -2098,24 +2100,24 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
       opts.flags.push(OFF_ICP_FLAG);
       logEvent(
         "play.skipped_off_icp",
-        { play: opts.playName, to: opts.to, reason_120: why.slice(0, 120) },
+        { play: opts.playName, ...toCtx, reason_120: why.slice(0, 120) },
         "info",
       );
       return { receiptIds: [], sent: false };
     }
     if (opts.emailMismatch) {
       opts.flags.push(EMAIL_MISMATCH_FLAG);
-      logEvent("play.skipped_email_mismatch", { play: opts.playName, to: opts.to }, "info");
+      logEvent("play.skipped_email_mismatch", { play: opts.playName, ...toCtx }, "info");
       return { receiptIds: [], sent: false };
     }
     if (opts.titleConflict) {
       opts.flags.push(TITLE_COMPANY_FLAG);
-      logEvent("play.skipped_title_conflict", { play: opts.playName, to: opts.to }, "info");
+      logEvent("play.skipped_title_conflict", { play: opts.playName, ...toCtx }, "info");
       return { receiptIds: [], sent: false };
     }
     if (opts.weakOffer) {
       opts.flags.push(WEAK_OFFER_FLAG);
-      logEvent("play.skipped_weak_offer", { play: opts.playName, to: opts.to }, "info");
+      logEvent("play.skipped_weak_offer", { play: opts.playName, ...toCtx }, "info");
       return { receiptIds: [], sent: false };
     }
     // Track as in-flight for the WHOLE send-and-record span (SDK call →
