@@ -1044,8 +1044,7 @@ export function emailMismatchOf(
   if (sameDomain(dossier.company?.domain, emailDomain)) return null;
   if (companyMatchesDomain(str(payload, "company"), emailDomain)) return null;
   // A listing adds its location to the name: "Harbor View Dental - Austin".
-  const business = (name: string | null) =>
-    normalizeCompany(name?.split(/ [-–—|] |[,(]/)[0] ?? null);
+  const business = (name: string | null) => normalizeCompany(name?.split(/ [-–—|] |\(/)[0] ?? null);
   const company = business(str(payload, "company"));
   const at = (current: boolean) =>
     dossier.organizations.some((o) => o.current === current && business(o.name) === company);
