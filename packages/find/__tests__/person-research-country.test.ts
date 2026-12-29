@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let person: { location?: string; employer?: string; formerly?: string };
 let company: { location?: string } | null;
 let icpResponse = '{"verdict":"pass","reason":"Founder."}';
+let icpCalls = 0;
 let ledger: LedgerType;
 let home: string;
 let priorConfig: string | null;
@@ -56,7 +57,10 @@ vi.mock("@oneshot-gtm/core", async () => {
 
 vi.mock("@oneshot-gtm/intel", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
-  complete: async () => ({ content: icpResponse }),
+  complete: async () => {
+    icpCalls++;
+    return { content: icpResponse };
+  },
 }));
 
 const { _resetConfigCacheForTests, configDir, Ledger, loadConfig, saveConfig } =
@@ -78,6 +82,7 @@ beforeEach(() => {
   person = { employer: "Acme" };
   company = null;
   icpResponse = '{"verdict":"pass","reason":"Founder."}';
+  icpCalls = 0;
   skip();
 });
 
@@ -206,11 +211,12 @@ describe("a finder run", () => {
   });
 
   it("removes a skipped-country finder row completely even when re-judging marks it off-ICP", async () => {
-    skip("DE");
+    saveConfig({ ...loadConfig(), icpOneLiner: "B2B SaaS founders", countries: { skip: ["DE"] } });
     person.location = "Berlin, Germany";
     icpResponse = '{"verdict":"reject","reason":"Intern, not ICP."}';
     const id = addRow();
     expect(await run()).toBe(0);
+    expect(icpCalls).toBe(1);
     expect(ledger.getQueueRow(id)).toBeNull();
     expect(ledger.isQueueDuplicate("show-hn", "ada")).toBe(false);
   });

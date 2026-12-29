@@ -54,6 +54,7 @@ const {
   advanceCadence,
   continueCadencesOntoLinkedIn,
   enrollInCadence,
+  nextStepInfo,
   previewCadenceStep,
   previewCadenceStepBatch,
   sendCadenceStep,
@@ -390,28 +391,41 @@ describe("LinkedIn requests on Cadences", () => {
     expect(await order()).toEqual(["alex", "morgan", "claire", "dana"]);
   });
 
-  it("does not abort sendCadenceStepBatch or advanceCadence on an unregistered saved step", async () => {
-    const valid = due("alex", "US", 3);
+  it("does not abort sendCadenceStepBatch on an unregistered saved step", async () => {
+    const claire = due("claire", "FR", 2);
+    const alex = due("alex", "US", 3);
     const brokenProspect = prospect("broken", "FR");
+    sentIntro(brokenProspect, playName);
     ledger.enrollCadence({
       prospectId: brokenProspect,
-      playName: "unregistered-play",
+      playName,
       nextDueAt: "2000-01-01T00:00:00.000Z",
     });
+    const enrolledAt = ledger.getCadence(brokenProspect, playName)!.enrolled_at;
+    ledger.saveCadencePlan(brokenProspect, playName, enrolledAt, [
+      { id: "removed:step", dayOffset: 2, channel: "email", label: "removed" },
+    ]);
     countries({ first: ["US"] });
 
-    const adv = await advanceCadence({ dryRun: true });
-    expect(adv.details.some((d) => d.prospectEmail === "alex@acme.example")).toBe(true);
+    expect(() => nextStepInfo(playName, 0, brokenProspect)).toThrow(/no longer registered/);
 
-    await previewCadenceStepBatch([valid]);
-    const batch = await sendCadenceStepBatch(
-      [{ prospectId: brokenProspect, playName: "unregistered-play" }, valid],
-      undefined,
-      linkedIn,
-    );
-    expect(batch.some((r) => r.prospectId === brokenProspect && !r.ok)).toBe(true);
-    expect(batch.some((r) => r.prospectId === valid.prospectId && r.ok)).toBe(true);
-    expect(invites).toEqual(["alex"]);
+    const items = [{ prospectId: brokenProspect, playName }, claire, alex];
+    const previews = await previewCadenceStepBatch(items);
+    expect(previews.find((r) => r.prospectId === brokenProspect)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no longer registered"),
+    });
+    expect(previews.find((r) => r.prospectId === alex.prospectId)).toMatchObject({ ok: true });
+    expect(previews.find((r) => r.prospectId === claire.prospectId)).toMatchObject({ ok: true });
+
+    const batch = await sendCadenceStepBatch(items, undefined, linkedIn);
+    expect(batch.find((r) => r.prospectId === brokenProspect)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no longer registered"),
+    });
+    expect(batch.find((r) => r.prospectId === alex.prospectId)).toMatchObject({ ok: true });
+    expect(batch.find((r) => r.prospectId === claire.prospectId)).toMatchObject({ ok: true });
+    expect(invites).toEqual(["alex", "claire"]);
   });
 
   it("are scheduled in that order by continue-cadences", () => {
