@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import { countryCode, countryOfLocation } from "@oneshot-gtm/shared-types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { configDir, countriesOf, currentCountries } from "../src/config.ts";
+import { ProspectStore } from "../src/ledger-prospects.ts";
 import { Ledger } from "../src/ledger.ts";
 import { canInviteOnLinkedIn } from "../src/linkedin-guard.ts";
 import { SharedDb } from "../src/shared-db.ts";
@@ -144,11 +145,52 @@ describe("the saved country", () => {
     expect(ledger.savedCountry({ prospectId })).toBeNull();
   });
 
-  it("keeps the country when a missing company is filled in", () => {
-    const queueId = add("k", { payload: { address_country: "Germany" }, found: true })!;
-    ledger.patchLiveQueuePayload({ id: queueId, patch: { company: "Acme" } });
-    expect(saved(queueId)).toEqual(["DE", "company"]);
+  describe("when a known company is removed", () => {
+    type Who = { queueId: number; prospectId: number };
+    const setCompany = ({ prospectId }: Who, company: string | null) => {
+      const db = new Database(join(home, "ledger.sqlite"));
+      const unused = { get: () => null, set: () => {}, getMetadata: () => null };
+      new ProspectStore(db, unused).setSharedIdentityField(prospectId, "company", company);
+      db.close();
+    };
+    const replace = ({ queueId }: Who, payload: object) =>
+      ledger.updateQueuePayload({ id: queueId, payload: { name: "Ada Low", ...payload } });
+    const patch = ({ queueId }: Who, company: string | null) =>
+      ledger.patchLiveQueuePayload({ id: queueId, patch: { company } });
+
+    it.each<[string, (who: Who) => void]>([
+      ["the payload replaced with null", (who) => replace(who, { company: null })],
+      ["the payload replaced without the key", (who) => replace(who, {})],
+      ["the payload replaced with ''", (who) => replace(who, { company: "" })],
+      ["the payload patched with null", (who) => patch(who, null)],
+      ["the payload patched with ''", (who) => patch(who, "")],
+      ["the prospect set to null", (who) => setCompany(who, null)],
+      ["the prospect set to ''", (who) => setCompany(who, "")],
+    ])("forgets its country on the row and prospect, and keeps the person's: %s", (_, remove) => {
+      for (const source of ["company", "profile"] as const) {
+        const queueId = add(source)!;
+        const email = `${source}@acme.test`;
+        const prospectId = ledger.upsertProspect({ email, company: "Acme" });
+        ledger.setQueueProspectId(queueId, prospectId);
+        ledger.saveCountry({ queueId }, { country: "DE", source });
+        remove({ queueId, prospectId });
+        const kept = source === "profile" ? "DE" : null;
+        expect(saved(queueId)).toEqual([kept, kept && source]);
+        expect(ledger.savedCountry({ prospectId })).toBe(kept);
+        expect(ledger.savedCountry({ queueId, prospectId })).toBe(kept);
+      }
+    });
   });
+
+  it.each([{}, { company: null }, { company: "" }])(
+    "keeps the country when a missing company is filled in: %j",
+    (company) => {
+      const payload = { address_country: "Germany", ...company };
+      const queueId = add("k", { payload, found: true })!;
+      ledger.patchLiveQueuePayload({ id: queueId, patch: { company: "Acme" } });
+      expect(saved(queueId)).toEqual(["DE", "company"]);
+    },
+  );
 
   it("leaves rows from before the migration unknown", () => {
     const path = join(home, "old.sqlite");

@@ -1605,13 +1605,13 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       const forget = "SET country = NULL, country_source = NULL WHERE country_source = 'company'";
       db.exec(`
         CREATE TRIGGER IF NOT EXISTS queue_company_country AFTER UPDATE OF payload_json ON target_queue
-        WHEN ${payloadCompanySql("OLD")} <> ${payloadCompanySql("NEW")}
+        WHEN ${companyLeft(payloadCompany("OLD"), payloadCompany("NEW"))}
         BEGIN
           UPDATE target_queue ${forget} AND id = NEW.id;
           UPDATE prospects ${forget} AND id = NEW.prospect_id;
         END;
         CREATE TRIGGER IF NOT EXISTS prospect_company_country AFTER UPDATE OF company ON prospects
-        WHEN lower(trim(OLD.company)) <> lower(trim(NEW.company))
+        WHEN ${companyLeft("OLD.company", "NEW.company")}
         BEGIN
           UPDATE prospects ${forget} AND id = NEW.id;
           UPDATE target_queue ${forget} AND prospect_id = NEW.id;
@@ -1621,9 +1621,15 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
   },
 ];
 
-/** A trigger row's company, compared without case; NULL when the payload names none. */
-function payloadCompanySql(row: "OLD" | "NEW"): string {
-  return `lower(trim(CASE WHEN json_valid(${row}.payload_json) THEN json_extract(${row}.payload_json, '$.company') END))`;
+function payloadCompany(row: "OLD" | "NEW"): string {
+  return `CASE WHEN json_valid(${row}.payload_json) THEN json_extract(${row}.payload_json, '$.company') END`;
+}
+
+/** True when a known company is replaced or removed; naming one that was missing is no change. */
+function companyLeft(old: string, now: string): string {
+  const [before, after] = [old, now].map((sql) => `nullif(lower(trim(${sql})), '')`);
+  // IS NOT, because `<>` against NULL is NULL and the trigger would not run.
+  return `${before} IS NOT NULL AND ${before} IS NOT ${after}`;
 }
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
