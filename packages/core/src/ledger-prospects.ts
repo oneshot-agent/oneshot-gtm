@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { mergeCountry, parseCountryEntry, type CountrySource } from "@oneshot-gtm/shared-types";
 import type { PostalAddress } from "./direct-mail.ts";
 import { hasPersonSignal, mergePersonDossier, mergeProductDossier } from "./dossier.ts";
 import type { ProductResearchDossier } from "./dossier.ts";
@@ -397,6 +398,7 @@ export class ProspectStore {
       if (membership) {
         this.seedBusinessAddress(membership.id, input.businessAddress, input.businessAddressSource);
         this.seedDossier(membership.id, input.dossier_json);
+        this.seedCountry(membership.id, input.country, input.country_source);
         return membership.id;
       }
       const { id, ...identity } = person;
@@ -412,6 +414,7 @@ export class ProspectStore {
       if (person) this.bindSharedPerson({ ...input, id: existing.id } as ProspectRecord);
       this.seedBusinessAddress(existing.id, input.businessAddress, input.businessAddressSource);
       this.seedDossier(existing.id, input.dossier_json);
+      this.seedCountry(existing.id, input.country, input.country_source);
       return existing.id;
     }
     const id = this.insertProspect(input);
@@ -722,10 +725,17 @@ export class ProspectStore {
    */
   insertProspect(input: Partial<ProspectRecord> & { email?: string | null }): number {
     const email = input.email ? canonEmail(input.email) : null;
+    const country = parseCountryEntry(input.country);
+    const countrySource =
+      country && (input.country_source === "profile" || input.country_source === "company")
+        ? input.country_source
+        : country
+          ? "profile"
+          : null;
     const stmt = this.db.prepare(`
       INSERT INTO prospects(name, email, phone, company, linkedin_url, dossier_json, source,
-                            source_profile_url, title)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            source_profile_url, title, country, country_source)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const result = stmt.run(
       input.name ?? null,
@@ -737,6 +747,8 @@ export class ProspectStore {
       input.source ?? null,
       input.source_profile_url ?? null,
       input.title ?? null,
+      country,
+      countrySource,
     );
     return Number(result.lastInsertRowid);
   }
@@ -758,6 +770,7 @@ export class ProspectStore {
         if (existing) {
           this.seedBusinessAddress(existing.id, input.businessAddress, input.businessAddressSource);
           this.seedDossier(existing.id, input.dossier_json);
+          this.seedCountry(existing.id, input.country, input.country_source);
           return existing.id;
         }
         const id = this.insertProspect(input);
@@ -765,6 +778,46 @@ export class ProspectStore {
         return id;
       })
       .immediate();
+  }
+
+  seedCountry(
+    id: number,
+    country: string | null | undefined,
+    source: CountrySource | null | undefined,
+  ): void {
+    const code = parseCountryEntry(country);
+    if (!code) return;
+    const resolvedSource: CountrySource =
+      source === "profile" || source === "company" ? source : "profile";
+    this.setProspectCountry(id, code, resolvedSource);
+  }
+
+  setProspectCountry(
+    id: number,
+    country: string | null,
+    source: CountrySource | null,
+    opts: { companyChanged?: boolean } = {},
+  ): boolean {
+    const code = parseCountryEntry(country);
+    const resolvedSource: CountrySource | null =
+      code && (source === "profile" || source === "company") ? source : code ? "profile" : null;
+    const apply = (): boolean => {
+      const row = this.db
+        .query("SELECT country, country_source FROM prospects WHERE id = ?")
+        .get(id) as { country: string | null; country_source: CountrySource | null } | null;
+      if (!row) return false;
+      const next = mergeCountry(
+        { country: row.country, source: row.country_source },
+        { country: code, source: resolvedSource },
+        opts,
+      );
+      if (next.country === row.country && next.source === row.country_source) return false;
+      this.db
+        .prepare("UPDATE prospects SET country = ?, country_source = ? WHERE id = ?")
+        .run(next.country, next.source, id);
+      return true;
+    };
+    return this.db.inTransaction ? apply() : this.db.transaction(apply).immediate();
   }
 
   /**

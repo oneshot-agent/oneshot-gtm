@@ -1,8 +1,16 @@
-import { isDecisionReason, type DecisionReason } from "@oneshot-gtm/shared-types";
+import {
+  isDecisionReason,
+  mergeCountry,
+  parseCountryEntry,
+  resolveCountryFromPayload,
+  type CountrySource,
+  type DecisionReason,
+} from "@oneshot-gtm/shared-types";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { currentCountries, isCountrySkipped } from "./config.ts";
 import {
   DraftVersionStore,
   draftVersionAngle,
@@ -56,6 +64,8 @@ export interface DequeueOpts {
   leaseSeconds?: number;
   /** Share the rows out by audience. Absent or empty: the oldest first. */
   shares?: readonly AudienceShare[];
+  /** Countries whose LinkedIn rows go first; omitted reads workspace config. */
+  firstCountries?: readonly string[];
 }
 
 /** The audience a row's payload names; NULL for none, or a payload that is not JSON. */
@@ -203,6 +213,8 @@ const QUEUE_COLUMNS: ReadonlySet<string> = new Set<keyof QueueRow>([
   "decided_by_member",
   "sent_by_member",
   "decision_reason",
+  "country",
+  "country_source",
 ]);
 
 /**
@@ -676,8 +688,30 @@ export class QueueStore {
     priority?: ProspectPriority | null;
     /** Outreach channel of the first touch; defaults to email, and is ignored where the payload decides it (`rowChannelFor`). */
     channel?: OutreachChannel;
+    /** Optional explicit ISO-2 country and source; otherwise resolved from payload. */
+    country?: string | null;
+    countrySource?: CountrySource | null;
+    /** Skip the workspace country-skip filter (used for deliberate cross-workspace moves). */
+    allowSkippedCountry?: boolean;
   }): number | null {
     try {
+      const fromInput = parseCountryEntry(input.country);
+      const resolvedCountry = fromInput
+        ? {
+            country: fromInput,
+            source:
+              input.countrySource === "profile" || input.countrySource === "company"
+                ? input.countrySource
+                : ("profile" as CountrySource),
+          }
+        : resolveCountryFromPayload(input.payload);
+      if (
+        !input.allowSkippedCountry &&
+        (input.initialStatus ?? "pending") !== "rejected" &&
+        isCountrySkipped(resolvedCountry.country)
+      ) {
+        return null;
+      }
       // A company on the workspace's do-not-contact list is recorded as an
       // auto-drop, never queued for review: the row stays visible and its
       // dedupe key keeps finders from finding it again.
@@ -696,8 +730,8 @@ export class QueueStore {
             withTitleConflictNote(input.notes, titleCompanyHold(input.payload));
       const reviewedAt = status === "pending" ? null : new Date().toISOString();
       const insert = this.db.prepare(
-        `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel, revision)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_REVISION})`,
+        `INSERT INTO target_queue(play_name, payload_json, dedupe_key, source, status, reviewed_at, notes, priority_json, decision, decided_at, decided_by, channel, country, country_source, revision)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_REVISION})`,
       );
       const result = this.revising(() =>
         insert.run(
@@ -725,6 +759,8 @@ export class QueueStore {
           status === "rejected" ? reviewedAt : null,
           status === "rejected" ? "machine" : null,
           rowChannelFor(input.playName, input.payload) ?? input.channel ?? "email",
+          resolvedCountry.country,
+          resolvedCountry.source,
         ),
       );
       return Number(result.lastInsertRowid);
@@ -734,6 +770,34 @@ export class QueueStore {
       if (msg.includes("UNIQUE constraint failed")) return null;
       throw err;
     }
+  }
+
+  setQueueCountry(
+    id: number,
+    country: string | null,
+    source: CountrySource | null,
+    opts: { companyChanged?: boolean } = {},
+  ): boolean {
+    const code = parseCountryEntry(country);
+    const resolvedSource: CountrySource | null =
+      code && (source === "profile" || source === "company") ? source : code ? "profile" : null;
+    const apply = (): boolean => {
+      const row = this.db
+        .query("SELECT country, country_source FROM target_queue WHERE id = ?")
+        .get(id) as { country: string | null; country_source: CountrySource | null } | null;
+      if (!row) return false;
+      const next = mergeCountry(
+        { country: row.country, source: row.country_source },
+        { country: code, source: resolvedSource },
+        opts,
+      );
+      if (next.country === row.country && next.source === row.country_source) return false;
+      this.db
+        .prepare("UPDATE target_queue SET country = ?, country_source = ? WHERE id = ?")
+        .run(next.country, next.source, id);
+      return true;
+    };
+    return this.db.inTransaction ? apply() : this.db.transaction(apply).immediate();
   }
 
   /** The payloads of every queue row for this prospect, by link or by address. */
@@ -1705,14 +1769,24 @@ export class QueueStore {
    * no listed audience are one group of weight 1. A group with no rows left
    * leaves its places to the others.
    */
+  private linkedInCountryOrder(first: readonly string[]): { sql: string; args: string[] } {
+    if (first.length === 0) return { sql: "", args: [] };
+    return {
+      sql: `CASE WHEN channel = 'linkedin' THEN CASE WHEN country IN (${first.map(() => "?").join(",")}) THEN 0 WHEN country IS NOT NULL AND country != '' THEN 1 ELSE 2 END ELSE 0 END ASC, `,
+      args: [...first],
+    };
+  }
+
   private approvedByShare(
     playName: string,
     cutoff: string,
     limit: number,
     shares: readonly AudienceShare[],
+    firstCountries: readonly string[],
   ): QueueRow[] {
     const listed = JSON.stringify(shares.map((s) => s.audience));
     const group = `CASE WHEN ${ROW_AUDIENCE} IN (SELECT value FROM json_each(?)) THEN ${ROW_AUDIENCE} ELSE '' END`;
+    const order = this.linkedInCountryOrder(firstCountries);
     const midnight = new Date();
     midnight.setHours(0, 0, 0, 0);
     const used = new Map(
@@ -1736,9 +1810,9 @@ export class QueueStore {
           .query(
             `SELECT id FROM target_queue
               WHERE ${CLAIMABLE} AND ${group} = ?
-              ORDER BY found_at ASC, id ASC LIMIT ?`,
+              ORDER BY ${order.sql}found_at ASC, id ASC LIMIT ?`,
           )
-          .all(playName, cutoff, listed, audience, limit) as Array<{ id: number }>
+          .all(playName, cutoff, listed, audience, ...order.args, limit) as Array<{ id: number }>
       ).map((r) => r.id),
     }));
     const picked: number[] = [];
@@ -1770,16 +1844,18 @@ export class QueueStore {
     const claimedAt = new Date().toISOString();
     const cutoff = new Date(Date.now() - leaseSeconds * 1000).toISOString();
     const limit = opts.limit ?? 50;
+    const first = opts.firstCountries ?? currentCountries().first;
     const txn = this.db.transaction((): QueueRow[] => {
       const shares = opts.shares;
+      const order = this.linkedInCountryOrder(first);
       const rows = shares?.length
-        ? this.approvedByShare(opts.playName, cutoff, limit, shares)
+        ? this.approvedByShare(opts.playName, cutoff, limit, shares, first)
         : (this.db
             .query(
               `SELECT * FROM target_queue
-               WHERE ${CLAIMABLE} ORDER BY found_at ASC, id ASC LIMIT ?`,
+               WHERE ${CLAIMABLE} ORDER BY ${order.sql}found_at ASC, id ASC LIMIT ?`,
             )
-            .all(opts.playName, cutoff, limit) as QueueRow[]);
+            .all(opts.playName, cutoff, ...order.args, limit) as QueueRow[]);
       if (rows.length === 0) return [];
       const ids = rows.map((r) => r.id);
       const placeholders = ids.map(() => "?").join(",");

@@ -51,8 +51,8 @@ export function linkedInInviteHistory(db: Database): Array<{ slug: string; touch
  */
 export function linkedInGuardFacts(db: Database, prospectId: number): LinkedInGuardFacts | null {
   const prospect = db
-    .query("SELECT id, icp_verdict FROM prospects WHERE id = ?")
-    .get(prospectId) as { id: number; icp_verdict: string | null } | null;
+    .query("SELECT id, icp_verdict, country FROM prospects WHERE id = ?")
+    .get(prospectId) as { id: number; icp_verdict: string | null; country: string | null } | null;
   if (!prospect) return null;
   const optedOut =
     db
@@ -87,5 +87,6 @@ export function linkedInGuardFacts(db: Database, prospectId: number): LinkedInGu
     channelReply,
     cadenceStopped,
     icpVerdict: prospect.icp_verdict,
+    country: prospect.country ?? null,
   };
 }

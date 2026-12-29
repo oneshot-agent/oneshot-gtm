@@ -1593,6 +1593,16 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "deal_outcomes", "named_offer_version", "INTEGER");
     },
   },
+  {
+    version: 74,
+    name: "country-columns",
+    up: (db) => {
+      addColumnIfMissing(db, "target_queue", "country", "TEXT");
+      addColumnIfMissing(db, "target_queue", "country_source", "TEXT");
+      addColumnIfMissing(db, "prospects", "country", "TEXT");
+      addColumnIfMissing(db, "prospects", "country_source", "TEXT");
+    },
+  },
 ];
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";

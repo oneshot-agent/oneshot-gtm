@@ -1,5 +1,5 @@
 import { recoverLearningApplications } from "./learning-decisions.ts";
-import type { CadenceEndReason, DecisionReason } from "@oneshot-gtm/shared-types";
+import type { CadenceEndReason, CountrySource, DecisionReason } from "@oneshot-gtm/shared-types";
 import {
   linkFirstCallProspect,
   recordFirstCallReached,
@@ -855,12 +855,14 @@ export class Ledger {
     cadSetCadenceHoldReason(this.db, input);
   }
 
-  listActiveCadences(opts: { dueByIso?: string } = {}): CadenceWithProspect[] {
+  listActiveCadences(
+    opts: { dueByIso?: string; firstCountries?: readonly string[] } = {},
+  ): CadenceWithProspect[] {
     return cadListActiveCadences(this.db, opts);
   }
 
-  listAllCadences(): CadenceWithProspect[] {
-    return cadListAllCadences(this.db);
+  listAllCadences(opts: { firstCountries?: readonly string[] } = {}): CadenceWithProspect[] {
+    return cadListAllCadences(this.db, opts);
   }
 
   /** @see ledger-cadence.ts#getCadence */
@@ -1905,6 +1907,15 @@ export class Ledger {
     return this.prospects.setProspectCurrentRole(id, patch);
   }
 
+  setProspectCountry(
+    id: number,
+    country: string | null,
+    source: CountrySource | null,
+    opts?: { companyChanged?: boolean },
+  ): boolean {
+    return this.prospects.setProspectCountry(id, country, source, opts);
+  }
+
   /**
    * Record the person-level ICP verdict for a prospect. Overwrites. A
    * re-audit with better data (a real title instead of a stale event bio)
@@ -2623,10 +2634,24 @@ export class Ledger {
     priority?: ProspectPriority | null;
     /** Outreach channel of the first touch; defaults to email (channels.ts). */
     channel?: OutreachChannel;
+    /** Optional explicit ISO-2 country and source; otherwise resolved from payload. */
+    country?: string | null;
+    countrySource?: CountrySource | null;
+    /** Skip the workspace country-skip filter (used for deliberate cross-workspace moves). */
+    allowSkippedCountry?: boolean;
   }): number | null {
     // Only a row that would start with the email: a call that reaches nobody falls back to it.
     const call = (input.channel ?? "email") === "email" && this.startsOnCall(input.payload);
     return this.queue.enqueueTarget(call ? { ...input, channel: "call" } : input);
+  }
+
+  setQueueCountry(
+    id: number,
+    country: string | null,
+    source: CountrySource | null,
+    opts?: { companyChanged?: boolean },
+  ): boolean {
+    return this.queue.setQueueCountry(id, country, source, opts);
   }
 
   /**

@@ -1,0 +1,354 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  countryDisplayName,
+  countryFromLocation,
+  countrySortRank,
+  mergeCountry,
+  parseCountryEntry,
+  resolveCountryFromPayload,
+  resolveCountryFromRecord,
+} from "@oneshot-gtm/shared-types";
+import { configDir, countriesOf, currentCountries, isCountrySkipped } from "../src/config.ts";
+import { Ledger } from "../src/ledger.ts";
+import { LinkedInInboxStore, linkedInHasConversationWith } from "../src/linkedin-inbox.ts";
+import { canInviteOnLinkedIn } from "../src/linkedin-guard.ts";
+import { SharedDb } from "../src/shared-db.ts";
+
+let home: string;
+const configFile = () => join(configDir(), "config.json");
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "oneshot-countries-"));
+  rmSync(configFile(), { force: true });
+});
+
+afterEach(() => {
+  rmSync(configFile(), { force: true });
+  rmSync(home, { recursive: true, force: true });
+});
+
+function writeWorkspaceConfig(cfg: Record<string, unknown>): void {
+  mkdirSync(configDir(), { recursive: true });
+  writeFileSync(configFile(), JSON.stringify(cfg));
+}
+
+describe("country parsing and free-text location extraction", () => {
+  it("parses whole country names, ISO-2 codes and curated aliases", () => {
+    expect(parseCountryEntry("US")).toBe("US");
+    expect(parseCountryEntry("United States")).toBe("US");
+    expect(parseCountryEntry("usa")).toBe("US");
+    expect(parseCountryEntry("UK")).toBe("GB");
+    expect(parseCountryEntry("United Kingdom")).toBe("GB");
+    expect(parseCountryEntry("Germany")).toBe("DE");
+    expect(parseCountryEntry("Türkiye")).toBe("TR");
+    expect(parseCountryEntry("unknown")).toBeNull();
+    expect(parseCountryEntry("Not A Country")).toBeNull();
+    expect(countryDisplayName("US")).toBe("United States");
+    expect(countryDisplayName(null)).toBe("unknown");
+  });
+
+  it("extracts whole country names from free text and never matches substrings or state codes", () => {
+    expect(countryFromLocation("Austin, Texas, United States")).toBe("US");
+    expect(countryFromLocation("London, United Kingdom")).toBe("GB");
+    expect(countryFromLocation("London, UK")).toBe("GB");
+    expect(countryFromLocation("Berlin, Germany")).toBe("DE");
+    expect(countryFromLocation("Toronto, Ontario, Canada")).toBe("CA");
+    expect(countryFromLocation("San Francisco, CA, USA")).toBe("US");
+    expect(countryFromLocation("Remote - France")).toBe("FR");
+
+    // Never match substrings inside city or region names (US inside Houston/Austin/Belarus).
+    expect(countryFromLocation("Houston")).toBeNull();
+    expect(countryFromLocation("Houston, Texas")).toBeNull();
+    expect(countryFromLocation("Austin")).toBeNull();
+    expect(countryFromLocation("Belarus")).toBe("BY");
+    expect(countryFromLocation("Indiana")).toBeNull();
+
+    // Never misread US state codes or subnational names as foreign countries.
+    expect(countryFromLocation("San Francisco, CA")).toBeNull();
+    expect(countryFromLocation("Wilmington, DE")).toBeNull();
+    expect(countryFromLocation("Indianapolis, IN")).toBeNull();
+    expect(countryFromLocation("Albuquerque, New Mexico")).toBeNull();
+    expect(countryFromLocation("Newark, New Jersey")).toBeNull();
+    expect(countryFromLocation("Sydney, New South Wales")).toBeNull();
+    expect(countryFromLocation("Vancouver, British Columbia")).toBeNull();
+  });
+
+  it("never guesses a country from a name, language, or email domain ending", () => {
+    const resolved = resolveCountryFromPayload({
+      name: "Hans Müller",
+      email: "hans@firma.de",
+      company: "Firma GmbH",
+      companyDomain: "firma.co.uk",
+      language: "de",
+    });
+    expect(resolved).toEqual({ country: null, source: null });
+  });
+
+  it("uses person profile location before company location, even when they differ", () => {
+    const diff = resolveCountryFromRecord({
+      profileLocation: "Berlin, Germany",
+      companyLocation: "Austin, Texas, United States",
+    });
+    expect(diff).toEqual({ country: "DE", source: "profile" });
+
+    const fallback = resolveCountryFromRecord({
+      profileLocation: "Houston",
+      companyLocation: "Austin, Texas, United States",
+    });
+    expect(fallback).toEqual({ country: "US", source: "company" });
+
+    const kept = mergeCountry(
+      { country: "DE", source: "profile" },
+      { country: "US", source: "company" },
+      { companyChanged: true },
+    );
+    expect(kept).toEqual({ country: "DE", source: "profile" });
+  });
+});
+
+describe("countries config and sort rank", () => {
+  it("defaults to empty lists and never skips unknown", () => {
+    expect(countriesOf({})).toEqual({ first: [], skip: [] });
+    expect(currentCountries()).toEqual({ first: [], skip: [] });
+    expect(isCountrySkipped(null, { first: ["US"], skip: ["DE"] })).toBe(false);
+    expect(isCountrySkipped("DE", { first: ["US"], skip: ["DE"] })).toBe(true);
+    expect(isCountrySkipped("US", { first: ["US"], skip: ["DE"] })).toBe(false);
+  });
+
+  it("ranks first countries 0, other known countries 1, and unknown 2 — or 0 for all when unset", () => {
+    expect(countrySortRank("US", [])).toBe(0);
+    expect(countrySortRank("DE", [])).toBe(0);
+    expect(countrySortRank(null, [])).toBe(0);
+
+    expect(countrySortRank("US", ["US", "GB"])).toBe(0);
+    expect(countrySortRank("DE", ["US", "GB"])).toBe(1);
+    expect(countrySortRank(null, ["US", "GB"])).toBe(2);
+  });
+});
+
+describe("ledger country persistence, skip and LinkedIn ordering", () => {
+  let ledger: Ledger;
+
+  beforeEach(() => {
+    ledger = new Ledger(join(home, "ledger.sqlite"));
+  });
+
+  afterEach(() => {
+    ledger.close();
+  });
+
+  it("saves country and source on queue rows, skips skipped countries, and keeps unknown", () => {
+    writeWorkspaceConfig({ countries: { skip: ["DE"] } });
+
+    const skipped = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "k-de",
+      source: "find:show-hn",
+      payload: {
+        name: "Klaus Weber",
+        email: "klaus@acme.example",
+        location: "Berlin, Germany",
+      },
+    });
+    expect(skipped).toBeNull();
+
+    const unknownId = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "k-unknown",
+      source: "find:show-hn",
+      payload: {
+        name: "Sam Rivera",
+        email: "sam@acme.de",
+        location: "Houston",
+      },
+    });
+    expect(unknownId).not.toBeNull();
+    const unknownRow = ledger.getQueueRow(unknownId!);
+    expect(unknownRow?.country).toBeNull();
+    expect(unknownRow?.country_source).toBeNull();
+
+    // Person in GB at a US company saves GB with source "profile".
+    const diffId = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "k-gb",
+      source: "find:show-hn",
+      payload: {
+        name: "Alex Patel",
+        email: "alex@usco.example",
+        location: "London, United Kingdom",
+        companyLocation: "Austin, Texas, United States",
+      },
+    });
+    const diffRow = ledger.getQueueRow(diffId!);
+    expect(diffRow?.country).toBe("GB");
+    expect(diffRow?.country_source).toBe("profile");
+
+    // Unknown profile location falls back to company country with source "company".
+    const coId = ledger.enqueueTarget({
+      playName: "show-hn",
+      dedupeKey: "k-co",
+      source: "find:show-hn",
+      payload: {
+        name: "Jamie Cho",
+        email: "jamie@usco.example",
+        companyLocation: "Austin, Texas, United States",
+      },
+    });
+    const coRow = ledger.getQueueRow(coId!);
+    expect(coRow?.country).toBe("US");
+    expect(coRow?.country_source).toBe("company");
+  });
+
+  it("orders approved LinkedIn queue rows by first countries (oldest first), other known, then unknown last — unchanged when unset", () => {
+    const addLinkedIn = (key: string, country: string | null) => {
+      const id = ledger.enqueueTarget({
+        playName: "repo-interest",
+        dedupeKey: key,
+        source: "find:github-stars",
+        channel: "linkedin",
+        payload: { name: `Person ${key}` },
+        ...(country ? { country, countrySource: "profile" as const } : {}),
+      });
+      if (id == null) throw new Error(`enqueue failed for ${key}`);
+      ledger.setQueueStatus({ id, status: "approved" });
+      return id;
+    };
+
+    const idUnknown = addLinkedIn("1-unknown", null);
+    const idFr = addLinkedIn("2-fr", "FR");
+    const idUsOld = addLinkedIn("3-us-old", "US");
+    const idGb = addLinkedIn("4-gb", "GB");
+    const idUsNew = addLinkedIn("5-us-new", "US");
+
+    // With no countries set, dequeue order is unchanged (pure FIFO).
+    const plain = ledger.dequeueApproved({ playName: "repo-interest", limit: 10 });
+    expect(plain.map((r) => r.id)).toEqual([idUnknown, idFr, idUsOld, idGb, idUsNew]);
+
+    // Configure first: ["US", "GB"] on a fresh set of LinkedIn rows.
+    const addLinkedIn2 = (key: string, country: string | null) => {
+      const id = ledger.enqueueTarget({
+        playName: "show-hn",
+        dedupeKey: key,
+        source: "find:show-hn",
+        channel: "linkedin",
+        payload: { name: `Person ${key}` },
+        ...(country ? { country, countrySource: "profile" as const } : {}),
+      });
+      if (id == null) throw new Error(`enqueue failed for ${key}`);
+      ledger.setQueueStatus({ id, status: "approved" });
+      return id;
+    };
+    const pUnknown = addLinkedIn2("p1-unknown", null);
+    const pFr = addLinkedIn2("p2-fr", "FR");
+    const pUsOld = addLinkedIn2("p3-us-old", "US");
+    const pGb = addLinkedIn2("p4-gb", "GB");
+    const pUsNew = addLinkedIn2("p5-us-new", "US");
+
+    writeWorkspaceConfig({ countries: { first: ["US", "GB"] } });
+
+    const prioritized = ledger.dequeueApproved({ playName: "show-hn", limit: 10 });
+    expect(prioritized.map((r) => r.id)).toEqual([pUsOld, pGb, pUsNew, pFr, pUnknown]);
+  });
+
+  it("orders active cadences by first countries (oldest first), other known, then unknown last — unchanged when unset", () => {
+    const enroll = (email: string, country: string | null, dueAt: string) => {
+      const pid = ledger.upsertProspect({
+        name: email,
+        email,
+        country,
+        country_source: country ? "profile" : null,
+      });
+      ledger.enrollCadence({ prospectId: pid, playName: "show-hn", nextDueAt: dueAt });
+      return pid;
+    };
+
+    const pUnknown = enroll("u@x.example", null, "2026-10-01 00:00:00");
+    const pDe = enroll("de@x.example", "DE", "2026-10-02 00:00:00");
+    const pUsOld = enroll("us1@x.example", "US", "2026-10-03 00:00:00");
+    const pUsNew = enroll("us2@x.example", "US", "2026-10-04 00:00:00");
+
+    // Empty countries config: pure next_due_at ASC.
+    expect(ledger.listActiveCadences().map((c) => c.prospect_id)).toEqual([
+      pUnknown,
+      pDe,
+      pUsOld,
+      pUsNew,
+    ]);
+
+    // With first: ["US"]: US oldest-first, then DE, then unknown last.
+    writeWorkspaceConfig({ countries: { first: ["US"] } });
+    expect(ledger.listActiveCadences().map((c) => c.prospect_id)).toEqual([
+      pUsOld,
+      pUsNew,
+      pDe,
+      pUnknown,
+    ]);
+  });
+
+  it("persists prospect country with profile-over-company precedence", () => {
+    const pid = ledger.upsertProspect({
+      name: "Dana Lee",
+      email: "dana@acme.example",
+      country: "US",
+      country_source: "company",
+    });
+    expect(ledger.getProspectById(pid)?.country).toBe("US");
+    expect(ledger.getProspectById(pid)?.country_source).toBe("company");
+
+    // Profile country overrides company country.
+    ledger.setProspectCountry(pid, "GB", "profile");
+    expect(ledger.getProspectById(pid)?.country).toBe("GB");
+    expect(ledger.getProspectById(pid)?.country_source).toBe("profile");
+
+    // Later company update never overwrites a profile-sourced country.
+    ledger.setProspectCountry(pid, "CA", "company");
+    expect(ledger.getProspectById(pid)?.country).toBe("GB");
+    expect(ledger.getProspectById(pid)?.country_source).toBe("profile");
+  });
+});
+
+describe("LinkedIn invite guard — country skip", () => {
+  it("refuses skipped countries, allows unknown, and leaves empty config unchanged", () => {
+    const ledger = new Ledger(join(home, "guard-ledger.sqlite"));
+    const shared = new SharedDb(join(home, "shared.sqlite"));
+    const inboxStore = new LinkedInInboxStore(join(home, "inbox.sqlite"));
+    try {
+      const base = {
+        name: "Dana Lee",
+        company: "Acme",
+        email: "dana@acme.example",
+        linkedinUrl: "https://www.linkedin.com/in/dana-lee",
+      };
+      const stores = {
+        ledger,
+        shared,
+        inbox: {
+          hasConversationWith: (url: string) => linkedInHasConversationWith(url, inboxStore),
+        },
+      };
+
+      // Empty config: allowed.
+      expect(canInviteOnLinkedIn({ ...base, country: "DE" }, stores)).toEqual({ ok: true });
+
+      // Configure skip: ["DE"].
+      writeWorkspaceConfig({ countries: { skip: ["DE"] } });
+
+      const skipped = canInviteOnLinkedIn({ ...base, country: "DE" }, stores);
+      expect(skipped.ok).toBe(false);
+      if (!skipped.ok) expect(skipped.reason).toBe("skipped-country");
+
+      // Unknown is never skipped.
+      expect(canInviteOnLinkedIn({ ...base, country: null }, stores)).toEqual({ ok: true });
+
+      // Non-skipped country is allowed.
+      expect(canInviteOnLinkedIn({ ...base, country: "US" }, stores)).toEqual({ ok: true });
+    } finally {
+      inboxStore.close();
+      shared.close();
+      ledger.close();
+    }
+  });
+});

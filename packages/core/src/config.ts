@@ -17,6 +17,7 @@ import {
   isCallTechnique,
   NAMED_OFFER_ID,
   NAMED_OFFER_LIMITS,
+  parseCountryEntry,
   saysPrice,
   type CallRecordMode,
   type CallScriptStyle,
@@ -390,6 +391,69 @@ export function currentDoNotContact(): DoNotContactList {
   );
   doNotContactMemo = { stamp, list };
   return list;
+}
+
+export interface CountryPreferences {
+  first: string[];
+  skip: string[];
+}
+
+export function countriesOf(cfg: { countries?: unknown }): CountryPreferences {
+  const raw =
+    cfg.countries && typeof cfg.countries === "object" && !Array.isArray(cfg.countries)
+      ? (cfg.countries as Record<string, unknown>)
+      : {};
+  const skip: string[] = [];
+  for (const entry of stringEntries(raw["skip"])) {
+    const code = parseCountryEntry(entry);
+    if (code && !skip.includes(code)) skip.push(code);
+  }
+  const skipSet = new Set(skip);
+  const first: string[] = [];
+  for (const entry of stringEntries(raw["first"])) {
+    const code = parseCountryEntry(entry);
+    // In a hand-edited config listing a country in both, skip wins so it is never prioritized.
+    if (code && !skipSet.has(code) && !first.includes(code)) first.push(code);
+  }
+  return { first, skip };
+}
+
+export function isCountrySkipped(
+  country: string | null | undefined,
+  prefs: CountryPreferences = currentCountries(),
+): boolean {
+  if (!country || prefs.skip.length === 0) return false;
+  const code = parseCountryEntry(country);
+  return code !== null && prefs.skip.includes(code);
+}
+
+let countriesMemo: { stamp: string; prefs: CountryPreferences } | null = null;
+
+/**
+ * Stat-cached reader for `countries` in config.json. Keeps the last parsed
+ * value if the file is caught mid-write, so skipped countries are never let through.
+ */
+export function currentCountries(): CountryPreferences {
+  let stamp: string;
+  try {
+    const st = statSync(CONFIG_PATH, { bigint: true });
+    stamp = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    countriesMemo = null;
+    return { first: [], skip: [] };
+  }
+  if (countriesMemo?.stamp === stamp) return countriesMemo.prefs;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+  } catch {
+    return countriesMemo?.prefs ?? { first: [], skip: [] };
+  }
+  const prefs = countriesOf(
+    parsed && typeof parsed === "object" ? (parsed as { countries?: unknown }) : {},
+  );
+  countriesMemo = { stamp, prefs };
+  return prefs;
 }
 
 /**

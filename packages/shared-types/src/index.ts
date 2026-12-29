@@ -2,7 +2,9 @@ import type { DecisionReason } from "./learning.ts";
 import type { CallOutcome, CallRecordMode, CallScriptStyle, CallTechnique } from "./calls.ts";
 import type { LinkedInTemplateStep } from "./linkedin-template.ts";
 import type { Audience } from "./audiences.ts";
+import type { CountrySource } from "./countries.ts";
 import type { NamedOffer } from "./named-offers.ts";
+export * from "./countries.ts";
 export * from "./reply-email-view.ts";
 export * from "./linkedin-reads.ts";
 export * from "./code-answers.ts";
@@ -237,6 +239,9 @@ export interface CadenceView {
   prospectTitle: string | null;
   /** Present only when the stored polymorphic profile field is a valid LinkedIn member URL. */
   prospectLinkedinUrl: string | null;
+  /** Canonical ISO-2 country code for the prospect, or null when unknown. */
+  prospectCountry?: string | null;
+  prospectCountrySource?: CountrySource | null;
   playName: string;
   status: CadenceStatus;
   currentStep: number;
@@ -671,6 +676,8 @@ export interface SetupRequest {
   /** Identities to drop from the rotation pool. Existing prospect pins to a removed id will refuse to send until restored. */
   removeIdentityIds?: string[];
   icpOneLiner?: string;
+  /** Countries to put first for LinkedIn requests, and countries to skip. */
+  countries?: { first?: string[] | null; skip?: string[] | null } | null;
   /** Founder background: résumé, prior companies, named roles. Founder-trust proof. */
   founderCredentials?: string;
   /** Products / projects you've shipped (free text, e.g. comma-separated). Peer-founder proof. */
@@ -1084,7 +1091,12 @@ export interface QueueRowView {
    * Absent in older API responses.
    */
   sendHold?: {
-    code: "off-icp" | "email-mismatch" | "title-company-conflict" | "weak-offer";
+    code:
+      | "off-icp"
+      | "email-mismatch"
+      | "title-company-conflict"
+      | "weak-offer"
+      | "skipped-country";
     reason: string;
     /** For `title-company-conflict`: the title and company shown, which an approval sends back. */
     key?: string;
@@ -1131,6 +1143,9 @@ export interface QueueRowView {
   dedupeKey: string;
   source: string;
   status: QueueStatusView;
+  /** Canonical ISO-2 country code, or null when unknown. */
+  country?: string | null;
+  countrySource?: CountrySource | null;
   foundAt: string;
   reviewedAt: string | null;
   sentAt: string | null;
@@ -1641,6 +1656,7 @@ export function blockingFlags(flags: string[]): string[] {
  * the draft goes as written once that sequence has ended.
  */
 export const LIVE_ELSEWHERE_FLAG = "live-elsewhere";
+export const SKIPPED_COUNTRY_FLAG = "skipped-country";
 export const CADENCE_REVIEW_FLAG = "cadence-review";
 
 /** Reason codes of the LinkedIn invite guard (core's `LinkedInGuardReason`). */
@@ -1658,6 +1674,7 @@ const INVITE_GUARD_REASONS: ReadonlySet<string> = new Set([
   "guard-unavailable",
   "linkedin-invite-refused",
   LIVE_ELSEWHERE_FLAG,
+  SKIPPED_COUNTRY_FLAG,
 ]);
 
 /**

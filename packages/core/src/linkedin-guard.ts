@@ -1,5 +1,10 @@
+import {
+  describeSkippedCountry,
+  parseCountryEntry,
+  SKIPPED_COUNTRY_FLAG,
+} from "@oneshot-gtm/shared-types";
 import { demoMode } from "./demo.ts";
-import { currentDoNotContact } from "./config.ts";
+import { currentCountries, currentDoNotContact } from "./config.ts";
 import {
   type ContactIdentity,
   describeDoNotContact,
@@ -40,6 +45,8 @@ export type LinkedInGuardReason =
   | "already-in-conversation"
   /** A first touch to someone in another workspace's live sequence (`LIVE_ELSEWHERE_FLAG`). */
   | "live-elsewhere"
+  /** The person's country is on the workspace's `countries.skip` list. */
+  | "skipped-country"
   | "guard-unavailable"
   /** Not the guard's own: LinkedIn refused the invite and nothing went out (the profile is free). */
   | "linkedin-invite-refused";
@@ -62,6 +69,8 @@ export interface LinkedInInviteProspect {
   icpVerdict?: string | null;
   /** The row carries a human ICP override (`icpOverride` on its payload): only then may a pass beat a stored reject. */
   icpOverridden?: boolean;
+  /** Canonical ISO-2 country code for the person, or null when unknown. */
+  country?: string | null;
   /**
    * A warm connect to someone who replied to an email (#791): their email
    * reply is the qualification, so the `replied` refusal for an email reply
@@ -135,6 +144,7 @@ export interface LinkedInGuardFacts {
   /** A cadence with status `stopped` or `unsubscribed`. */
   cadenceStopped: boolean;
   icpVerdict: string | null;
+  country?: string | null;
 }
 
 export interface NormalizedLinkedInProfile {
@@ -272,6 +282,7 @@ export function canInviteOnLinkedIn(
 
   // 3-5. Ledger facts, for a prospect we already know.
   let storedReject = false;
+  let storedCountry: string | null = null;
   try {
     let prospectId = prospect.prospectId ?? null;
     if (prospectId == null) {
@@ -310,9 +321,21 @@ export function canInviteOnLinkedIn(
         return refuse("cadence-stopped", "their cadence was stopped or they unsubscribed");
       }
       storedReject = facts.icpVerdict === "reject";
+      storedCountry = facts.country ?? null;
     }
   } catch (err) {
     return refuse("guard-unavailable", `could not check the ledger: ${(err as Error).message}`);
+  }
+
+  // Country skip: unknown (null) is never skipped.
+  if (!prospect.friend) {
+    const skipped = currentCountries().skip;
+    if (skipped.length > 0) {
+      const country = parseCountryEntry(prospect.country) ?? parseCountryEntry(storedCountry);
+      if (country && skipped.includes(country)) {
+        return refuse(SKIPPED_COUNTRY_FLAG, describeSkippedCountry(country));
+      }
+    }
   }
 
   // 5. ICP. A reject (on the row, or stored for the prospect) refuses. A
@@ -412,6 +435,7 @@ const GUARD_REASONS: ReadonlySet<string> = new Set([
   "already-touched",
   "already-in-conversation",
   "live-elsewhere",
+  "skipped-country",
   "guard-unavailable",
   "linkedin-invite-refused",
 ]);

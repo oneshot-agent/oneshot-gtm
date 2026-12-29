@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { LINKEDIN_SEND_PENDING, type CadenceEndReason } from "@oneshot-gtm/shared-types";
+import {
+  LINKEDIN_SEND_PENDING,
+  type CadenceEndReason,
+  type CountrySource,
+} from "@oneshot-gtm/shared-types";
+import { currentCountries } from "./config.ts";
 import { contactAllowedClause } from "./contact-optout.ts";
 import {
   draftVersionAngle,
@@ -65,6 +70,8 @@ export interface CadenceWithProspect {
   prospect_company: string | null;
   prospect_title: string | null;
   prospect_linkedin_url: string | null;
+  prospect_country?: string | null;
+  prospect_country_source?: CountrySource | null;
   reply_channel: "email" | "linkedin" | null;
   replied_at: string | null;
 }
@@ -596,9 +603,17 @@ export function setCadenceHoldReason(
   ).run(input.reason, input.prospectId, input.playName);
 }
 
+function countryOrderClause(first: readonly string[]): { sql: string; args: string[] } {
+  if (first.length === 0) return { sql: "", args: [] };
+  return {
+    sql: `CASE WHEN p.country IN (${first.map(() => "?").join(",")}) THEN 0 WHEN p.country IS NOT NULL AND p.country != '' THEN 1 ELSE 2 END ASC, `,
+    args: [...first],
+  };
+}
+
 export function listActiveCadences(
   db: Database,
-  opts: { dueByIso?: string } = {},
+  opts: { dueByIso?: string; firstCountries?: readonly string[] } = {},
 ): CadenceWithProspect[] {
   const where: string[] = ["c.status = 'active'"];
   const args: unknown[] = [];
@@ -606,9 +621,12 @@ export function listActiveCadences(
     where.push("(c.next_due_at IS NULL OR c.next_due_at <= ?)");
     args.push(opts.dueByIso);
   }
+  const order = countryOrderClause(opts.firstCountries ?? currentCountries().first);
+  args.push(...order.args);
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,
            p.title AS prospect_title, p.linkedin_url AS prospect_linkedin_url,
+           p.country AS prospect_country, p.country_source AS prospect_country_source,
            (SELECT channel FROM (
               SELECT 'email' AS channel, received_at AS at FROM inbox_replies WHERE prospect_id = p.id AND coalesce(kind,'human') = 'human'
               UNION ALL
@@ -622,15 +640,20 @@ export function listActiveCadences(
     FROM cadence_state c
     JOIN prospects p ON p.id = c.prospect_id
     WHERE ${where.join(" AND ")}
-    ORDER BY c.next_due_at ASC NULLS LAST
+    ORDER BY ${order.sql}c.next_due_at ASC NULLS LAST
   `;
   return db.query(sql).all(...(args as never[])) as never;
 }
 
-export function listAllCadences(db: Database): CadenceWithProspect[] {
+export function listAllCadences(
+  db: Database,
+  opts: { firstCountries?: readonly string[] } = {},
+): CadenceWithProspect[] {
+  const order = countryOrderClause(opts.firstCountries ?? currentCountries().first);
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,
            p.title AS prospect_title, p.linkedin_url AS prospect_linkedin_url,
+           p.country AS prospect_country, p.country_source AS prospect_country_source,
            (SELECT channel FROM (
               SELECT 'email' AS channel, received_at AS at FROM inbox_replies WHERE prospect_id = p.id AND coalesce(kind,'human') = 'human'
               UNION ALL SELECT channel, occurred_at AS at FROM channel_events WHERE prospect_id = p.id AND event_type = 'reply'
@@ -641,9 +664,9 @@ export function listAllCadences(db: Database): CadenceWithProspect[] {
             ) ORDER BY at DESC LIMIT 1) AS replied_at
     FROM cadence_state c
     JOIN prospects p ON p.id = c.prospect_id
-    ORDER BY c.status ASC, c.next_due_at ASC NULLS LAST
+    ORDER BY c.status ASC, ${order.sql}c.next_due_at ASC NULLS LAST
   `;
-  return db.query(sql).all() as never;
+  return db.query(sql).all(...(order.args as never[])) as never;
 }
 
 /**
@@ -659,6 +682,7 @@ export function getCadence(
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,
            p.title AS prospect_title, p.linkedin_url AS prospect_linkedin_url,
+           p.country AS prospect_country, p.country_source AS prospect_country_source,
            (SELECT channel FROM (
               SELECT 'email' AS channel, received_at AS at FROM inbox_replies WHERE prospect_id = p.id AND coalesce(kind,'human') = 'human'
               UNION ALL SELECT channel, occurred_at AS at FROM channel_events WHERE prospect_id = p.id AND event_type = 'reply'
@@ -679,6 +703,7 @@ export function listCadencesForProspect(db: Database, prospectId: number): Caden
   const sql = `
     SELECT c.*, p.email AS prospect_email, p.name AS prospect_name, p.company AS prospect_company,
            p.title AS prospect_title, p.linkedin_url AS prospect_linkedin_url,
+           p.country AS prospect_country, p.country_source AS prospect_country_source,
            (SELECT channel FROM (
               SELECT 'email' AS channel, received_at AS at FROM inbox_replies WHERE prospect_id = p.id AND coalesce(kind,'human') = 'human'
               UNION ALL SELECT channel, occurred_at AS at FROM channel_events WHERE prospect_id = p.id AND event_type = 'reply'
