@@ -2,7 +2,9 @@ import type { DecisionReason } from "./learning.ts";
 import type { CallOutcome, CallRecordMode, CallScriptStyle, CallTechnique } from "./calls.ts";
 import type { LinkedInTemplateStep } from "./linkedin-template.ts";
 import type { Audience } from "./audiences.ts";
+import type { CountriesConfig } from "./countries.ts";
 import type { NamedOffer } from "./named-offers.ts";
+export * from "./countries.ts";
 export * from "./reply-email-view.ts";
 export * from "./linkedin-reads.ts";
 export * from "./code-answers.ts";
@@ -254,6 +256,8 @@ export interface CadenceView {
   /** The next step's sequence id (`linkedin:invite`, `linkedin:1`, …): fixed
    *  where the label is config. Null for a letter or when no next step exists. */
   nextStepId?: string | null;
+  /** With `countries.first` set, where that puts a connection request that is next (0 first). */
+  inviteCountryRank?: number;
   /** Label of the next step ("value follow-up", "breakup", …). Null when
    *  no next step exists (cadence is at or past the last step). */
   nextStepLabel: string | null;
@@ -671,6 +675,8 @@ export interface SetupRequest {
   /** Identities to drop from the rotation pool. Existing prospect pins to a removed id will refuse to send until restored. */
   removeIdentityIds?: string[];
   icpOneLiner?: string;
+  /** Country names or codes to put first and to skip. A list replaces the stored one; null clears it. */
+  countries?: { [K in keyof CountriesConfig]: string[] | null } | null;
   /** Founder background: résumé, prior companies, named roles. Founder-trust proof. */
   founderCredentials?: string;
   /** Products / projects you've shipped (free text, e.g. comma-separated). Peer-founder proof. */
@@ -1131,6 +1137,8 @@ export interface QueueRowView {
   dedupeKey: string;
   source: string;
   status: QueueStatusView;
+  /** ISO code of the saved country; null when unknown. Absent in older API responses. */
+  country?: string | null;
   foundAt: string;
   reviewedAt: string | null;
   sentAt: string | null;
@@ -1641,6 +1649,8 @@ export function blockingFlags(flags: string[]): string[] {
  * the draft goes as written once that sequence has ended.
  */
 export const LIVE_ELSEWHERE_FLAG = "live-elsewhere";
+/** The person's saved country is on `countries.skip`: `skipped-country: <why>`, checked at every send. */
+export const SKIPPED_COUNTRY_FLAG = "skipped-country";
 export const CADENCE_REVIEW_FLAG = "cadence-review";
 
 /** Reason codes of the LinkedIn invite guard (core's `LinkedInGuardReason`). */
@@ -1658,6 +1668,7 @@ const INVITE_GUARD_REASONS: ReadonlySet<string> = new Set([
   "guard-unavailable",
   "linkedin-invite-refused",
   LIVE_ELSEWHERE_FLAG,
+  SKIPPED_COUNTRY_FLAG,
 ]);
 
 /**

@@ -16,7 +16,14 @@ import { demoMode } from "./demo.ts";
 import { openStateDatabase } from "./sqlite-open.ts";
 import type { OutreachChannel } from "./channels.ts";
 import { workspaceNameForHome, workspacesDir } from "./workspaces.ts";
-import { callIsDefaultFirstTouch, configDir } from "./config.ts";
+import { callIsDefaultFirstTouch, configDir, currentCountries } from "./config.ts";
+import {
+  type CountryOf,
+  countryOfFoundRow,
+  type CountryRead,
+  saveCountry,
+  savedCountry,
+} from "./ledger-country.ts";
 import {
   applyReadonlyBusyTimeout,
   freePages as adminFreePages,
@@ -2623,10 +2630,33 @@ export class Ledger {
     priority?: ProspectPriority | null;
     /** Outreach channel of the first touch; defaults to email (channels.ts). */
     channel?: OutreachChannel;
+    /** A finder's row: the country it states is saved, and a skipped one is not queued (null). */
+    found?: boolean;
   }): number | null {
+    const read = input.found ? countryOfFoundRow(input.payload) : null;
+    if (read && currentCountries().skip.includes(read.country)) return null;
     // Only a row that would start with the email: a call that reaches nobody falls back to it.
     const call = (input.channel ?? "email") === "email" && this.startsOnCall(input.payload);
-    return this.queue.enqueueTarget(call ? { ...input, channel: "call" } : input);
+    const id = this.queue.enqueueTarget(call ? { ...input, channel: "call" } : input);
+    if (id !== null && read) this.saveCountry({ queueId: id }, read);
+    return id;
+  }
+
+  /** @see ledger-country.ts#saveCountry */
+  saveCountry(who: CountryOf, read: CountryRead): void {
+    saveCountry(this.db, who, read);
+  }
+
+  /** @see ledger-country.ts#savedCountry */
+  savedCountry(who: CountryOf): string | null {
+    return savedCountry(this.db, who);
+  }
+
+  /** The saved country when `countries.skip` holds it: this person gets no first touch. */
+  skippedCountry(who: CountryOf): string | null {
+    const { skip } = currentCountries();
+    const country = skip.length > 0 ? this.savedCountry(who) : null;
+    return country && skip.includes(country) ? country : null;
   }
 
   /**

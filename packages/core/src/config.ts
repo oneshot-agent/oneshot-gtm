@@ -17,6 +17,7 @@ import {
   isCallTechnique,
   NAMED_OFFER_ID,
   NAMED_OFFER_LIMITS,
+  countryCode,
   saysPrice,
   type CallRecordMode,
   type CallScriptStyle,
@@ -357,6 +358,28 @@ export function doNotContactOf(cfg: { doNotContact?: unknown }): DoNotContactLis
     if (name && !companies.includes(name)) companies.push(name);
   }
   return { domains, companies };
+}
+
+/**
+ * The workspace's `countries` as ISO codes, from names or codes as written. An entry that is not a
+ * country is dropped, and one on both lists is only skipped.
+ */
+export function countriesOf(cfg: { countries?: unknown }): { first: string[]; skip: string[] } {
+  const raw = (cfg.countries ?? {}) as Record<string, unknown>;
+  const codes = (value: unknown): string[] => [
+    ...new Set(stringEntries(value).flatMap((entry) => countryCode(entry) ?? [])),
+  ];
+  const skip = codes(raw["skip"]);
+  return { first: codes(raw["first"]).filter((code) => !skip.includes(code)), skip };
+}
+
+/**
+ * `countries` from the config file as it is now, for the ledger, which has no config in hand. While
+ * the file does not parse (caught mid-save) the last lists read stay in force.
+ */
+export function currentCountries(): ReturnType<typeof countriesOf> {
+  readConfigOrDefault();
+  return countriesOf(configStatCache?.cfg ?? {});
 }
 
 let doNotContactMemo: { stamp: string; list: DoNotContactList } | null = null;

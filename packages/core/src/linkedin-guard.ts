@@ -1,3 +1,4 @@
+import { describeSkippedCountry, SKIPPED_COUNTRY_FLAG } from "@oneshot-gtm/shared-types";
 import { demoMode } from "./demo.ts";
 import { currentDoNotContact } from "./config.ts";
 import {
@@ -40,6 +41,8 @@ export type LinkedInGuardReason =
   | "already-in-conversation"
   /** A first touch to someone in another workspace's live sequence (`LIVE_ELSEWHERE_FLAG`). */
   | "live-elsewhere"
+  /** Their saved country is on `countries.skip`. */
+  | "skipped-country"
   | "guard-unavailable"
   /** Not the guard's own: LinkedIn refused the invite and nothing went out (the profile is free). */
   | "linkedin-invite-refused";
@@ -52,6 +55,8 @@ export type LinkedInGuardVerdict =
 export interface LinkedInInviteProspect {
   /** Known when the prospect is already in the ledger. */
   prospectId?: number | null;
+  /** The queue row the invite is for, whose saved country comes before the prospect's. */
+  queueId?: number | null;
   name?: string | null;
   company?: string | null;
   email?: string | null;
@@ -95,6 +100,8 @@ export interface LinkedInGuardLedger {
   backfillLinkedInTouched?(shared: SharedDb): void;
   /** What names a known prospect's company (`Ledger.contactIdentityFor`). Optional for test doubles. */
   contactIdentityFor?(input: { prospectId: number }): ContactIdentity;
+  /** `Ledger.skippedCountry`. Optional for test doubles. */
+  skippedCountry?(who: { queueId?: number | null; prospectId?: number | null }): string | null;
 }
 
 /** What the guard needs from the shared DB. `SharedDb` satisfies it. */
@@ -311,6 +318,10 @@ export function canInviteOnLinkedIn(
       }
       storedReject = facts.icpVerdict === "reject";
     }
+    const country = prospect.friend
+      ? null
+      : ctx.ledger.skippedCountry?.({ queueId: prospect.queueId ?? null, prospectId });
+    if (country) return refuse(SKIPPED_COUNTRY_FLAG, describeSkippedCountry(country));
   } catch (err) {
     return refuse("guard-unavailable", `could not check the ledger: ${(err as Error).message}`);
   }
@@ -412,6 +423,7 @@ const GUARD_REASONS: ReadonlySet<string> = new Set([
   "already-touched",
   "already-in-conversation",
   "live-elsewhere",
+  "skipped-country",
   "guard-unavailable",
   "linkedin-invite-refused",
 ]);

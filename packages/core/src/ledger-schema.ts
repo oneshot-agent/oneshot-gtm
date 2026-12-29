@@ -1593,7 +1593,38 @@ export const LEDGER_MIGRATIONS: ReadonlyArray<LedgerMigration> = [
       addColumnIfMissing(db, "deal_outcomes", "named_offer_version", "INTEGER");
     },
   },
+  {
+    version: 74,
+    name: "saved-country",
+    up: (db) => {
+      for (const table of ["target_queue", "prospects"]) {
+        addColumnIfMissing(db, table, "country", "TEXT");
+        addColumnIfMissing(db, table, "country_source", "TEXT");
+      }
+      // Triggers, so no payload or prospect writer can leave a former company's country behind.
+      const forget = "SET country = NULL, country_source = NULL WHERE country_source = 'company'";
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS queue_company_country AFTER UPDATE OF payload_json ON target_queue
+        WHEN ${payloadCompanySql("OLD")} <> ${payloadCompanySql("NEW")}
+        BEGIN
+          UPDATE target_queue ${forget} AND id = NEW.id;
+          UPDATE prospects ${forget} AND id = NEW.prospect_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS prospect_company_country AFTER UPDATE OF company ON prospects
+        WHEN lower(trim(OLD.company)) <> lower(trim(NEW.company))
+        BEGIN
+          UPDATE prospects ${forget} AND id = NEW.id;
+          UPDATE target_queue ${forget} AND prospect_id = NEW.id;
+        END;
+      `);
+    },
+  },
 ];
+
+/** A trigger row's company, compared without case; NULL when the payload names none. */
+function payloadCompanySql(row: "OLD" | "NEW"): string {
+  return `lower(trim(CASE WHEN json_valid(${row}.payload_json) THEN json_extract(${row}.payload_json, '$.company') END))`;
+}
 
 const MOVE_NOTE = "LIKE '%moved to % #%'";
 
