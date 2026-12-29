@@ -775,6 +775,9 @@ async function settleInvite(
       source: input.row.playName,
       source_profile_url: str(p, "sourceProfileUrl") ?? profile,
     });
+  if (!input.continuation && input.row.id > 0) {
+    ledger.setQueueProspectId?.(input.row.id, prospectId);
+  }
   ledger.recordLinkedInInviteEvent({
     prospectId,
     playName: input.row.playName,
@@ -897,6 +900,9 @@ export function recordKnownConnection(input: {
           source: input.row.playName,
           source_profile_url: str(p, "sourceProfileUrl") ?? profile,
         });
+      if (!input.continuation && input.row.id > 0) {
+        ledger.setQueueProspectId?.(input.row.id, id);
+      }
       ledger.recordLinkedInInviteEvent({
         prospectId: id,
         playName: input.row.playName,

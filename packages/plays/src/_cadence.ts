@@ -3643,6 +3643,11 @@ export interface BatchSendResult {
   error?: string;
 }
 
+function inviteDueMs(dueAt: string | null): number {
+  const parsed = dueAt ? Date.parse(dueAt) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : 9e13;
+}
+
 /**
  * With `countries.first` set, the connection requests among these cadences go by country and then
  * longest due, in the places requests hold. Everything else keeps its place.
@@ -3655,11 +3660,16 @@ function invitesByCountry<T>(items: readonly T[], cadenceOf: (item: T) => BatchI
     const { prospectId, playName } = cadenceOf(item);
     const cadence = ledger.getCadence(prospectId, playName);
     if (cadence?.status !== "active") return undefined;
-    const next = nextStepInfo(playName, cadence.current_step, prospectId);
+    let next: ReturnType<typeof nextStepInfo>;
+    try {
+      next = nextStepInfo(playName, cadence.current_step, prospectId);
+    } catch {
+      return undefined;
+    }
     if (next?.stepId !== CONTINUATION_INVITE_ID) return undefined;
     const rank = countryRank(ledger.savedCountry({ prospectId }), first);
     // Country above due date in one number: due times are about 2e12 ms.
-    return rank * 1e14 + (cadence.next_due_at ? Date.parse(cadence.next_due_at) : 9e13);
+    return rank * 1e14 + inviteDueMs(cadence.next_due_at);
   });
 }
 
@@ -3678,7 +3688,12 @@ function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   for (const item of items) {
     const cadence = ledger.getCadence(item.prospectId, item.playName);
     if (!cadence || cadence.status !== "active") continue;
-    const next = nextStepInfo(item.playName, cadence.current_step, item.prospectId);
+    let next: ReturnType<typeof nextStepInfo>;
+    try {
+      next = nextStepInfo(item.playName, cadence.current_step, item.prospectId);
+    } catch {
+      continue;
+    }
     if (next?.stepId !== CONTINUATION_INVITE_ID) continue;
     if (knownConnection(cadence.prospect_linkedin_url)) continue;
     invites.push({ item, key: `${item.prospectId}|${item.playName}`, dueAt: cadence.next_due_at });

@@ -1212,6 +1212,8 @@ export interface ApplyPersonResearchOpts {
   remainingUsd: number;
   /** Cost accumulator for the surrounding run. */
   result?: { costUsd: number };
+  /** Finder run: skip product research and auto-reject when the researched country is skipped so the caller deletes the pending row. */
+  dropSkippedCountry?: boolean;
 }
 
 /**
@@ -1243,7 +1245,8 @@ function saveResearchedCountry(
   dossier: PersonResearchDossier,
   company: string | null,
 ): void {
-  const looked = normalizeCompany(dossier.currentRole?.company) === normalizeCompany(company);
+  const researched = normalizeCompany(dossier.currentRole?.company);
+  const looked = researched !== "" && researched === normalizeCompany(company);
   const read = readCountry({
     location: dossier.location,
     companyLocation: looked ? dossier.company?.location : null,
@@ -1314,6 +1317,9 @@ export async function applyPersonResearch(
   const merged = { ...payload, ...patch };
   // After the patch: a changed company has just cleared the former one's country.
   saveResearchedCountry(ledger, { queueId: row.id }, dossier, str(merged, "company"));
+  if (opts.dropSkippedCountry && ledger.skippedCountry({ queueId: row.id })) {
+    return { outcome: "skipped", verdict, patch };
+  }
   try {
     ledger.setQueuePriority(row.id, safeScorePriority(row.play_name, merged));
   } catch {
@@ -1432,6 +1438,7 @@ export async function researchNewQueueRowPeople(input: {
         rejudge: true,
         remainingUsd: Math.max(0, remainingUsd - researched.costUsd),
         result: input.result,
+        dropSkippedCountry: true,
       });
       // Research is where most countries become known: a skipped person leaves the queue again.
       if (ledger.skippedCountry({ queueId: row.id }) && ledger.removePendingQueueTarget(row.id))

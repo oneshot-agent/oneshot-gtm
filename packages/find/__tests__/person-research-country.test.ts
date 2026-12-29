@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractBusinessAddress, type Ledger as LedgerType } from "@oneshot-gtm/core";
@@ -7,8 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // What the paid lookups answer: where the person is, where they work, where that company is.
 let person: { location?: string; employer?: string; formerly?: string };
 let company: { location?: string } | null;
+let icpResponse = '{"verdict":"pass","reason":"Founder."}';
 let ledger: LedgerType;
 let home: string;
+let priorConfig: string | null;
 
 function org(name: string, current: boolean) {
   return {
@@ -54,10 +56,11 @@ vi.mock("@oneshot-gtm/core", async () => {
 
 vi.mock("@oneshot-gtm/intel", async () => ({
   ...(await vi.importActual<typeof import("@oneshot-gtm/intel")>("@oneshot-gtm/intel")),
-  complete: async () => ({ content: '{"verdict":"pass","reason":"Founder."}' }),
+  complete: async () => ({ content: icpResponse }),
 }));
 
-const { Ledger, loadConfig, saveConfig } = await import("@oneshot-gtm/core");
+const { _resetConfigCacheForTests, configDir, Ledger, loadConfig, saveConfig } =
+  await import("@oneshot-gtm/core");
 const { applyPersonResearch, applyPersonResearchToProspect, researchNewQueueRowPeople } =
   await import("../src/_person-research.ts");
 const { researchPerson } = await import("../src/_person-research.ts");
@@ -65,18 +68,24 @@ const { importCsv } = await import("../src/csv-import.ts");
 const { runBreakupReviveFinder } = await import("../src/breakup-revive.ts");
 const { resolveQueueTarget } = await import("../src/queue-target.ts");
 
+const configPath = () => join(configDir(), "config.json");
 const skip = (...codes: string[]) => saveConfig({ ...loadConfig(), countries: { skip: codes } });
 
 beforeEach(() => {
+  priorConfig = existsSync(configPath()) ? readFileSync(configPath(), "utf8") : null;
   home = mkdtempSync(join(tmpdir(), "oneshot-person-country-"));
   ledger = new Ledger(join(home, "ledger.sqlite"));
   person = { employer: "Acme" };
   company = null;
+  icpResponse = '{"verdict":"pass","reason":"Founder."}';
   skip();
 });
 
 afterEach(() => {
   ledger.close();
+  if (priorConfig === null) rmSync(configPath(), { force: true });
+  else writeFileSync(configPath(), priorConfig);
+  _resetConfigCacheForTests();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -190,6 +199,16 @@ describe("a finder run", () => {
   it("takes a person out of the queue when research puts them in a skipped country", async () => {
     skip("DE");
     person.location = "Berlin, Germany";
+    const id = addRow();
+    expect(await run()).toBe(0);
+    expect(ledger.getQueueRow(id)).toBeNull();
+    expect(ledger.isQueueDuplicate("show-hn", "ada")).toBe(false);
+  });
+
+  it("removes a skipped-country finder row completely even when re-judging marks it off-ICP", async () => {
+    skip("DE");
+    person.location = "Berlin, Germany";
+    icpResponse = '{"verdict":"reject","reason":"Intern, not ICP."}';
     const id = addRow();
     expect(await run()).toBe(0);
     expect(ledger.getQueueRow(id)).toBeNull();

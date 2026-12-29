@@ -69,11 +69,14 @@ export function firstTouchContext(
 
 export function recordEmailFirstTouch(
   ledger: Ledger,
-  opts: Pick<SendDraftedOpts, "playName" | "draft" | "prospectMeta" | "icp" | "metadata">,
+  opts: Pick<SendDraftedOpts, "playName" | "queueId" | "draft" | "prospectMeta" | "icp" | "metadata">,
   receiptId: number,
   submittedAt?: string | null,
 ): number {
   const prospectId = ledger.upsertProspect(opts.prospectMeta);
+  if (opts.queueId != null && opts.queueId > 0) {
+    ledger.setQueueProspectId?.(opts.queueId, prospectId);
+  }
   if (ledger.hasSentSequenceEvent(prospectId, opts.playName, 0)) return prospectId;
   if (opts.icp) {
     ledger.setProspectIcpVerdict(prospectId, opts.icp.verdict, opts.icp.reason ?? null);

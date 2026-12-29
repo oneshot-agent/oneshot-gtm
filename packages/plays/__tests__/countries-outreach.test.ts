@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Ledger as LedgerType } from "@oneshot-gtm/core";
@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let ledger: LedgerType;
 let home: string;
+let priorConfig: string | null;
+let priorShared: string | undefined;
 let invitesLeft: number | null = null;
 const emails: string[] = [];
 const invites: string[] = [];
@@ -39,11 +41,13 @@ vi.mock("@oneshot-gtm/intel", async () => ({
   }),
 }));
 
-const { Ledger, loadConfig, saveConfig } = await import("@oneshot-gtm/core");
+const { _resetConfigCacheForTests, configDir, Ledger, loadConfig, saveConfig } =
+  await import("@oneshot-gtm/core");
 await import("../src/post-funding.ts");
 await import("../src/repo-interest.ts");
 const { sendDraftedEmail } = await import("../src/_lib.ts");
 const { runEmailPlay } = await import("../src/_run-play.ts");
+const { PLAYS } = await import("../src/registry.ts");
 const { recordKnownConnection, sendLinkedInInvite } =
   await import("../src/_linkedin-first-touch.ts");
 const {
@@ -55,6 +59,8 @@ const {
   sendCadenceStep,
   sendCadenceStepBatch,
 } = await import("../src/_cadence.ts");
+
+const configPath = () => join(configDir(), "config.json");
 
 function countries(lists: { first?: string[]; skip?: string[] }): void {
   saveConfig({
@@ -70,6 +76,8 @@ function countries(lists: { first?: string[]; skip?: string[] }): void {
 }
 
 beforeEach(() => {
+  priorConfig = existsSync(configPath()) ? readFileSync(configPath(), "utf8") : null;
+  priorShared = process.env["ONESHOT_GTM_SHARED"];
   home = mkdtempSync(join(tmpdir(), "oneshot-plays-countries-"));
   process.env["ONESHOT_GTM_SHARED"] = join(home, "shared");
   ledger = new Ledger(join(home, "ledger.sqlite"));
@@ -81,6 +89,11 @@ beforeEach(() => {
 
 afterEach(() => {
   ledger.close();
+  if (priorShared === undefined) delete process.env["ONESHOT_GTM_SHARED"];
+  else process.env["ONESHOT_GTM_SHARED"] = priorShared;
+  if (priorConfig === null) rmSync(configPath(), { force: true });
+  else writeFileSync(configPath(), priorConfig);
+  _resetConfigCacheForTests();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -167,6 +180,102 @@ describe("a first email", () => {
       dryRun: false,
     });
     expect([sent.sent, flags]).toEqual([true, []]);
+  });
+
+  it("records skipped-country even when copy lint flags are present, and enforces row country in breakup-revive", async () => {
+    countries({ skip: ["DE"] });
+    const target = personAt("eva");
+    const queueId = ledger.enqueueTarget({
+      playName: "breakup-revive",
+      payload: target,
+      dedupeKey: "eva",
+      source: "find:breakup-revive",
+    })!;
+    ledger.saveCountry({ queueId }, { country: "DE", source: "profile" });
+
+    // Copy lint flag + skipped country: skipped-country is still recorded on the first attempt.
+    const flags = ["em-dash"];
+    const res = await sendDraftedEmail({
+      playName: "show-hn",
+      to: target.email,
+      queueId,
+      draft: { subject: "Quick note", body: "Hello — world." },
+      flags,
+      prospectMeta: target,
+      dryRun: false,
+    });
+    expect(res.sent).toBe(false);
+    expect(flags).toEqual([
+      "em-dash",
+      "skipped-country: Germany is on this workspace's list of skipped countries",
+    ]);
+
+    // breakup-revive via PLAYS forwards queueId/queueIds and respects the row's saved country.
+    prospect("eva", "US");
+    const revive = await PLAYS["breakup-revive"]!.run({
+      dryRun: false,
+      queueIds: [queueId],
+      targets: [{ ...target, daysCold: 70, lastEventAt: null }],
+    });
+    expect(revive.drafted[0]!.sent).toBe(false);
+    expect(revive.drafted[0]!.flags).toContain(
+      "skipped-country: Germany is on this workspace's list of skipped countries",
+    );
+    expect(emails).toEqual([]);
+  });
+
+  it("carries the queue row's saved country onto a newly created prospect across email and LinkedIn first touches", async () => {
+    const emailRow = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: personAt("nina"),
+      dedupeKey: "nina-email",
+      source: "find:show-hn",
+    })!;
+    ledger.saveCountry({ queueId: emailRow }, { country: "FR", source: "profile" });
+    const sent = await sendDraftedEmail({
+      playName: "show-hn",
+      to: personAt("nina").email,
+      queueId: emailRow,
+      draft: { subject: "Quick note", body: "Hello." },
+      flags: [],
+      prospectMeta: personAt("nina"),
+      dryRun: false,
+    });
+    expect(sent.sent).toBe(true);
+    const nina = ledger.findProspectByEmail(personAt("nina").email)!;
+    expect(ledger.getProspectById(nina.id)).toMatchObject({
+      country: "FR",
+      country_source: "profile",
+    });
+
+    const liRow = ledger.enqueueTarget({
+      playName: "show-hn",
+      payload: { ...personAt("omar"), linkedinUrl: "https://www.linkedin.com/in/omar-moreau" },
+      dedupeKey: "omar-li",
+      source: "find:show-hn",
+      channel: "linkedin",
+    })!;
+    ledger.saveCountry({ queueId: liRow }, { country: "GB", source: "profile" });
+    const liOut = await sendLinkedInInvite({
+      row: {
+        id: liRow,
+        playName: "show-hn",
+        payload: { ...personAt("omar"), linkedinUrl: "https://www.linkedin.com/in/omar-moreau" },
+      },
+      note: "Hi",
+      sender: {
+        accountId: "acct-1",
+        call: async () => ({ invitation_id: "inv-omar", status: "sent" }),
+      },
+      workspace: "default",
+    });
+    expect(liOut.sent).toBe(true);
+    if (liOut.sent) {
+      expect(ledger.getProspectById(liOut.prospectId)).toMatchObject({
+        country: "GB",
+        country_source: "profile",
+      });
+    }
   });
 
   it("goes by the prospect when there is no row, and is never held for an unknown country", async () => {
@@ -278,6 +387,30 @@ describe("LinkedIn requests on Cadences", () => {
     expect(await order()).toEqual(["dana", "claire", "alex", "morgan"]);
     countries({ first: ["US"] });
     expect(await order()).toEqual(["alex", "morgan", "claire", "dana"]);
+  });
+
+  it("does not abort sendCadenceStepBatch or advanceCadence on an unregistered saved step", async () => {
+    const valid = due("alex", "US", 3);
+    const brokenProspect = prospect("broken", "FR");
+    ledger.enrollCadence({
+      prospectId: brokenProspect,
+      playName: "unregistered-play",
+      nextDueAt: "2000-01-01T00:00:00.000Z",
+    });
+    countries({ first: ["US"] });
+
+    const adv = await advanceCadence({ dryRun: true });
+    expect(adv.details.some((d) => d.prospectEmail === "alex@acme.example")).toBe(true);
+
+    await previewCadenceStepBatch([valid]);
+    const batch = await sendCadenceStepBatch(
+      [{ prospectId: brokenProspect, playName: "unregistered-play" }, valid],
+      undefined,
+      linkedIn,
+    );
+    expect(batch.some((r) => r.prospectId === brokenProspect && !r.ok)).toBe(true);
+    expect(batch.some((r) => r.prospectId === valid.prospectId && r.ok)).toBe(true);
+    expect(invites).toEqual(["alex"]);
   });
 
   it("are scheduled in that order by continue-cadences", () => {

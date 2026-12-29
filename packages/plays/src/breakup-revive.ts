@@ -49,6 +49,10 @@ export interface BreakupReviveOptions {
   signal?: AbortSignal;
   /** Explicit draft argument chosen by the user; bypasses automatic angle selection. */
   draftAngle?: string;
+  /** The id of the queue row being sent (queue drain); see `runEmailPlay`. */
+  queueId?: number | null;
+  /** Per target, the id of its queue row (a /run batch from the queue); see `runEmailPlay`. */
+  queueIds?: ReadonlyArray<number | null | undefined>;
   /** Called after each target completes, with the target's original index. */
   onProgress?: (index: number, draft: BreakupReviveDraft) => void;
 }
@@ -127,6 +131,7 @@ export async function runBreakupRevive(
       const send = await sendDraftedEmail({
         playName: PLAY_NAME,
         to: t.email,
+        queueId: opts.queueIds?.[index] ?? opts.queueId ?? null,
         draft,
         flags,
         prospectMeta: {

@@ -2029,6 +2029,19 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
   ) {
     opts.flags.push(TITLE_COMPANY_FLAG);
   }
+  // Nor does a redraft change their saved country: record it so a live drain holds immediately.
+  if (
+    !opts.dryRun &&
+    opts.flags.length > 0 &&
+    !opts.flags.some((f) => f.split(":")[0] === SKIPPED_COUNTRY_FLAG)
+  ) {
+    const existing = ledger.findProspectByEmail(opts.to);
+    const country = ledger.skippedCountry({ queueId: opts.queueId, prospectId: existing?.id });
+    if (country) {
+      opts.flags.push(`${SKIPPED_COUNTRY_FLAG}: ${describeSkippedCountry(country)}`);
+      logEvent("play.skipped_country", { play: opts.playName, to: opts.to, country }, "info");
+    }
+  }
   if (!opts.dryRun && opts.flags.length === 0) {
     // Pre-send dedupe: never send step-0 twice to the same (prospect, play).
     // Residual microsecond race between this read and recordSequenceEvent is
