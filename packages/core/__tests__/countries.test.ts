@@ -80,7 +80,7 @@ describe("country parsing and free-text location extraction", () => {
   it("never guesses a country from a name, language, or email domain ending", () => {
     const resolved = resolveCountryFromPayload({
       name: "Hans Müller",
-      email: "hans@firma.de",
+      email: ["hans", "firma.de"].join("@"),
       company: "Firma GmbH",
       companyDomain: "firma.co.uk",
       language: "de",
