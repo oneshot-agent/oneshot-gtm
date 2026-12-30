@@ -1,6 +1,8 @@
 import type {
   CallScriptStyle,
   CallTechnique,
+  CountriesConfig,
+  CountrySource,
   DecisionReason,
   Audience,
   NamedOffer,
@@ -192,6 +194,9 @@ export interface ProspectRecord {
   angle_approved_at?: string | null;
   /** When an angle revision was last proposed for review (#813); debounces re-synthesis like `angle_synthesized_at`. */
   angle_proposed_at?: string | null;
+  /** ISO code; NULL is unknown. Written by `saveCountry` only. */
+  country?: string | null;
+  country_source?: CountrySource | null;
   created_at: string;
 }
 
@@ -670,6 +675,8 @@ export interface OneShotConfig {
    * through `doNotContactOf`. Absent or empty: nobody is blocked.
    */
   doNotContact?: { domains?: string[]; companies?: string[] };
+  /** Countries to put first and to skip. Read through `countriesOf`. Absent or empty: no effect. */
+  countries?: CountriesConfig;
   /**
    * Which anchor an offer should rest on where the research allows a choice.
    * `prefer-product`: the writer leads with a goal of the prospect's own
@@ -1159,6 +1166,9 @@ export interface QueueRow {
   approved_revision?: number | null;
   /** How many times the row has been approved: one approved again since a read carries a higher count. A rejection or a return to review does not move it. */
   approval_write?: number;
+  /** ISO code; NULL is unknown. Written by `saveCountry` only. */
+  country?: string | null;
+  country_source?: CountrySource | null;
 }
 
 /** Who decided a queue row: `human` groups per-row and bulk clicks; `none` = undecided. */

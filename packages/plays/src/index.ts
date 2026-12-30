@@ -34,6 +34,7 @@ export {
   endLinkedInInvite,
   linkedInWaitingSince,
   liveInviteFromEvents,
+  liveLinkedInInvite,
   type LiveLinkedInInvite,
 } from "./_linkedin-invites.ts";
 export * from "./_run-play.ts";
@@ -87,6 +88,7 @@ export * from "./reply-options.ts";
 export * from "./code-answer.ts";
 export * from "./_linkedin-first-touch.ts";
 export {
+  connectionVoided,
   KNOWN_CONNECTION_MAX_AGE_DAYS,
   KNOWN_CONNECTION_SUBJECT,
   knownConnection,

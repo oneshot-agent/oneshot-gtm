@@ -518,5 +518,5 @@ export function enqueueScoredTarget(ledger: Ledger, input: ScoredEnqueueInput): 
       : stampFitReason(rest.playName, rest.payload, fitReason, fitReasonSource);
   const priority =
     rest.initialStatus === "rejected" ? null : safeScorePriority(rest.playName, payload);
-  return ledger.enqueueTarget({ ...rest, payload, priority });
+  return ledger.enqueueTarget({ ...rest, payload, priority, found: true });
 }

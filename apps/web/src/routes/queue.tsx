@@ -41,6 +41,7 @@ import { toast } from "sonner";
 import {
   blockingFlags,
   CADENCE_REVIEW_FLAG,
+  countryName,
   LIVE_ELSEWHERE_FLAG,
   isCallConversation,
   isQueueImportInProgress,
@@ -355,7 +356,12 @@ function RowSizeLabel({ size, signal }: { size: CompanySize; signal: string | nu
   const named = signal != null && /\blocations?\b/i.test(signal);
   const text = companySizeLabel(named ? (size.staff ? { staff: size.staff } : {}) : size);
   if (!text) return null;
-  return <span className="font-mono text-[10.5px] text-ink-faint"> · {text}</span>;
+  return (
+    <span className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-ink-faint">
+      {" "}
+      · {text}
+    </span>
+  );
 }
 
 interface EditingState {
@@ -1493,6 +1499,7 @@ export function QueueRow({
             ]
           : []),
         ...researchRows.filter((r) => r.key !== "listed as" && r.key !== "formerly"),
+        { key: "country", value: countryName(row.country) },
         ...(eventTitle
           ? [{ key: "event", value: eventRole ? `${eventTitle} · ${eventRole}` : eventTitle }]
           : []),
@@ -1549,14 +1556,23 @@ export function QueueRow({
         <IdentityCell
           identity={{ name, email, title, company, linkedinUrl, phone }}
           line2={
-            <>
+            <div className="flex min-w-0 items-baseline">
               {signalLabel ? (
-                <SignalLabel tone={eventPassed ? "blocked" : "muted"}>{signalLabel}</SignalLabel>
+                <SignalLabel className="min-w-0" tone={eventPassed ? "blocked" : "muted"}>
+                  {signalLabel}
+                </SignalLabel>
               ) : (
-                <span className="text-ink-faint">no signal on this row</span>
+                <span className="truncate text-ink-faint">no signal on this row</span>
               )}
               <RowSizeLabel size={size} signal={signalLabel} />
-            </>
+              <span
+                className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-ink-faint"
+                title="Country"
+              >
+                {" "}
+                · {countryName(row.country)}
+              </span>
+            </div>
           }
         />
         <td className="whitespace-nowrap py-[10px] pr-6 leading-4 text-ink-cream-2">
@@ -2299,15 +2315,17 @@ export function DraftSection({
   const staleDraft = draft != null && !draft.sent && draft.stale === true;
   const softHoldDetail = draft?.flags.some((f) => f.split(":")[0] === "live-elsewhere")
     ? "Held — this person is in a live sequence in another workspace. Send checks again and goes only once that sequence has ended."
-    : draft?.flags.includes("contacted-elsewhere")
-      ? "Held — another workspace emailed this person in the last 7 days. Send the reviewed draft as-is to override."
-      : draft?.flags.includes("weak-offer")
-        ? "Held — the offer was rated a weak fit when this draft was written. It has been rewritten, replaced or approved since; send the reviewed draft as-is."
-        : draft?.flags.includes("title-company-conflict")
-          ? "Held — their title named another employer when this draft was held. That has been fixed or confirmed since; send the reviewed draft as-is."
-          : draft?.flags.includes("ungrounded")
-            ? "Held — research found nothing on this person, so the draft leans on the company name. Read it once more; send as-is if it still holds up."
-            : "Held for review (event has passed) — send the reviewed draft as-is";
+    : draft?.flags.some((f) => f.split(":")[0] === "skipped-country")
+      ? "Held — their country was on the list of skipped countries. Send checks again and goes only if it no longer is."
+      : draft?.flags.includes("contacted-elsewhere")
+        ? "Held — another workspace emailed this person in the last 7 days. Send the reviewed draft as-is to override."
+        : draft?.flags.includes("weak-offer")
+          ? "Held — the offer was rated a weak fit when this draft was written. It has been rewritten, replaced or approved since; send the reviewed draft as-is."
+          : draft?.flags.includes("title-company-conflict")
+            ? "Held — their title named another employer when this draft was held. That has been fixed or confirmed since; send the reviewed draft as-is."
+            : draft?.flags.includes("ungrounded")
+              ? "Held — research found nothing on this person, so the draft leans on the company name. Read it once more; send as-is if it still holds up."
+              : "Held for review (event has passed) — send the reviewed draft as-is";
   const showSend = sender === "api" && status === "approved" && !(draft?.sent ?? false);
   const weakOffer = sendHold?.code === "weak-offer";
   const emailMismatch = sendHold?.code === "email-mismatch";

@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { SetupRequest } from "@oneshot-gtm/shared-types";
 import { api } from "../../api/client.ts";
@@ -21,6 +22,7 @@ export function useConfigSection<T extends Record<string, Primitive>>(opts: {
   /** Map the dirty keys onto the sparse request. Omitted keys stay untouched. */
   toRequest: (sent: Partial<T>) => SetupRequest;
   validate?: (values: T) => Partial<Record<keyof T, string | null>>;
+  alsoInvalidate?: QueryKey[];
   onDirtyChange: DirtyReporter;
 }): SectionDraft<T> & {
   errors: Partial<Record<keyof T, string>>;
@@ -54,7 +56,7 @@ export function useConfigSection<T extends Record<string, Primitive>>(opts: {
       for (const warning of res.warnings ?? []) toast.warning(warning);
     },
     refetch: [["setup"]],
-    alsoInvalidate: [["doctor"], ["home"]],
+    alsoInvalidate: [["doctor"], ["home"], ...(opts.alsoInvalidate ?? [])],
     onCommitted: (sent) => draft.commit(sent),
   });
   useReportDirty(opts.id, draft.dirty, opts.onDirtyChange);

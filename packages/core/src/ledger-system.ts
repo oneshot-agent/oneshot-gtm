@@ -160,7 +160,13 @@ export function sweepStalePendingResolution(db: Database, maxAgeMs: number): num
  */
 export function listColdProspects(
   db: Database,
-  opts: { minDaysSinceLastEvent: number; maxDaysSinceLastEvent: number; limit?: number },
+  opts: {
+    minDaysSinceLastEvent: number;
+    maxDaysSinceLastEvent: number;
+    limit?: number;
+    /** Left out before the limit, so skipped people never crowd out the rest. */
+    skipCountries?: readonly string[];
+  },
 ): Array<{
   id: number;
   name: string | null;
@@ -195,7 +201,9 @@ export function listColdProspects(
     FROM prospects p
     LEFT JOIN sequence_events s ON s.prospect_id = p.id
     LEFT JOIN cadence_state c ON c.prospect_id = p.id
-    WHERE ${contactAllowedClause(db)} AND NOT EXISTS (
+    WHERE ${contactAllowedClause(db)}
+      AND (p.country IS NULL OR p.country NOT IN (SELECT value FROM json_each(?)))
+      AND NOT EXISTS (
       SELECT 1 FROM cadence_state blocked
       WHERE blocked.prospect_id = p.id AND blocked.status = 'stopped'
         AND blocked.stop_reason IN ('not_a_fit', 'do_not_contact')
@@ -209,7 +217,12 @@ export function listColdProspects(
   `;
   return db
     .query(sql)
-    .all(opts.minDaysSinceLastEvent, opts.maxDaysSinceLastEvent, opts.limit ?? 50) as never;
+    .all(
+      JSON.stringify(opts.skipCountries ?? []),
+      opts.minDaysSinceLastEvent,
+      opts.maxDaysSinceLastEvent,
+      opts.limit ?? 50,
+    ) as never;
 }
 
 /** Atomically consume a signed webhook replay key. */

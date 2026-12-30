@@ -62,6 +62,7 @@ import {
   COMPANY_UNREAD_FLAG,
   LIVE_ELSEWHERE_FLAG,
   MISSING_CREDENTIALS_PREFIX,
+  SKIPPED_COUNTRY_FLAG,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import {
@@ -98,6 +99,7 @@ type DrainDraft = DraftedRow & {
     | typeof EMAIL_MISMATCH_FLAG
     | typeof TITLE_COMPANY_FLAG
     | typeof LIVE_ELSEWHERE_FLAG
+    | typeof SKIPPED_COUNTRY_FLAG
     | typeof COMPANY_UNREAD_FLAG
     | typeof FLAGGED_HOLD;
 };
@@ -126,7 +128,8 @@ export interface DrainOutcome {
    * active offer was rated a weak fit and nobody approved it; `no-offer`: no
    * offer could be written; `title-company-conflict`: their title names
    * another employer than the company; `live-elsewhere`: another workspace's sequence
-   * with them is live; `company-unread`: their company could not be read and
+   * with them is live; `skipped-country`: their country is on `countries.skip`;
+   * `company-unread`: their company could not be read and
    * the workspace writes no first email without it; `flagged`: any other send-time flag). They go back to
    * pending with their draft. `cadence-review` holds only follow-ups: the
    * intro was already sent, but its provenance is unproven or another cadence is live.
@@ -682,7 +685,7 @@ async function dispatchOneTarget(
   const drafted = firstDraft(result.drafted);
   // The send gate held it for its offer (a weak one, or none written), its
   // address (at none of their current companies), their title (at another
-  // employer) or another workspace's live
+  // employer), their country (skipped) or another workspace's live
   // sequence: back to pending for the founder, or every later drain would
   // redraft and hold it again.
   if (!drafted.sent) {
@@ -693,8 +696,9 @@ async function dispatchOneTarget(
         WEAK_OFFER_FLAG,
         NO_OFFER_FLAG,
         LIVE_ELSEWHERE_FLAG,
+        SKIPPED_COUNTRY_FLAG,
       ] as const
-    ).find((f) => drafted.flags.includes(f));
+    ).find((f) => drafted.flags.some((flag) => flag.split(":")[0] === f));
     if (hold) return { ...drafted, needsReview: true, hold };
     // Left approved, every later lease would pay for a redraft the same check stops.
     if (!opts.dryRun && heldForReview(row, drafted.flags))

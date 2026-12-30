@@ -167,6 +167,23 @@ Set it in `config.json` for the workspace or on one trigger. The trigger wins. A
 
 X is sent by hand: the row gets a DM draft of at most 280 characters. Copy it, send it on X, then **Mark sent**. A person is queued on X only when the finder already holds their handle.
 
+## Countries
+
+Two lists per workspace, under **Setup → Countries** or in `config.json`. Both are empty by default, which changes nothing:
+
+```json
+"countries": { "first": ["US", "GB"], "skip": ["DE"] }
+```
+
+- **Skip.** A finder does not queue people in these countries and keeps nothing about them, so a later run may look at them again. No first email or LinkedIn connection request goes to them; the refusal names the country. Sequences already running continue.
+- **First.** LinkedIn connection requests go to these countries first; see [LinkedIn](./linkedin.md#countries).
+
+A person's country is saved when their [research](#research) finishes: the location on their own profile, else their company's. A finder row that states a country, such as a CSV with a `Country` column, saves it when the row is added. A new row in a skipped country is removed again when its research finishes; a row you added yourself stays, and is held at Send. When the person changes company, a country that came from the company is unknown until the next research.
+
+Only a country field, or the last comma-separated part of a location, is read, as a whole name or code: `Austin, Texas` is the United States and `Houston` is unknown. So is a last part that is both a US state and a country, such as `Georgia` or `CA`. Nothing is guessed from a name, a language or an email domain. **Unknown** is shown on the queue row, is never skipped, and goes last for LinkedIn requests when `countries.first` is set (with both lists empty, ordering is unchanged). Rows from before this setting are unknown until they are researched again.
+
+`local-business`'s `locations` is separate: it chooses what to search for, this setting decides who is reached.
+
 ## Research
 
 Every qualified row is researched after the finder run, never behind a click. Reads made during the run count toward the trigger's `maxCostUsd`. If the run spends its cap before it reaches a row, or ends before reading it, the drain reads that company just before it writes the email, unless the row already has an offer or the finder's `productResearch` is off. The drain's read has its own $1 cap per row and does not count toward `maxCostUsd`. Prices are on the [pricing page](https://docs.oneshotagent.com/pricing).

@@ -25,7 +25,11 @@ import {
   outboundSendKey,
   productNameOf,
 } from "@oneshot-gtm/core";
-import { TITLE_COMPANY_FLAG } from "@oneshot-gtm/shared-types";
+import {
+  describeSkippedCountry,
+  SKIPPED_COUNTRY_FLAG,
+  TITLE_COMPANY_FLAG,
+} from "@oneshot-gtm/shared-types";
 import { complete, loadPrompt, tryParseJsonObject } from "@oneshot-gtm/intel";
 import { createHash } from "node:crypto";
 import { firstTouchContext, recordEmailFirstTouch } from "./_email-first-touch.ts";
@@ -1893,6 +1897,8 @@ export function emailMismatchHold(payload: unknown): boolean {
 export interface SendDraftedOpts {
   playName: string;
   to: string;
+  /** The queue row this first touch is for, when there is one: its saved country is checked. */
+  queueId?: number | null;
   draft: DraftedEmail;
   flags: string[];
   prospectMeta: {
@@ -2023,6 +2029,25 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
   ) {
     opts.flags.push(TITLE_COMPANY_FLAG);
   }
+  const toDomain = typeof opts.to === "string" ? emailDomain(opts.to) : undefined;
+  const toCtx = toDomain ? { to_domain: toDomain } : {};
+  // Nor does a redraft change their saved country: record it so a live drain holds immediately.
+  const skipConfigured = Array.isArray(cfg.countries?.skip)
+    ? cfg.countries.skip.length > 0
+    : Boolean(cfg.countries?.skip);
+  if (
+    !opts.dryRun &&
+    skipConfigured &&
+    opts.flags.length > 0 &&
+    !opts.flags.some((f) => f.split(":")[0] === SKIPPED_COUNTRY_FLAG)
+  ) {
+    const existing = ledger.findProspectByEmail(opts.to);
+    const country = ledger.skippedCountry({ queueId: opts.queueId, prospectId: existing?.id });
+    if (country) {
+      opts.flags.push(`${SKIPPED_COUNTRY_FLAG}: ${describeSkippedCountry(country)}`);
+      logEvent("play.skipped_country", { play: opts.playName, ...toCtx, country }, "info");
+    }
+  }
   if (!opts.dryRun && opts.flags.length === 0) {
     // Pre-send dedupe: never send step-0 twice to the same (prospect, play).
     // Residual microsecond race between this read and recordSequenceEvent is
@@ -2054,11 +2079,17 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
         opts.flags.push(LIVE_ELSEWHERE_FLAG);
         logEvent(
           "play.skipped_live_elsewhere",
-          { play: opts.playName, to: opts.to, workspace: live.workspace },
+          { play: opts.playName, ...toCtx, workspace: live.workspace },
           "info",
         );
         return { receiptIds: [], sent: false };
       }
+    }
+    const country = ledger.skippedCountry({ queueId: opts.queueId, prospectId: existing?.id });
+    if (country) {
+      opts.flags.push(`${SKIPPED_COUNTRY_FLAG}: ${describeSkippedCountry(country)}`);
+      logEvent("play.skipped_country", { play: opts.playName, ...toCtx, country }, "info");
+      return { receiptIds: [], sent: false };
     }
     // Prefer the fresh finder verdict over the stored audit verdict.
     // As in the cadence gate, only `reject` blocks; `unclear` and NULL fail open.
@@ -2069,24 +2100,24 @@ export async function sendDraftedEmail(opts: SendDraftedOpts): Promise<SendDraft
       opts.flags.push(OFF_ICP_FLAG);
       logEvent(
         "play.skipped_off_icp",
-        { play: opts.playName, to: opts.to, reason_120: why.slice(0, 120) },
+        { play: opts.playName, ...toCtx, reason_120: why.slice(0, 120) },
         "info",
       );
       return { receiptIds: [], sent: false };
     }
     if (opts.emailMismatch) {
       opts.flags.push(EMAIL_MISMATCH_FLAG);
-      logEvent("play.skipped_email_mismatch", { play: opts.playName, to: opts.to }, "info");
+      logEvent("play.skipped_email_mismatch", { play: opts.playName, ...toCtx }, "info");
       return { receiptIds: [], sent: false };
     }
     if (opts.titleConflict) {
       opts.flags.push(TITLE_COMPANY_FLAG);
-      logEvent("play.skipped_title_conflict", { play: opts.playName, to: opts.to }, "info");
+      logEvent("play.skipped_title_conflict", { play: opts.playName, ...toCtx }, "info");
       return { receiptIds: [], sent: false };
     }
     if (opts.weakOffer) {
       opts.flags.push(WEAK_OFFER_FLAG);
-      logEvent("play.skipped_weak_offer", { play: opts.playName, to: opts.to }, "info");
+      logEvent("play.skipped_weak_offer", { play: opts.playName, ...toCtx }, "info");
       return { receiptIds: [], sent: false };
     }
     // Track as in-flight for the WHOLE send-and-record span (SDK call →

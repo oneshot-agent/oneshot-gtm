@@ -1,6 +1,7 @@
 import {
   canonicalLinkedInProfileKey,
   CONTACT_TOUCH_WINDOW_MS,
+  countriesOf,
   currentWorkspaceName,
   getLedger,
   isDraining,
@@ -21,9 +22,11 @@ import {
   cadenceHold,
   cadenceSenderHold,
   cadenceSequence,
+  connectionVoided,
   draftConfigKeyer,
   getPriorStepsBulk,
   linkedInWaitingSince,
+  liveLinkedInInvite,
   nextStepInfo,
   playFollowupCount,
   previewCadenceStep,
@@ -42,6 +45,7 @@ import {
   employerRefusal,
   titleConflictNote,
 } from "@oneshot-gtm/plays";
+import { countryRank, requestsByRank } from "@oneshot-gtm/shared-types";
 import type {
   CadenceHeldElsewhere,
   CadenceCounts,
@@ -226,6 +230,7 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     businessAddress = getLedger().getMailAddress(`prospect:${row.prospect_id}`);
     page.mailAddressByProspect.set(row.prospect_id, businessAddress);
   }
+  const { first } = countriesOf(page.cfg ?? {});
   let heldElsewhere: CadenceHeldElsewhere | null = null;
   if (row.status === "active" && row.prospect_email) {
     const emailKey = row.prospect_email.trim().toLowerCase();
@@ -264,6 +269,19 @@ function toView(row: CadenceRow, page: PageReads): CadenceView {
     nextStepId: mailDraft ? null : (next?.stepId ?? null),
     nextStepLabel: next?.label ?? null,
     nextStepIsBreakup: next?.isBreakup ?? false,
+    ...(first.length > 0 &&
+    row.status === "active" &&
+    !mailDraft &&
+    (next?.stepId === "linkedin:invite" ||
+      (next?.channel === "linkedin" &&
+        connectionVoided(liveLinkedInInvite(row.prospect_id, row.play_name))))
+      ? {
+          inviteCountryRank: countryRank(
+            getLedger().savedCountry({ queueId: row.queue_id, prospectId: row.prospect_id }),
+            first,
+          ),
+        }
+      : {}),
     linkedinWaitingSince,
     linkedinInviteExpiresOn: inviteExpiresOn(linkedinWaitingSince, page.inviteTimeoutDays),
     followupCount,
@@ -510,7 +528,7 @@ export function listCadences(req: Request): Response {
     // Scope the tiles to the run too, so they describe the same filtered view.
     countRows = countRows.filter(inRun);
   }
-  const cadences = viewsForRows(rows);
+  const cadences = requestsByRank(viewsForRows(rows), (c) => c.inviteCountryRank);
   // A row waiting on its invite's acceptance is not overdue: nothing can be
   // sent until the person accepts. Nor is one whose mailbox is paused. The
   // listed rows already know; any other (none unless a filter hid it) is

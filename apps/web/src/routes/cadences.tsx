@@ -24,6 +24,7 @@ import {
   type CadenceStopReason,
   DEAL_OUTCOMES,
   type OutcomeRequest,
+  requestsByRank,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { api, ApiError, type EmployerConfirmation } from "../api/client.ts";
@@ -635,12 +636,15 @@ function CadencesPage() {
   // Nulls (no schedule) sort last. Replaces the current selection.
   const activeByDue = useMemo(
     () =>
-      selectableActive.toSorted((a, b) => {
-        if (a.nextDueAt === b.nextDueAt) return 0;
-        if (a.nextDueAt === null) return 1;
-        if (b.nextDueAt === null) return -1;
-        return a.nextDueAt < b.nextDueAt ? -1 : 1;
-      }),
+      requestsByRank(
+        selectableActive.toSorted((a, b) => {
+          if (a.nextDueAt === b.nextDueAt) return 0;
+          if (a.nextDueAt === null) return 1;
+          if (b.nextDueAt === null) return -1;
+          return a.nextDueAt < b.nextDueAt ? -1 : 1;
+        }),
+        (c) => c.inviteCountryRank,
+      ),
     [selectableActive],
   );
   const selectNextN = (n: number): void =>

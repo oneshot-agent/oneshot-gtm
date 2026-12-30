@@ -17,6 +17,7 @@ import {
   isCallTechnique,
   NAMED_OFFER_ID,
   NAMED_OFFER_LIMITS,
+  countryCode,
   saysPrice,
   type CallRecordMode,
   type CallScriptStyle,
@@ -357,6 +358,30 @@ export function doNotContactOf(cfg: { doNotContact?: unknown }): DoNotContactLis
     if (name && !companies.includes(name)) companies.push(name);
   }
   return { domains, companies };
+}
+
+/**
+ * The workspace's `countries` as ISO codes, from names or codes as written. An entry that is not a
+ * country is dropped, and one on both lists is only skipped.
+ */
+export function countriesOf(cfg: { countries?: unknown }): { first: string[]; skip: string[] } {
+  const raw = (cfg.countries ?? {}) as Record<string, unknown>;
+  const codes = (value: unknown): string[] => [
+    ...new Set(stringEntries(value).flatMap((entry) => countryCode(entry) ?? [])),
+  ];
+  const skip = codes(raw["skip"]);
+  return { first: codes(raw["first"]).filter((code) => !skip.includes(code)), skip };
+}
+
+let countriesMemo: { first: string[]; skip: string[] } | null = null;
+
+/**
+ * `countries` from the config file as it is now, for the ledger, which has no config in hand. While
+ * the file does not parse (caught mid-save) the last lists read or saved stay in force.
+ */
+export function currentCountries(): ReturnType<typeof countriesOf> {
+  readConfigOrDefault();
+  return countriesMemo ?? { first: [], skip: [] };
 }
 
 let doNotContactMemo: { stamp: string; list: DoNotContactList } | null = null;
@@ -767,6 +792,7 @@ export function loadConfigCached(): OneShotConfig {
 export function _resetConfigCacheForTests(): void {
   cachedConfig = null;
   configStatCache = null;
+  countriesMemo = null;
   secretsStatCache = null;
 }
 
@@ -786,6 +812,7 @@ function readConfigOrDefault(): OneShotConfig {
   const fp = fileFingerprint(CONFIG_PATH);
   if (!fp) {
     configStatCache = null;
+    countriesMemo = null;
     return { ...DEFAULTS };
   }
   if (configStatCache && configStatCache.key === fp) {
@@ -800,6 +827,7 @@ function readConfigOrDefault(): OneShotConfig {
     if (stored?.calls?.bridge?.provider === "twilio" && cfg.calls)
       cfg.calls = { ...cfg.calls, bridge: callsOf(cfg).bridge };
     configStatCache = { key: fp, cfg };
+    countriesMemo = countriesOf(cfg);
     return structuredClone(cfg);
   } catch {
     return { ...DEFAULTS };
@@ -875,8 +903,10 @@ function saveConfigUnlocked(cfg: OneShotConfig): void {
     // chmod may fail on Windows; the file is still in $HOME so reasonably scoped.
   }
   // Bust the read cache so loadConfigCached() reflects this write (same process).
+  // Keep countriesMemo populated so a mid-save parse error never clears skip lists.
   cachedConfig = null;
   configStatCache = null;
+  countriesMemo = countriesOf(cfg);
 }
 
 export function secretsPath(): string {

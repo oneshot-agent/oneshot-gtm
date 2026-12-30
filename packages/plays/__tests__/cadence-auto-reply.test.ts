@@ -163,6 +163,23 @@ describe("a 'left the company' auto-reply", () => {
     expect(ledger.getInboxReplyAutoClassification("m1")?.successor?.queueId).toBe(row.id);
   });
 
+  it("queues the successor with an unknown country, whatever the referrer's was", async () => {
+    const prospectId = seed();
+    const queueId = ledger.getCadence(prospectId, PLAY)!.queue_id!;
+    ledger.patchLiveQueuePayload({ id: queueId, patch: { address_country: "Germany" } });
+    ledger.saveCountry({ queueId, prospectId }, { country: "DE", source: "company" });
+    inboxEmails = [
+      auto(
+        "m1",
+        "Automatic reply",
+        "I no longer work for Halyard. Please contact Aino Lehto (aino.lehto@halyard.example).",
+      ),
+    ];
+    await pollInboxReplies();
+    const row = ledger.getQueueRowByDedupe(PLAY, "email:aino.lehto@halyard.example")!;
+    expect(ledger.savedCountry({ queueId: row.id })).toBeNull();
+  });
+
   it("does not queue a successor at another company's domain", async () => {
     seed();
     inboxEmails = [

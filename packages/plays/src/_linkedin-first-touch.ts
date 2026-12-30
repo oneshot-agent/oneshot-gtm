@@ -419,6 +419,14 @@ export interface SendLinkedInInviteInput {
   jobDeadlineAt?: number;
 }
 
+/** Whom the guard looks up. A cadence step goes by the queue row its cadence came from, as its country does. */
+function guardSubject(input: Pick<SendLinkedInInviteInput, "row" | "continuation">) {
+  if (!input.continuation) return { queueId: input.row.id };
+  const { prospectId } = input.continuation;
+  const cadence = getLedger().getCadence(prospectId, input.row.playName);
+  return { prospectId, queueId: cadence?.queue_id ?? null };
+}
+
 /** The invite guard for a row (or cadence step), as every invite runs it. */
 function inviteVerdict(
   input: SendLinkedInInviteInput,
@@ -427,7 +435,7 @@ function inviteVerdict(
   const p = input.row.payload;
   const override = p["icpOverride"];
   return canInviteOnLinkedInNow({
-    ...(input.continuation ? { prospectId: input.continuation.prospectId } : {}),
+    ...guardSubject(input),
     name: str(p, "name"),
     company: str(p, "company"),
     email: str(p, "email", "founderEmail"),
@@ -773,6 +781,9 @@ async function settleInvite(
       source: input.row.playName,
       source_profile_url: str(p, "sourceProfileUrl") ?? profile,
     });
+  if (!input.continuation && input.row.id > 0) {
+    ledger.setQueueProspectId?.(input.row.id, prospectId);
+  }
   ledger.recordLinkedInInviteEvent({
     prospectId,
     playName: input.row.playName,
@@ -846,7 +857,7 @@ export function recordKnownConnection(input: {
   const target = normalizeLinkedInProfile(profile);
   const override = p["icpOverride"];
   const verdict = canInviteOnLinkedInNow({
-    ...(input.continuation ? { prospectId: input.continuation.prospectId } : {}),
+    ...guardSubject(input),
     name: str(p, "name"),
     company: str(p, "company"),
     email: str(p, "email", "founderEmail"),
@@ -893,6 +904,9 @@ export function recordKnownConnection(input: {
           source: input.row.playName,
           source_profile_url: str(p, "sourceProfileUrl") ?? profile,
         });
+      if (!input.continuation && input.row.id > 0) {
+        ledger.setQueueProspectId?.(input.row.id, id);
+      }
       ledger.recordLinkedInInviteEvent({
         prospectId: id,
         playName: input.row.playName,

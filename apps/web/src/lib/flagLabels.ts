@@ -33,6 +33,7 @@ const NAMED: Record<string, string> = {
   "stale-event": "the event has passed",
   "contacted-elsewhere": "another workspace emailed them this week",
   "live-elsewhere": "in a live sequence in another workspace",
+  "skipped-country": "skipped country",
   ungrounded: "research found nothing on them; the draft leans on the company name",
   "email-at-former-employer": "their address is at a company they have left",
   "email-mismatch": "the address matches none of their current companies",
@@ -59,7 +60,7 @@ export function humanizeFlag(flag: string): string {
   if (kind === "banned-opener") return detail ? `banned opener, “${detail}”` : "banned opener";
   if (kind === "hard-ban") return detail ? `hard ban: ${detail}` : "hard ban";
   // The invite guard's detail names the workspace and play: kept as written.
-  if (kind === "live-elsewhere") return flag.slice(colon + 1).trim();
+  if (kind === "live-elsewhere" || kind === "skipped-country") return flag.slice(colon + 1).trim();
   const words = kind.replace(/-/g, " ");
   return detail ? `${words}: ${detail}` : words;
 }
@@ -93,6 +94,8 @@ export interface HeldOptions {
 export function flagAdvice(flag: string, opts: HeldOptions = {}): string {
   // Every send checks again: nothing on this page clears it sooner.
   if (flag.split(":")[0] === "live-elsewhere") return "send once their sequence there has ended";
+  if (flag.split(":")[0] === "skipped-country")
+    return "send only if the skipped countries on Setup change";
   // The sender must carry the thread before a fresh preview can clear the hold.
   if (flag === "no-thread") {
     return "restore the sender that sent the first email (never possible after a Smartlead API send), then regenerate the held preview; or reply from that mailbox yourself and stop the sequence";

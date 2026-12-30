@@ -148,6 +148,7 @@ import {
   isSizeBucket,
   payloadMatchesMetrics,
   type ProspectMetricFilter,
+  SKIPPED_COUNTRY_FLAG,
   TITLE_COMPANY_FLAG,
 } from "@oneshot-gtm/shared-types";
 import { jsonResponse } from "../server.ts";
@@ -436,6 +437,17 @@ export function toView(
     dedupeKey: row.dedupe_key,
     source: row.source,
     status: row.status,
+    country:
+      row.country ??
+      (row.prospect_id == null
+        ? null
+        : (() => {
+            try {
+              return getLedger().savedCountry({ prospectId: row.prospect_id });
+            } catch {
+              return null;
+            }
+          })()),
     foundAt: sqliteToIso(row.found_at),
     reviewedAt: row.reviewed_at,
     sentAt: row.sent_at,
@@ -3211,6 +3223,7 @@ export async function sendDraftRoute(
         sendDraftedEmail({
           playName: row.play_name,
           to: email,
+          queueId: id,
           draft: { subject, body },
           flags: sendFlags,
           ...queueFirstTouchFields(row, payload, email, parsed),
@@ -3303,6 +3316,24 @@ export async function sendDraftRoute(
           409,
           req,
         ),
+      );
+    }
+    const skipped = sendFlags.find((f) => f.startsWith(`${SKIPPED_COUNTRY_FLAG}:`));
+    if (skipped) {
+      const others = flags.filter((f) => !f.startsWith(SKIPPED_COUNTRY_FLAG));
+      holdRefusedDraft(ledger, {
+        id,
+        claimedAt,
+        parsed,
+        subject,
+        body,
+        flags: [...others, skipped],
+      });
+      release();
+      const error = `Send held: ${skipped.slice(SKIPPED_COUNTRY_FLAG.length + 1).trim()}.`;
+      return done(
+        "ok",
+        jsonResponse({ error, held: true, reason: SKIPPED_COUNTRY_FLAG }, 409, req),
       );
     }
     if (sendFlags.includes("off-icp")) {
