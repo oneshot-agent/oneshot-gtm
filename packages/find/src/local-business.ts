@@ -1393,6 +1393,7 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       knownEmail: person.bestWorkEmail,
       linkedinUrlHint: person.linkedinUrl,
       titleHint: person.title,
+      phoneHint: person.phone ?? null,
       skipPostVerifyEnrich: true,
       person: gatePerson(
         { name: person.fullName, company: name, roleText: person.title, evidence },
@@ -1830,12 +1831,15 @@ interface DomainPerson {
   title: string | null;
   bestWorkEmail: string | null;
   linkedinUrl: string | null;
+  phone?: string | null;
 }
 
 /** A row as a person to write to, or null when it carries no usable name. */
 function domainPerson(row: PersonResult): DomainPerson | null {
   const picked = pickNamedPerson([row]);
-  return picked ? { ...picked, linkedinUrl: row.linkedin_url?.trim() || null } : null;
+  return picked
+    ? { ...picked, linkedinUrl: row.linkedin_url?.trim() || null, phone: readPhone(row) }
+    : null;
 }
 
 /** The first named row matching a wanted title: most wanted title first, then row order. */

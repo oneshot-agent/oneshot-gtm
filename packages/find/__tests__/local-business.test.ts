@@ -1037,6 +1037,28 @@ describe("runLocalBusinessFinder — `local` engine (SDK localSearch)", () => {
     expect(out.enqueued).toBe(1);
   });
 
+  it("retains the direct person phone from domain search when skipping post-verify enrich, falling back to business phone otherwise", async () => {
+    nextLocalSearchResults = [baseBiz];
+    nextPeopleSearchResults = [
+      {
+        full_name: "Dana Rivera",
+        title: "Owner",
+        linkedin_url: "https://www.linkedin.com/in/dana-rivera",
+        phone: "+1-555-9999",
+      },
+    ];
+    const out = await runLocalBusinessFinder({
+      dryRun: false,
+      engine: "local",
+      industries: ["dental practice"],
+      locations: ["Austin, TX"],
+      yourEdge: "we set up online booking free",
+    });
+    expect(out.enqueued).toBe(1);
+    expect(enqueued[0]?.payload["phone"]).toBe("+1-555-9999");
+    expect(enqueued[0]?.payload["linkedinUrl"]).toBe("https://www.linkedin.com/in/dana-rivera");
+  });
+
   it("walks a business through the domain-only spine and enqueues the free-pilot businessType shape", async () => {
     nextLocalSearchResults = [baseBiz];
     // SDK 0.32 findEmail needs a person: the spine looks one up at the domain.
