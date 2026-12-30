@@ -507,6 +507,7 @@ export async function runLocalRegistryFinder(opts: LocalRegistryFinderOpts): Pro
         company: tradeName ?? record.name,
         evidence: `${record.sourceLabel}, matched ${record.matchedDateIso.slice(0, 10)}`,
       },
+      skipPostVerifyEnrich: true,
       fillGaps: opts.qualifyFillGaps ?? true,
     });
     result.costUsd += contact.costUsd;

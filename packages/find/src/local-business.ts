@@ -34,7 +34,7 @@ import {
 } from "./_team-page.ts";
 import { isOperatingTitle, isSupportingTitle, titleMatches } from "./_titles.ts";
 import { enqueueScoredTarget } from "./_priority-adapters.ts";
-import { persistRoleRejection, qualifyPostEnrich } from "./_qualify.ts";
+import { persistRoleRejection, qualifyPostEnrich, qualifyPreSpend } from "./_qualify.ts";
 import { isDuplicate } from "./_dedupe.ts";
 import { finderChannels } from "./_channels-context.ts";
 import { icpFilter, resolveIcp } from "./_filter.ts";
@@ -564,8 +564,29 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
         ...(gate.reason ? { icpVerdictReason: gate.reason } : {}),
       };
     } else {
+      // Stage A pre-spend role gate: reject an off-ICP title before paying for
+      // findEmail + verifyEmail + enrichProfile.
+      if (title) {
+        const preGate = await qualifyPreSpend({
+          icp,
+          person: { name: fullName, company, roleText: title, evidence: "peopleSearch match" },
+        });
+        if (preGate.action === "reject") {
+          result.droppedRole = (result.droppedRole ?? 0) + 1;
+          persistRoleRejection({
+            playName: PLAY_NAME,
+            dedupeKey,
+            payload: { name: fullName, company, title, businessType },
+            source: SOURCE,
+            reason: preGate.reason,
+            dryRun: opts.dryRun,
+          });
+          return "settled";
+        }
+      }
       // Lane 2: no email on the search result (or email isn't first): the normal
-      // resolve → verify → enrich → qualify spine every other finder uses.
+      // resolve → verify → enrich → qualify spine. When peopleSearch already
+      // returned title + linkedinUrl, skip the redundant post-verify enrichProfile.
       const contact = await resolveVerifyEnrichQualify({
         playName: PLAY_NAME,
         fullName,
@@ -575,7 +596,10 @@ export async function runLocalBusinessFinder(opts: LocalBusinessFinderOpts): Pro
           isDuplicate({ playName: dedupeScope, dedupeKey, prospectEmail: candEmail }),
         icp,
         person: { name: fullName, company, roleText: title, evidence: "peopleSearch match" },
+        titleHint: title,
+        phoneHint: readPhone(person),
         linkedinUrlHint: person.linkedin_url ?? null,
+        skipPostVerifyEnrich: true,
         fillGaps: opts.qualifyFillGaps ?? true,
         errKindPrefix: PLAY_NAME,
       });
@@ -1369,6 +1393,8 @@ async function runLocalEngine(opts: LocalBusinessFinderOpts): Promise<FinderResu
       knownEmail: person.bestWorkEmail,
       linkedinUrlHint: person.linkedinUrl,
       titleHint: person.title,
+      phoneHint: person.phone ?? null,
+      skipPostVerifyEnrich: true,
       person: gatePerson(
         { name: person.fullName, company: name, roleText: person.title, evidence },
         nameSource,
@@ -1805,12 +1831,15 @@ interface DomainPerson {
   title: string | null;
   bestWorkEmail: string | null;
   linkedinUrl: string | null;
+  phone?: string | null;
 }
 
 /** A row as a person to write to, or null when it carries no usable name. */
 function domainPerson(row: PersonResult): DomainPerson | null {
   const picked = pickNamedPerson([row]);
-  return picked ? { ...picked, linkedinUrl: row.linkedin_url?.trim() || null } : null;
+  return picked
+    ? { ...picked, linkedinUrl: row.linkedin_url?.trim() || null, phone: readPhone(row) }
+    : null;
 }
 
 /** The first named row matching a wanted title: most wanted title first, then row order. */

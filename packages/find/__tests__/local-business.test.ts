@@ -248,7 +248,7 @@ describe("runLocalBusinessFinder — lane routing on best_work_email", () => {
     expect(peopleSearchCalls).toHaveLength(1);
   });
 
-  it("falls back to resolveVerifyEnrichQualify when best_work_email is absent (lane 2)", async () => {
+  it("falls back to resolveVerifyEnrichQualify when best_work_email is absent (lane 2), skipping redundant post-verify enrich when title + linkedin_url are already present", async () => {
     nextPeopleSearchResults = [{ ...basePerson }];
     const out = await runLocalBusinessFinder({
       dryRun: false,
@@ -260,8 +260,40 @@ describe("runLocalBusinessFinder — lane routing on best_work_email", () => {
     expect(verifyEmailCalls).toEqual(["resolved@acme.dev"]);
     expect(out.enqueued).toBe(1);
     expect(enqueued[0]?.payload["email"]).toBe("resolved@acme.dev");
-    // search cost + findEmail + verify + enrich, all real per-candidate spend.
+    expect(enqueued[0]?.payload["linkedinUrl"]).toBe("https://www.linkedin.com/in/dana-rivera");
+    // search cost + findEmail + verify — no second enrichProfile credit since title + linkedin_url came from peopleSearch.
+    expect(out.costUsd).toBeCloseTo(0.01 + 0.005 + 0.006, 5);
+  });
+
+  it("still runs post-verify enrich in lane 2 when linkedin_url is absent from peopleSearch", async () => {
+    const { linkedin_url: _, ...withoutLinkedin } = basePerson;
+    nextPeopleSearchResults = [withoutLinkedin];
+    const out = await runLocalBusinessFinder({
+      dryRun: false,
+      jobTitles: ["Owner"],
+      yourEdge: "free setup",
+    });
+
+    expect(findEmailCalls).toEqual(["riverahvac.example"]);
+    expect(verifyEmailCalls).toEqual(["resolved@acme.dev"]);
+    expect(out.enqueued).toBe(1);
     expect(out.costUsd).toBeCloseTo(0.01 + 0.005 + 0.006 + 0.005, 5);
+  });
+
+  it("rejects an off-ICP title in lane 2 before paying for findEmail or verifyEmail", async () => {
+    personVerdict = "reject";
+    nextPeopleSearchResults = [{ ...basePerson, title: "Dental Hygienist" }];
+    const out = await runLocalBusinessFinder({
+      dryRun: false,
+      jobTitles: ["Owner"],
+      yourEdge: "free setup",
+    });
+
+    expect(findEmailCalls).toHaveLength(0);
+    expect(verifyEmailCalls).toHaveLength(0);
+    expect(out.droppedRole).toBe(1);
+    expect(out.enqueued).toBe(0);
+    expect(out.costUsd).toBeCloseTo(0.01, 5);
   });
 });
 
@@ -1003,6 +1035,28 @@ describe("runLocalBusinessFinder — `local` engine (SDK localSearch)", () => {
     }
     expect(companySearchCalls).toHaveLength(0);
     expect(out.enqueued).toBe(1);
+  });
+
+  it("retains the direct person phone from domain search when skipping post-verify enrich, falling back to business phone otherwise", async () => {
+    nextLocalSearchResults = [baseBiz];
+    nextPeopleSearchResults = [
+      {
+        full_name: "Dana Rivera",
+        title: "Owner",
+        linkedin_url: "https://www.linkedin.com/in/dana-rivera",
+        phone: "+1-555-9999",
+      },
+    ];
+    const out = await runLocalBusinessFinder({
+      dryRun: false,
+      engine: "local",
+      industries: ["dental practice"],
+      locations: ["Austin, TX"],
+      yourEdge: "we set up online booking free",
+    });
+    expect(out.enqueued).toBe(1);
+    expect(enqueued[0]?.payload["phone"]).toBe("+1-555-9999");
+    expect(enqueued[0]?.payload["linkedinUrl"]).toBe("https://www.linkedin.com/in/dana-rivera");
   });
 
   it("walks a business through the domain-only spine and enqueues the free-pilot businessType shape", async () => {
