@@ -3701,6 +3701,7 @@ function invitesByCountry<T>(items: readonly T[], cadenceOf: (item: T) => BatchI
 function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   const out = new Map<string, string>();
   const ledger = getLedger();
+  const first = countriesOf(loadConfig()).first.length > 0;
   const invites: Array<{ item: BatchItem; key: string; dueAt: string | null }> = [];
   for (const item of items) {
     const cadence = ledger.getCadence(item.prospectId, item.playName);
@@ -3711,7 +3712,9 @@ function invitesHeldBack(items: BatchItem[]): Map<string, string> {
     } catch {
       continue;
     }
-    const replacement = isVoidedConnectionReplacement(item.prospectId, item.playName, next);
+    // Counted only when countries order the invites; without them the batch is unchanged.
+    const replacement =
+      first && isVoidedConnectionReplacement(item.prospectId, item.playName, next);
     if (next?.stepId !== CONTINUATION_INVITE_ID && !replacement) continue;
     if (!replacement && knownConnection(cadence.prospect_linkedin_url)) continue;
     invites.push({ item, key: `${item.prospectId}|${item.playName}`, dueAt: cadence.next_due_at });
@@ -3720,7 +3723,6 @@ function invitesHeldBack(items: BatchItem[]): Map<string, string> {
   const account = linkedInOutreachAccount();
   const left = account ? invitesLeftToday(account.accountId) : null;
   if (left === null || invites.length <= left) return out;
-  const first = countriesOf(loadConfig()).first.length > 0;
   const reason =
     left === 0
       ? "held back: no LinkedIn invites left today; preview it tomorrow"
@@ -5410,7 +5412,11 @@ function continuationInviteRow(
  * claim is the one the guard would see, and the send path resumes that job
  * instead of inviting again.
  */
-function continuationInviteVerdict(prospectId: number, playName?: string): LinkedInGuardVerdict {
+function continuationInviteVerdict(
+  prospectId: number,
+  playName?: string,
+  queueId = playName ? getLedger().getCadence(prospectId, playName)?.queue_id : null,
+): LinkedInGuardVerdict {
   if (
     playName &&
     getLedger()
@@ -5423,6 +5429,7 @@ function continuationInviteVerdict(prospectId: number, playName?: string): Linke
   if (!prospect) return { ok: false, reason: "guard-unavailable", detail: "prospect not found" };
   return canInviteOnLinkedInNow({
     prospectId,
+    queueId: queueId ?? null,
     name: prospect.name || null,
     company: prospect.company || null,
     email: prospect.email,
@@ -5504,7 +5511,7 @@ export function continueCadencesOntoLinkedIn(
       skip("replied");
       continue;
     }
-    const verdict = continuationInviteVerdict(c.prospect_id);
+    const verdict = continuationInviteVerdict(c.prospect_id, undefined, c.queue_id);
     if (!verdict.ok) {
       skip(verdict.reason);
       continue;

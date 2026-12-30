@@ -71,7 +71,8 @@ export function saveCountry(db: Database, who: CountryOf, read: CountryRead): vo
       prospectId,
     );
   });
-  save();
+  // Takes the write lock before reading: a read upgraded while another process writes fails without waiting.
+  save.immediate();
 }
 
 /** The only reader: the queue row's saved country, and the prospect's when the row has none. */

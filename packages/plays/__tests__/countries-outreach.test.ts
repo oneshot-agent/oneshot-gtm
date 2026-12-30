@@ -421,8 +421,14 @@ describe("LinkedIn requests on Cadences", () => {
     const frReplacement = { prospectId: frVoidedId, playName };
     const usContinuation = due("alex", "US", 2);
 
-    countries({ first: ["US"] });
     invitesLeft = 1;
+    const plain = await previewCadenceStepBatch([frReplacement, usContinuation]);
+    expect(plain.map((r) => r.heldBack ?? false)).toEqual([false, false]);
+    for (const { prospectId } of [frReplacement, usContinuation]) {
+      ledger.clearCadenceDraft({ prospectId, playName });
+    }
+
+    countries({ first: ["US"] });
     const held = await previewCadenceStepBatch([frReplacement, usContinuation]);
     expect(held.find((r) => r.prospectId === usContinuation.prospectId)?.ok).toBe(true);
     expect(held.find((r) => r.prospectId === frReplacement.prospectId)).toMatchObject({
@@ -514,6 +520,31 @@ describe("LinkedIn requests on Cadences", () => {
     expect(order()).toEqual(["alex", "morgan", "claire", "dana"]);
     countries({ skip: ["US"] });
     expect(order()).toEqual(["claire", "dana"]);
+  });
+
+  it.each([
+    ["DE", ["morgan"]],
+    ["US", []],
+  ])("skipping %s goes by the queue row's US, not the prospect's DE", async (skip, sent) => {
+    const prospectId = prospect("morgan", "DE");
+    const queueId = ledger.enqueueTarget({
+      playName,
+      payload: personAt("morgan"),
+      dedupeKey: "morgan-skip-row",
+      source: "find:repo-interest",
+    })!;
+    ledger.saveCountry({ queueId }, { country: "US", source: "company" });
+    ledger.setQueueProspectId(queueId, prospectId);
+    sentIntro(prospectId, playName);
+    enrollInCadence({ prospectId, playName, queueId });
+    const nextDueAt = "2000-01-02T00:00:00.000Z";
+    ledger.advanceCadence({ prospectId, playName, newStep: 1, nextDueAt });
+    const batch = [{ prospectId, playName }];
+    // Drafted before the setting, so the send path's own guard decides too.
+    await previewCadenceStepBatch(batch);
+    countries({ skip: [skip] });
+    await sendCadenceStepBatch(batch, undefined, linkedIn);
+    expect(invites).toEqual(sent);
   });
 
   it("prefers the cadence's linked queue row country over the prospect's country when ranking", async () => {

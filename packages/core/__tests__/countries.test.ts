@@ -11,6 +11,7 @@ import {
   currentCountries,
   saveConfig,
 } from "../src/config.ts";
+import { saveCountry } from "../src/ledger-country.ts";
 import { ProspectStore } from "../src/ledger-prospects.ts";
 import { Ledger } from "../src/ledger.ts";
 import { canInviteOnLinkedIn } from "../src/linkedin-guard.ts";
@@ -55,6 +56,74 @@ const saved = (id: number | null) => {
   const row = ledger.getQueueRow(id!)!;
   return [row.country, row.country_source];
 };
+
+describe("saving and searching", () => {
+  it("waits for another process writing the ledger instead of failing between its read and its write", () => {
+    const prospectId = ledger.upsertProspect({
+      name: "Ada Low",
+      email: "ada@acme.dev",
+      source: "t",
+    });
+    const { db } = ledger as unknown as { db: Database };
+    const other = new Database(join(home, "ledger.sqlite"));
+    other.run("PRAGMA busy_timeout = 0");
+    let refused = 0;
+    const contended = {
+      transaction: db.transaction.bind(db),
+      query(sql: string) {
+        const found = db.query(sql);
+        if (!sql.startsWith("SELECT")) return found;
+        return {
+          get(...args: never[]) {
+            const row = found.get(...args);
+            try {
+              other.run("UPDATE prospects SET company = 'Acme'");
+            } catch {
+              refused++;
+            }
+            return row;
+          },
+        };
+      },
+    } as unknown as Database;
+    try {
+      saveCountry(contended, { prospectId }, { country: "DE", source: "company" });
+    } finally {
+      other.close();
+    }
+    expect(refused).toBe(1);
+    expect(ledger.savedCountry({ prospectId })).toBe("DE");
+  });
+
+  it("leaves skipped countries out of cold prospects before the limit", () => {
+    const { db } = ledger as unknown as { db: Database };
+    const cold = (name: string, country: string | null, days: number) => {
+      const prospectId = ledger.upsertProspect({ name, email: `${name}@acme.dev`, source: "t" });
+      if (country) ledger.saveCountry({ prospectId }, { country, source: "profile" });
+      ledger.recordSequenceEvent({
+        prospectId,
+        playName: "show-hn",
+        stepIndex: 0,
+        channel: "email",
+        status: "sent",
+      });
+      db.query(
+        "UPDATE sequence_events SET created_at = datetime('now', ?) WHERE prospect_id = ?",
+      ).run(`-${days} days`, prospectId);
+    };
+    cold("dieter", "DE", 89);
+    cold("dora", "DE", 88);
+    cold("ann", "US", 70);
+    cold("sam", null, 65);
+    const found = () =>
+      ledger
+        .listColdProspects({ minDaysSinceLastEvent: 60, maxDaysSinceLastEvent: 90, limit: 2 })
+        .map((p) => p.name);
+    expect(found()).toEqual(["dieter", "dora"]);
+    countries({ skip: ["DE"] });
+    expect(found()).toEqual(["ann", "sam"]);
+  });
+});
 
 describe("reading a location", () => {
   it.each([

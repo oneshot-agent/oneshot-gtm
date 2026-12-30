@@ -2086,7 +2086,7 @@ export class Ledger {
     phone: string | null;
     last_event_at: string | null;
   }> {
-    return sysListColdProspects(this.db, opts);
+    return sysListColdProspects(this.db, { ...opts, skipCountries: currentCountries().skip });
   }
 
   recordSequenceEvent(input: {
