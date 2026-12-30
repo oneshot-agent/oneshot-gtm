@@ -217,6 +217,8 @@ export function ProspectOffer({
       void qc.invalidateQueries({ queryKey: ["call-brief"] });
       // The dial panel's offer picker sends an index into this list: it is read again.
       void qc.resetQueries({ queryKey: ["call-offer"] });
+      // An open draft history must drop a draft the offer change removed.
+      void qc.invalidateQueries({ queryKey: ["queue-drafts", rowId] });
       void qc.invalidateQueries({ queryKey: ["queue"] });
       if (result.redrafted === null)
         toast.success("offer saved · the call brief is written from it");

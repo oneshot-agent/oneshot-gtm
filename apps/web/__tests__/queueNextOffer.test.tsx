@@ -144,14 +144,15 @@ describe("queue Next offer", () => {
     for (let index = 0; index < candidates.length; index++) {
       offerBlock({ offer: candidates[index], offerCandidates: candidates });
       click(NEXT);
-      // Two refreshes per change: the call briefs, then the row.
-      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes((index + 1) * 2));
+      // Three refreshes per change: the call briefs, draft history, then the row.
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes((index + 1) * 3));
       expect(api.setQueueOffer).toHaveBeenLastCalledWith(5, { select: (index + 1) % 5 });
     }
     expect(calls).toEqual(Array.from({ length: 5 }, () => ["select", "redraft"]).flat());
     expect(api.regenerateDraft).toHaveBeenLastCalledWith(5);
     expect(JSON.stringify(candidates)).toBe(original);
     expect(refresh).toHaveBeenCalledWith({ queryKey: ["call-brief"] });
+    expect(refresh).toHaveBeenCalledWith({ queryKey: ["queue-drafts", 5] });
     expect(refresh).toHaveBeenLastCalledWith({ queryKey: ["queue"] });
     expect(toast.success).toHaveBeenCalledWith("offer saved · draft rewritten around it, not sent");
   });
@@ -170,6 +171,7 @@ describe("queue Next offer", () => {
       ),
     );
     expect(refresh).toHaveBeenCalledWith({ queryKey: ["queue"] });
+    expect(refresh).toHaveBeenCalledWith({ queryKey: ["queue-drafts", 5] });
     expect(toast.success).not.toHaveBeenCalled();
     // An email row's draft was removed with the old offer: none carries it.
     offerBlock(base.payload, true, true);
@@ -195,12 +197,13 @@ describe("queue Next offer", () => {
     }));
     offerBlock({ offer: labelled[0], offerCandidates: labelled });
     click(NEXT);
-    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(3));
+    expect(refresh).toHaveBeenCalledWith({ queryKey: ["queue-drafts", 5] });
     expect(api.setQueueOffer).toHaveBeenLastCalledWith(5, { select: 3 });
     const allWeak = candidates.map((c) => ({ ...c, relevance: "weak" as const }));
     offerBlock({ offer: allWeak[0], offerCandidates: allWeak });
     click(NEXT);
-    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(6));
     expect(api.setQueueOffer).toHaveBeenLastCalledWith(5, { select: 1 });
   });
 

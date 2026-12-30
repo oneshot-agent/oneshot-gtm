@@ -363,7 +363,14 @@ describe("POST /api/queue/:id/read-profile", () => {
       costUsd: 0.01,
       cached: false,
     });
-    expect(await (await post()).json()).toMatchObject({ roleChanged: true, redrafted: true });
+    expect(await (await post()).json()).toEqual({
+      read: true,
+      skipped: null,
+      roleChanged: true,
+      redrafted: false,
+      offerRewritten: true,
+      outcome: "patched",
+    });
     expect(state.offerCalls).toEqual([5]);
     expect(state.draftCalls).toEqual([]);
   });
@@ -378,7 +385,14 @@ describe("POST /api/queue/:id/read-profile", () => {
       costUsd: 0.01,
       cached: false,
     });
-    expect(await (await post()).json()).toMatchObject({ roleChanged: true, redrafted: true });
+    expect(await (await post()).json()).toEqual({
+      read: true,
+      skipped: null,
+      roleChanged: true,
+      redrafted: false,
+      offerRewritten: true,
+      outcome: "patched",
+    });
     expect(state.draftCalls).toEqual([]);
   });
 
