@@ -440,3 +440,31 @@ describe("resolveAndVerifyContact — circuit breaker on platform errors", () =>
     expect(findCalls).toBe(5); // 3 + 1 success + 1 error, all real calls (never short-circuited)
   });
 });
+
+describe("resolveAndVerifyContact — preserves profile fields from domain peopleSearch", () => {
+  it("carries linkedinUrl and phone off the matched search row", async () => {
+    nextPeople = [
+      {
+        full_name: "Maya Patel",
+        title: "Practice Owner",
+        linkedin_url: "https://www.linkedin.com/in/maya-patel",
+        phone: "+1-555-0100",
+        best_work_email: "maya@acme.dev",
+      },
+    ];
+    const res = await resolveAndVerifyContact({
+      playName: "t",
+      fullName: null,
+      companyDomain: "acme.dev",
+      allowMissingFullName: true,
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      email: "maya@acme.dev",
+      fullName: "Maya Patel",
+      title: "Practice Owner",
+      linkedinUrl: "https://www.linkedin.com/in/maya-patel",
+      phone: "+1-555-0100",
+    });
+  });
+});

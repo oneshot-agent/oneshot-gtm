@@ -27,7 +27,7 @@ import { isCircuitOpen, recordResolutionOutcome } from "./_breaker.ts";
 import { isDudDomain, shouldSkipFindEmail } from "./_findemail-prescreen.ts";
 import { safeFindEmail, safePeopleSearch, safeVerifyEmail } from "./_sdk-safe.ts";
 import { assertHoldsAllowSpend, skippedHeld, wasHeld } from "./_held.ts";
-import { enrichVerifiedContact } from "./_enrich.ts";
+import { enrichVerifiedContact, type EnrichedContact } from "./_enrich.ts";
 import type { PersonCandidate, PersonVerdict } from "./_filter.ts";
 import { qualifyPostEnrich } from "./_qualify.ts";
 import {
@@ -51,6 +51,10 @@ export type ContactResolution =
       fullName: string | null;
       /** Job title the domain person-lookup surfaced, when that path ran. */
       title?: string | null;
+      /** LinkedIn URL the domain person-lookup surfaced, when that path ran. */
+      linkedinUrl?: string | null;
+      /** Phone number the domain person-lookup surfaced, when that path ran. */
+      phone?: string | null;
       /** Set when the name came from the company's own website, not the people index. */
       nameSource?: NameSource;
       costUsd: number;
@@ -115,6 +119,8 @@ async function resolvePrimaryContact(args: {
   let email: string;
   let fullName = args.fullName;
   let title: string | null = null;
+  let linkedinUrl: string | null = null;
+  let phone: string | null = null;
   let nameSource: NameSource | null = null;
 
   if (args.knownEmail) {
@@ -159,11 +165,14 @@ async function resolvePrimaryContact(args: {
         return { ok: false, reason: "platform-error", costUsd };
       }
       recordResolutionOutcome(false);
-      const person = pickNamedPerson(people.result.results as PersonResult[]);
-      if (person) {
+      const row = pickNamedPersonRow(people.result.results as PersonResult[]);
+      const person = row ? namedPerson(row) : null;
+      if (person && row) {
         fullName = person.fullName;
         title = person.title;
         lookedUpEmail = person.bestWorkEmail;
+        linkedinUrl = row.linkedin_url?.trim() || null;
+        phone = row.phone?.trim() || row.fullphone?.[0]?.fullphone?.trim() || null;
       } else {
         // The index names no one: the company's own team page may.
         const site = await findTeamPageContact({
@@ -248,6 +257,8 @@ async function resolvePrimaryContact(args: {
     email,
     fullName,
     ...(title ? { title } : {}),
+    ...(linkedinUrl ? { linkedinUrl } : {}),
+    ...(phone ? { phone } : {}),
     ...(nameSource ? { nameSource } : {}),
     costUsd,
   };
@@ -670,6 +681,14 @@ export async function resolveVerifyEnrichQualify(args: {
    * post-verify enrichment title, since it came from the richer lookup.
    */
   titleHint?: string | null;
+  /** Phone number already present on the upstream search row, if any. */
+  phoneHint?: string | null;
+  /**
+   * Skip the post-verify `enrichProfile({ email })` call when the candidate
+   * already carries both a title and a LinkedIn URL from an upstream people
+   * search, avoiding a second credit spend right after `findEmail`.
+   */
+  skipPostVerifyEnrich?: boolean;
   /**
    * Forwarded to `resolveAndVerifyContact` / `shouldSkipFindEmail`: opt in
    * only when the caller has no owner/operator name on the source record at
@@ -882,15 +901,29 @@ async function qualifyViaEmail(
   let costUsd = contact.costUsd;
   if (!contact.ok) return { ok: false, reason: contact.reason, costUsd };
 
-  args.assertActive?.();
-  const enr = await enrichVerifiedContact(contact.email, {
-    playName: args.playName,
-    errKindPrefix: args.errKindPrefix ?? args.playName,
-    propagatePaymentHolds: args.propagatePaymentHolds,
-  });
-  costUsd += enr.costUsd;
-  args.onCost?.(enr.costUsd);
-  if (enr.held) return { ok: false, reason: "held", costUsd };
+  const knownTitle = args.titleHint ?? contact.title ?? null;
+  const knownLinkedinUrl = args.linkedinUrlHint ?? contact.linkedinUrl ?? null;
+  const knownPhone = args.phoneHint ?? contact.phone ?? null;
+
+  let enr: EnrichedContact = {
+    phone: null,
+    linkedinUrl: null,
+    title: null,
+    summary: null,
+    costUsd: 0,
+    receiptId: null,
+  };
+  if (!(args.skipPostVerifyEnrich && knownTitle && knownLinkedinUrl)) {
+    args.assertActive?.();
+    enr = await enrichVerifiedContact(contact.email, {
+      playName: args.playName,
+      errKindPrefix: args.errKindPrefix ?? args.playName,
+      propagatePaymentHolds: args.propagatePaymentHolds,
+    });
+    costUsd += enr.costUsd;
+    args.onCost?.(enr.costUsd);
+    if (enr.held) return { ok: false, reason: "held", costUsd };
+  }
 
   args.assertActive?.();
   const gate = await qualifyPostEnrich({
@@ -903,9 +936,9 @@ async function qualifyViaEmail(
       { ...args.person, name: contact.fullName ?? args.person.name },
       contact.nameSource ?? null,
     ),
-    enrichedTitle: args.titleHint ?? contact.title ?? enr.title,
+    enrichedTitle: knownTitle ?? enr.title,
     enrichedSummary: enr.summary,
-    linkedinUrl: enr.linkedinUrl ?? args.linkedinUrlHint ?? null,
+    linkedinUrl: enr.linkedinUrl ?? knownLinkedinUrl,
     fillGaps: args.fillGaps ?? true,
     playName: args.playName,
     errKindPrefix: args.errKindPrefix ?? args.playName,
@@ -937,9 +970,9 @@ async function qualifyViaEmail(
     emailSource: contact.emailSource,
     ...(contact.nameSource ? { nameSource: contact.nameSource } : {}),
     fullName: contact.fullName,
-    phone: enr.phone,
-    linkedinUrl: enr.linkedinUrl,
-    title: gate.roleText ?? enr.title,
+    phone: enr.phone ?? knownPhone,
+    linkedinUrl: enr.linkedinUrl ?? knownLinkedinUrl,
+    title: gate.roleText ?? knownTitle ?? enr.title,
     // `reject` and `transient` returned above, so what reaches here is a
     // settled pass or an unresolved unclear. Both worth persisting.
     verdict: gate.verdict === "transient" ? "unclear" : gate.verdict,
