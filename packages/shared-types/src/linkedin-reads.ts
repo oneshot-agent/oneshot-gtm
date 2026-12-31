@@ -43,8 +43,10 @@ export interface ReadProfileResult {
   skipped: LiveReadSkipView | null;
   /** The read changed the current role or company the offer and draft were written against. */
   roleChanged: boolean;
-  /** The row's offer and draft were regenerated because the role changed. */
+  /** The row's draft was regenerated because the role changed. */
   redrafted: boolean;
+  /** The offer was rewritten because the role changed, but the row had no draft to rewrite. */
+  offerRewritten?: boolean;
   /** The offer was rewritten and the old draft went with it, but no new draft could be written. */
   draftRemoved?: boolean;
   /** What the write did: `rejected` when the re-judge rejected a pending row as off-ICP. */

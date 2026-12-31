@@ -130,7 +130,7 @@ async function readRowProfile(row: QueueRow): Promise<ReadProfileResult> {
   const fresh = ledger.getQueueRow(row.id);
   const roleChanged =
     applied.outcome !== "skipped" && changedRole(before, roleOf(parsePayload(fresh?.payload_json)));
-  const { redrafted, draftRemoved } =
+  const { redrafted, draftRemoved, offerRewritten } =
     roleChanged && applied.outcome === "patched" && fresh
       ? await redraftForRole(fresh)
       : { redrafted: false, draftRemoved: false };
@@ -155,6 +155,7 @@ async function readRowProfile(row: QueueRow): Promise<ReadProfileResult> {
     skipped: skip,
     roleChanged,
     redrafted,
+    ...(offerRewritten ? { offerRewritten: true } : {}),
     ...(draftRemoved ? { draftRemoved: true } : {}),
     outcome: applied.outcome,
     ...(reason ? { reason } : {}),
@@ -199,7 +200,7 @@ function changedRole(
  */
 async function redraftForRole(
   row: QueueRow,
-): Promise<{ redrafted: boolean; draftRemoved: boolean }> {
+): Promise<{ redrafted: boolean; draftRemoved: boolean; offerRewritten?: boolean }> {
   const none = { redrafted: false, draftRemoved: false };
   const payload = parsePayload(row.payload_json);
   const offer = payload["offer"];
@@ -230,7 +231,9 @@ async function redraftForRole(
     // play whose offer could not be rewritten never reports it.
     const offerOk = !playMakesOffer(row.play_name) || offerWritten;
     if (queueDraftAbsent(row.last_draft_json))
-      return { redrafted: offerWritten, draftRemoved: false };
+      return offerWritten
+        ? { redrafted: false, offerRewritten: true, draftRemoved: false }
+        : { redrafted: false, draftRemoved: false };
     const drafted = await regenerateQueueDraft(row.id, { discardReason: "redraft" });
     if (drafted.status !== 200) {
       const error = "error" in drafted.body ? drafted.body.error : `status ${drafted.status}`;

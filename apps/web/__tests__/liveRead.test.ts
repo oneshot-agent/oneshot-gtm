@@ -153,6 +153,14 @@ describe("liveReadNotice", () => {
     ).toMatchObject({ tone: "muted", text: expect.stringMatching(/rewritten, not sent/) });
   });
 
+  it("says only the offer was rewritten when the row had no draft", () => {
+    expect(
+      liveReadNotice(
+        result({ read: true, roleChanged: true, offerRewritten: true, outcome: "patched" }),
+      ),
+    ).toEqual({ tone: "muted", text: "LinkedIn shows a new role · offer rewritten, not sent" });
+  });
+
   it("says the old draft was removed when no new one could be written, in privacy mode too", () => {
     const notice = liveReadNotice(
       result({ read: true, roleChanged: true, draftRemoved: true, outcome: "patched" }),
