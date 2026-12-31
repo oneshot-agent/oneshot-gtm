@@ -882,6 +882,7 @@ describe("wallet balance check", () => {
 describe("x credentials check", () => {
   beforeEach(() => {
     delete process.env["TWITTERAPI_IO_KEY"];
+    delete process.env["XDATAAPI_KEY"];
     delete process.env["X_API_KEY"];
     delete process.env["X_API_SECRET"];
     delete process.env["X_ACCESS_TOKEN"];
@@ -929,7 +930,7 @@ describe("x credentials check", () => {
   });
 
   describe("twitterapiio engine", () => {
-    it("pass: single TWITTERAPI_IO_KEY set", async () => {
+    it("warn: twitterapi.io stopped, even with its key set", async () => {
       process.env["TWITTERAPI_IO_KEY"] = "tio_test_key";
       ledgerMock.listTriggers = () => [
         {
@@ -940,22 +941,40 @@ describe("x credentials check", () => {
       ];
       const checks = await runDoctor();
       const hit = checks.find((c) => c.name === "x creds (twitterapi.io)");
-      expect(hit?.severity).toBe("ok");
-      expect(hit?.message).toContain("TWITTERAPI_IO_KEY set");
+      expect(hit?.severity).toBe("warn");
+      expect(hit?.message).toContain("stopped its API");
+      expect(hit?.hint).toContain("xdataapi");
     });
+  });
 
-    it("warn: missing TWITTERAPI_IO_KEY", async () => {
+  describe("xdataapi engine", () => {
+    it("pass: single XDATAAPI_KEY set", async () => {
+      process.env["XDATAAPI_KEY"] = "xda_test_key";
       ledgerMock.listTriggers = () => [
         {
           name: "x-reposters",
           enabled: 1,
-          config_json: JSON.stringify({ engine: "twitterapiio" }),
+          config_json: JSON.stringify({ engine: "xdataapi" }),
         },
       ];
       const checks = await runDoctor();
-      const hit = checks.find((c) => c.name === "x creds (twitterapi.io)");
+      const hit = checks.find((c) => c.name === "x creds (xdataapi.io)");
+      expect(hit?.severity).toBe("ok");
+      expect(hit?.message).toContain("XDATAAPI_KEY set");
+    });
+
+    it("warn: missing XDATAAPI_KEY", async () => {
+      ledgerMock.listTriggers = () => [
+        {
+          name: "x-reposters",
+          enabled: 1,
+          config_json: JSON.stringify({ engine: "xdataapi" }),
+        },
+      ];
+      const checks = await runDoctor();
+      const hit = checks.find((c) => c.name === "x creds (xdataapi.io)");
       expect(hit?.severity).toBe("warn");
-      expect(hit?.message).toContain("TWITTERAPI_IO_KEY not set");
+      expect(hit?.message).toContain("XDATAAPI_KEY not set");
     });
   });
 });

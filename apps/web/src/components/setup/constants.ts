@@ -43,6 +43,7 @@ export const SECRET_LABELS: Record<SecretKey, string> = {
   X_ACCESS_TOKEN: "X_ACCESS_TOKEN",
   X_ACCESS_SECRET: "X_ACCESS_SECRET",
   TWITTERAPI_IO_KEY: "twitterapi.io API key",
+  XDATAAPI_KEY: "xdataapi.io API key",
   GITHUB_TOKEN: "GitHub token",
   LUMA_SESSION_COOKIE: "Luma session cookie",
   LINKEDIN_SESSION_COOKIE: "LinkedIn session cookie (li_at)",

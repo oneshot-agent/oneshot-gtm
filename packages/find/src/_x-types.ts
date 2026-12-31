@@ -43,10 +43,11 @@ export interface XUser {
   /**
    * Whether we could DM them. Engine semantics differ: xapi's
    * `receives_your_dm` is per-relationship truth; twitterapi.io's `canDm`
-   * means "accepts DMs from anyone": payloads carry the engine name so the
-   * hand-sender knows which question was answered.
+   * means "accepts DMs from anyone"; xdataapi.io has no DM flag, so it
+   * leaves this unset (unknown, not closed). Payloads carry the engine name
+   * so the hand-sender knows which question was answered.
    */
-  dmOpen: boolean;
+  dmOpen?: boolean;
   /** The link in their bio, expanded. A founder signal. */
   site?: string;
   /** Every expanded link on the profile: website field plus links in the bio. */

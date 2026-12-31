@@ -1392,7 +1392,7 @@ export const TRIGGERS: TriggerSpec[] = [
       maxCostUsd: 5,
     },
     configBrief:
-      'Watches seed X accounts and harvests everyone who reposted/quoted their recent tweets, in two lanes: FOUNDER (a real product link in the bio, 300+ followers → x-repost-intro email behind the person-ICP gate, normal cadence) and AMPLIFIER (1k+ followers → x-amplify email asking for a launch-day look+repost, or x-amplify-dm — a hand-sent DM/reply draft — when no email is found). Config: `seeds` (array of `{handle, edge?}` — `edge` is an OPTIONAL founder-authored line on why THAT seed\'s audience matters, shaping the founder-lane framing like github-stars\' repoEdge; pick seeds whose reposters are the people the ICP describes — influencer seeds produce influencer reposters and starve the founder lane), `founderKeywords` / `amplifierKeywords` (optional bio vocabulary per lane, matched as word stems so `clinic` also catches `clinics`; when set, a bio needs two hits, or one when the list has one word, to enter that lane, and hits raise the score; empty by default, so the founder lane leaves fit to the person-ICP gate and the amplifier lane to the seeds; e.g. a dev tool: founder `founder, cto, saas, open source`, amplifier `developer, engineer, typescript`; a field-service dispatch app: founder `hvac, plumbing, contractor`, amplifier `technician, dispatcher, home services`; an enterprise security product: founder `ciso, head of security`, amplifier `appsec, devsecops, soc`), `requiresDevSignal` (default false; true makes a GitHub link in the profile clear the amplifier keyword gate on its own and add to the score in both lanes — only for a developer audience), `engine` ("xapi" default = first-party X API at ~$0.01/user read, needs X_API_KEY/X_API_SECRET/X_ACCESS_TOKEN/X_ACCESS_SECRET OAuth1 user-context creds in .env; "twitterapiio" = third-party scraper ~55x cheaper, needs TWITTERAPI_IO_KEY — a deliberate cost-vs-first-party trade), `maxSpendPerRun` (X READ spend ceiling — defaults $5 on xapi / $1 on twitterapiio; the run stops at the ceiling and keeps what it harvested), `maxCostUsd` (SDK/LLM spend cap, separate), `laneSplit` (founder share of `limit`, default 0.5 — lanes rank within themselves, never against each other), `limit` (per-run enqueue cap, default 12), `launchDate` (ISO date — the ONLY timing fact amplifier drafts may state, always absolute; sends spread over weeks so relative phrasing goes stale), `ownHandles` (your own X accounts, never contacted), `replay: true` (one run re-scoring the last paid harvest at ZERO X spend — use for filter tuning; both providers bill per resource returned). HARD RULES the plays enforce: never pitch the product to amplifiers; never ask founders for a repost. Note: unlike GitHub finders, the HARVEST is the paid step — a dry run still spends X reads unless `replay` is set.',
+      'Watches seed X accounts and harvests everyone who reposted/quoted their recent tweets, in two lanes: FOUNDER (a real product link in the bio, 300+ followers → x-repost-intro email behind the person-ICP gate, normal cadence) and AMPLIFIER (1k+ followers → x-amplify email asking for a launch-day look+repost, or x-amplify-dm — a hand-sent DM/reply draft — when no email is found). Config: `seeds` (array of `{handle, edge?}` — `edge` is an OPTIONAL founder-authored line on why THAT seed\'s audience matters, shaping the founder-lane framing like github-stars\' repoEdge; pick seeds whose reposters are the people the ICP describes — influencer seeds produce influencer reposters and starve the founder lane), `founderKeywords` / `amplifierKeywords` (optional bio vocabulary per lane, matched as word stems so `clinic` also catches `clinics`; when set, a bio needs two hits, or one when the list has one word, to enter that lane, and hits raise the score; empty by default, so the founder lane leaves fit to the person-ICP gate and the amplifier lane to the seeds; e.g. a dev tool: founder `founder, cto, saas, open source`, amplifier `developer, engineer, typescript`; a field-service dispatch app: founder `hvac, plumbing, contractor`, amplifier `technician, dispatcher, home services`; an enterprise security product: founder `ciso, head of security`, amplifier `appsec, devsecops, soc`), `requiresDevSignal` (default false; true makes a GitHub link in the profile clear the amplifier keyword gate on its own and add to the score in both lanes — only for a developer audience), `engine` ("xapi" default = first-party X API at ~$0.01/user read, needs X_API_KEY/X_API_SECRET/X_ACCESS_TOKEN/X_ACCESS_SECRET OAuth1 user-context creds in .env; "xdataapi" = third-party read API (xdataapi.io), billed per record, needs XDATAAPI_KEY — a deliberate cost-vs-first-party trade; "twitterapiio" = twitterapi.io, which stopped its API on 2026-12-19, so it no longer runs live; `replay` of its cached harvest still works), `maxSpendPerRun` (X READ spend ceiling — defaults $5 on xapi / $1 on xdataapi; the run stops at the ceiling and keeps what it harvested), `maxCostUsd` (SDK/LLM spend cap, separate), `laneSplit` (founder share of `limit`, default 0.5 — lanes rank within themselves, never against each other), `limit` (per-run enqueue cap, default 12), `launchDate` (ISO date — the ONLY timing fact amplifier drafts may state, always absolute; sends spread over weeks so relative phrasing goes stale), `ownHandles` (your own X accounts, never contacted), `replay: true` (one run re-scoring the last paid harvest at ZERO X spend — use for filter tuning; every provider bills per resource returned). HARD RULES the plays enforce: never pitch the product to amplifiers; never ask founders for a repost. Note: unlike GitHub finders, the HARVEST is the paid step — a dry run still spends X reads unless `replay` is set.',
     readiness: (cfg) => {
       const seeds = Array.isArray(cfg["seeds"]) ? cfg["seeds"] : [];
       const valid = seeds.filter(
@@ -1409,10 +1409,21 @@ export const TRIGGERS: TriggerSpec[] = [
         };
       }
       if (cfg["engine"] === "twitterapiio") {
-        if (!process.env["TWITTERAPI_IO_KEY"]) {
+        // Replay re-scores the cached harvest and never calls the provider.
+        if (cfg["replay"] === true) return { ready: true };
+        return {
+          ready: false,
+          reason:
+            'twitterapi.io stopped its API on 2026-12-19 — set `engine` to "xdataapi" (XDATAAPI_KEY) or "xapi"',
+        };
+      }
+      if (cfg["engine"] === "xdataapi") {
+        // Replay re-scores the cached harvest and never calls the provider.
+        if (cfg["replay"] === true) return { ready: true };
+        if (!process.env["XDATAAPI_KEY"]) {
           return {
             ready: false,
-            reason: "set TWITTERAPI_IO_KEY in .env for the twitterapi.io engine",
+            reason: "set XDATAAPI_KEY in .env for the xdataapi.io engine",
           };
         }
         return { ready: true };
@@ -1443,7 +1454,12 @@ export const TRIGGERS: TriggerSpec[] = [
       return runXRepostersFinder({
         dryRun: false,
         seeds,
-        engine: cfg["engine"] === "twitterapiio" ? "twitterapiio" : "xapi",
+        engine:
+          cfg["engine"] === "twitterapiio"
+            ? "twitterapiio"
+            : cfg["engine"] === "xdataapi"
+              ? "xdataapi"
+              : "xapi",
         ...(typeof cfg["maxSpendPerRun"] === "number"
           ? { maxSpendPerRun: cfg["maxSpendPerRun"] as number }
           : {}),

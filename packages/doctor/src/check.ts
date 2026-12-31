@@ -777,7 +777,8 @@ function linkedinSessionCheck(cfg: OneShotConfig): CheckResult {
  * x-reposters trigger reads whichever credentials its configured engine needs.
  * First-party (default) needs all four OAuth1 user-context vars. An app-only
  * bearer token 401s on every v2 read the finder makes, so "some creds set" is
- * not enough. The twitterapi.io engine needs only its API key.
+ * not enough. The xdataapi.io engine needs only its API key. twitterapi.io
+ * stopped its API on 2026-12-19, so that engine gets a warning to switch.
  */
 function xCredsCheck(): CheckResult | null {
   let rows: Array<{ name: string; config_json?: string | null }>;
@@ -794,25 +795,36 @@ function xCredsCheck(): CheckResult | null {
   try {
     const cfg = JSON.parse(rows[0]?.config_json ?? "{}") as Record<string, unknown>;
     if (cfg["engine"] === "twitterapiio") engine = "twitterapiio";
+    if (cfg["engine"] === "xdataapi") engine = "xdataapi";
   } catch {
     // unparseable config: assume the default engine
   }
 
   if (engine === "twitterapiio") {
-    if (process.env["TWITTERAPI_IO_KEY"]) {
-      return {
-        name: "x creds (twitterapi.io)",
-        group: "install",
-        severity: "ok",
-        message: `TWITTERAPI_IO_KEY set (${secretSource("TWITTERAPI_IO_KEY") ?? "?"})`,
-      };
-    }
     return {
       name: "x creds (twitterapi.io)",
       group: "install",
       severity: "warn",
-      message: "TWITTERAPI_IO_KEY not set — x-reposters cannot harvest",
-      hint: 'add TWITTERAPI_IO_KEY=... to .env (third-party scraper engine — ~55x cheaper than the X API; switch the trigger\'s `engine` to "xapi" for first-party)',
+      message: "twitterapi.io stopped its API on 2026-12-19 — x-reposters cannot harvest",
+      hint: 'switch the trigger\'s `engine` to "xdataapi" with XDATAAPI_KEY (oneshot-gtm config x-engine xdataapi), or to "xapi" for first-party',
+    };
+  }
+
+  if (engine === "xdataapi") {
+    if (process.env["XDATAAPI_KEY"]) {
+      return {
+        name: "x creds (xdataapi.io)",
+        group: "install",
+        severity: "ok",
+        message: `XDATAAPI_KEY set (${secretSource("XDATAAPI_KEY") ?? "?"})`,
+      };
+    }
+    return {
+      name: "x creds (xdataapi.io)",
+      group: "install",
+      severity: "warn",
+      message: "XDATAAPI_KEY not set — x-reposters cannot harvest",
+      hint: 'add XDATAAPI_KEY=... to .env (key from xdataapi.io/dashboard; switch the trigger\'s `engine` to "xapi" for first-party)',
     };
   }
 
@@ -832,7 +844,7 @@ function xCredsCheck(): CheckResult | null {
     group: "install",
     severity: "warn",
     message: `${missing.join(", ")} not set — x-reposters cannot harvest`,
-    hint: 'add the four OAuth1 user-context values from your X developer app to .env (app-only bearer tokens 401 on v2 reads); or set the trigger\'s `engine` to "twitterapiio" with TWITTERAPI_IO_KEY',
+    hint: 'add the four OAuth1 user-context values from your X developer app to .env (app-only bearer tokens 401 on v2 reads); or set the trigger\'s `engine` to "xdataapi" with XDATAAPI_KEY',
   };
 }
 

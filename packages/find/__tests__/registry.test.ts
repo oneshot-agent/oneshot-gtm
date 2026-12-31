@@ -496,6 +496,32 @@ describe("checkReadiness", () => {
     expect(spec.configBrief).toContain("`requiresDevSignal`");
   });
 
+  it("x-reposters is ready on xdataapi with its key and never on twitterapiio", () => {
+    const spec = TRIGGERS.find((t) => t.name === "x-reposters")!;
+    const seeded = { ...spec.defaultConfig, seeds: [{ handle: "someseed" }] };
+    const before = process.env["XDATAAPI_KEY"];
+    try {
+      delete process.env["XDATAAPI_KEY"];
+      expect(checkReadiness(spec, { ...seeded, engine: "xdataapi" }).ready).toBe(false);
+      process.env["XDATAAPI_KEY"] = "xda";
+      expect(checkReadiness(spec, { ...seeded, engine: "xdataapi" })).toEqual({ ready: true });
+      const stopped = checkReadiness(spec, { ...seeded, engine: "twitterapiio" });
+      expect(stopped.ready).toBe(false);
+      if (!stopped.ready) expect(stopped.reason).toMatch(/stopped its API/);
+      // Replay reads only the cached harvest, so a legacy config can still re-score it.
+      const replay = checkReadiness(spec, { ...seeded, engine: "twitterapiio", replay: true });
+      expect(replay).toEqual({ ready: true });
+      // The same for an xdataapi replay: no key needed to re-score the cache.
+      delete process.env["XDATAAPI_KEY"];
+      expect(checkReadiness(spec, { ...seeded, engine: "xdataapi", replay: true })).toEqual({
+        ready: true,
+      });
+    } finally {
+      if (before === undefined) delete process.env["XDATAAPI_KEY"];
+      else process.env["XDATAAPI_KEY"] = before;
+    }
+  });
+
   it("job-change ships no personas and is not ready until they are set", () => {
     const spec = TRIGGERS.find((t) => t.name === "job-change")!;
     expect(spec.defaultConfig["personas"]).toEqual([]);

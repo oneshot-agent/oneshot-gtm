@@ -133,6 +133,14 @@ vi.mock("../src/_x-twitterapiio.ts", () => ({
     }
   },
 }));
+vi.mock("../src/_x-xdataapi.ts", () => ({
+  XDataApiEngine: class {
+    meter: unknown;
+    constructor(o: { meter: unknown }) {
+      this.meter = o.meter;
+    }
+  },
+}));
 vi.mock("../src/_filter.ts", () => ({
   resolveIcp: () => "icp",
   qualifyPerson: async () => ({ verdict: stageBVerdict, reason: "stub" }),
@@ -549,6 +557,17 @@ describe("runXRepostersFinder — gates and bookkeeping", () => {
     const out = await runXRepostersFinder({ dryRun: false, seeds: SEEDS });
     expect(out.halted).toMatch(/ceiling/);
     expect(out.enqueued).toBe(1);
+  });
+
+  it("a stop before any tweet is recorded keeps the day's replay cache", async () => {
+    // Users kept from a first reposter page that stopped are scored live, but
+    // they do not replace an earlier paid harvest for the day.
+    harvestCandidates = [amplifierCandidate("partial")];
+    harvestedIds = [];
+    harvestStoppedEarly = "xdataapi.io retweeters: 503 busy";
+    await runXRepostersFinder({ dryRun: true, seeds: SEEDS });
+    expect(savedHarvests).toHaveLength(0);
+    expect(recordedTweetIds).toHaveLength(0);
   });
 
   it("replay re-scores the cached harvest and never records tweet spend", async () => {

@@ -23,6 +23,12 @@ describe("CostMeter", () => {
     expect(m.total).toBeCloseTo(0.2427, 3);
   });
 
+  test("an empty page on xdataapi.io costs nothing", () => {
+    const m = new CostMeter("xdataapi", Infinity);
+    m.charge({});
+    expect(m.total).toBe(0);
+  });
+
   test("a request that returns nothing still costs the floor", () => {
     const m = new CostMeter("twitterapiio", Infinity);
     m.charge({});
@@ -53,10 +59,20 @@ describe("CostMeter", () => {
 });
 
 describe("estimateHarvestCost", () => {
-  test("a six-seed run is under a dollar on twitterapi.io and not on the X API", () => {
+  test("a six-seed run is under a dollar on the third-party engines and not on the X API", () => {
     const opts = { seeds: 6, tweetsPerSeed: 5, perTweet: 50 };
     expect(estimateHarvestCost("twitterapiio", opts)).toBeLessThan(1);
+    expect(estimateHarvestCost("xdataapi", opts)).toBeLessThan(1);
     expect(estimateHarvestCost("xapi", opts)).toBeGreaterThan(10);
+  });
+});
+
+describe("estimateHarvestCost on xdataapi", () => {
+  test("prices what the engine charges: seed profile and quotes as posts, reposters as users", () => {
+    const r = X_RATES.xdataapi;
+    const est = estimateHarvestCost("xdataapi", { seeds: 2, tweetsPerSeed: 3, perTweet: 10 });
+    // Per seed 1 profile + 20 timeline posts; 6 tweets x 10 quotes; 6 tweets x 10 reposters.
+    expect(est).toBeCloseTo((2 * 21 + 60) * r.post + 60 * r.user, 12);
   });
 });
 

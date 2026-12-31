@@ -59,18 +59,25 @@ export function XSection({
       <div className="grid grid-cols-1 gap-4">
         <Field
           label="Data provider"
-          hint="Both bill per record. Switching resets the trigger's spend ceiling and knobs to that engine's defaults."
+          hint="Each bills per record. Switching resets the trigger's spend ceiling and knobs to that engine's defaults."
         >
           <Select
             value={draft.values.engine}
             onChange={(e) => draft.set("engine", e.target.value as XEngine)}
           >
-            <option value="twitterapiio">twitterapi.io — ~$0.25/run, third-party scraper</option>
+            <option value="xdataapi">xdataapi.io — third-party read API, 1 key</option>
+            <option value="twitterapiio">twitterapi.io — stopped its API on 2026-12-19</option>
             <option value="xapi">X API (first-party) — ~$5/run, licensed, OAuth1</option>
           </Select>
         </Field>
         <KeyStatusLine
-          keys={stored === "xapi" ? X_OAUTH_KEYS : ["TWITTERAPI_IO_KEY"]}
+          keys={
+            stored === "xapi"
+              ? X_OAUTH_KEYS
+              : stored === "xdataapi"
+                ? ["XDATAAPI_KEY"]
+                : ["TWITTERAPI_IO_KEY"]
+          }
           sources={sources}
           note={
             draft.values.engine !== stored

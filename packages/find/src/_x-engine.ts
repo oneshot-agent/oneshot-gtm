@@ -11,7 +11,19 @@ import type { SeedTweet, XUser } from "./_x-types.ts";
 export type FetchLike = typeof fetch;
 
 /** Stop the run but keep what was harvested: rate limit, quota, spend ceiling. */
-export class BudgetExhausted extends Error {}
+export class BudgetExhausted extends Error {
+  /**
+   * Users from the pages of this call that were already paid for when the
+   * stop came. The harvester keeps them; engines that stop between calls
+   * leave it empty.
+   */
+  partial: XUser[];
+
+  constructor(message: string, partial: XUser[] = []) {
+    super(message);
+    this.partial = partial;
+  }
+}
 
 export interface HarvestEngine {
   readonly name: string;
@@ -77,12 +89,21 @@ export const DEFAULT_KNOBS: Record<XEngineName, HarvestKnobs> = {
     maxLookupCalls: 60,
     skipHarvestedWithinHours: 96,
   },
+  xdataapi: {
+    tweetsPerSeed: 5,
+    sinceHours: 48,
+    minRetweets: 3,
+    maxPerTweet: 50,
+    maxLookupCalls: 60,
+    skipHarvestedWithinHours: 96,
+  },
 };
 
 /** Default X read spend ceiling per run, per engine (USD). */
 export const DEFAULT_MAX_SPEND: Record<XEngineName, number> = {
   xapi: 5,
   twitterapiio: 1,
+  xdataapi: 1,
 };
 
 /** Freshness + repost filters shared by every engine. */

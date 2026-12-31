@@ -139,7 +139,8 @@ export function CredentialsSection({
       await api.setup({ secrets });
     },
     refetch: [["setup"]],
-    alsoInvalidate: [["doctor"], ["home"]],
+    // triggers: the X card's readiness line names a missing engine key.
+    alsoInvalidate: [["doctor"], ["home"], ["triggers"]],
     onCommitted: (sent) => {
       draft.commit(sent);
       if (sent.SMARTLEAD_API_KEY?.trim()) onSmartleadKeySaved();
@@ -196,9 +197,12 @@ export function CredentialsSection({
       },
       {
         title: "X / Twitter",
-        caption: `Follows the engine saved on the x-reposters trigger: ${xEngine === "xapi" ? "X API" : "twitterapi.io"}.`,
-        keys: [...X_OAUTH_KEYS, "TWITTERAPI_IO_KEY"],
-        inUse: (k) => (xEngine === "xapi") === (k !== "TWITTERAPI_IO_KEY"),
+        caption: `Follows the engine saved on the x-reposters trigger: ${xEngine === "xapi" ? "X API" : xEngine === "xdataapi" ? "xdataapi.io" : "twitterapi.io (stopped 2026-12-19)"}.`,
+        keys: [...X_OAUTH_KEYS, "XDATAAPI_KEY", "TWITTERAPI_IO_KEY"],
+        inUse: (k) =>
+          xEngine === "xapi"
+            ? k !== "XDATAAPI_KEY" && k !== "TWITTERAPI_IO_KEY"
+            : k === (xEngine === "xdataapi" ? "XDATAAPI_KEY" : "TWITTERAPI_IO_KEY"),
         optional: true,
       },
       {

@@ -5,6 +5,9 @@
  *
  * It is a third-party scraper, not a licensed reseller. That is a deliberate
  * trade for cost; the first-party engine stays the default.
+ *
+ * twitterapi.io stopped its API on 2026-12-19 (every call answers 410), so the
+ * registry no longer runs this engine. Kept so old configs still parse.
  */
 
 import { CostMeter } from "./_x-cost.ts";
