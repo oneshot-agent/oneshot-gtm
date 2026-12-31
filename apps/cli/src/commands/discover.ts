@@ -1,3 +1,4 @@
+import { sliceText } from "@oneshot-gtm/core";
 import {
   analyzePmfSurvey,
   collectInboundResponses,
@@ -58,7 +59,7 @@ async function resolveHypothesis(
 
 function truncate(s: string, max: number): string {
   if (s.length <= max) return s;
-  return s.slice(0, max - 1).trim() + "…";
+  return sliceText(s, max - 1).trim() + "…";
 }
 
 export async function commandPmfClassify(): Promise<void> {
